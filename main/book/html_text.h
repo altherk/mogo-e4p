@@ -48,6 +48,7 @@ typedef struct {
     bool chapter_start; ///< 已核实的正文章首，另起一页 / Verified body chapter start, begins a new page
     bool linked; ///< 全段为链接文字，不能仅凭书名当正文题头 / Entire block is linked text, not a body heading by label alone
     bool auxiliary; ///< 目录及书前信息容器内的文字 / Text inside navigation or front-matter containers
+    bool css_background; ///< 来自 body CSS 背景图，关闭书内样式时忽略 / From body CSS background-image, ignored when book styles are off
     int image; ///< 图片序号，文字为 -1 / Image index, -1 for text
     uint32_t image_width, image_height; ///< 有界头部探测，未知为零 / Probed dimensions, zero when unknown
     uint8_t align; ///< 0 左/两端，1 居中，2 右 / 0 left/justify, 1 center, 2 right

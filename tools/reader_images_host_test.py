@@ -213,7 +213,7 @@ static size_t s_chapter_lead_skip;
 static unsigned s_chapter_lead_height,s_chapter_lead_row_height;
 static unsigned s_chapter_lead_width;
 static int s_px=10,s_view=READING;
-static char s_message[128],s_chapter_heading_title[128],s_chapter_heading_label[32],s_font_path[128];
+static char s_message[128],s_chapter_heading_title[128],s_chapter_heading_label[32],s_chapter_toc_title[128],s_font_path[128];
 static uint64_t s_font_layout_key;
 static int load_error,reflow_failures,reflows;
 static void lock_draw(void){assert(!locked);locked=true;}
@@ -245,8 +245,11 @@ bool book_layout_build_blocks(const char *text,size_t len,const blk_t *blocks,si
 }
 static size_t book_layout_page_count(void){return 2;}
 static size_t book_layout_page_for_offset(size_t off){return off>=4?1:0;}
-static bool images_visible=true;
+static bool images_visible=true,book_styles=true;
 static void book_layout_set_images_visible(bool visible){assert(locked);images_visible=visible;}
+static bool book_layout_images_visible(void){return images_visible;}
+static bool book_layout_book_styles(void){return book_styles;}
+static void refresh_chapter_lead(void){assert(locked);}
 static size_t reader_page_offset(size_t page){return page ? 5 : 0;}
 static bool reader_reflow_build(void){
  assert(locked);++reflows;++generation;

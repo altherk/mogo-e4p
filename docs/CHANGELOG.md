@@ -5,6 +5,7 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 关闭「书内样式」后，EPUB / AZW3 / MOBI 书籍的「标题样式」现会忽略 CSS 背景底图，折叠章首装饰图与 `h1`–`h6`/匹配段落原文标题，并在标题后接插图时照常渲染标题样式，切换开关即时生效；封面页、纯插图页及含图片脚注的原文题头保持不变。/ Turning off Book Styles now makes EPUB, AZW3, and MOBI heading styles ignore CSS body backdrops, fold leading decorative banners and matching `h1`–`h6` or plain-paragraph titles, and keep heading bands when illustrations follow, updating immediately on toggle while leaving covers, illustration-only pages, and image-noteref headings intact.
 - 待机、关机壁纸可按样式选择「快速」（一轮清屏）或「标准」（三轮清屏，默认）；透明书封、透明背景阅读票根和书架拼贴沿用原有方式。TF 卡全屏图片预览统一使用快速刷新。/ Standby and shutdown wallpapers offer per-style Fast (one clear) and Standard (three clears, default). Transparent covers, transparent reading tickets and bookshelf collages retain their existing behavior. Full-screen TF image previews always use Fast.
 
 ## v1.3.1 · 2026-12-08

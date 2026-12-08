@@ -542,6 +542,7 @@ static bool s_reader_chrome_fp_valid;
 static char s_message[128], s_storage[128];
 static char s_open_error[128];
 static char s_chapter_heading_title[READER_HEADING_TITLE_BYTES], s_chapter_heading_label[READER_HEADING_LABEL_BYTES];
+static char s_chapter_toc_title[READER_HEADING_TITLE_BYTES];
 static size_t s_chapter_lead_skip;
 static unsigned s_chapter_lead_height;
 // 横排题头该占的行高，与当前模式无关地记着：首块是插图时它是 0，
@@ -4385,6 +4386,17 @@ static void apply_chapter_lead(const char *title, const char *label, size_t skip
 // Every body re-layout needs this line, otherwise a mode or size change reserves room for the
 // previous heading and the heading lands on the body.
 static void refresh_chapter_lead(void) {
+    const html_text_t *content = reader_session_content(&s_reader_session);
+    if (book_has_chapter_headings() && content->len && s_chapter_toc_title[0]) {
+        reader_chapter_lead_t lead = {0};
+        reader_chapter_resolve_lead(content, s_chapter_toc_title,
+                                    book_layout_book_styles(), book_layout_images_visible(),
+                                    body_rect().height, READER_HEADING_BAND_HEIGHT, &lead);
+        s_chapter_lead_skip = lead.lead_skip;
+        s_chapter_lead_row_height = lead.lead_height;
+        copy_text(s_chapter_heading_title, sizeof(s_chapter_heading_title), lead.heading);
+        copy_text(s_chapter_heading_label, sizeof(s_chapter_heading_label), lead.label);
+    }
     apply_chapter_lead(s_chapter_heading_title, s_chapter_heading_label, s_chapter_lead_skip,
                        s_chapter_lead_row_height);
 }
@@ -5343,9 +5355,9 @@ static void free_book(void) {
     reader_session_release_layout(&s_reader_session);
     book_layout_set_chapter_lead(0, 0);
     book_layout_set_chapter_lead_width(0);
-    s_chapter_lead_skip = s_chapter_lead_height = 0;
+    s_chapter_lead_skip = s_chapter_lead_height = s_chapter_lead_row_height = 0;
     s_chapter_lead_width = 0;
-    s_chapter_heading_title[0] = s_chapter_heading_label[0] = 0;
+    s_chapter_heading_title[0] = s_chapter_heading_label[0] = s_chapter_toc_title[0] = 0;
     reader_session_release_chapter(&s_reader_session);
     reader_bind_chapter();
     release_page_images();
@@ -5521,8 +5533,9 @@ static bool load_chapter_at_impl(app_ctx_t *ctx, size_t chapter, size_t offset,
     dictionary_cancel();
     bool clear_toc = chapter != s_reader_session.position.chapter || (!anchor && source_offset == SIZE_MAX);
     reader_chapter_t candidate = {0};
-    esp_err_t err = reader_chapter_read(&candidate, chapter, anchor, source_offset,
-                                        body_rect().height, READER_HEADING_BAND_HEIGHT);
+    esp_err_t err = reader_chapter_read_styled(&candidate, chapter, anchor, source_offset,
+                                               body_rect().height, READER_HEADING_BAND_HEIGHT,
+                                               book_layout_book_styles(), book_layout_images_visible());
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "chapter load failed: %s", esp_err_to_name(err));
         copy_text(s_message, sizeof(s_message), "加载失败，请检查存储卡后重试");
@@ -5566,6 +5579,7 @@ static bool load_chapter_at_impl(app_ctx_t *ctx, size_t chapter, size_t offset,
     s_chapter_lead_row_height = candidate.lead_height;
     copy_text(s_chapter_heading_title, sizeof(s_chapter_heading_title), candidate.heading);
     copy_text(s_chapter_heading_label, sizeof(s_chapter_heading_label), candidate.label);
+    copy_text(s_chapter_toc_title, sizeof(s_chapter_toc_title), candidate.toc_title);
     s_reader_session.position.page = last_page ? book_layout_page_count() - 1 :
              book_layout_page_for_offset(anchor || source_offset != SIZE_MAX ? candidate.anchor_offset : offset);
     s_jump_offset = anchor || source_offset != SIZE_MAX ? candidate.anchor_offset : SIZE_MAX;
@@ -5603,8 +5617,9 @@ static bool load_chapter_byte_target(app_ctx_t *ctx, size_t chapter,
                                      uint32_t target_byte, bool last_page) {
     dictionary_cancel();
     reader_chapter_t candidate = {0};
-    esp_err_t err = reader_chapter_read(&candidate, chapter, NULL, SIZE_MAX,
-                                        body_rect().height, READER_HEADING_BAND_HEIGHT);
+    esp_err_t err = reader_chapter_read_styled(&candidate, chapter, NULL, SIZE_MAX,
+                                               body_rect().height, READER_HEADING_BAND_HEIGHT,
+                                               book_layout_book_styles(), book_layout_images_visible());
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "chapter load failed: %s", esp_err_to_name(err));
         copy_text(s_message, sizeof(s_message), "加载失败，请检查存储卡后重试");
@@ -5643,6 +5658,7 @@ static bool load_chapter_byte_target(app_ctx_t *ctx, size_t chapter,
     s_chapter_lead_row_height = candidate.lead_height;
     copy_text(s_chapter_heading_title, sizeof(s_chapter_heading_title), candidate.heading);
     copy_text(s_chapter_heading_label, sizeof(s_chapter_heading_label), candidate.label);
+    copy_text(s_chapter_toc_title, sizeof(s_chapter_toc_title), candidate.toc_title);
     size_t text_off = last_page ? s_text_len
         : book_offset_from_bytes(ch_start, ch_end, target_byte, s_text_len);
     while (text_off > 0 && text_off < s_text_len &&
@@ -7274,11 +7290,13 @@ static bool reader_night_set(app_ctx_t *ctx, bool enabled) {
     lock_draw();
     invalidate_prep();
     book_layout_set_images_visible(!hidden);
+    if (reflow) refresh_chapter_lead();
     bool ok = !reflow || reader_reflow_build();
     bool restored = true;
     if (!ok) {
         s_night_enabled = previous;
         book_layout_set_images_visible(!was_hidden);
+        if (reflow) refresh_chapter_lead();
         restored = reader_reflow_build();
     }
     if (reflow && restored) {

@@ -891,7 +891,10 @@ static esp_err_t body_background(writer_t *w, const char *attrs, const char *end
     if (!length || length > HTML_IMAGE_PATH_MAX || memchr(value, '\\', length)) return ESP_OK;
     char path[HTML_IMAGE_PATH_MAX + 1];
     memcpy(path, value, length); path[length] = 0;
-    return add_image(w, path);
+    esp_err_t err = add_image(w, path);
+    if (!w->replay && err == ESP_OK && w->text.count)
+        w->text.blocks[w->text.count - 1].css_background = true;
+    return err;
 }
 
 static esp_err_t html_parse(const char* html, size_t len, const char* css, size_t css_len,

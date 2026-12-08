@@ -463,7 +463,9 @@ static size_t skip_image_spacing(size_t off) {
         if (block->offset != off) break;
         size_t end = block->offset + block->len;
         if (block->image >= 0) {
-            if (s_images_visible) break;
+            // 关闭书内样式时忽略由 CSS body background-image 注入的装饰底图。
+            // Ignore decorative backdrops synthesized from CSS body background-image when book styles are off.
+            if (s_images_visible && (s_book_styles || !block->css_background)) break;
         } else {
             if (!image_spacing_block(block)) break;
             size_t first = (size_t)(block - s_blocks), last = first + 1;
@@ -594,7 +596,9 @@ void book_layout_set_reading_line_offset(int offset_px) {
     s_reading_line_offset = offset_px < -8 ? -8 : offset_px > 8 ? 8 : offset_px;
 }
 void book_layout_set_images_visible(bool visible) { s_images_visible = visible; }
+bool book_layout_images_visible(void) { return s_images_visible; }
 void book_layout_set_book_styles(bool enabled) { s_book_styles = enabled; }
+bool book_layout_book_styles(void) { return s_book_styles; }
 void book_layout_set_vertical(bool vertical) { s_vertical = vertical; }
 bool book_layout_vertical(void) { return s_vertical; }
 void book_layout_set_chapter_lead_width(unsigned width_px) { s_chapter_lead_width = width_px; }

@@ -164,8 +164,8 @@ static bool s_reader_text_frame,s_reader_stable_frame,s_excerpt_forward;
 static int s_chrome_height[2]={80,57},s_margin[4]={36,36,0,0},s_px=36;
 static bool s_chrome_visible[2]={true,true};
 static int s_view=READING,s_reader_panel=READER_PANEL_NONE;
-static int s_chapter_lead_skip,s_chapter_lead_height,s_chapter_lead_width;
-static char s_chapter_heading_title[128],s_chapter_heading_label[128];
+static int s_chapter_lead_skip,s_chapter_lead_height,s_chapter_lead_row_height,s_chapter_lead_width;
+static char s_chapter_heading_title[128],s_chapter_heading_label[128],s_chapter_toc_title[128];
 static bool statusbar=true,background;
 static int locks,invalidates,saves,releases,prepared,rendered,build_attempt,fail_mask;
 static bool app_settings_reader_statusbar(void){return statusbar;}

@@ -26,7 +26,7 @@ static unsigned builds, excerpts, closes;
 static int build_failures;
 static esp_err_t read_error, title_error;
 static book_kind_t kind = BOOK_KIND_EPUB;
-static const char *html, *title, *expected_anchor;
+static const char *html, *css_text, *title, *expected_anchor;
 static size_t expected_source, expected_chapter;
 static const html_run_t *layout_runs;
 static const html_link_t *layout_links;
@@ -81,7 +81,8 @@ esp_err_t book_chapter_load_blocks_target(size_t chapter, const char *anchor,
     assert(source == expected_source && session.position.chapter == 7 && session.position.page == 3);
     if (read_error) return read_error;
     html_font_map_t fonts = {.resolve = resolve_font};
-    return html_to_blocks_with_css_target(html, strlen(html), NULL, 0, &fonts,
+    return html_to_blocks_with_css_target(html, strlen(html), css_text,
+                                         css_text ? strlen(css_text) : 0, &fonts,
                                          anchor, source, offset, out);
 }
 void book_layout_set_runs(const html_run_t *runs, size_t count) {
@@ -132,11 +133,14 @@ static reader_chapter_result_t apply(reader_chapter_t *candidate) {
     assert(session.position.chapter == 7 && session.position.page == 3);
     locked = false; return result;
 }
-static reader_chapter_t read_candidate(void) {
+static reader_chapter_t read_candidate_styled(bool book_styles, bool images_visible) {
     reader_chapter_t candidate = {0}; prefetch_borrowed = true;
-    assert(reader_chapter_read(&candidate, expected_chapter, expected_anchor, expected_source,
-                               900, 294) == ESP_OK);
+    assert(reader_chapter_read_styled(&candidate, expected_chapter, expected_anchor, expected_source,
+                                      900, 294, book_styles, images_visible) == ESP_OK);
     return candidate;
+}
+static reader_chapter_t read_candidate(void) {
+    return read_candidate_styled(true, true);
 }
 static void heading_cases(void) {
     html = "<h1>第一章</h1><h2>出发</h2><p id='a'>正文</p>"; title = "第一章： 出发";
@@ -146,11 +150,100 @@ static void heading_cases(void) {
     html_text_free(&c.content);
     html = "<h1>第一章</h1><h2>出发<a class='duokan-footnote' href='#fo1'><img src='n.png'/></a></h2><p>正文</p>";
     c = read_candidate(); assert(!c.lead_skip && !c.lead_height && c.content.link_count == 1);
-    assert(!strcmp(c.content.utf8, "第一章\n出发[1]\n正文")); html_text_free(&c.content);
+    assert(!strcmp(c.content.utf8, "第一章\n出发[1]\n正文"));
+    // 关闭书内样式时仍保留带图片脚注的原文题头，不吞掉可点热区。
+    // Keep authored headings with image footnotes even when book styles are off.
+    reader_chapter_lead_t lead = {0};
+    reader_chapter_resolve_lead(&c.content, c.toc_title, false, true, 900, 294, &lead);
+    assert(!lead.lead_skip && !lead.lead_height);
+    html_text_free(&c.content);
     html = "<h1>引言</h1><p>正文</p>";
     c = read_candidate(); assert(c.lead_skip == 0 && c.lead_height == 294); html_text_free(&c.content);
     html = "<h1>第一章</h1><img src='a.png'><p>正文</p>";
-    c = read_candidate(); assert(!c.lead_skip && !c.lead_height); html_text_free(&c.content);
+    c = read_candidate(); assert(!c.lead_skip && !c.lead_height);
+    // 关闭书内样式时，标题后紧跟插图/分隔图不再清零题头，插图顺排在题头下方。
+    // With book styles off, a post-heading illustration/divider no longer kills the heading band.
+    reader_chapter_resolve_lead(&c.content, c.toc_title, false, true, 900, 294, &lead);
+    assert(lead.lead_skip == c.content.blocks[1].offset && lead.lead_height == 294);
+    html_text_free(&c.content);
+    // 章首装饰图 + h3<br/> 标题（典型精排 EPUB/AZW3/MOBI）：关闭书内样式时折叠装饰图与原文标题并启用标题样式。
+    // Leading decorative banner + split h3 heading: uniform mode folds banner and heading and enables the band.
+    title = "第001章 初生";
+    html = "<div class='top'><img src='../Images/top1.png'/></div>"
+           "<h3 class='head'><span class='num'>第001章</span><br/>初生</h3><p>正文第一段</p>";
+    c = read_candidate_styled(true, true);
+    assert(!c.lead_skip && !c.lead_height);
+    reader_chapter_resolve_lead(&c.content, c.toc_title, false, true, 900, 294, &lead);
+    assert(!strcmp(lead.label, "第001章") && !strcmp(lead.heading, "初生"));
+    assert(lead.lead_skip == c.content.blocks[3].offset && lead.lead_height == 294);
+    // 开启隐藏插图（含夜间模式）时，即使保留书内样式也能跳过隐藏首图并启用标题样式。
+    // With hidden images (including night mode), skip hidden leading images even when book styles are on.
+    reader_chapter_resolve_lead(&c.content, c.toc_title, true, false, 900, 294, &lead);
+    assert(lead.lead_skip == c.content.blocks[3].offset && lead.lead_height == 294);
+    // 重新开启书内样式与插图后可即时恢复原有状态。/ Re-enabling book styles restores original lead.
+    reader_chapter_resolve_lead(&c.content, c.toc_title, true, true, 900, 294, &lead);
+    assert(!lead.lead_skip && !lead.lead_height);
+    html_text_free(&c.content);
+    // CSS body background-image 注入的卷扉页底图：关闭书内样式时忽略底图并渲染卷标题样式。
+    // Volume divider with CSS body background-image: uniform mode ignores the backdrop and renders the title band.
+    title = "第一卷 萌芽";
+    css_text = "body.qmp4 { background-image: url('../Images/vol.jpg'); }";
+    html = "<body class='qmp4'><h2 class='head'>第一卷 萌芽</h2><div class='content'></div></body>";
+    c = read_candidate_styled(true, true);
+    assert(c.content.blocks[0].image == 0 && c.content.blocks[0].css_background);
+    assert(!c.lead_skip && !c.lead_height);
+    reader_chapter_resolve_lead(&c.content, c.toc_title, false, true, 900, 294, &lead);
+    assert(!strcmp(lead.label, "第一卷") && !strcmp(lead.heading, "萌芽"));
+    assert(lead.lead_skip == c.content.len && lead.lead_height == 294);
+    html_text_free(&c.content);
+    css_text = NULL;
+    // 封面页与纯插图页/无标题插图开篇：关闭书内样式也不得吞图或盖题头。
+    // Cover, illustration-only and untitled illustration-first pages must never lose their image.
+    title = "封面";
+    html = "<div><svg><image href='../Images/cover.webp'/></svg></div>";
+    c = read_candidate_styled(false, true);
+    assert(!c.lead_skip && !c.lead_height);
+    html_text_free(&c.content);
+    html = "<img src='scene.jpg'/><p>韩萧醒来，环顾四周。</p>";
+    title = "第001章 初生";
+    c = read_candidate_styled(false, true);
+    assert(!c.lead_skip && !c.lead_height);
+    html_text_free(&c.content);
+    // 隐藏插图下的纯插图页不预留题头，确保跨章跳过路径仍可识别。
+    // Image-only chapter with hidden images reserves nothing so chapter-skip still detects it.
+    html = "<img src='plate.jpg'/>";
+    c = read_candidate_styled(false, false);
+    assert(!c.lead_skip && !c.lead_height);
+    html_text_free(&c.content);
+    // h4-h6 与普通 <p>/<div> 标题在关闭书内样式时折叠，跨 EPUB/MOBI/AZW3 生效且不误吞正文首段。
+    // h4-h6 and plain <p>/<div> titles fold in uniform mode across EPUB/MOBI/AZW3 without swallowing prose.
+    book_kind_t rich_kinds[] = {BOOK_KIND_EPUB, BOOK_KIND_MOBI, BOOK_KIND_AZW3};
+    for (size_t k = 0; k < 3; ++k) {
+        kind = rich_kinds[k];
+        title = "第001章 初生";
+        html = "<h4>第001章 初生</h4><p>正文</p>";
+        c = read_candidate_styled(false, true);
+        assert(c.lead_skip == c.content.blocks[1].offset && c.lead_height == 294);
+        html_text_free(&c.content);
+        html = "<p class='t'>第001章：初生</p><p>正文</p>";
+        c = read_candidate_styled(false, true);
+        assert(c.lead_skip == c.content.blocks[1].offset && c.lead_height == 294);
+        html_text_free(&c.content);
+        html = "<p>第001章</p><p>初生</p><p>正文</p>";
+        c = read_candidate_styled(false, true);
+        assert(c.lead_skip == c.content.blocks[2].offset && c.lead_height == 294);
+        html_text_free(&c.content);
+        html = "<p><a href='#ch1'>第001章 初生</a></p><p>正文</p>";
+        c = read_candidate_styled(false, true);
+        assert(c.lead_skip == 0 && c.lead_height == 294);
+        html_text_free(&c.content);
+        title = "第005章 轻装动力臂";
+        html = "<p>韩萧看着桌上的轻装动力臂，陷入沉思。</p>";
+        c = read_candidate_styled(false, true);
+        assert(c.lead_skip == 0 && c.lead_height == 294);
+        html_text_free(&c.content);
+    }
+    kind = BOOK_KIND_EPUB; title = "第一章： 出发";
     html = "<h1>出发</h1><h1>出发</h1><h1>出发</h1><h1>出发</h1><h1>出发</h1>";
     c = read_candidate(); assert(c.lead_skip == c.content.blocks[4].offset); html_text_free(&c.content);
     html = "<p>正文</p>"; title_error = ESP_ERR_NOT_FOUND;

@@ -6,7 +6,15 @@
 #include "reader_session_layout.h"
 
 typedef struct {
+    char heading[128]; ///< 题头正文 / Heading title
+    char label[32]; ///< 题头编号 / Heading label
+    size_t lead_skip; ///< 正文中折叠题头的结束偏移 / End offset of folded body headings
+    unsigned lead_height; ///< 页面提供的横排题头带高；竖排由页面测量。/ Page-provided horizontal heading band; the page measures vertical geometry.
+} reader_chapter_lead_t;
+
+typedef struct {
     html_text_t content; ///< 候选章独占资源；成功交接或失败布局后清空。/ Candidate-owned resources, cleared after adoption or failed layout.
+    char toc_title[128]; ///< 章节原始导航标题，供切换书内样式时重算题头。/ Raw chapter navigation title for recomputing leads on style switches.
     char heading[128]; ///< 题头正文 / Heading title
     char label[32]; ///< 题头编号 / Heading label
     size_t lead_skip; ///< 正文中折叠题头的结束偏移 / End offset of folded body headings
@@ -26,10 +34,22 @@ typedef struct {
     void (*restore_lead)(void *ctx); ///< 释放候选后还原题头几何 / Restore heading geometry after candidate release
 } reader_chapter_rollback_t;
 
+/// 按当前书内样式与插图显隐状态，从已解析正文重算题头文案、折叠偏移与预留高度；不修改 content。
+/// Resolve chapter heading text, fold offset and band reservation from parsed blocks under current style/image switches.
+void reader_chapter_resolve_lead(const html_text_t *content, const char *toc_title,
+                                 bool book_styles, bool images_visible,
+                                 int body_height, unsigned heading_height,
+                                 reader_chapter_lead_t *out);
+
 /// out 必须零初始化且未持有候选；读取失败沿用书源的清理契约，不修改会话或布局。
 /// out must be zero-initialized with no candidate; failed reads retain source cleanup semantics and never change session/layout.
 /// 调用方保持书源和字体稳定；读取解析仍发生在获取绘制锁与交还预绘之前。
 /// Callers keep source/fonts stable; reading/parsing still precedes draw locking and prefetch handoff.
+esp_err_t reader_chapter_read_styled(reader_chapter_t *out, size_t chapter, const char *anchor,
+                                     size_t source_offset, int body_height, unsigned heading_height,
+                                     bool book_styles, bool images_visible);
+
+/// 按默认（开启书内样式、显示插图）语义读取章节候选。/ Read a chapter candidate with default (styled, images visible) lead resolution.
 esp_err_t reader_chapter_read(reader_chapter_t *out, size_t chapter, const char *anchor,
                              size_t source_offset, int body_height, unsigned heading_height);
 

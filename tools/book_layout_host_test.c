@@ -495,6 +495,32 @@ static void uniform_book_styles(void) {
         if (!vertical) assert(captured_y[1] - captured_y[0] == 13);
     }
     book_layout_free(); book_layout_set_image_dims(NULL, NULL); html_text_free(&chapter);
+    // 关闭书内样式时忽略 CSS body background-image 注入的底图，但保留正文插图；状态查询与设置一致。
+    // Turning book styles off skips CSS body background-image backdrops while keeping body illustrations.
+    html_text_t bg_chapter = {0};
+    const char *bg_css = "body.vol { background-image: url('../Images/vol.jpg'); }";
+    const char *bg_html = "<body class='vol'><p>正文</p><img src='../Images/fig.png'/></body>";
+    assert(html_to_blocks_with_css(bg_html, strlen(bg_html), bg_css, strlen(bg_css), &bg_chapter) == ESP_OK);
+    assert(bg_chapter.count == 3 && bg_chapter.blocks[0].image == 0 && bg_chapter.blocks[0].css_background);
+    assert(bg_chapter.blocks[2].image == 1 && !bg_chapter.blocks[2].css_background);
+    for (size_t i = 0; i < bg_chapter.count; ++i) if (bg_chapter.blocks[i].image >= 0) {
+        bg_chapter.blocks[i].image_width = 60; bg_chapter.blocks[i].image_height = 15;
+    }
+    book_layout_set_vertical(false);
+    book_layout_set_images_visible(true);
+    assert(book_layout_images_visible());
+    book_layout_set_image_dims(fixture_image, &bg_chapter);
+    book_layout_set_book_styles(true);
+    assert(book_layout_book_styles());
+    assert(book_layout_build_blocks(bg_chapter.utf8, bg_chapter.len, bg_chapter.blocks, bg_chapter.count, (EpdRect){20, 30, 120, 120}, 10));
+    int img_index = -1;
+    assert(book_layout_page_image_count(0) == 2 && book_layout_page_image_at(0, 0, &img_index, NULL, NULL, NULL) && img_index == 0);
+    book_layout_set_book_styles(false);
+    assert(!book_layout_book_styles());
+    assert(book_layout_build_blocks(bg_chapter.utf8, bg_chapter.len, bg_chapter.blocks, bg_chapter.count, (EpdRect){20, 30, 120, 120}, 10));
+    assert(book_layout_page_image_count(0) == 1 && book_layout_page_image_at(0, 0, &img_index, NULL, NULL, NULL) && img_index == 1);
+    assert(book_layout_page_start_offset(0) == bg_chapter.blocks[1].offset);
+    book_layout_free(); book_layout_set_image_dims(NULL, NULL); html_text_free(&bg_chapter);
     book_layout_set_vertical(false); book_layout_set_images_visible(true);
     // 相同字体段在统一模式下回到阅读字体；重新开启无需重新解析原书。
     // The same font spans use the reader face in uniform mode; re-enabling needs no source reparse.
