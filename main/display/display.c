@@ -886,18 +886,38 @@ bool display_take_white_exit(void) {
     return hold;
 }
 
-static enum EpdDrawError update_display_full_impl_unlocked(EpdiyHighlevelState* hl, bool clear_first) {
+typedef enum {
+    FULL_CLEAR_IF_NEEDED,
+    FULL_CLEAR_STANDARD,
+    FULL_CLEAR_ONCE,
+    FULL_CLEAR_ONCE_IF_NEEDED,
+} full_clear_policy_t;
+
+static enum EpdDrawError update_display_full_impl_unlocked(EpdiyHighlevelState* hl, full_clear_policy_t clear) {
     display_main_transition_cancel();
     if (!display_power_ready()) return DISPLAY_DRAW_POWER_NOT_READY;
-    const EpdWaveform* waveform = s_complete_refresh_requested ? &E0470_FULL_WAVEFORM : &E0470_WAVEFORM;
+    const bool single_clear = clear == FULL_CLEAR_ONCE || clear == FULL_CLEAR_ONCE_IF_NEEDED;
+    const bool need_clear = clear == FULL_CLEAR_ONCE || clear == FULL_CLEAR_STANDARD || s_power_fault || s_main_fault;
+    const EpdWaveform* waveform = s_complete_refresh_requested || (single_clear && need_clear)
+        ? &E0470_FULL_WAVEFORM : &E0470_WAVEFORM;
     epd_hl_waveform(hl, waveform);
     enum EpdDrawError result;
-    if (clear_first || s_power_fault || s_main_fault) {
+    if (need_clear) {
         // 显式清白或光学画面未知时，先清物理屏，再从真实白底提交当前目标。
         // For an explicit clear or an unknown optical frame, clear the panel before drawing the target from white.
-        use_scan_for(waveform, MODE_GC16);
-        epd_clear();
-        result = epd_hl_update_screen_from_white(hl, MODE_GC16, 25);
+        // 单轮清白后用 GL16 保持白底，避免 GC16 再把白色像素先压黑再推白。
+        // Use GL16 after the single clear: unlike GC16 it does not blacken white-to-white pixels.
+        const enum EpdDrawMode mode = single_clear ? MODE_GL16 : MODE_GC16;
+        use_scan_for(waveform, mode);
+        if (single_clear || clear == FULL_CLEAR_STANDARD) {
+            // 清白必须确认完整，不重试也不把半清白画面当作白底。
+            // Require the clear to finish; do not retry or treat an interrupted clear as a white baseline.
+            result = epd_clear_area_cycles_checked(epd_full_screen(), single_clear ? 1 : 3, 15);
+        } else {
+            epd_clear();
+            result = EPD_DRAW_SUCCESS;
+        }
+        if (result == EPD_DRAW_SUCCESS) result = epd_hl_update_screen_from_white(hl, mode, 25);
         s_page_refreshes = 0;
         if (result == EPD_DRAW_SUCCESS) s_main_fault = false;
         display_power_recovered(result);
@@ -908,12 +928,13 @@ static enum EpdDrawError update_display_full_impl_unlocked(EpdiyHighlevelState* 
         s_full_refresh_requested = s_complete_refresh_requested = false;
         s_static_black_updates = 0;
     }
+    else if (single_clear || clear == FULL_CLEAR_STANDARD) retain_failed_frame(result);
     else if (s_complete_refresh_requested) s_main_fault = true;
     return result;
 }
 
 static enum EpdDrawError update_display_full_unlocked(EpdiyHighlevelState* hl) {
-    return update_display_full_impl_unlocked(hl, false);
+    return update_display_full_impl_unlocked(hl, FULL_CLEAR_IF_NEEDED);
 }
 
 static enum EpdDrawError update_display_area_diff_with_unlocked(EpdiyHighlevelState*, const EpdWaveform*, enum EpdDrawMode, EpdRect, static_black_policy_t);
@@ -1606,8 +1627,21 @@ enum EpdDrawError update_display_full(EpdiyHighlevelState* hl) {
 enum EpdDrawError update_display_full_clean(EpdiyHighlevelState* hl) {
     bool held = present_begin();
     display_request_full_refresh();
-    enum EpdDrawError result = update_display_full_impl_unlocked(hl, true);
+    enum EpdDrawError result = update_display_full_impl_unlocked(hl, FULL_CLEAR_STANDARD);
     return present_end(held, result, true);
+}
+
+enum EpdDrawError update_display_full_clean_once(EpdiyHighlevelState* hl) {
+    bool held = present_begin();
+    display_request_full_refresh();
+    enum EpdDrawError result = update_display_full_impl_unlocked(hl, FULL_CLEAR_ONCE);
+    return present_end(held, result, result != DISPLAY_DRAW_POWER_NOT_READY);
+}
+
+enum EpdDrawError update_display_full_clean_once_if_needed(EpdiyHighlevelState* hl) {
+    bool held = present_begin();
+    enum EpdDrawError result = update_display_full_impl_unlocked(hl, FULL_CLEAR_ONCE_IF_NEEDED);
+    return present_end(held, result, result != DISPLAY_DRAW_POWER_NOT_READY);
 }
 
 enum EpdDrawError update_display_image_gray(EpdiyHighlevelState* hl) {

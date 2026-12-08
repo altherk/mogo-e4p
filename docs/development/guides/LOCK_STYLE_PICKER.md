@@ -12,6 +12,14 @@ Custom standby and shutdown wallpaper deepens midtones and widens the separation
 
 目录扩展为 `/sdcard/pictures/wallpapers`（常规壁纸）、`/sdcard/pictures/covers`（透明书封）、`/sdcard/pictures/backgrounds`（阅读背景）及兼容旧目录 `/sdcard/pictures`、`/sdcard/images`、`/sdcard`，扫描全部 JPG/JPEG/PNG，不设64张固定上限并按文件名排序；目录数组按可用PSRAM动态扩展，内存不足时返回已经成功扫描的项目。待机壁纸与关机壁纸默认展示 `pictures/wallpapers`，透明书封默认展示 `pictures/covers`，阅读背景默认展示 `pictures/backgrounds`，三个选择器均支持一键在「当前专用目录 / 全部图片」间切换，方便老用户继续选取旧 `pictures` 散图。锁屏的「全部图片」包含上述三个专用目录和三个旧目录；阅读背景只浏览 `pictures` 及其三个专用子目录，两者均不递归。单个阅读背景目录无法读取时仍保留已读图片和范围切换，只有存储卡未挂载时才隐藏自定义图库。透明书封列出 PNG/JPG/JPEG。PNG保留原alpha；JPG/JPEG和不透明PNG按画布四角的主灰度估计纯色背景，再只从四角沿四邻接移除连通区域，因此黑色、灰色和彩色纯底也能透明，封闭的同色主体和只贴边不贴角的白色主体会保留。含真实alpha的PNG跳过颜色键控。由于设备最终显示灰阶，彩色背景按解码后的亮度处理；渐变或复杂纹理不承诺自动抠图。跳过隐藏文件、AppleDouble、目录、空文件、超过50 MiB的文件。透明书封可选择保留完整画布或按屏幕比例居中裁切；缩图棋盘代表透明区域，实际锁屏仍叠加当前页面。显示方式写入NVS，图层缓存按图片、旋转、画布尺寸、显示方式和键控算法版本区分，算法更新后自动重建旧缓存。阅读票根预览使用真实最近阅读数据，优先读取完整封面缓存，缺失时读取列表封面缓存并居中，不在锁屏入口解码EPUB；无记录显示占位。拼贴预览为上次生成且校验有效的整帧快照，不为浏览设置扫描或解码整个书库；首次锁屏前可无预览。日历与时钟预览使用打开时的当前日期/时间，实际锁屏仍按各自现有规则生成。
 
+待机与关机页可为各个可选样式独立设置「刷新方式」：**快速**先清屏一轮，再从白底以完整 48 相 GL16 输出；**标准**先清屏三轮，再以完整 48 相 GC16 输出。默认标准，推荐给大片白底、容易看出残影的壁纸；快速减少闪烁和等待。切换速度不应用图片、不重新生成缓存。失败不在同一次出图中重试。
+
+透明书封、透明背景阅读票根与书架拼贴不显示选项，保留快速策略。透明书封仍与当前页合成；透明票根合成成功、主动拼贴已显示圆锁且屏幕历史可靠时不额外清屏。关机票根的同名透明背景仍落在独立白底，不保留锁屏前的页面。文件管理打开 TF 图片、壁纸长按大图和自定义阅读背景全屏预览固定用快速，预览不修改壁纸偏好；普通缩略图及内置对比图不受影响。
+
+Each eligible standby/shutdown style remembers its own setting: **Fast** clears once and presents from white with complete 48-phase GL16; **Standard** clears three times and presents with complete 48-phase GC16. Standard is the default and helps limit ghosting on large white backgrounds. Changing refresh mode neither applies the art nor rebuilds caches. Failed draws do not retry inline.
+
+Transparent covers, transparent-background tickets and library collages keep the existing fast policy and have no selector. A valid standby ticket composite or manual collage badge skips the extra clear. The transparent shutdown ticket still uses its independent white canvas. Full-size SD previews from Files, the wallpaper picker and the custom reading-background gallery always use Fast without changing preferences; ordinary thumbnails and built-in test art are unchanged.
+
 ## 书籍封面 / Book Cover
 
 在待机或关机页签点「书籍封面」即可启用，两页独立保存。显示当前或最后阅读的书的封面，不叠加书名、作者或书摘。点右上「裁剪填满」可按原比例居中裁切铺满屏幕；「完整显示」保留整张封面，为默认选项。取景与自定义图片互不影响。顶部卡片和下方详情共用当前取景的真实缩图；已准备的缩图可跨页签复用，与其他缩图同批定稿。封面不可用时显示「暂无封面」，不借用书架拼贴或系统默认的预览。关机提示仍可独立开关，开启时显示在屏幕底部中央。
@@ -33,7 +41,7 @@ Custom art supports independent crop/contain framing. Browsing does not enable i
 电源菜单关机和待机方式「彻底关机」直接显示关机画面；仅浅睡继续显示原锁屏，定时浅睡在10/30/60分钟到期后切换关机画面再断电，提前唤醒取消本轮倒计时。时钟在浅睡中更新，关机后使用静态关机图；重启沿用重启画面。关机画面推屏失败不执行断电；断电交接失败时，菜单关机返回可操作原页，锁屏/定时入口恢复受密码保护的锁屏等待，不因超时解锁。
 Menu shutdown and immediate-off standby present shutdown art directly. Light sleep retains its lock; timed sleep switches to shutdown art at expiry before powering off, while early wake cancels that countdown. Restart retains its own face. A failed present blocks power-off; failed handoff restores the current page or protected locked waiting, never an unlocked timeout.
 
-关机画面准备好后先物理清白，再从白底以完整48相GC16整屏全像素输出。待机壁纸上屏策略不变。/ Once shutdown art is ready, physically clear the panel, then present the art from white with complete 48-phase GC16 and full-pixel coverage. Standby wallpaper presentation is unchanged.
+所有关机样式（包括系统默认及坏图回退）先备好画面，再按所选关机样式的刷新策略输出。各样式仍与待机壁纸独立选择。/ Shutdown art, including default and fallback images, is prepared first and uses the configured refresh policy of the selected shutdown style. Selection remains independent of standby art.
 
 `services/shutdown_wallpaper` 使用独立可取消的优先级1、12 KiB任务，将所选 JPG/JPEG/PNG准备成684×1216、4bpp标准竖屏画布。解码输出不超过一屏像素，工作内存通过内存管理器分配。只写非活动TF槽 `/sdcard/.readpico/shutdown/0.bin` 或 `1.bin`，完整写入、同步并关闭后才让UI提交单个NVS配置 `read_pico/off_art`；两槽总占用约813 KiB，不写机内图片缓存、不改变分区。失败、取消或NVS提交失败不覆盖活动图片。读取核对尺寸、模式、图片身份、精确长度及像素校验和，损坏、缺失或内存不足时使用系统关机画面。
 An independent cancellable worker prepares a canonical portrait frame and writes only the inactive SD slot. The UI publishes one NVS configuration after a complete synced write. Two slots use about 813 KiB on the card, with no internal image writes or partition changes. Exact length, identity, framing and pixel checksums protect reads; absent/corrupt caches or allocation failure use the built-in face.
@@ -48,7 +56,7 @@ Saved custom art reloads from the same card after reboot and uses its prepared f
 
 `services/lock_style_images` 独占目录扫描、图片文件读取、缓存与解码工作；一个优先级1、12 KiB栈任务，不调用字库、不写显示缓冲。UI事件只提交请求，`tick`接收结果，`render`只绘制已有像素。每批先探测缓存再解码缺图，当前三张优先，已选分类缩图次之，下一页最多三张最后预读；大预览为单独按需请求。
 
-后台结果不逐张推屏。当前可见文件全部成功或失败、内置样式准备结束后，设置页只返回一次 `APP_REDRAW_FULL`，由主循环按产品均衡配置整屏GC16清刷，与手动刷新共用出口，包含文字、状态栏和底栏。下一页预读不参与等待，也不触发刷新。准备过程继续接收输入；用户主动换分类、翻页或点选仍即时响应。命中全部缓存且内容没有变化时，重新进入只绘制进入页面所需的一帧，不追加加载刷新。
+后台结果不逐张推屏。当前可见文件全部成功或失败、内置样式准备结束后，设置页只返回一次 `APP_REDRAW_FULL`；缩略图批次仍由主循环按产品均衡配置整屏GC16清刷，与手动刷新共用出口，包含文字、状态栏和底栏。下一页预读不参与等待，也不触发刷新。准备过程继续接收输入；用户主动换分类、翻页或点选仍即时响应。命中全部缓存且内容没有变化时，重新进入只绘制进入页面所需的一帧，不追加加载刷新。
 
 - 缩略图160×284、4bpp，每张22,720字节；内存LRU最多12槽，内置样式另保留最多7张同尺寸小图。普通离页保留已完成小图与目录，重新进入立即绘制，再由后台核对源文件大小和mtime；没有变化不重读像素、不重新解码。目录项按项目增加对应的PSRAM占用，不再受64项目录上限约束。大预览解码342×608、4bpp，显示放大，最多保留一张，离页释放大图和背景工作区。
 - 内置样式按字体、字号、对比度及内容身份失效；票根跟随阅读数据代次和日期，日历跟随日期，时钟跟随分钟，拼贴跟随最近成功保存的快照代次。重进时先显示保留的小图，仅重建变动项。文件任务只发布新结果，旧像素由UI取回目录并检查身份后释放，避免绘图借用悬空。

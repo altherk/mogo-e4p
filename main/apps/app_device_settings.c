@@ -3453,6 +3453,17 @@ static bool recovery_present(app_ctx_t *ctx, app_redraw_t redraw) {
 
 static bool settings_present(app_ctx_t *ctx, app_redraw_t redraw) {
     if (list_drag_present(ctx, redraw) || recovery_present(ctx, redraw)) return true;
+    if (redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL) {
+        const bool wallpaper_preview = s_page == SETTINGS_LOCK_STYLE && ui_lock_style_preview_open();
+        const bool ready = wallpaper_preview ? ui_lock_style_preview_ready() :
+            s_page == SETTINGS_READING_BG && ui_reader_bg_settings_file_preview_ready();
+        if (wallpaper_preview || ready) {
+            render(ctx, ctx->fb);
+            if (ready) (void)update_display_full_clean_once(ctx->hl);
+            else (void)update_display_full_clean_once_if_needed(ctx->hl);
+            return true;
+        }
+    }
     if (s_page == SETTINGS_PIN_ENTRY && (redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL)) {
         display_main_transition_cancel(); render(ctx, ctx->fb);
         guard_draw_result(ctx->hl, display_refresh_area(ctx->hl, DISPLAY_REFRESH_DETAIL, ui_pinpad_full(), DISPLAY_REFRESH_DEFAULT));

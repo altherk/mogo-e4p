@@ -223,6 +223,12 @@ typedef enum {
 } app_wallpaper_mode_t;
 app_wallpaper_mode_t app_settings_wallpaper_mode(void);
 bool app_settings_set_wallpaper_mode(app_wallpaper_mode_t mode);
+/// 该待机或关机样式是否允许另选速度。/ Whether this standby or shutdown style exposes a refresh choice.
+bool app_settings_wallpaper_refresh_selectable(bool shutdown, uint8_t style);
+/// 固定快速样式总返回 true；其余样式缺省为标准。/ Fixed-fast styles return true; configurable styles default to Standard.
+bool app_settings_wallpaper_fast(bool shutdown, uint8_t style);
+/// 独立保存待机/关机各样式偏好，不切换正在使用的壁纸。/ Persist each style independently without applying artwork.
+bool app_settings_set_wallpaper_fast(bool shutdown, uint8_t style, bool fast);
 /// 上次浅睡唤醒源（app_wake_source_t），掉电也保留。/ Last light-sleep wake source (app_wake_source_t); kept across power loss.
 uint8_t app_settings_last_wake(void);
 void app_settings_set_last_wake(uint8_t src);

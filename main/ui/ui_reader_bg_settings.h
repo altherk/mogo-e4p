@@ -31,6 +31,8 @@ void ui_reader_bg_settings_open(void);
 void ui_reader_bg_settings_close(void);
 /// 纯绘制当前视图（设置主视图或全屏预览）。/ Pure painting for the active settings or preview view.
 void ui_reader_bg_settings_render(uint8_t *fb);
+/// 当前全屏预览是否已载入 TF 图片（不含内置图案）。/ Whether the full-screen preview has loaded an SD image, excluding built-in patterns.
+bool ui_reader_bg_settings_file_preview_ready(void);
 /// 空闲 tick：逐张解码可见缩略图或完成待定底图准备。/ Idle tick: decode visible thumbnails or pending background.
 app_redraw_t ui_reader_bg_settings_tick(bool touched);
 /// 处理点按、长按与翻页手势。/ Handle taps, long-presses and paging swipes.

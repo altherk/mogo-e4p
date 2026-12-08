@@ -125,6 +125,13 @@ int main(void) {
     const EpdWaveformPhases *apply = e0470_waveform_phases(&E0470_APPLY_WAVEFORM, MODE_DU);
     assert(apply && apply->phases == 1 && e0470_phase_action(apply, 0, 15, 0) == 2 &&
            e0470_phase_action(apply, 0, 15, 15) == 0);
+    // 单轮清白后的书封保留完整灰阶，白底绝不再次压黑。/ After one cover clear, retain full grays without blackening the white background again.
+    const EpdWaveformPhases *cover_redraw = e0470_waveform_phases(&E0470_FULL_WAVEFORM, MODE_GL16);
+    assert(cover_redraw && cover_redraw->phases == 48);
+    for (int f = 0; f < cover_redraw->phases; ++f) {
+        const int white = e0470_phase_action(cover_redraw, f, 15, 15);
+        assert(white == 0 || white == 2);
+    }
     check_comic_waveform();
 #if MOGO_READER_NIGHT_27
     // 27 号保留所有非等阶动作；等黑等白只在最后三相同向补驱。

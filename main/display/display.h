@@ -113,8 +113,13 @@ enum EpdDrawError update_display_from_white_with(
 /// Paint the front buffer white and GC16 the panel back to white.
 enum EpdDrawError update_display_white(EpdiyHighlevelState* hl);
 enum EpdDrawError update_display_full(EpdiyHighlevelState* hl);
-/// 物理清白后，以完整48相GC16整屏提交现有前缓冲。/ Physically clear the panel, then present the existing front buffer with complete 48-phase GC16.
+/// 三轮受检物理清白后，以完整48相GC16提交现有前缓冲。/ After three checked clears, present the front buffer with complete 48-phase GC16.
 enum EpdDrawError update_display_full_clean(EpdiyHighlevelState* hl);
+/// 只尝试一轮物理清白，成功才从白底用完整 GL16 出图；失败留待下次恢复。/ Attempt one physical clear before full GL16; defer recovery on failure.
+enum EpdDrawError update_display_full_clean_once(EpdiyHighlevelState* hl);
+/// 可靠屏史直接用 GC16；屏史未知才单轮清白并以完整 GL16 出图，不在本次重试。
+/// Present from valid history with GC16; otherwise clear once and use full GL16, without retrying inline.
+enum EpdDrawError update_display_full_clean_once_if_needed(EpdiyHighlevelState* hl);
 
 /// 图片页清除旧光学状态，再驱动完整灰阶。/ Clear the prior optical state and drive the full gray ladder for images.
 enum EpdDrawError update_display_image_gray(EpdiyHighlevelState* hl);

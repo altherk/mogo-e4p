@@ -48,7 +48,7 @@ static void wifi_transfer_get_status(wifi_transfer_status_t *s){s->state=transfe
 static uint8_t* epd_hl_get_framebuffer(EpdiyHighlevelState *h){assert(h);return missing?NULL:frame;}
 static void display_main_transition_cancel(void){++cancels;}
 static void epd_hl_set_all_white(EpdiyHighlevelState *h){assert(h);memset(frame,255,sizeof(frame));}
-static int update_display_full(EpdiyHighlevelState *h){
+static int update_display_full_clean_once_if_needed(EpdiyHighlevelState *h){
  assert(h&&cancels==1&&!pushes&&!white_pushes&&!memcmp(back,original,sizeof(frame)));
  for(size_t at=0;at<sizeof(frame);++at)assert(frame[at]==255);
  ++white_pushes;if(!white_result)memcpy(back,frame,sizeof(frame));return white_result;

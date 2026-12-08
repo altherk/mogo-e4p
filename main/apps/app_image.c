@@ -2,8 +2,8 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 图片页：从 TF 卡读取 JPG/PNG，使用独立的完整灰阶刷新。
- * Image page: show SD JPG/PNG with a dedicated full-grayscale refresh.
+ * 图片页：TF 卡 JPG/PNG 预览统一使用单轮快速刷新，内置测试图保留原灰阶刷新。
+ * Image page: SD JPG/PNG previews use one fast clear; built-in test art retains its gray refresh.
  */
 #include "../ui/ui_locale.h"
 #include <dirent.h>
@@ -189,7 +189,8 @@ static bool present(app_ctx_t *ctx, app_redraw_t redraw) {
     if (redraw == APP_REDRAW_NONE) return true;
     if (!s_viewing) return false;
     render(ctx, ctx->fb);
-    guard_draw_result(ctx->hl, update_display_image_gray(ctx->hl));
+    if (s_items[s_selected].path[0]) (void)update_display_full_clean_once(ctx->hl);
+    else guard_draw_result(ctx->hl, update_display_image_gray(ctx->hl));
     return true;
 }
 static void on_enter(app_ctx_t *ctx) {

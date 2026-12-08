@@ -59,7 +59,9 @@ static void ui_text_box(uint8_t *fb,EpdRect box,...){(void)fb;assert(box.width>0
 #define ui_text_value_box ui_text_box
 static void ui_hairline(uint8_t *fb,...){(void)fb;}
 static void ui_fill_round_rect(uint8_t *fb,...){(void)fb;}
-static int update_display_image_gray(void *hl){(void)hl;++test_presentations;return 0;}
+static unsigned standard_presentations;
+static int update_display_image_gray(void *hl){(void)hl;++standard_presentations;return 0;}
+static int update_display_full_clean_once(void *hl){(void)hl;++test_presentations;return 0;}
 static void guard_draw_result(void *hl,int result){(void)hl;assert(!result);}
 static void *app_home_page(void){return NULL;}
 static int ui_nav_hit(int x,int y){(void)x;(void)y;return -1;}
@@ -78,7 +80,7 @@ int main(void){
  // 首次进入时没有列表：故障注入不得解引用空指针。/ First-entry list allocation failure must never dereference NULL.
  test_alloc_fail=1;assert(app_image_request_open(path));on_enter(&ctx);assert(!s_count&&!s_viewing&&!s_items&&strstr(s_message,"内存不足"));render(&ctx,&fb);
  test_alloc_fail=0;assert(app_image_request_open(path));on_enter(&ctx);assert(s_viewing&&s_count==2&&s_selected==0&&!strcmp(s_items[0].path,path));assert(test_decodes==1);
- assert(present(&ctx,APP_REDRAW_FULL)&&test_presentations==1&&test_pixels==(size_t)s_width*s_height);
+ assert(present(&ctx,APP_REDRAW_FULL)&&test_presentations==1&&!standard_presentations&&test_pixels==(size_t)s_width*s_height);
  assert(move_image(1)==APP_REDRAW_FULL&&s_viewing&&s_selected==1&&!strcmp(s_items[1].path,other));
  image_on_exit(&ctx);assert(!s_gray&&!s_viewing);
  // 名单达到上限时，文件管理选择的文件仍必须能直接打开。/ Directly selected Files images must open even after the list limit.

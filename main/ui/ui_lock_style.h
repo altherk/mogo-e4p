@@ -11,6 +11,9 @@ void ui_lock_style_close(void);
 void ui_lock_style_media_lost(void);
 void ui_lock_style_media_ready(void);
 void ui_lock_style_render(uint8_t *fb);
+/// 大图预览状态只读；成品使用单轮快速输出。/ Read-only large-preview state; ready images use a single clear.
+bool ui_lock_style_preview_open(void);
+bool ui_lock_style_preview_ready(void);
 /// 仅当前可见批次全部就绪/失败时返回true，调用方执行一次整屏GC16。
 /// True once a changed visible batch settles (ready or failed); present one whole-screen GC16.
 bool ui_lock_style_tick(int64_t now_ms);

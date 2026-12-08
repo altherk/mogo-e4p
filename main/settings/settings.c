@@ -207,6 +207,11 @@ bool app_settings_set_quick_layout(const app_quick_layout_t *layout) {
 #define NVS_KEY_LOCK_FACE "lock_face"
 #define NVS_KEY_WALLPAPER "wallpaper"
 #define NVS_KEY_WALLPAPER_MODE "wall_mode"
+#define NVS_KEY_LOCK_ART_FAST "lock_art_fast"
+#define NVS_KEY_OFF_ART_FAST "off_art_fast"
+// 位号对应各自样式编号，只允许为可选样式保存偏好。/ Bits follow each surface's style IDs and exclude fixed-fast styles.
+#define LOCK_ART_FAST_MASK 0x73u
+#define OFF_ART_FAST_MASK 0x6Bu
 #define NVS_KEY_BOOKMARK "lock_png"
 #define NVS_KEY_BOOKMARK_MODE "lock_png_mode"
 #define NVS_KEY_WAKE "lwake"
@@ -334,6 +339,7 @@ static app_calendar_style_t s_calendar_style = APP_CALENDAR_ALMANAC;
 static app_ticket_background_t s_ticket_background = APP_TICKET_BACKGROUND_TRANSPARENT;
 static char s_wallpaper[288];
 static app_wallpaper_mode_t s_wallpaper_mode = APP_WALLPAPER_MODE_CROP;
+static uint8_t s_lock_art_fast, s_off_art_fast;
 static char s_bookmark[288];
 static app_bookmark_mode_t s_bookmark_mode = APP_BOOKMARK_MODE_FIT;
 static uint8_t s_last_wake;
@@ -602,6 +608,7 @@ static void load_setup(void) {
 }
 
 void app_settings_init(void) {
+    s_lock_art_fast = s_off_art_fast = 0;
     s_power_double_lock = false;
     s_gestures = GESTURES_DEFAULT;
     s_theme_bg = 0;
@@ -761,6 +768,10 @@ void app_settings_init(void) {
     size_t off_size = sizeof(off_encoded);
     if (nvs_get_str(h, NVS_KEY_OFF_ART, off_encoded, &off_size) == ESP_OK)
         (void)off_art_decode(off_encoded, &s_off_art);
+    if (nvs_get_u8(h, NVS_KEY_LOCK_ART_FAST, &s_lock_art_fast) == ESP_OK) s_lock_art_fast &= LOCK_ART_FAST_MASK;
+    else s_lock_art_fast = 0;
+    if (nvs_get_u8(h, NVS_KEY_OFF_ART_FAST, &s_off_art_fast) == ESP_OK) s_off_art_fast &= OFF_ART_FAST_MASK;
+    else s_off_art_fast = 0;
     size_t wallpaper_len = sizeof(s_wallpaper);
     if (nvs_get_str(h, NVS_KEY_WALLPAPER, s_wallpaper, &wallpaper_len) != ESP_OK ||
         strncmp(s_wallpaper, "/sdcard/", 8)) s_wallpaper[0] = 0;
@@ -1430,6 +1441,32 @@ bool app_settings_set_wallpaper_mode(app_wallpaper_mode_t mode) {
     settings_write_close(h);
     if (err != ESP_OK) return false;
     s_wallpaper_mode = mode;
+    return true;
+}
+bool app_settings_wallpaper_refresh_selectable(bool shutdown, uint8_t style) {
+    const unsigned mask = shutdown ? OFF_ART_FAST_MASK : LOCK_ART_FAST_MASK;
+    if (style >= 8 || !(mask & (1u << style))) return false;
+    if (shutdown && style == APP_OFF_TICKET) return s_off_art.ticket_background != APP_TICKET_BACKGROUND_TRANSPARENT;
+    if (!shutdown && style == 0) return s_ticket_background != APP_TICKET_BACKGROUND_TRANSPARENT;
+    return true;
+}
+bool app_settings_wallpaper_fast(bool shutdown, uint8_t style) {
+    return !app_settings_wallpaper_refresh_selectable(shutdown, style) ||
+        (((shutdown ? s_off_art_fast : s_lock_art_fast) & (1u << style)) != 0);
+}
+bool app_settings_set_wallpaper_fast(bool shutdown, uint8_t style, bool fast) {
+    if (!app_settings_wallpaper_refresh_selectable(shutdown, style)) return false;
+    uint8_t *saved = shutdown ? &s_off_art_fast : &s_lock_art_fast;
+    const unsigned bit = 1u << style;
+    const uint8_t value = fast ? *saved | bit : *saved & ~bit;
+    if (value == *saved) return true;
+    nvs_handle_t h;
+    if (settings_write_open(&h) != ESP_OK) return false;
+    esp_err_t err = nvs_set_u8(h, shutdown ? NVS_KEY_OFF_ART_FAST : NVS_KEY_LOCK_ART_FAST, value);
+    if (err == ESP_OK) err = nvs_commit(h);
+    settings_write_close(h);
+    if (err != ESP_OK) return false;
+    *saved = value;
     return true;
 }
 bool app_settings_select_lock(uint8_t style,const char *image,unsigned option) {
@@ -2713,8 +2750,8 @@ static unsigned backup_version(const settings_backup_v1_t *backup) {
     // v 追加 v57 电源键双击锁屏偏好；w 追加 v58 封面进度显隐。
     // v appends the v57 double-click power-lock preference; w appends v58 cover progress visibility.
     // x 复用原抗锯齿字段保存弱档，不增尾块。/ x reuses the existing AA field for Weak without adding a tail.
-    // y 追加 v60 首页阅读统计卡片样式。/ y appends v60 Home reading-stats widget style.
-    return c >= '1' && c <= '9' ? c - '0' : c == 'A' ? 10 : c == 'B' ? 11 : c == 'C' ? 12 : c == 'D' ? 13 : c == 'E' ? 14 : c == 'F' ? 15 : c == 'G' ? 16 : c == 'H' ? 17 : c == 'I' ? 18 : c == 'J' ? 19 : c == 'K' ? 20 : c == 'L' ? 21 : c == 'M' ? 22 : c == 'N' ? 23 : c == 'O' ? 24 : c == 'P' ? 25 : c == 'Q' ? 26 : c == 'R' ? 27 : c == 'S' ? 28 : c == 'T' ? 29 : c == 'U' ? 30 : c == 'V' ? 31 : c == 'W' ? 32 : c == 'X' ? 33 : c == 'Y' ? 34 : c == 'Z' ? 35 : c == 'a' ? 36 : c == 'b' ? 37 : c == 'c' ? 38 : c == 'd' ? 39 : c == 'e' ? 40 : c == 'f' ? 41 : c == 'g' ? 42 : c == 'h' ? 43 : c == 'i' ? 44 : c == 'j' ? 45 : c == 'k' ? 46 : c == 'l' ? 47 : c == 'm' ? 48 : c == 'n' ? 49 : c == 'o' ? 50 : c == 'p' ? 51 : c == 'q' ? 52 : c == 'r' ? 53 : c == 's' ? 54 : c == 't' ? 55 : c == 'u' ? 56 : c == 'v' ? 57 : c == 'w' ? 58 : c == 'x' ? 59 : c == 'y' ? 60 : 0;
+    // y 追加 v60 首页阅读统计卡片样式；z 追加 v61 壁纸速度偏好。/ y appends v60 Home stats style; z appends v61 wallpaper speed choices.
+    return c >= '1' && c <= '9' ? c - '0' : c == 'A' ? 10 : c == 'B' ? 11 : c == 'C' ? 12 : c == 'D' ? 13 : c == 'E' ? 14 : c == 'F' ? 15 : c == 'G' ? 16 : c == 'H' ? 17 : c == 'I' ? 18 : c == 'J' ? 19 : c == 'K' ? 20 : c == 'L' ? 21 : c == 'M' ? 22 : c == 'N' ? 23 : c == 'O' ? 24 : c == 'P' ? 25 : c == 'Q' ? 26 : c == 'R' ? 27 : c == 'S' ? 28 : c == 'T' ? 29 : c == 'U' ? 30 : c == 'V' ? 31 : c == 'W' ? 32 : c == 'X' ? 33 : c == 'Y' ? 34 : c == 'Z' ? 35 : c == 'a' ? 36 : c == 'b' ? 37 : c == 'c' ? 38 : c == 'd' ? 39 : c == 'e' ? 40 : c == 'f' ? 41 : c == 'g' ? 42 : c == 'h' ? 43 : c == 'i' ? 44 : c == 'j' ? 45 : c == 'k' ? 46 : c == 'l' ? 47 : c == 'm' ? 48 : c == 'n' ? 49 : c == 'o' ? 50 : c == 'p' ? 51 : c == 'q' ? 52 : c == 'r' ? 53 : c == 's' ? 54 : c == 't' ? 55 : c == 'u' ? 56 : c == 'v' ? 57 : c == 'w' ? 58 : c == 'x' ? 59 : c == 'y' ? 60 : c == 'z' ? 61 : 0;
 }
 
 typedef struct { char encoded[OFF_CONFIG_BYTES]; uint8_t checksum[4]; } settings_backup_off_art_t;
@@ -2910,7 +2947,7 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     // v42：追加移动网络开关及业务路由；v43 追加页眉页脚独立显隐。
     // V42 appends cellular and business-route settings; V43 appends independent chrome visibility.
     // v50 仅备份目录显示偏好，不恢复书籍文件布局。/ V50 backs up folder preferences, never file placement.
-    memcpy(backup.magic, portable_format ? "PICOSETy" : "PICOSETl", sizeof(backup.magic));
+    memcpy(backup.magic, portable_format ? "PICOSETz" : "PICOSETl", sizeof(backup.magic));
     uint8_t *f = backup.flags;
     f[BK_SLEEP] = s_sleep;
     f[BK_PICKUP] = s_pickup_wake;
@@ -3180,6 +3217,11 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
         const uint8_t pair[2] = {value, (uint8_t)~value};
         ok = fwrite(pair, 1, sizeof(pair), file) == sizeof(pair);
     }
+    if (ok && portable_format) {
+        const uint8_t art_fast[4] = {s_lock_art_fast, (uint8_t)~s_lock_art_fast,
+                                      s_off_art_fast, (uint8_t)~s_off_art_fast};
+        ok = fwrite(art_fast, 1, sizeof(art_fast), file) == sizeof(art_fast);
+    }
     esp_err_t failure = ESP_FAIL;
     if (ok && portable_format) {
         esp_err_t journal = app_reading_journal_backup_write(file);
@@ -3305,7 +3347,7 @@ static bool restore_boot_default(const restore_setting_t *item) {
         {NVS_KEY_READER_PROGRESS,1}, {NVS_KEY_UP_ACTION,APP_READER_KEY_NONE}, {NVS_KEY_BOOK_FONTS,1}, {NVS_KEY_BOOK_VERTICAL,0},
         {NVS_KEY_BOOK_STYLES,1}, {NVS_KEY_TICKET_BACKGROUND,APP_TICKET_BACKGROUND_TRANSPARENT}, {NVS_KEY_TOUCH_HAPTIC,1}, {NVS_KEY_HAPTIC_LEVEL,APP_HAPTIC_WEAK},
         {NVS_KEY_CELLULAR,0}, {NVS_KEY_NETWORK_ROUTE,NETWORK_ROUTE_AUTO}, {NVS_KEY_NETWORK_PRIORITY,NETWORK_AUTO_WIFI_FIRST},
-        {NVS_KEY_HOME_FULL,0}, {NVS_KEY_WALLPAPER_MODE,APP_WALLPAPER_MODE_CROP}, {NVS_KEY_MAIN_REFRESH,APP_MAIN_REFRESH_WATER},
+        {NVS_KEY_HOME_FULL,0}, {NVS_KEY_WALLPAPER_MODE,APP_WALLPAPER_MODE_CROP}, {NVS_KEY_LOCK_ART_FAST,0}, {NVS_KEY_OFF_ART_FAST,0}, {NVS_KEY_MAIN_REFRESH,APP_MAIN_REFRESH_WATER},
         {NVS_KEY_HOME_COMPONENT,APP_HOME_FOLDER}, {NVS_KEY_HOME_GOAL,30}, {NVS_KEY_HIDE_IMAGES,0}, {NVS_KEY_SHELF_RECENT,0},
         {NVS_KEY_PICKUP,0}, {NVS_KEY_SYS_SIZE,120}, {NVS_KEY_SYS_CONTRAST,100}, {NVS_KEY_LOCK_STYLE,0}, {NVS_KEY_BOOK_PX,48},
         {NVS_KEY_READER_FULL,DISPLAY_REFRESH_READER_CLEANUP_DEFAULT}, {NVS_KEY_READER_TURN,0}, {NVS_KEY_POWER_TURN,0},
@@ -3587,6 +3629,10 @@ esp_err_t app_settings_backup_restore(void) {
     uint8_t stats_style[2] = {0, 0xFF};
     if (ok && version >= 60) ok = fread(stats_style, 1, 2, file) == 2 &&
         (stats_style[0] ^ stats_style[1]) == 255 && stats_style[0] < 3u;
+    uint8_t art_fast[4];
+    if (ok && version >= 61) ok = fread(art_fast, 1, sizeof(art_fast), file) == sizeof(art_fast) &&
+        (art_fast[0] ^ art_fast[1]) == 255 && !(art_fast[0] & ~LOCK_ART_FAST_MASK) &&
+        (art_fast[2] ^ art_fast[3]) == 255 && !(art_fast[2] & ~OFF_ART_FAST_MASK);
     bool needs_volume = false;
     long user_data_position = -1;
     if (ok && version >= 48) {
@@ -3783,6 +3829,8 @@ esp_err_t app_settings_backup_restore(void) {
     if (err == ESP_OK && version >= 57) err = PLAN_U8(NVS_KEY_POWER_DBL_LOCK, power_double_lock[0]);
     if (err == ESP_OK && version >= 58) err = PLAN_U8(NVS_KEY_SHELF_PROGRESS, shelf_progress[0]);
     if (err == ESP_OK && version >= 60) err = PLAN_U8("stats_style", stats_style[0]);
+    if (err == ESP_OK && version >= 61) err = PLAN_U8(NVS_KEY_LOCK_ART_FAST, art_fast[0]);
+    if (err == ESP_OK && version >= 61) err = PLAN_U8(NVS_KEY_OFF_ART_FAST, art_fast[2]);
     if (err == ESP_OK && version >= 53) err = PLAN_U8(NVS_KEY_VOLUME_REVERSE, (reader_flags[0] & 1u) != 0);
     if (err == ESP_OK && version >= 53) err = PLAN_U8(NVS_KEY_LANDSCAPE_NOTICE, (reader_flags[0] & 2u) != 0);
     if (err == ESP_OK && version >= 51) err = PLAN_U8("setup_state", setup_state(lang[0], s_setup));
@@ -3853,6 +3901,10 @@ esp_err_t app_settings_backup_restore(void) {
     if (version >= 57) s_power_double_lock = power_double_lock[0] != 0;
     if (version >= 58) s_shelf_progress = shelf_progress[0];
     if (version >= 60) app_home_stats_style_apply(stats_style[0]);
+    if (version >= 61) {
+        s_lock_art_fast = art_fast[0];
+        s_off_art_fast = art_fast[2];
+    }
     if (version >= 53) {
         s_reader_volume_reverse = (reader_flags[0] & 1u) != 0;
         s_reader_landscape_notice_muted = (reader_flags[0] & 2u) != 0;

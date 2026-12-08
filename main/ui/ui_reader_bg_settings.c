@@ -126,6 +126,10 @@ static bool s_preview_open;
 static int s_preview_index;
 static bool s_preview_ready;
 static bool s_preview_pending;
+
+bool ui_reader_bg_settings_file_preview_ready(void) {
+    return s_preview_open && s_preview_index >= RBG_BUILTIN_COUNT && s_preview_ready;
+}
 static char s_notice[96];
 
 /* ---- 几何辅助 / Shared Geometry Helpers ---- */

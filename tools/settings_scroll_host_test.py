@@ -55,7 +55,7 @@ unit = r'''
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
 enum {SETTINGS_MAIN,SETTINGS_UPGRADE,SETTINGS_SHELF_STYLE,
       SETTINGS_SYSTEM_FONT,SETTINGS_READING_BG,SETTINGS_AVATAR,SETTINGS_TEXT_EDIT,SETTINGS_PIN_ENTRY,
-      SETTINGS_MEMORY};
+      SETTINGS_MEMORY,SETTINGS_LOCK_STYLE};
 enum EpdDrawMode {MODE_GC16,MODE_GL16,MODE_DU};
 #include "ui_nav_layout.h"
 #define UI_TOUCH_SLOP_PX 24
@@ -79,6 +79,13 @@ static void memory_render_content(uint8_t *fb){(void)fb;++memory_paints;}
 static EpdRect pushed;
 static enum EpdDrawMode pushed_mode;
 static void render(app_ctx_t *ctx,uint8_t *fb){(void)ctx;(void)fb;paint_mode=selected_mode;}
+static bool wallpaper_preview_open, wallpaper_preview_ready, reader_preview_ready;
+static unsigned quick_preview_draws, preview_placeholders;
+static bool ui_lock_style_preview_open(void){return wallpaper_preview_open;}
+static bool ui_lock_style_preview_ready(void){return wallpaper_preview_ready;}
+static bool ui_reader_bg_settings_file_preview_ready(void){return reader_preview_ready;}
+static int update_display_full_clean_once(void *hl){(void)hl;++quick_preview_draws;return 0;}
+static int update_display_full_clean_once_if_needed(void *hl){(void)hl;++preview_placeholders;return 0;}
 static int record(const EpdWaveform *wave,enum EpdDrawMode mode,EpdRect area,bool full){
  ++pushes;pushed=area;pushed_mode=mode;pushed_full=full;pushed_wave=wave;
  if(!fail)presented=s_main_scroll;
@@ -347,6 +354,16 @@ int main(void){
  }
  s_page=SETTINGS_UPGRADE;assert(settings_present(&ctx,APP_REDRAW_AREA)&&pushed.y==468&&pushed.height==64);
  assert(!settings_present(&ctx,APP_REDRAW_NONE));
+ s_page=SETTINGS_LOCK_STYLE;wallpaper_preview_open=true;
+ assert(settings_present(&ctx,APP_REDRAW_PAGE)&&preview_placeholders==1&&!quick_preview_draws);
+ wallpaper_preview_ready=true;
+ assert(settings_present(&ctx,APP_REDRAW_FULL)&&quick_preview_draws==1);
+ wallpaper_preview_open=false;
+ assert(!settings_present(&ctx,APP_REDRAW_FULL)&&quick_preview_draws==1);
+ s_page=SETTINGS_READING_BG;reader_preview_ready=true;
+ assert(settings_present(&ctx,APP_REDRAW_PAGE)&&quick_preview_draws==2);
+ reader_preview_ready=false;
+ assert(!settings_present(&ctx,APP_REDRAW_PAGE)&&quick_preview_draws==2);
  puts("PASS: real gesture tracking, coalescing, reversal, final lift, single local settle, cancellation, failure and unchanged subpage bounds");
 }
 '''

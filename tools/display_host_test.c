@@ -352,7 +352,6 @@ void epd_clear_area_cycles(EpdRect area, int cycles, int cycle_time) {
     ++clears;
     clear_cycles += (unsigned)cycles;
 }
-#if MOGO_READER_NIGHT_27
 static enum EpdDrawError next_clear_error;
 enum EpdDrawError epd_clear_area_cycles_checked(EpdRect area, int cycles, int cycle_time) {
     epd_clear_area_cycles(area, cycles, cycle_time);
@@ -360,7 +359,6 @@ enum EpdDrawError epd_clear_area_cycles_checked(EpdRect area, int cycles, int cy
     next_clear_error = EPD_DRAW_SUCCESS;
     return result;
 }
-#endif
 int64_t esp_timer_get_time(void) { return now_us; }
 
 // 与 highlevel.c:307 相同：该 API 清前缓冲，而不是参考后缓冲。
@@ -936,23 +934,79 @@ int main(void) {
     assert(last_mode == MODE_GC16 && waveform_at_draw == &E0470_FULL_WAVEFORM &&
            hl.waveform == &E0470_WAVEFORM);
 
-    // 关机清白先于48相出图，失败仍保留完整重建请求。/ Shutdown clears before the 48-phase draw and retains full recovery on failure.
-    for (unsigned fail = 0; fail < 2; ++fail) {
+    // 标准三轮清白先于48相出图，失败仍保留完整重建请求。
+    // Three Standard clears precede full GC16; an interruption defers recovery.
+    for (unsigned fail = 0; fail < 3; ++fail) {
         memcpy(front, target, FB_BYTES);
         memset(back, 0x55, FB_BYTES);
         clears = draws = clear_cycles = 0;
         const int prior_full = full_draws;
-        const enum EpdDrawError expected = fail ? EPD_DRAW_OTHER_ERROR : EPD_DRAW_SUCCESS;
-        next_draw_error = expected;
+        const enum EpdDrawError expected = fail == 2 ? EPD_DRAW_INCOMPLETE_FRAME :
+            fail ? EPD_DRAW_OTHER_ERROR : EPD_DRAW_SUCCESS;
+        if (fail == 2) next_clear_error = expected;
+        else next_draw_error = expected;
         assert(update_display_full_clean(&hl) == expected);
-        assert(clears == 1 && clears_at_draw == 1 && draws == 1 && full_draws == prior_full + 1);
-        assert(white_baseline && correct_target_at_draw && !memcmp(front, target, FB_BYTES));
-        assert(last_mode == MODE_GC16 && waveform_at_draw == &E0470_FULL_WAVEFORM);
+        assert(clears == 1 && clear_cycles == 3 && draws == (fail != 2));
+        assert(!memcmp(front, target, FB_BYTES));
+        if (fail != 2) {
+            assert(clears_at_draw == 1 && full_draws == prior_full + 1);
+            assert(white_baseline && correct_target_at_draw);
+            assert(last_mode == MODE_GC16 && waveform_at_draw == &E0470_FULL_WAVEFORM);
+        } else assert(full_draws == prior_full && back[0] == 0x55);
         assert(hl.waveform == &E0470_WAVEFORM && !ota_display_depth);
         assert(update_display_full(&hl) == EPD_DRAW_SUCCESS);
         assert(clears == (fail ? 2 : 1) && !memcmp(back, target, FB_BYTES));
         assert(waveform_at_draw == (fail ? &E0470_FULL_WAVEFORM : &E0470_WAVEFORM));
     }
+
+    // 壁纸清白至多一轮；清白中断不得伪造白底，重画失败不得在本次重复清白。
+    // Wallpapers clear at most once; an interrupted clear must not supply a white baseline, and a failed draw must not retry inline.
+    for (unsigned failure = 0; failure < 4; ++failure) {
+        memcpy(front, target, FB_BYTES);
+        memset(back, 0x55, FB_BYTES);
+        clears = draws = clear_cycles = 0;
+        if (failure == 1) next_clear_error = EPD_DRAW_INCOMPLETE_FRAME;
+        if (failure == 2) next_draw_error = EPD_DRAW_OTHER_ERROR;
+        power_failure = failure == 3;
+        const enum EpdDrawError errors[] = {EPD_DRAW_SUCCESS, EPD_DRAW_INCOMPLETE_FRAME,
+                                           EPD_DRAW_OTHER_ERROR, DISPLAY_DRAW_POWER_NOT_READY};
+        assert(update_display_full_clean_once(&hl) == errors[failure]);
+        assert(clears == (failure != 3) && clear_cycles == (unsigned)(failure != 3));
+        assert(draws == (failure == 0 || failure == 2));
+        assert(hl.waveform == &E0470_WAVEFORM && !ota_display_depth && !memcmp(front, target, FB_BYTES));
+        if (failure == 1 || failure == 3) {
+            for (size_t i = 0; i < FB_BYTES; ++i) assert(back[i] == 0x55);
+        } else {
+            assert(clears_at_draw == 1 && white_baseline && correct_target_at_draw);
+            assert(last_mode == MODE_GL16 && waveform_at_draw == &E0470_FULL_WAVEFORM);
+            if (!failure) assert(!memcmp(back, target, FB_BYTES));
+        }
+        power_failure = false;
+        if (failure == 3) now_us += 1001000;
+        assert(update_display_full(&hl) == EPD_DRAW_SUCCESS);
+        assert(clears == (failure == 1 || failure == 2 ? 2 : 1) && !memcmp(back, target, FB_BYTES));
+        assert(waveform_at_draw == (failure ? &E0470_FULL_WAVEFORM : &E0470_WAVEFORM));
+    }
+
+    // 可靠历史不清白；直刷失败后，下一次最多受检清白一轮，且中断时不输出目标画面。
+    // Reuse valid history; after a failed direct draw, the next commit uses at most one checked clear and does not draw if interrupted.
+    memcpy(front, target, FB_BYTES);
+    memset(back, 0x55, FB_BYTES);
+    clears = draws = clear_cycles = 0;
+    assert(update_display_full_clean_once_if_needed(&hl) == EPD_DRAW_SUCCESS);
+    assert(!clears && !clear_cycles && draws == 1 && last_mode == MODE_GC16);
+    assert(waveform_at_draw == &E0470_WAVEFORM && !memcmp(back, target, FB_BYTES));
+    memset(back, 0x55, FB_BYTES);
+    next_draw_error = EPD_DRAW_OTHER_ERROR;
+    assert(update_display_full_clean_once_if_needed(&hl) == EPD_DRAW_OTHER_ERROR);
+    assert(!clears && !clear_cycles && draws == 2 && back[0] == 0x55);
+    next_clear_error = EPD_DRAW_INCOMPLETE_FRAME;
+    assert(update_display_full_clean_once_if_needed(&hl) == EPD_DRAW_INCOMPLETE_FRAME);
+    assert(clears == 1 && clear_cycles == 1 && draws == 2 && back[0] == 0x55);
+    assert(update_display_full_clean_once_if_needed(&hl) == EPD_DRAW_SUCCESS);
+    assert(clears == 2 && clear_cycles == 2 && draws == 3 && last_mode == MODE_GL16);
+    assert(waveform_at_draw == &E0470_FULL_WAVEFORM && white_baseline && correct_target_at_draw);
+    assert(!memcmp(back, target, FB_BYTES) && hl.waveform == &E0470_WAVEFORM && !ota_display_depth);
 
     // 撤回跟手滚动后，解锁的下一帧仍须全刷一次，随后恢复局部差分。
     // Removing follow scrolling must retain exactly one full update on the next wake frame, then resume local differences.

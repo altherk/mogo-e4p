@@ -119,6 +119,10 @@ void epd_clear_area_cycles(EpdRect area, int cycles, int cycle_time) {
     ++clears;
     memset(panel, 255, BYTES);
 }
+enum EpdDrawError epd_clear_area_cycles_checked(EpdRect area, int cycles, int cycle_time) {
+    epd_clear_area_cycles(area, cycles, cycle_time);
+    return EPD_DRAW_SUCCESS;
+}
 void epd_hl_set_all_white(EpdiyHighlevelState* state) {memset(state->front_fb, 255, BYTES);}
 void epd_hl_waveform(EpdiyHighlevelState* state, const EpdWaveform* waveform) {state->waveform = waveform;}
 enum EpdDrawError e0470_page_turn(EpdiyHighlevelState* state, EpdRect area, e0470_turn_dir_t dir) {

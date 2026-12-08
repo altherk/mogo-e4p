@@ -73,6 +73,12 @@ static EpdRect image_rect(int i){return (EpdRect){36+i*210,758,192,330};}
 static EpdRect wallpaper_mode_rect(int i){return (EpdRect){398+i*130,86,122,50};}
 static EpdRect bookmark_mode_rect(int i){return (EpdRect){398+i*130,86,122,50};}
 static EpdRect scope_rect(void){return (EpdRect){256,688,184,52};}
+static EpdRect refresh_rect(int i){return (EpdRect){412+i*122,623,114,48};}
+static EpdRect hint_rect(void){return (EpdRect){210,623,82,48};}
+static uint8_t browsed_style(void){return s_off_tab?(uint8_t)s_off_browse:values[s_tab];}
+bool ui_lock_style_preview_open(void){return s_preview>=0;}
+bool ui_lock_style_preview_ready(void){return ui_lock_style_preview_open()&&s_states_valid&&s_image_states[5]==LOCK_IMAGE_READY;}
+
 static bool images_tab(void){return s_off_tab?s_off_browse==APP_OFF_CUSTOM:s_tab==0||s_tab==3;}
 static bool bookmark_image_path(const char *path){
     const char *ext=path?strrchr(path,'.'):NULL;
@@ -285,7 +291,9 @@ void ui_lock_style_render(uint8_t *fb){
         }
     }
     if(s_preview>=0){
-        paint_image(fb,s_items[s_preview].path,!s_off_tab&&s_tab==3,true,(EpdRect){90,184,504,896});
+        EpdRect preview={90,184,504,896};
+        if(ui_lock_style_preview_ready())paint_image(fb,s_items[s_preview].path,!s_off_tab&&s_tab==3,true,preview);
+        else placeholder(fb,preview,s_image_states[5]==LOCK_IMAGE_FAILED?"无法加载":"加载中");
         label(fb,(EpdRect){36,142,612,36},24,s_items[s_preview].name,true);
         ui_nav_draw(fb,3);return;
     }
@@ -317,8 +325,8 @@ void ui_lock_style_render(uint8_t *fb){
             if(value->style==style)checkmark(fb,r.x+171,r.y+20);
         }
         if(s_off_browse!=APP_OFF_SYSTEM){
-            label(fb,(EpdRect){36,623,460,48},26,"显示关机提示",false);
-            EpdRect hint={524,623,124,48};outline(fb,hint,8,2,0);label(fb,hint,24,value->show_hint?"开启":"关闭",true);
+            label(fb,(EpdRect){36,623,168,48},23,"显示关机提示",false);
+            EpdRect hint=hint_rect();outline(fb,hint,8,2,0);label(fb,hint,24,value->show_hint?"开启":"关闭",true);
         }
     }else{
     label(fb,(EpdRect){36,210,612,38},24,s_notice[0]?s_notice:
@@ -333,6 +341,16 @@ void ui_lock_style_render(uint8_t *fb){
         label(fb,(EpdRect){r.x+6,r.y+124,r.width-12,38},25,names[i],true);
         if(active)checkmark(fb,r.x+r.width-18,r.y+19);
     }
+    }
+    uint8_t style=browsed_style();
+    if(app_settings_wallpaper_refresh_selectable(s_off_tab,style)){
+        label(fb,(EpdRect){306,623,100,48},22,"刷新方式",false);
+        bool fast=app_settings_wallpaper_fast(s_off_tab,style);
+        for(int i=0;i<2;++i){
+            EpdRect r=refresh_rect(i);bool active=fast==(i==0);
+            outline(fb,r,8,active?3:1,active?0:0xb0);
+            label(fb,r,24,i==0?"快速":"标准",true);
+        }
     }
     if(images_tab()){
         bool bookmark=!s_off_tab&&s_tab==3;
@@ -598,6 +616,15 @@ bool ui_lock_style_gesture(const ui_gesture_event_t *ev){
     if(tap)for(int i=0;i<2;++i)if(ui_rect_hit(purpose_rect(i),ev->x0,ev->y0)){
         return select_purpose(i);
     }
+    uint8_t style=browsed_style();
+    if(tap&&app_settings_wallpaper_refresh_selectable(s_off_tab,style))
+        for(int i=0;i<2;++i)if(ui_rect_hit(refresh_rect(i),ev->x0,ev->y0)){
+            bool fast=i==0;
+            if(app_settings_wallpaper_fast(s_off_tab,style)==fast)return false;
+            bool ok=app_settings_set_wallpaper_fast(s_off_tab,style,fast);
+            snprintf(s_notice,sizeof(s_notice),"%s",ui_tr(ok?"已保存":"保存失败，请重试"));
+            return true;
+        }
     if(tap&&s_off_tab){
         for(int i=0;i<OFF_STYLE_COUNT;++i)if(ui_rect_hit(off_style_rect(i),ev->x0,ev->y0)){
             off_cancel();s_off_browse=off_values[i];s_notice[0]=0;
@@ -620,7 +647,7 @@ bool ui_lock_style_gesture(const ui_gesture_event_t *ev){
             if(value.path[0])off_request(value,true);else off_save(value);
             return true;
         }
-        if(s_off_browse!=APP_OFF_SYSTEM&&ui_rect_hit((EpdRect){36,623,612,48},ev->x0,ev->y0)){
+        if(s_off_browse!=APP_OFF_SYSTEM&&ui_rect_hit(hint_rect(),ev->x0,ev->y0)){
             app_shutdown_wallpaper_t value=*app_settings_shutdown_wallpaper();value.show_hint=!value.show_hint;
             off_save(value);return true;
         }

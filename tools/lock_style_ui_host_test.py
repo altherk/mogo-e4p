@@ -79,6 +79,18 @@ static int app_settings_ticket_background(void){return ticket_choice;}
 static int app_settings_calendar_style(void){return calendar_choice;}
 static uint8_t app_settings_lock_style(void){return selected_style;}
 static unsigned wallpaper_mode;
+static unsigned refresh_masks[2];
+static bool app_settings_wallpaper_refresh_selectable(bool off,uint8_t style){
+ return off?style!=APP_OFF_COLLAGE&&(style!=APP_OFF_TICKET||off_value.ticket_background):
+     style!=2&&style!=3&&(style!=0||ticket_choice);
+}
+static bool app_settings_wallpaper_fast(bool off,uint8_t style){return (refresh_masks[off]&(1u<<style))!=0;}
+static bool app_settings_set_wallpaper_fast(bool off,uint8_t style,bool fast){
+ assert(app_settings_wallpaper_refresh_selectable(off,style));
+ if(failed_save)return false;
+ if(fast)refresh_masks[off]|=1u<<style;else refresh_masks[off]&=~(1u<<style);
+ return true;
+}
 static bool lock_cover_crop;
 static bool app_settings_lock_cover_crop(void){return lock_cover_crop;}
 typedef int app_wallpaper_mode_t;
@@ -251,7 +263,7 @@ int main(int argc,char **argv){
    ui_lock_style_render(fb);snprintf(off_file,sizeof(off_file),"%s/shutdown-%d-%u.raw",argv[1],mode,font_percent);save(off_file,fb);
   }
   assert(tap(36,258)&&off_value.style==APP_OFF_SYSTEM);
-  unsigned hint=off_value.show_hint;assert(tap(524,623)&&off_value.show_hint!=hint);
+  unsigned hint=off_value.show_hint;assert(tap(hint_rect().x,hint_rect().y)&&off_value.show_hint!=hint);
   assert(tap(528,110)&&off_job);off_commit_failure=true;off_ready=true;ui_lock_style_tick(12500);
   assert(off_value.fit==0&&strstr(s_notice,"设置保存失败")&&strstr(s_notice,"保留原选择"));off_commit_failure=false;
   assert(tap(36,758)&&off_job);off_result_ok=false;off_ready=true;ui_lock_style_tick(12600);
@@ -297,10 +309,26 @@ int main(int argc,char **argv){
   ui_lock_style_media_ready();ui_lock_style_tick(6000);assert(s_count==13);ui_lock_style_close();
   strcpy(wallpaper,"/sdcard/pictures/wallpapers/00.jpg");selected_style=1;
  }
+ // 模式互不串联，保存失败不改模式，例外样式不会响应这些坐标。
+ // Refresh choices are independent; failed writes and taps on excluded styles leave choices intact.
+ ui_lock_style_open(fb);pump();
+ EpdRect quick=refresh_rect(0), standard=refresh_rect(1);
+ assert(tap(quick.x,quick.y)&&app_settings_wallpaper_fast(false,1)&&selected_style==1);
+ assert(!tap(quick.x,quick.y));
+ failed_save=true;assert(tap(standard.x,standard.y)&&app_settings_wallpaper_fast(false,1));failed_save=false;
+ assert(tap(card_rect(3).x,card_rect(3).y)&&!tap(standard.x,standard.y));
+ assert(tap(card_rect(2).x,card_rect(2).y)&&!tap(quick.x,quick.y));
+ assert(tap(card_rect(1).x,card_rect(1).y)&&tap(option_rect(0).x,option_rect(0).y)&&!tap(quick.x,quick.y));
+ assert(tap(option_rect(1).x,option_rect(1).y)&&tap(quick.x,quick.y)&&app_settings_wallpaper_fast(false,0));
+ assert(tap(purpose_rect(1).x,purpose_rect(1).y));
+ assert(tap(off_style_rect(5).x,off_style_rect(5).y)&&tap(quick.x,quick.y)&&app_settings_wallpaper_fast(true,APP_OFF_SYSTEM));
+ assert(tap(off_style_rect(2).x,off_style_rect(2).y)&&!tap(quick.x,quick.y));
+ assert(tap(off_style_rect(0).x,off_style_rect(0).y)&&!app_settings_wallpaper_fast(true,APP_OFF_CUSTOM)&&app_settings_wallpaper_fast(false,1));
+ ui_lock_style_close();selected_style=1;
  // 真实设置分发覆盖长按、返回、底部导航、按键和锁前清理。 / Actual settings dispatch keeps holds, Back, bottom navigation, keys and lock cleanup connected.
  app_ctx_t ctx={.fb=fb};s_page=SETTINGS_LOCK_STYLE;ui_lock_style_open(fb);ui_lock_style_tick(8000);
  ui_gesture_event_t ev={.type=UI_GESTURE_LONG_PRESS,.x0=36,.y0=758};
- assert(route_gesture(&ctx,&ev)==APP_REDRAW_PAGE&&s_preview==0);
+ assert(route_gesture(&ctx,&ev)==APP_REDRAW_PAGE&&s_preview==0&&ui_lock_style_preview_open()&&ui_lock_style_preview_ready());
  ev=(ui_gesture_event_t){.type=UI_GESTURE_TAP,.x0=57,.y0=115};
  assert(route_gesture(&ctx,&ev)==APP_REDRAW_PAGE&&s_preview==-1&&s_open&&s_page==SETTINGS_LOCK_STYLE);
  assert(route_gesture(&ctx,&ev)==APP_REDRAW_PAGE&&!s_open&&s_page==SETTINGS_MAIN&&profile_refresh);

@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 待机、关机壁纸可按样式选择「快速」（一轮清屏）或「标准」（三轮清屏，默认）；透明书封、透明背景阅读票根和书架拼贴沿用原有方式。TF 卡全屏图片预览统一使用快速刷新。/ Standby and shutdown wallpapers offer per-style Fast (one clear) and Standard (three clears, default). Transparent covers, transparent reading tickets and bookshelf collages retain their existing behavior. Full-screen TF image previews always use Fast.
+
 ## v1.3.1 · 2026-12-08
 
 - 阅读工具栏的「字体与排版 → 预设」支持保存、切换、重命名和删除五组排版；预设随 TF 卡保存，夜间切换不改写锁定项。/ Reader toolbar → Typography → Presets saves, switches, renames and deletes five layouts on the TF card. Applying a preset in Night mode leaves locked options unchanged.

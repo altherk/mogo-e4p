@@ -314,21 +314,38 @@ static uint8_t framebuffer[684u*1216u/2u];
 #define MALLOC_CAP_8BIT 2
 static void *power_original;
 static void *heap_caps_malloc(size_t n,int caps){(void)caps;power_original=malloc(n);return power_original;}
-static unsigned shutdown_paints,shutdown_draws,shutdown_guards,lock_restores;
+static unsigned shutdown_paints,shutdown_draws,lock_restores;
+static bool shutdown_fast;
+static unsigned shutdown_cycles;
+typedef struct {uint8_t style;} app_shutdown_wallpaper_t;
+static const app_shutdown_wallpaper_t shutdown_art={.style=1};
+static const app_shutdown_wallpaper_t *app_settings_shutdown_wallpaper(void){return &shutdown_art;}
+static bool app_settings_wallpaper_fast(bool shutdown,uint8_t style){assert(shutdown&&style==shutdown_art.style);return shutdown_fast;}
+
 static void app_font_begin_lock(app_lock_font_t *saved){assert(saved);}
-static void app_font_end_lock(app_lock_font_t *saved){assert(saved&&shutdown_guards==1);}
+static void app_font_end_lock(app_lock_font_t *saved){assert(saved&&shutdown_draws==1);}
 static void ui_power_shutdown_prepare(uint8_t *fb){assert(fb==framebuffer);++shutdown_paints;fb[0]=0xa5;}
-static enum EpdDrawError update_display_full_clean(EpdiyHighlevelState *hl){
+static enum EpdDrawError shutdown_present(EpdiyHighlevelState *hl,unsigned cycles){
     assert(hl&&shutdown_paints==1&&framebuffer[0]==0xa5);
-    ++shutdown_draws;
+    ++shutdown_draws;shutdown_cycles+=cycles;
     return draw_failed?EPD_DRAW_TEST_FAILURE:EPD_DRAW_SUCCESS;
 }
-static void guard_draw_result(EpdiyHighlevelState *hl,enum EpdDrawError result){
-    assert(hl&&shutdown_draws==1&&result==(draw_failed?EPD_DRAW_TEST_FAILURE:EPD_DRAW_SUCCESS));
-    ++shutdown_guards;
+static enum EpdDrawError update_display_full_clean_once(EpdiyHighlevelState *hl){return shutdown_present(hl,1);}
+static enum EpdDrawError update_display_full_clean(EpdiyHighlevelState *hl){return shutdown_present(hl,3);}
+#define APP_LOCK_STYLE_CLOCK 5
+#define UI_BUILTIN_IMAGE_LOCK 0
+static unsigned app_settings_lock_style(void){return 1;}
+static bool lock_clock_draw(uint8_t *fb){(void)fb;assert(0);return false;}
+static void lock_clock_presented(bool ok){(void)ok;assert(0);}
+static bool lock_screen_restore(uint8_t *fb){(void)fb;assert(0);return false;}
+static void epd_hl_set_all_white(EpdiyHighlevelState *hl){(void)hl;assert(0);}
+static bool ui_builtin_image_draw(uint8_t *fb,int art){(void)fb;(void)art;assert(0);return false;}
+static enum EpdDrawError update_display_full_clean_once_if_needed(EpdiyHighlevelState *hl){
+    assert(hl&&shutdown_draws==1&&framebuffer[0]==0x37&&!lock_restores);
+    ++lock_restores;
+    return EPD_DRAW_SUCCESS;
 }
-static void restore_lock_after_shutdown(EpdiyHighlevelState *hl,const uint8_t *saved){assert(hl&&saved&&saved[0]==0x37);memcpy(framebuffer,saved,sizeof(framebuffer));++lock_restores;}
-static void epd_poweroff(void){assert(!draw_failed&&shutdown_guards==1);}
+static void epd_poweroff(void){assert(shutdown_draws==1&&(!draw_failed||lock_restores==1));}
 static int64_t esp_timer_get_time(void){return now_us;}
 static uint8_t *epd_hl_get_framebuffer(EpdiyHighlevelState *hl){assert(hl);return framebuffer;}
 static bool lock_screen_save(const uint8_t *fb){assert(fb==framebuffer&&waits==1);++saves;return save_ok;}
@@ -346,6 +363,7 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc,int64_t dea
 timed_unit += style_enum + '\nstatic app_shutdown_style_t s_shutdown_style;\n'
 timed_unit += function('app_settings_shutdown_minutes', ROOT / 'main/settings/settings.c') + '\n'
 timed_unit += function('app_shutdown_present', sleep) + '\n'
+timed_unit += function('restore_lock_after_shutdown', sleep) + '\n'
 timed_unit += function('app_lock_sleep_wait', sleep) + '\n'
 timed_unit += r'''
 int main(void){
@@ -361,20 +379,20 @@ int main(void){
         assert(seen_deadline==(durations[style]?now_us+(int64_t)durations[style]*60000000:0));
         assert(!shutdown_paints&&!shutdown_draws);
     }
-    for(unsigned style=3;style<=5;++style)for(unsigned cache=0;cache<2;++cache)for(unsigned outcome=0;outcome<3;++outcome){
+    for(unsigned style=3;style<=5;++style)for(unsigned cache=0;cache<2;++cache)for(unsigned outcome=0;outcome<3;++outcome)for(unsigned fast=0;fast<2;++fast){
         s_shutdown_style=(app_shutdown_style_t)style;next_wake=APP_WAKE_TIMEOUT;
         save_ok=cache;draw_failed=outcome==0;off_success=outcome==2;
         waits=saves=offs=shutdown_paints=lock_restores=0;
-        shutdown_draws=shutdown_guards=0;framebuffer[0]=0x37;
+        shutdown_cycles=shutdown_draws=0;shutdown_fast=fast;framebuffer[0]=0x37;
         if(!setjmp(powered_off)){
             assert(app_lock_sleep_wait(&hl,NULL)==APP_WAKE_KEY&&!off_success);
             assert(waits==2&&seen_deadline==0);
         }else assert(off_success&&waits==1);
         assert(saves==1&&offs==(unsigned)!draw_failed&&lock_restores==(unsigned)!off_success);
-        assert(shutdown_paints==1&&shutdown_draws==1&&shutdown_guards==1);
+        assert(shutdown_paints==1&&shutdown_draws==1&&shutdown_cycles==(fast?1u:3u));
         if(off_success)free(power_original);else assert(framebuffer[0]==0x37);
     }
-    puts("PASS: actual timed shutdown, clean full presentation, early wake, draw/hand-off failure and lock recovery");
+    puts("PASS: actual timed shutdown, Fast/Standard presentation without a retry, early wake, draw/hand-off failure and lock recovery");
 }
 '''
 # 直接执行设置页实际绘制/命中分支，避免仅靠文本存在性断言。

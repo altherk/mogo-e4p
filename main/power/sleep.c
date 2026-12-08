@@ -8,12 +8,16 @@
  * for soft sleep / power-off.
  * 用户修订：票根从任意页面进入均用系统字体；浅睡唤醒恢复此前阅读字体，深睡由启动检查点恢复。
  * User revision: tickets use the system face from every page; light wake restores the previous reader face, while deep wake uses the startup checkpoint.
- * 用户修订：其他样式/自动锁屏先准备完整前缓冲，再清屏并做原 GC16 输出，缩短白屏等待。
- * User revision: other styles and idle locks prepare the complete front buffer before the original clear/GC16 output, shortening white-screen waits.
+ * 用户修订：锁屏先准备完整前缓冲再清屏出图，缩短白屏等待；主动拼贴反馈例外。
+ * User revision: prepare the complete lock frame before clearing the panel to shorten the white-screen wait; manual collage feedback is the exception.
+ * 冻结修订（2026-12-08）：实测大面积白底有单轮残影；可选壁纸支持快速（单轮/GL16）和标准（三轮/GC16）。
+ * 透明书封、透明票根与拼贴保留快速策略；待机透明票根与圆锁有可靠历史时不清屏。先备图，刷新失败不在本次出图中重试。
+ * Frozen revision (2026-12-08): a single clear left ghosts on large white areas; eligible art offers Fast (one clear/GL16) and Standard (three clears/GC16).
+ * Transparent covers, transparent tickets and collages keep the fast policy; standby transparent tickets and badges skip clearing with valid history. Prepare art before scanning and do not retry inline.
  * 用户修订：拼贴的新整帧缓存移到完整显示之后写入，密码层覆盖前提交。
  * User revision: persist new collage frames after complete presentation and before PIN overlays.
- * 用户修订：主动拼贴锁屏立即清白并显示圆锁，随后只用一次原GC16输出完整拼贴；取消占位和四步显影。
- * User revision: manual collage locks promptly present white and a round lock, then present the complete collage once with original GC16; remove placeholders and four-pass reveal.
+ * 用户修订：主动拼贴锁屏提前显示白底圆锁；可靠的圆锁历史直接输出完整拼贴，不额外清屏；取消占位和四步显影。
+ * User revision: manual collage locks show the white lock badge early; complete collage art follows from valid badge history without another clear. No placeholder or four-pass reveal.
  * 用户修订：合入官方 a2a63a6 的外设停用、IOE 收口与 CPU 浅睡保持；保留十分钟浅睡、密码和阅读检查点。
  * User revision: port official a2a63a6 peripheral/IOE parking and CPU light-sleep retention while preserving ten-minute light sleep, PIN and reader checkpoints.
  * 用户修订：锁屏入口带仅浅睡开关——待机方式选"仅浅睡"时锁屏无期限浅睡、永不断电；其余入口维持十分钟深睡阶梯。
@@ -129,7 +133,7 @@ void app_lock_feedback(EpdiyHighlevelState *hl) {
     // 原GC16清白适用于任意旧灰阶，不用只保证黑白端点的短DU擦整屏，无额外定时停留。
     // Calibrated GC16 whitens any prior gray; endpoint-only short DU must not erase a whole gray page.
     epd_hl_set_all_white(hl);
-    if (update_display_full(hl) != EPD_DRAW_SUCCESS) return;
+    if (update_display_full_clean_once_if_needed(hl) != EPD_DRAW_SUCCESS) return;
     EpdRect area = ui_lock_feedback_draw(framebuffer);
     s_lock_feedback_visible = display_refresh_area(hl, DISPLAY_REFRESH_FEEDBACK, area, DISPLAY_REFRESH_DEFAULT) == EPD_DRAW_SUCCESS;
 }
@@ -726,8 +730,9 @@ bool app_shutdown_present(EpdiyHighlevelState *hl) {
     app_lock_font_t saved = {0};
     app_font_begin_lock(&saved);
     ui_power_shutdown_prepare(epd_hl_get_framebuffer(hl));
-    enum EpdDrawError result = update_display_full_clean(hl);
-    guard_draw_result(hl, result);
+    const uint8_t style = app_settings_shutdown_wallpaper()->style;
+    enum EpdDrawError result = app_settings_wallpaper_fast(true, style) ? update_display_full_clean_once(hl)
+                                                                        : update_display_full_clean(hl);
     app_font_end_lock(&saved);
     return result == EPD_DRAW_SUCCESS;
 }
@@ -740,8 +745,7 @@ static void restore_lock_after_shutdown(EpdiyHighlevelState *hl, const uint8_t *
         epd_hl_set_all_white(hl);
         (void)ui_builtin_image_draw(fb, UI_BUILTIN_IMAGE_LOCK);
     }
-    enum EpdDrawError result = update_display_full(hl);
-    guard_draw_result(hl, result);
+    enum EpdDrawError result = update_display_full_clean_once_if_needed(hl);
     if (app_settings_lock_style() == APP_LOCK_STYLE_CLOCK) lock_clock_presented(result == EPD_DRAW_SUCCESS);
     epd_poweroff();
 }
@@ -921,29 +925,15 @@ void enter_lock_and_sleep(
         (void)ui_builtin_image_draw(framebuffer, UI_BUILTIN_IMAGE_LOCK);
     }
     const int64_t lock_t_art = esp_timer_get_time();
-    int64_t lock_t_clear = lock_t_art, lock_t_panel = lock_t_art;
-    // 透明票根和透明书封的画布就是"当前页面+叠加图"，与面板真实状态一致，可以直接差分整屏GC16；
-    // 其他样式把画布刷成了白底，必须先 epd_clear 让面板变白，from-white 的LUT才成立。
-    // The transparent ticket/cover canvas is the current page plus the overlay, matching the real panel, so a
-    // differential full GC16 is valid; other styles reset the canvas to white and need the clear first.
-    bool keep_page = overlay && lock_drawn;
-    enum EpdDrawError result = EPD_DRAW_SUCCESS;
-    if (feedback_visible) result = update_display_full(hl);
-    if (!feedback_visible || result != EPD_DRAW_SUCCESS) {
-        if (keep_page) {
-            lock_t_clear = esp_timer_get_time();
-            result = update_display_full(hl);
-            lock_t_panel = esp_timer_get_time();
-        } else {
-            // 反馈成功时不再重复清白；GC16从真实圆锁历史输出。自动/其他样式/失败保留原清屏。
-            // A successful badge needs no second white clear; GC16 uses its true history. Idle/other/fault paths retain original clearing.
-            epd_poweron();
-            epd_clear();
-            lock_t_clear = esp_timer_get_time();
-            result = epd_hl_update_screen_from_white(hl, MODE_GC16, 25);
-            lock_t_panel = esp_timer_get_time();
-        }
-    } else lock_t_clear = lock_t_panel = esp_timer_get_time();
+    // 透明票根和圆锁优先沿用可靠历史；独立画面（含坏图回退）按当前样式的刷新模式出图。
+    // Transparent tickets and badges prefer valid history; standalone art and fallback use the selected style's refresh mode.
+    const bool reuse_history = feedback_visible || (ticket && overlay && lock_drawn);
+    const int64_t lock_t_clear = esp_timer_get_time();
+    enum EpdDrawError result;
+    if (reuse_history) result = update_display_full_clean_once_if_needed(hl);
+    else if (app_settings_wallpaper_fast(false, lock_style)) result = update_display_full_clean_once(hl);
+    else result = update_display_full_clean(hl);
+    const int64_t lock_t_panel = esp_timer_get_time();
     if (lock_style == 2 && lock_drawn && result == EPD_DRAW_SUCCESS) book_lock_collage_cache_commit(framebuffer);
     if (lock_style == 1 && lock_drawn && result == EPD_DRAW_SUCCESS) ui_wallpaper_cache_commit(framebuffer);
     if (lock_style == APP_LOCK_STYLE_CLOCK && lock_drawn) lock_clock_presented(result == EPD_DRAW_SUCCESS);

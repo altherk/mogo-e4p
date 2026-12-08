@@ -18,7 +18,6 @@ unit = r'''
 #define UI_LOCK_WIDTH 684
 #define UI_LOCK_HEIGHT 1216
 #define FRAME_BYTES (684u*1216u/2u)
-#define MODE_GC16 1
 enum EpdDrawError {EPD_DRAW_SUCCESS=0,EPD_DRAW_FAULT=1};
 #define APP_WAKE_KEY 1
 #define APP_LOCK_STYLE_CLOCK 5
@@ -45,7 +44,7 @@ typedef int esp_err_t;
 static uint8_t pixels[FRAME_BYTES],panel[FRAME_BYTES],style,current_background=0x32;
 static bool off_attempted;static unsigned off_presents;
 static bool frame_ready, s_lock_feedback_visible, feedback_seen, final_ok=true;
-static unsigned full_presents, entry_clears;
+static unsigned full_presents, entry_clears, wake_clears;
 enum { LOCK_STYLES=7, APP_LOCK_STYLE_BOOK_COVER=6 };
 static unsigned draws[LOCK_STYLES],fallback,presents,auths,font_begin,font_end,pause,resume,clear_resume;
 static unsigned lock_commits,lock_cancels,live_clears;
@@ -71,9 +70,10 @@ static unsigned ticket_background;
 static unsigned app_settings_ticket_background(void){return ticket_background;}
 static bool overlay(void){return (style==0&&!ticket_background)||style==3;}
 static bool lock_pin_enabled(void){return pin;}
-static bool draw(unsigned chosen,uint8_t *fb){assert((boot_cache||!key_sampling)&&chosen==style&&panel[0]==(feedback_seen?0xff:current_background));if(overlay())assert(fb[0]==(boot_cache||off_attempted?0xff:current_background));else if(!boot_cache||chosen==0)assert(fb[0]==0xff);++draws[chosen];memset(fb,0x10+chosen,FRAME_BYTES);frame_ready=draw_ok;return draw_ok;}
+static bool draw(unsigned chosen,uint8_t *fb){assert((boot_cache||!key_sampling)&&chosen==style&&panel[0]==(feedback_seen?0xff:current_background));if(overlay())assert(fb[0]==(boot_cache||off_attempted?0xff:current_background));else if(!boot_cache||chosen==0)assert(fb[0]==0xff);++draws[chosen];uint8_t page=fb[1];memset(fb,0x10+chosen,FRAME_BYTES);if(chosen==3)fb[1]=page;frame_ready=draw_ok;return draw_ok;}
 static bool ui_wallpaper_prepare_lock_mode(uint8_t *fb,const char *path,int mode){assert(!strcmp(path,app_settings_wallpaper_path()));assert(mode==UI_WALLPAPER_MODE_CROP);return draw(1,fb);}
-static void ui_wallpaper_cache_commit(const uint8_t *fb){assert(style==1&&draw_ok&&presents==1&&fb==pixels&&!memcmp(panel,pixels,FRAME_BYTES));}
+static unsigned wallpaper_cache_commits;
+static void ui_wallpaper_cache_commit(const uint8_t *fb){assert(style==1&&draw_ok&&presents==1&&fb==pixels&&!memcmp(panel,pixels,FRAME_BYTES));++wallpaper_cache_commits;}
 static bool book_ticket_draw(uint8_t *fb,bool background){assert(background==reader);return draw(0,fb);}
 static const char *app_settings_bookmark_path(void){return "/sdcard/overlay.png";}
 #define APP_BOOKMARK_MODE_CROP 0
@@ -89,20 +89,45 @@ static bool book_lock_cover_draw(uint8_t *fb,bool crop){cover_draw_crop=crop;ret
 static void lock_clock_presented(bool success){assert(style==5&&success);}
 static bool book_lock_collage_draw(uint8_t *fb){return draw(2,fb);}
 static bool book_lock_collage_prepare(uint8_t *fb){return draw(2,fb);}
-static enum EpdDrawError update_display_full(EpdiyHighlevelState *h){(void)h;++full_presents;if(feedback_seen)assert(!s_lock_feedback_visible&&panel[0]==255&&panel[1]==0);else assert(overlay()&&draw_ok&&panel[0]==current_background);if(!final_ok){panel[0]=0x77;return EPD_DRAW_FAULT;}memcpy(panel,pixels,FRAME_BYTES);++presents;return EPD_DRAW_SUCCESS;}
+static unsigned single_clear_presents, standard_presents;
+static bool prefer_fast;
+static bool app_settings_wallpaper_fast(bool shutdown,uint8_t id){
+ assert(!shutdown&&id==style);
+ return prefer_fast||id==2||id==3||(id==0&&!ticket_background);
+}
+static enum EpdDrawError update_display_full_clean_once_if_needed(EpdiyHighlevelState *h){
+ (void)h;++full_presents;
+ if(feedback_seen)assert(!s_lock_feedback_visible&&panel[0]==255&&panel[1]==0);
+ else assert(style==0&&overlay()&&draw_ok&&panel[0]==current_background);
+ if(!final_ok){panel[0]=0x77;return EPD_DRAW_FAULT;}
+ memcpy(panel,pixels,FRAME_BYTES);++presents;return EPD_DRAW_SUCCESS;
+}
 static void book_lock_collage_cache_commit(const uint8_t *fb){assert(style==2&&draw_ok&&presents==1&&fb==pixels&&!memcmp(panel,pixels,FRAME_BYTES));}
 static bool ui_builtin_image_draw(uint8_t *fb,int art){assert(art==UI_BUILTIN_IMAGE_LOCK&&panel[0]==(feedback_seen?255:0x32));++fallback;memset(fb,0xfe,FRAME_BYTES);frame_ready=true;return true;}
 static uint8_t *epd_hl_get_framebuffer(EpdiyHighlevelState *h){(void)h;return pixels;}
 static void epd_poweron(void){panel_off=false;}
 static void epd_poweroff(void){panel_off=true;}
 static void book_ticket_set_live(const void *live){assert(!live);++live_clears;}
-static void app_lifecycle_commit_lock(void){assert(panel_off&&(presents==1||off_presents==1));++lock_commits;}
+static void app_lifecycle_commit_lock(void){assert(panel_off&&(presents==1||off_presents==1||(!final_ok&&full_presents==1))&&!wake_clears);++lock_commits;}
 static void app_lifecycle_cancel_lock(void){assert(!presents&&!off_presents);++lock_cancels;}
-// 计数每一次epd_clear：解锁也不再盲刷，任何多出来的清白都会让断言失败。
-// Count every epd_clear: unlock no longer blind-clears, so any extra wipe fails the assertions.
-static void epd_clear(void){assert(frame_ready);++entry_clears;memset(panel,255,FRAME_BYTES);}
+// 唤醒清白只处理未能落屏的锁屏帧，不能算成锁屏出图。
+// A wake clear handles only a failed lock draw and is not part of presenting lock art.
+static void epd_clear(void){assert(frame_ready&&lock_commits==1&&!final_ok);++wake_clears;memset(panel,255,FRAME_BYTES);}
 static void epd_hl_set_all_white(void *h){(void)h;memset(pixels,255,FRAME_BYTES);}
-static enum EpdDrawError epd_hl_update_screen_from_white(void *h,int mode,int temp){(void)h;assert(mode==MODE_GC16&&temp==25&&frame_ready&&panel[0]==255);assert(pixels[0]==(draw_ok?0x10+style:0xfe));memcpy(panel,pixels,FRAME_BYTES);++presents;return EPD_DRAW_SUCCESS;}
+static enum EpdDrawError draw_cleared(EpdiyHighlevelState *h,unsigned cycles){
+ assert(h&&frame_ready&&panel[0]==current_background&&!entry_clears&&!single_clear_presents&&!full_presents);
+ // 清的是面板，不是已完成的前缓冲；读图失败也不得换回三轮清屏。
+ // Clear the panel, not the prepared front buffer; an image load failure must not restore three clears.
+ const uint8_t first=draw_ok?0x10+style:0xfe;
+ const uint8_t second=draw_ok&&style==3?(off_attempted?255:current_background):first;
+ assert(pixels[0]==first&&pixels[1]==second);
+ if(cycles==1)++single_clear_presents;else ++standard_presents;
+ entry_clears+=cycles;memset(panel,255,FRAME_BYTES);
+ assert(pixels[0]==first&&pixels[1]==second);
+ memcpy(panel,pixels,FRAME_BYTES);++presents;return EPD_DRAW_SUCCESS;
+}
+static enum EpdDrawError update_display_full_clean_once(EpdiyHighlevelState *h){return draw_cleared(h,1);}
+static enum EpdDrawError update_display_full_clean(EpdiyHighlevelState *h){return draw_cleared(h,3);}
 static void app_font_begin_lock(app_lock_font_t *s){assert(panel[0]==(feedback_seen?0xff:current_background));s->active=true;++font_begin;}
 static void app_font_end_lock(app_lock_font_t *s){assert(s->active);++font_end;}
 static bool theme_idle = true, weather_idle = true;
@@ -144,17 +169,20 @@ for name in ('draw_wallpaper', 'enter_lock_and_sleep', 'app_lock_boot_gate'):
     unit += function(name, ROOT/'main/power/sleep.c') + '\n'
 unit += r'''
 static void reset(void){
- calibration_locked=false;off_attempted=false;off_presents=0;key_sampling=true;key_consumes=0;current_background=0x32;bookmark_mode=APP_BOOKMARK_MODE_FIT;memset(draws,0,sizeof(draws));fallback=presents=auths=font_begin=font_end=pause=resume=clear_resume=0;lock_commits=lock_cancels=live_clears=0;panel_off=false;cellular_pause=cellular_resume=0;cellular_ok=true;memset(pixels,0x32,FRAME_BYTES);memset(panel,0x32,FRAME_BYTES);frame_ready=s_lock_feedback_visible=feedback_seen=false;full_presents=entry_clears=0;final_ok=true;draw_ok=transfer_ok=true;deep_fail=false;reader=boot_cache=cache_ok=false;}
+ calibration_locked=false;off_attempted=false;off_presents=0;key_sampling=true;key_consumes=0;current_background=0x32;bookmark_mode=APP_BOOKMARK_MODE_FIT;memset(draws,0,sizeof(draws));fallback=presents=auths=font_begin=font_end=pause=resume=clear_resume=0;lock_commits=lock_cancels=live_clears=0;panel_off=false;cellular_pause=cellular_resume=0;cellular_ok=true;memset(pixels,0x32,FRAME_BYTES);memset(panel,0x32,FRAME_BYTES);frame_ready=s_lock_feedback_visible=feedback_seen=false;prefer_fast=true;wallpaper_cache_commits=single_clear_presents=standard_presents=full_presents=entry_clears=wake_clears=0;final_ok=true;draw_ok=transfer_ok=true;deep_fail=false;reader=boot_cache=cache_ok=false;}
 int main(void){
  EpdiyHighlevelState hl={0};int64_t ignore=0;
  // 两种来源的阅读背景只影响票根内容，不决定样式。/ Reader provenance affects ticket content, never the style.
- for(ticket_background=0;ticket_background<2;++ticket_background)for(unsigned s=0;s<LOCK_STYLES;++s)for(unsigned password=0;password<2;++password)for(unsigned body=0;body<2;++body){
-  reset();style=s;pin=password;reader=body;cover_crop=body;
+ for(ticket_background=0;ticket_background<2;++ticket_background)for(unsigned s=0;s<LOCK_STYLES;++s)for(unsigned password=0;password<2;++password)for(unsigned body=0;body<2;++body)for(unsigned fast=0;fast<2;++fast){
+  reset();style=s;pin=password;reader=body;cover_crop=body;prefer_fast=fast;
   enter_lock_and_sleep(&hl,&ignore,(void*)1,(void*)2,reader,true);
   assert(draws[s]==1&&draws[(s+1)%LOCK_STYLES]==0&&draws[(s+2)%LOCK_STYLES]==0&&!fallback&&presents==1);
-  // 透明票根和透明书封用差分整屏GC16，不再epd_clear；其余样式保留清白。
-  // Transparent tickets and covers use differential full GC16 without epd_clear; other styles keep the clear.
-  assert(entry_clears==(overlay()?0u:1u));
+  // 快速一轮、标准三轮；透明票根保留历史，拼贴及透明书封固定快速。
+  // Fast clears once, Standard three times; transparent tickets reuse history, and collage/covers stay Fast.
+  const bool uses_history=s==0&&overlay(), quick=fast||s==2||s==3;
+  assert(entry_clears==(uses_history?0u:quick?1u:3u)&&single_clear_presents==(!uses_history&&quick));
+  assert(standard_presents==(!uses_history&&!quick)&&full_presents==uses_history&&!wake_clears);
+  assert(wallpaper_cache_commits==(s==1));
   if(s==APP_LOCK_STYLE_BOOK_COVER)assert(cover_draw_crop==cover_crop);
   assert(auths==password&&pause==1&&resume==1&&clear_resume==1&&lock_commits==1&&!lock_cancels&&ignore==4000&&!calibration_locked);
   assert(cellular_pause==1&&cellular_resume==1);
@@ -164,12 +192,20 @@ int main(void){
  ticket_background=0;
  // 票根和透明书封都保留首页/书架/设置/阅读当前帧，不重排正文。
  // Tickets and transparent covers preserve the actual Home/shelf/settings/reader frame without reflow.
- for(unsigned s=0;s<=3;s+=3)for(unsigned screen=0;screen<4;++screen){reset();style=s;pin=false;current_background=0x21+screen*17;memset(pixels,current_background,FRAME_BYTES);memset(panel,current_background,FRAME_BYTES);enter_lock_and_sleep(&hl,&ignore,(void*)1,(void*)2,false,true);assert(draws[s]==1&&presents==1&&!fallback&&entry_clears==0);}
- // 白底圆锁历史一次GC16完成后再缓存/PIN，失败恢复原清屏，自动/其他样式不走提前反馈。/ Present once from true badge history before cache/PIN; faults clear and idle/styles keep the original path.
- for(unsigned success=0;success<2;++success)for(unsigned password=0;password<2;++password){reset();style=2;pin=password;final_ok=success;s_lock_feedback_visible=feedback_seen=true;memset(panel,255,FRAME_BYTES);panel[1]=0;enter_lock_and_sleep(&hl,NULL,(void*)1,(void*)2,false,true);assert(full_presents==1&&presents==1&&entry_clears==!success&&auths==password&&!s_lock_feedback_visible);}
+ for(unsigned s=0;s<=3;s+=3)for(unsigned screen=0;screen<4;++screen)for(unsigned crop=0;crop<2;++crop){
+  reset();style=s;pin=false;current_background=0x21+screen*17;
+  bookmark_mode=crop?APP_BOOKMARK_MODE_CROP:APP_BOOKMARK_MODE_FIT;
+  memset(pixels,current_background,FRAME_BYTES);memset(panel,current_background,FRAME_BYTES);
+  enter_lock_and_sleep(&hl,&ignore,(void*)1,(void*)2,false,true);
+  assert(draws[s]==1&&presents==1&&!fallback&&entry_clears==(s==3));
+  assert(single_clear_presents==(s==3)&&full_presents==(s==0));
+  if(s==3)assert(panel[0]==0x13&&panel[1]==current_background);
+ }
+ // 圆锁历史成功才提交拼贴缓存；失败时等待正常唤醒恢复，不在出图中重试。/ Cache only after a successful badge-based draw; on error wait for wake recovery without an inline retry.
+ for(unsigned success=0;success<2;++success)for(unsigned password=0;password<2;++password){reset();style=2;pin=password;final_ok=success;s_lock_feedback_visible=feedback_seen=true;memset(panel,255,FRAME_BYTES);panel[1]=0;enter_lock_and_sleep(&hl,NULL,(void*)1,(void*)2,false,true);assert(full_presents==1&&presents==success&&!entry_clears&&!single_clear_presents&&wake_clears==!success&&auths==password&&!s_lock_feedback_visible);}
  reset();style=2;pin=false;transfer_ok=false;s_lock_feedback_visible=feedback_seen=true;enter_lock_and_sleep(&hl,NULL,(void*)1,(void*)2,false,false);assert(!full_presents&&!s_lock_feedback_visible&&!presents);
  // 失败只用内建回退，绝不改成其他样式；传输忙时不绘锁屏。/ Draw failure falls back only to built-in art; active uploads defer lock.
- for(ticket_background=0;ticket_background<2;++ticket_background)for(unsigned s=0;s<LOCK_STYLES;++s){reset();style=s;pin=false;draw_ok=false;enter_lock_and_sleep(&hl,NULL,(void*)1,(void*)2,false,true);assert(draws[s]==1&&fallback==1&&style==s&&entry_clears==1);}
+ for(ticket_background=0;ticket_background<2;++ticket_background)for(unsigned s=0;s<LOCK_STYLES;++s){reset();style=s;pin=false;draw_ok=false;enter_lock_and_sleep(&hl,NULL,(void*)1,(void*)2,false,true);assert(draws[s]==1&&fallback==1&&style==s&&entry_clears==1&&single_clear_presents==1&&!wallpaper_cache_commits);}
  ticket_background=0;
  reset();theme_idle=false;enter_lock_and_sleep(&hl,NULL,(void*)1,(void*)2,false,false);
  assert(!pause&&!presents&&!lock_commits&&lock_cancels==1&&key_sampling);theme_idle=true;
@@ -188,7 +224,7 @@ int main(void){
  ticket_background=0;
  // 断电交接彻底失败（脉冲打满/EN 未掉）：保持锁屏继续无期限浅睡，按键唤醒才解锁。
  // An exhausted power-down handoff (pulses spent / EN never dropped) stays locked in deadline-free light sleep; only a key wake unlocks.
- for(unsigned s=0;s<LOCK_STYLES;++s){reset();style=s;pin=false;deep_fail=true;enter_lock_and_sleep(&hl,&ignore,(void*)1,(void*)2,false,false);assert(presents==1&&draws[s]==1&&style==s&&pause==1&&resume==1&&clear_resume==1&&ignore==4000&&off_presents==1&&entry_clears==1);}
+ for(unsigned s=0;s<LOCK_STYLES;++s){reset();style=s;pin=false;deep_fail=true;enter_lock_and_sleep(&hl,&ignore,(void*)1,(void*)2,false,false);assert(presents==1&&draws[s]==1&&style==s&&pause==1&&resume==1&&clear_resume==1&&ignore==4000&&off_presents==1&&entry_clears==1&&single_clear_presents==1);}
  // 待机方式「仅浅睡」：无期限浅睡永不下电，正常解锁恢复。/ Standby "light-only": deadline-free sleep never powers down and unlocks normally.
  reset();style=1;pin=false;enter_lock_and_sleep(&hl,&ignore,(void*)1,(void*)2,false,true);assert(presents==1&&draws[1]==1&&pause==1&&resume==1&&clear_resume==1);
  reset();style=0;pin=true;enter_lock_and_sleep(&hl,&ignore,(void*)1,(void*)2,false,true);assert(presents==1&&draws[0]==1&&auths==1&&resume==1&&clear_resume==1&&!calibration_locked); // 密码冷启动：同样式缓存才命中，跨样式/损坏时重画当前选择。/ Cold PIN gate redraws the current choice for stale/corrupt cache.
@@ -201,7 +237,7 @@ int main(void){
  for(unsigned s=0;s<LOCK_STYLES;++s){reset();style=s;pin=boot_cache=true;draw_ok=false;app_lock_boot_gate(&hl,(void*)2,(void*)1);assert(auths==1&&draws[s]==1&&fallback==1&&style==s&&!calibration_locked);}
  reset();style=APP_LOCK_STYLE_BOOK_COVER;pin=false;enter_lock_and_sleep(&hl,&ignore,(void*)1,(void*)2,false,true);assert(draws[style]==1&&presents==1);
  reset();pin=false;app_lock_boot_gate(&hl,(void*)2,(void*)1);assert(!auths&&!font_begin);
- puts("PASS: real single-pass final collage retains white/badge history, avoids duplicate entry clear, recovers final faults and consumes feedback before cache/PIN; auto/manual lock entry chooses ticket/wallpaper/collage with/without PIN and reader background; upload deferral; full-off powers down at once and a failed handoff stays locked; light-only never hands off with or without PIN; cold gate cache/fault fallback keeps selected style");
+ puts("PASS: standby art and built-in fallback clear once; valid collage badge and transparent ticket history avoid a clear; failed badge-based draw defers recovery to wake; auto/manual lock entry chooses ticket/wallpaper/collage with/without PIN and reader background; upload deferral; full-off powers down at once and a failed handoff stays locked; light-only never hands off with or without PIN; cold gate cache/fault fallback keeps selected style");
 }
 '''
 with tempfile.TemporaryDirectory(dir=ROOT/'build') as folder:
