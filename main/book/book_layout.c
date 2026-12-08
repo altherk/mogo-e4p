@@ -129,6 +129,9 @@ void book_layout_enable_selection(bool enabled) { s_glyph_enabled = enabled; }
 static glyph_map_t s_glyph_maps[2];
 static glyph_map_t *s_glyph_out;
 static size_t s_glyph_base;
+// 横排记录的字形垂直区间对齐到 1em 字身框，避免 hhea 留白让相邻行选区重叠或顶行落成负坐标。
+// Horizontal glyph recording uses the 1em line box so tall hhea padding cannot overlap adjacent rows or go negative.
+static int s_glyph_line_y, s_glyph_line_h;
 
 const book_layout_glyph_t *book_layout_glyphs(size_t page, size_t *count) {
     const glyph_map_t *map = &s_glyph_maps[0];
@@ -143,20 +146,25 @@ static void record_link_glyph(const ttf_glyph_position_t *p);
 
 static void record_glyph(void *context, const ttf_glyph_position_t *p) {
     (void)context;
-    record_link_glyph(p);
+    ttf_glyph_position_t cell = *p;
+    if (s_glyph_line_h > 0) {
+        cell.y = s_glyph_line_y;
+        cell.height = s_glyph_line_h;
+    }
+    record_link_glyph(&cell);
     glyph_map_t *map = s_glyph_out;
     if (!map || !map->glyphs || map->overflow) return;
     // 行尾补出的连字符没有原文字节，也不应成为可选字形。
     // The display-only hyphen has no source byte and is not selectable.
-    if (p->start >= s_line_source_bytes) return;
-    if (map->count >= BOOK_LAYOUT_GLYPH_MAX || p->end < p->start ||
-        s_glyph_base > UINT32_MAX || p->end > UINT32_MAX - s_glyph_base ||
-        p->end - p->start > UINT16_MAX || p->x < 0 || p->y < 0 ||
-        p->x > INT16_MAX || p->y > INT16_MAX || p->width <= 0 || p->height <= 0 ||
-        p->width > INT16_MAX || p->height > INT16_MAX) { map->overflow = true; return; }
+    if (cell.start >= s_line_source_bytes) return;
+    if (map->count >= BOOK_LAYOUT_GLYPH_MAX || cell.end < cell.start ||
+        s_glyph_base > UINT32_MAX || cell.end > UINT32_MAX - s_glyph_base ||
+        cell.end - cell.start > UINT16_MAX || cell.x < 0 || cell.y < 0 ||
+        cell.x > INT16_MAX || cell.y > INT16_MAX || cell.width <= 0 || cell.height <= 0 ||
+        cell.width > INT16_MAX || cell.height > INT16_MAX) { map->overflow = true; return; }
     map->glyphs[map->count++] = (book_layout_glyph_t){
-        .start = (uint32_t)(s_glyph_base + p->start), .length = (uint16_t)(p->end - p->start),
-        .x = p->x, .y = p->y, .width = p->width, .height = p->height};
+        .start = (uint32_t)(s_glyph_base + cell.start), .length = (uint16_t)(cell.end - cell.start),
+        .x = cell.x, .y = cell.y, .width = cell.width, .height = cell.height};
 }
 static const ttf_glyph_observer_t s_glyph_observer = {record_glyph, NULL};
 
@@ -695,7 +703,16 @@ int book_layout_page_image(size_t page) {
     return page_end == after ? block->image : -1;
 }
 
-static int line_height_for(int px) { return (int)((unsigned)px * s_line_percent / 100); }
+// 行高以当前字体真实 1em 字身为 100% 基准，避免 hhea 上下留白偏大的字体被行距百分比二次放大。
+// Base line height on the active face's 1em body size so tall hhea padding is not compounded by line spacing.
+static int line_em_for(int px) {
+    int em = ttf_em_px(px);
+    if (em < 1) return px > 0 ? px : 1;
+    return em > px ? px : em;
+}
+static int line_height_for(int px) {
+    return (int)((unsigned)line_em_for(px) * s_line_percent / 100);
+}
 static int gap_for(int height, bool heading) {
     return (int)((unsigned)height * s_paragraph_percent / (heading ? 150 : 100));
 }
@@ -848,8 +865,14 @@ static bool take_line(size_t off, int advance_limit, int hang_margin, size_t* ne
     }
     if (*indent >= advance_limit) *indent = advance_limit > 1 ? advance_limit - 1 : 0;
     if (*indent + *px > advance_limit) *indent = 0;
-    *margin_before = s_book_styles && first_line && block ? (int)((unsigned)*px * block->margin_before_percent / 100) : 0;
-    *margin_after = s_book_styles && block ? (int)((unsigned)*px * block->margin_after_percent / 100) : 0;
+    int margin_base = *px;
+    if (s_book_styles && block &&
+        ((first_line && block->margin_before_percent) || block->margin_after_percent)) {
+        slot_select_for(off);
+        margin_base = line_em_for(*px);
+    }
+    *margin_before = s_book_styles && first_line && block ? (int)((unsigned)margin_base * block->margin_before_percent / 100) : 0;
+    *margin_after = s_book_styles && block ? (int)((unsigned)margin_base * block->margin_after_percent / 100) : 0;
     size_t limit = block ? block->offset + block->len : s_len;
     // 纸书常把全角空格写进段首；统一由阅读设置决定缩进，原文偏移仍保留。
     // Printed-book source often contains leading spaces; the reader setting owns the visual indent.
@@ -1046,6 +1069,7 @@ static bool build_vertical(size_t len) {
         if (!take_line(off, s_rect.height - lead, 0, &next, &paragraph_end, &px, &heading,
                        &run_height, &indent, &align, &margin_before, &margin_after,
                        NULL, NULL)) return false;
+        slot_select_for(off);
         int pitch = line_height_for(px);
         if (pitch > s_rect.width) return false;
         int leading = used ? margin_before : 0;
@@ -1073,6 +1097,7 @@ bool book_layout_build_blocks(const char* utf8, size_t len, const blk_t* blocks,
         px <= 0 || px > INT_MAX / 3 ||
         rect.width <= 0 || rect.height <= 0 || rect.x < 0 || rect.y < 0 ||
         rect.x > INT_MAX - rect.width || rect.y > INT_MAX - rect.height) return false;
+    ttf_font_select(TTF_FONT_SLOT_SYSTEM);
     int line_height = line_height_for(px);
     if (line_height > rect.height) return false;
     for (size_t off = 0; off < len;) {
@@ -1163,22 +1188,24 @@ bool book_layout_build_blocks(const char* utf8, size_t len, const blk_t* blocks,
                        &line_width, &indent, &align, &margin_before, &margin_after,
                        NULL, NULL)) goto fail;
         (void)line_width; (void)indent; (void)align;
+        slot_select_for(off);
+        int line_em = line_em_for(line_px);
         line_height = line_height_for(line_px);
         if (line_height > rect.height) goto fail;
-        // 页底按字形高度判定，不按整行盒：行盒尾部那段行距是不可见留白，属于页脚侧边距，
+        // 页底按字身高度判定，不按整行盒：行盒尾部那段行距是不可见留白，属于页脚侧边距，
         // 不该把这一行挤到下一页。行盒底允许悬出正文底，墨迹仍在版心内。
-        // Page-bottom fit uses the glyph height, not the whole line box: the box's trailing
+        // Page-bottom fit uses the glyph body height, not the whole line box: the box's trailing
         // leading is invisible margin on the footer side and must not push this line over. The
         // box bottom may hang below the body while the ink stays inside.
         int leading = used ? margin_before : 0;
-        if (used + leading + line_px > rect.height) {
+        if (used + leading + line_em > rect.height) {
             if (!append_page(off)) goto fail;
             used = 0;
             leading = 0;
             pending_gap = 0;
         }
         int64_t gap = pending_gap;
-        int64_t room = (int64_t)rect.height - used - leading - line_px;
+        int64_t room = (int64_t)rect.height - used - leading - line_em;
         // 段距落在页底时压缩到剩余空间，不把下一段首行推到下一页。
         // A paragraph gap that lands at the page bottom shrinks to the space left instead of
         // pushing the next paragraph's first line over.
@@ -1224,7 +1251,8 @@ size_t book_layout_page_for_offset(size_t off) {
 static void draw_vertical_column(uint8_t* fb, EpdRect rect, int left, int pitch, int lead,
                                  int px, int indent, uint8_t align, int run_height,
                                  bool justify) {
-    const int cell = left + (pitch - px) / 2;
+    const int cell_px = line_em_for(px);
+    const int cell = left + (pitch - cell_px) / 2;
     const int available = rect.height - lead;
     const size_t line_len = strlen(s_line);
     int y = rect.y + lead + indent;
@@ -1260,9 +1288,9 @@ static void draw_vertical_column(uint8_t* fb, EpdRect rect, int left, int pitch,
         // to read the column as a horizontal line and the horizontal "under the glyphs" lands here. It
         // used to sit on the column's centre line, straight through the glyphs. The offset slider moves
         // it sideways; it is clamped to the right of the glyph cell so it can never bite into the text.
-        const int cell_left = left + (pitch - px) / 2;
+        const int cell_left = left + (pitch - cell_px) / 2;
         int guide_x = left + pitch - 2 + s_reading_line_offset;
-        if (guide_x < cell_left + px + 1) guide_x = cell_left + px + 1;
+        if (guide_x < cell_left + cell_px + 1) guide_x = cell_left + cell_px + 1;
         guide_area.x = guide_x;
         if (!s_reading_line_follow_text) draw_reading_guide(fb, guide_area, guide);
     }
@@ -1314,20 +1342,24 @@ static void draw_vertical_page(uint8_t* fb, size_t page, EpdRect rect) {
             if (s_glyph_out) s_glyph_out->overflow = true;
             return;
         }
+        slot_select_for(off);
         int pitch = line_height_for(px);
         int leading = used ? margin_before : 0;
-        if (used + leading + pitch > rect.width) return;
+        if (used + leading + pitch > rect.width) { ttf_font_select(TTF_FONT_SLOT_SYSTEM); return; }
         used += leading;
         if (s_line[0]) {
             const blk_t* block = block_at(off);
             bool final_column = paragraph_end || next >= s_len ||
                 (block && next >= block->offset + block->len);
             int left = rect.x + rect.width - (int)used - pitch;
+            s_glyph_line_h = 0;
             begin_glyph_line(line_start, line_end);
             draw_vertical_column(fb, rect, left, pitch, lead,
                                  px, indent, align, run_height,
                                  !heading && !align &&
                                  (!final_column || run_height > rect.height - lead - indent));
+        } else {
+            ttf_font_select(TTF_FONT_SLOT_SYSTEM);
         }
         used += pitch;
         if (paragraph_end) used += gap_for(pitch, heading) + margin_after;
@@ -1412,14 +1444,16 @@ static void draw_page_impl(uint8_t* fb, size_t page, EpdRect rect, int px) {
             if (s_glyph_out) s_glyph_out->overflow = true;
             return;
         }
+        slot_select_for(off);
+        int line_em = line_em_for(line_px);
         int line_height = line_height_for(line_px);
-        // 与分页同一判定：页底只要求字形高度放得下，行盒尾随行距可以悬出正文底。
-        // Same test as pagination: only the glyph height must fit at the page bottom; the line
+        // 与分页同一判定：页底只要求字身高度放得下，行盒尾随行距可以悬出正文底。
+        // Same test as pagination: only the glyph body height must fit at the page bottom; the line
         // box's trailing leading may hang below the body.
         int leading = used ? margin_before : 0;
-        if (used + leading + line_px > rect.height) return;
+        if (used + leading + line_em > rect.height) { ttf_font_select(TTF_FONT_SLOT_SYSTEM); return; }
         int64_t gap = pending_gap;
-        int64_t room = (int64_t)rect.height - used - leading - line_px;
+        int64_t room = (int64_t)rect.height - used - leading - line_em;
         // 段距落在页底时压缩到剩余空间，不把下一段首行推到下一页。
         // A paragraph gap that lands at the page bottom shrinks to the space left instead of
         // pushing the next paragraph's first line over.
@@ -1431,7 +1465,7 @@ static void draw_page_impl(uint8_t* fb, size_t page, EpdRect rect, int px) {
             ttf_glyph_observer_t guide_observer = {record_reading_guide_glyph, &guide};
             const ttf_glyph_observer_t *observer = s_reading_line && s_reading_line_follow_text
                 ? &guide_observer : &s_glyph_observer;
-            int guide_y = rect.y + (int)used + line_px + (line_height - line_px) / 2 +
+            int guide_y = rect.y + (int)used + line_em + (line_height - line_em) / 2 +
                           s_reading_line_offset;
             if (guide_y > rect.y + rect.height - 2) guide_y = rect.y + rect.height - 2;
             EpdRect guide_area = {rect.x, guide_y, rect.width, 2};
@@ -1443,8 +1477,10 @@ static void draw_page_impl(uint8_t* fb, size_t page, EpdRect rect, int px) {
             // 行基线整行共用，取行首那一段的字体，免得同一行上下浮动。
             // The baseline is shared by the whole line, so take it from the span the line
             // starts in and keep the line from floating.
-            slot_select_for(off);
-            int baseline = rect.y + (int)used + ttf_ascender_px(line_px);
+            int baseline = rect.y + (int)used + ttf_em_ascender_px(line_px);
+            int hhea_desc = line_px - ttf_ascender_px(line_px);
+            int ink_bottom = baseline + (hhea_desc > 0 ? hhea_desc : 0);
+            if (ink_bottom < rect.y + (int)used + line_em) ink_bottom = rect.y + (int)used + line_em;
             const blk_t *line_block = block_at(off);
             bool final_line = paragraph_end || next >= s_len ||
                 (line_block && next >= line_block->offset + line_block->len);
@@ -1452,6 +1488,8 @@ static void draw_page_impl(uint8_t* fb, size_t page, EpdRect rect, int px) {
             // Drawing follows the runs: width, tracking and justification math are untouched,
             // only the slot each glyph comes from changes.
             ttf_draw_set_runs(s_line_run_count ? s_line_runs : NULL, s_line_run_count);
+            s_glyph_line_y = rect.y + (int)used;
+            s_glyph_line_h = line_em;
             begin_glyph_line(line_start, line_end);
             int justify_target = 0;
             if (!heading && !align && (!final_line || line_width > available)) {
@@ -1465,7 +1503,7 @@ static void draw_page_impl(uint8_t* fb, size_t page, EpdRect rect, int px) {
             // 位置上移或页底裁剪可能落进字格，画线后补回这一行，避免盖浅原有笔画；不重复记字形。
             // An offset or bottom clamp may enter glyph cells; repaint that row over the guide without recording it twice.
             bool follow = s_reading_line && s_reading_line_follow_text;
-            unsigned passes = follow && guide_y < rect.y + (int)used + line_px ? 2 : 1;
+            unsigned passes = follow && guide_y < ink_bottom ? 2 : 1;
             for (unsigned pass = 0; pass < passes; ++pass) {
                 if (justify_target)
                     ttf_draw_text_px_fitted_observed(fb, x, baseline, line_px, s_line, s_tracking_px,
@@ -1481,6 +1519,8 @@ static void draw_page_impl(uint8_t* fb, size_t page, EpdRect rect, int px) {
             // Hand the cursor back: every other page, the UI and the status bar use the system
             // face.
             ttf_draw_set_runs(NULL, 0);
+            ttf_font_select(TTF_FONT_SLOT_SYSTEM);
+        } else {
             ttf_font_select(TTF_FONT_SLOT_SYSTEM);
         }
         used += line_height;

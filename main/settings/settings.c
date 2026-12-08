@@ -984,9 +984,9 @@ void app_settings_init(void) {
     else if (!has_margin_r && has_legacy) s_book_margin_l = legacy_margin;
     if (has_margin_r) s_book_margin_r = margin_r;
     else if (!has_margin_l && has_legacy) s_book_margin_r = legacy_margin;
-    if (nvs_get_u8(h, NVS_KEY_BOOK_MARGIN_T, &margin_t) == ESP_OK && margin_t <= 96)
+    if (nvs_get_u8(h, NVS_KEY_BOOK_MARGIN_T, &margin_t) == ESP_OK && margin_t <= 138)
         s_book_margin_t = margin_t;
-    if (nvs_get_u8(h, NVS_KEY_BOOK_MARGIN_B, &margin_b) == ESP_OK && margin_b <= 96)
+    if (nvs_get_u8(h, NVS_KEY_BOOK_MARGIN_B, &margin_b) == ESP_OK && margin_b <= 138)
         s_book_margin_b = margin_b;
     uint8_t shelf_style = 2;
     if (nvs_get_u8(h, NVS_KEY_SHELF_STYLE, &shelf_style) == ESP_OK && shelf_style >= 1 && shelf_style <= APP_SHELF_STYLE_NOTEPAD)
@@ -2105,13 +2105,13 @@ void app_settings_set_book_margin_right(uint8_t px) {
 }
 uint8_t app_settings_book_margin_top(void) { return s_book_margin_t; }
 void app_settings_set_book_margin_top(uint8_t px) {
-    if (px > 96 || s_book_margin_t == px) return;
+    if (px > 138 || s_book_margin_t == px) return;
     s_book_margin_t = px;
     nvs_put_u8(NVS_KEY_BOOK_MARGIN_T, px);
 }
 uint8_t app_settings_book_margin_bottom(void) { return s_book_margin_b; }
 void app_settings_set_book_margin_bottom(uint8_t px) {
-    if (px > 96 || s_book_margin_b == px) return;
+    if (px > 138 || s_book_margin_b == px) return;
     s_book_margin_b = px;
     nvs_put_u8(NVS_KEY_BOOK_MARGIN_B, px);
 }
@@ -2701,8 +2701,8 @@ static uint32_t backup_margins_checksum(const settings_backup_margins_t *margins
 static bool backup_margins_valid(const settings_backup_margins_t *margins) {
     uint32_t stored = 0;
     for (unsigned i = 0; i < 4; ++i) stored |= (uint32_t)margins->checksum[i] << (8 * i);
-    return margins->left <= 96 && margins->right <= 96 && margins->top <= 96 &&
-           margins->bottom <= 96 && stored == backup_margins_checksum(margins);
+    return margins->left <= 96 && margins->right <= 96 && margins->top <= 138 &&
+           margins->bottom <= 138 && stored == backup_margins_checksum(margins);
 }
 typedef struct { char path[288]; uint8_t checksum[4]; } settings_backup_background_t;
 static uint32_t backup_background_checksum(const settings_backup_background_t *background) {

@@ -30,6 +30,7 @@
 #define READER_PRESET_PX_MAX 90
 #define READER_PRESET_PX_DEFAULT 48
 #define READER_PRESET_MARGIN_MAX 96
+#define READER_PRESET_MARGIN_V_MAX 138
 #define READER_PRESET_LINE_MIN 110
 #define READER_PRESET_LINE_MAX 150
 #define READER_PRESET_LINE_DEFAULT 130
@@ -123,8 +124,8 @@ static void trim_and_copy_name(char *dst, size_t cap, const char *src) {
     copy_utf8_bounded(dst, cap, src, len);
 }
 
-static uint8_t clamp_margin(uint8_t value) {
-    return value > READER_PRESET_MARGIN_MAX ? READER_PRESET_MARGIN_MAX : value;
+static uint8_t clamp_margin(uint8_t value, uint8_t max) {
+    return value > max ? max : value;
 }
 
 static uint8_t clamp_title_size(uint8_t px) {
@@ -211,10 +212,10 @@ void reader_preset_sanitize(reader_preset_t *preset) {
     if (preset->antialias > APP_BOOK_AA_WEAK) preset->antialias = APP_BOOK_AA_STANDARD;
     preset->book_fonts = preset->book_fonts ? 1 : 0;
 
-    preset->margin_left = clamp_margin(preset->margin_left);
-    preset->margin_right = clamp_margin(preset->margin_right);
-    preset->margin_top = clamp_margin(preset->margin_top);
-    preset->margin_bottom = clamp_margin(preset->margin_bottom);
+    preset->margin_left = clamp_margin(preset->margin_left, READER_PRESET_MARGIN_MAX);
+    preset->margin_right = clamp_margin(preset->margin_right, READER_PRESET_MARGIN_MAX);
+    preset->margin_top = clamp_margin(preset->margin_top, READER_PRESET_MARGIN_V_MAX);
+    preset->margin_bottom = clamp_margin(preset->margin_bottom, READER_PRESET_MARGIN_V_MAX);
 
     if (preset->line_spacing < READER_PRESET_LINE_MIN || preset->line_spacing > READER_PRESET_LINE_MAX) {
         preset->line_spacing = READER_PRESET_LINE_DEFAULT;

@@ -518,8 +518,8 @@ void app_settings_set_book_reading_line_offset(int8_t offset_px);
 /// 阅读行高百分比，110..150。/ Reader line-height percentage: 110..150.
 uint8_t app_settings_book_line_spacing(void);
 void app_settings_set_book_line_spacing(uint8_t percent);
-/// 阅读页四向边距，0..96 像素；界面按 6 像素一档。默认左/右 24、上/下 0。
-/// Reader margins per side: 0..96 px, 6 px per UI step; left/right default 24, top/bottom 0.
+/// 阅读页四向边距，左右 0..96 像素、上下 0..138 像素；界面按 6 像素一档。默认左/右 24、上/下 0。
+/// Reader margins: left/right 0..96 px, top/bottom 0..138 px, 6 px per UI step; default 24/24/0/0.
 uint8_t app_settings_book_margin_left(void);
 void app_settings_set_book_margin_left(uint8_t px);
 uint8_t app_settings_book_margin_right(void);

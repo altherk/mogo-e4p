@@ -168,6 +168,12 @@ uint64_t ttf_font_layout_key(void);
 bool ttf_font_has_text(const char *text);
 int ttf_ascender(int size);
 int ttf_ascender_px(int pixel_height);
+/// 当前字体在指定像素高下的 1em 实际字身高度（不含 hhea 额外上下留白）。
+/// Active face's actual 1em body height in pixels at `pixel_height` (excluding extra hhea padding).
+int ttf_em_px(int pixel_height);
+/// 当前字体在指定像素高下、相对 1em 字身框顶部的基线偏移。
+/// Baseline offset from the top of the 1em box for the active face at `pixel_height`.
+int ttf_em_ascender_px(int pixel_height);
 /// 将设计的 em 字号换算为活动字体的原生栅格高度，不缩放字形位图。
 /// Convert a design em size to the active face's native raster height without bitmap scaling.
 int ttf_em_height_px(int em_size);

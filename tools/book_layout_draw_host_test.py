@@ -40,13 +40,16 @@ static bool take_line(size_t off,int advance_limit,int hang_margin,size_t *next,
  (void)advance_limit;(void)hang_margin;*line_start=4;*line_end=8;
  assert(off==4);strcpy(s_line,"tail");*next=8;*end=true;*px=10;*heading=false;*width=40;*indent=0;*align=0;*before=*after=0;return true;
 }
+static int line_em_for(int px){return px;}
 static int line_height_for(int px){return px;}
 static int gap_for(int height,bool heading){(void)height;(void)heading;return 0;}
 int ttf_ascender_px(int px){return px;}
+int ttf_em_ascender_px(int px){return px;}
 // rc93 竖排与按段换字体的状态；横排回归里竖排恒关、run 表恒空。
 // rc93 vertical and per-run state; this horizontal regression keeps vertical off and runs empty.
 static bool s_vertical;
 static uint32_t s_generation;
+static int s_glyph_line_y,s_glyph_line_h;
 static void begin_glyph_line(size_t start,size_t end){(void)start;(void)end;}
 static struct {bool overflow;} *s_glyph_out;
 static const ttf_glyph_observer_t s_glyph_observer={0};

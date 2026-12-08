@@ -166,6 +166,8 @@ typedef struct {
     bool f_data_borrowed;
     ttf_size_metrics_t f_size_metrics[2];
     int f_raw_ascent_units;
+    int f_typo_ascent;  ///< 已校验的 OS/2 sTypoAscender，无效时为 0 / Validated OS/2 sTypoAscender, 0 when unused
+    int f_typo_descent; ///< 已校验的 OS/2 sTypoDescender / Validated OS/2 sTypoDescender
     int f_weight;
     int f_wght_min;
     int f_wght_def;
@@ -2085,6 +2087,39 @@ int ttf_ascender_px(int pixel_height) {
     );
 }
 
+int ttf_em_px(int pixel_height) {
+    if (!font_ready) return clamp_px(pixel_height);
+    pixel_height = clamp_px(pixel_height);
+    float scale = stbtt_ScaleForPixelHeight(&font_info, (float)pixel_height);
+    float em_unit = stbtt_ScaleForMappingEmToPixels(&font_info, 1.f);
+    if (!(scale > 0.f) || !(em_unit > 0.f)) return pixel_height;
+    float em = scale / em_unit;
+    if (!isfinite(em)) return pixel_height;
+    int result = (int)lroundf(em);
+    if (result < 1) return 1;
+    return result > pixel_height ? pixel_height : result;
+}
+
+int ttf_em_ascender_px(int pixel_height) {
+    if (!font_ready) return 0;
+    pixel_height = clamp_px(pixel_height);
+    int em = ttf_em_px(pixel_height);
+    int hhea_asc = ttf_ascender_px(pixel_height);
+    if (em >= pixel_height) return hhea_asc;
+    int asc;
+    if (s_cur->f_typo_ascent > 0) {
+        float scale = stbtt_ScaleForPixelHeight(&font_info, (float)pixel_height);
+        int typo_h = (int)lroundf((s_cur->f_typo_ascent - s_cur->f_typo_descent) * scale);
+        asc = (int)lroundf(s_cur->f_typo_ascent * scale) + (em - typo_h) / 2;
+    } else {
+        int half_trim = hhea_asc - (pixel_height - em) / 2;
+        int prop = (int)((int64_t)hhea_asc * em / pixel_height);
+        asc = (half_trim + prop) / 2;
+    }
+    if (asc < 0) return 0;
+    return asc > em ? em : asc;
+}
+
 int ttf_em_height_px(int em_size) {
     if (!font_ready) return clamp_px(em_size);
     if (em_size < 1) em_size = 1;
@@ -2225,6 +2260,28 @@ static esp_err_t load_opened_font_opts(bool allow_table_map, bool prepare_blocks
     int raw_ascent = 0, raw_descent = 0, raw_gap = 0;
     stbtt_GetFontVMetrics(&font_info, &raw_ascent, &raw_descent, &raw_gap);
     raw_ascent_units = raw_ascent;
+    s_cur->f_typo_ascent = 0;
+    s_cur->f_typo_descent = 0;
+    // 读取 OS/2 排版上下界用于 1em 框内基线定位；缺失或与 hhea 一样虚高时自动退回几何估算。
+    // Read OS/2 typographic bounds for baseline placement inside the 1em box; fall back when absent or bloated.
+    uint32_t os2_off = 0, os2_len = 0;
+    if (find_sfnt_table(header, sizeof(header), "OS/2", &os2_off, &os2_len) &&
+        os2_len >= 72u && os2_off <= UINT32_MAX - 72u) {
+        const uint32_t limit = font_mem != NULL ? (uint32_t)font_mem_len : s_cur->f_file_size;
+        uint8_t os2_buf[4];
+        if (os2_off + 72u <= limit && io_read_raw(os2_off + 68u, os2_buf, sizeof(os2_buf))) {
+            int typo_asc = (int)(int16_t)be16(os2_buf);
+            int typo_desc = (int)(int16_t)be16(os2_buf + 2);
+            float em_unit = stbtt_ScaleForMappingEmToPixels(&font_info, 1.f);
+            int upm = em_unit > 0.f ? (int)lroundf(1.f / em_unit) : 0;
+            int typo_sum = typo_asc - typo_desc;
+            if (upm > 0 && typo_asc > 0 && typo_desc <= 0 &&
+                typo_sum >= upm * 8 / 10 && typo_sum <= upm * 11 / 10) {
+                s_cur->f_typo_ascent = typo_asc;
+                s_cur->f_typo_descent = typo_desc;
+            }
+        }
+    }
     const int pixel_heights[2] = { TTF_PIXEL_SMALL, TTF_PIXEL_LARGE };
     for (int i = 0; i < 2; i++) {
         size_metrics[i].scale = stbtt_ScaleForPixelHeight(&font_info, (float)pixel_heights[i]);

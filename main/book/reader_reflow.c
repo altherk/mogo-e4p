@@ -19,7 +19,9 @@ bool reader_reflow_layout(const reader_reflow_t *reflow, int next_px,
         return false;
     bool margins_changed = false;
     for (int i = 0; i < READER_REFLOW_MARGINS; ++i) {
-        if (next_margins[i] < READER_REFLOW_MARGIN_MIN || next_margins[i] > READER_REFLOW_MARGIN_MAX)
+        const int max = (i == READER_REFLOW_TOP || i == READER_REFLOW_BOTTOM)
+            ? READER_REFLOW_MARGIN_V_MAX : READER_REFLOW_MARGIN_MAX;
+        if (next_margins[i] < READER_REFLOW_MARGIN_MIN || next_margins[i] > max)
             return false;
         if (next_margins[i] != reflow->margins[i]) margins_changed = true;
     }

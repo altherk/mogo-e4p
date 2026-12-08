@@ -121,9 +121,15 @@ int main(void) {
     for (int i = 0; i < 4; ++i) {
         int bad[4] = {0}; bad[i] = -1;
         assert(!reader_reflow_layout(&reflow, 48, bad, 130, 25));
-        bad[i] = 97; assert(!reader_reflow_layout(&reflow, 48, bad, 130, 25));
+        bad[i] = (i == 2 || i == 3) ? 139 : 97;
+        assert(!reader_reflow_layout(&reflow, 48, bad, 130, 25));
     }
     assert(!begins && !writes && !saves);
+    {
+        const int tall[] = {24, 24, 138, 138};
+        reset(); assert(reader_reflow_layout(&reflow, 48, tall, 130, 25));
+        assert(margins[2] == 138 && margins[3] == 138 && stored_margins[2] == 138 && stored_margins[3] == 138);
+    }
     reset(); assert(reader_reflow_layout(&reflow, 48, margins, 135, 50));
     assert(margins[0] == 24 && margins[1] == 24 && writes == 7 && saves == 1);
 

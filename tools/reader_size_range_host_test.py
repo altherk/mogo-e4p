@@ -21,6 +21,8 @@ unit=r'''
 #define BOOK_PX_MIN BOOK_READER_PX_MIN
 #define BOOK_PX_MAX BOOK_READER_PX_MAX
 #define BOOK_MARGIN_CHOICES 17
+#define BOOK_MARGIN_V_CHOICES 24
+enum { MARGIN_LEFT, MARGIN_RIGHT, MARGIN_TOP, MARGIN_BOTTOM, MARGIN_COUNT };
 #define APP_BOOK_TRACK_MIN -15
 #define APP_BOOK_TRACK_COUNT 31
 #define APP_BOOK_PARAGRAPH_COUNT 11
@@ -33,8 +35,11 @@ static int app_settings_book_line_spacing(void){return s_line_spacing;}
 static int app_settings_book_paragraph_spacing(void){return 25;}
 static int app_settings_book_paragraph_value(uint8_t value){return value;}
 static int app_settings_book_paragraph_level(uint8_t value){return value;}
+static int reader_margin_choices(int side){return side==MARGIN_TOP||side==MARGIN_BOTTOM?BOOK_MARGIN_V_CHOICES:BOOK_MARGIN_CHOICES;}
 static int reader_margin_value(int level){return level*6;}
+static int reader_margin_value_for(int side,int level){(void)side;return level*6;}
 static int reader_margin_input(EpdRect r,int x,int current){(void)r;(void)x;return current;}
+static int reader_margin_input_for(int side,EpdRect r,int x,int current){(void)side;return reader_margin_input(r,x,current);}
 '''
 for name in ['slider_index','reader_slider_map','reader_slider_begin']:unit+=function(name)
 unit+=r'''

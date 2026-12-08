@@ -336,8 +336,10 @@
 #define BOOK_PX_STEP 1
 #define BOOK_MARGIN_MIN 0
 #define BOOK_MARGIN_MAX 96
+#define BOOK_MARGIN_V_MAX 138
 #define BOOK_MARGIN_STEP 6
 #define BOOK_MARGIN_CHOICES ((BOOK_MARGIN_MAX - BOOK_MARGIN_MIN) / BOOK_MARGIN_STEP + 1)
+#define BOOK_MARGIN_V_CHOICES ((BOOK_MARGIN_V_MAX - BOOK_MARGIN_MIN) / BOOK_MARGIN_STEP + 1)
 // 四向边距的顺序：状态、滑杆索引和持久化都按这个次序。/ Four margins share one order for state, rails and persistence.
 enum { MARGIN_LEFT, MARGIN_RIGHT, MARGIN_TOP, MARGIN_BOTTOM, MARGIN_COUNT };
 #define BOOK_TOOL_COUNT 5
@@ -863,17 +865,22 @@ static EpdRect body_rect_for_tracking(int tracking_index) {
 static EpdRect body_rect(void) {
     return body_rect_for_tracking(app_settings_book_tracking());
 }
-// 边距档位是固定九档，不再按字体量宽去重：四向共用同一条阶梯。
-// Margin stops are a fixed nine-step ladder shared by all four sides; no width deduplication.
-static int reader_margin_level(int px) {
+// 左右 0..96（17 档）、上下 0..138（24 档），统一按 6 px 台阶就近吸附。
+// Horizontal 0..96 (17 stops) and vertical 0..138 (24 stops) share the 6 px snap ladder.
+static int reader_margin_choices(int side) {
+    return (side == MARGIN_TOP || side == MARGIN_BOTTOM) ? BOOK_MARGIN_V_CHOICES : BOOK_MARGIN_CHOICES;
+}
+static int reader_margin_level_for(int side, int px) {
+    const int choices = reader_margin_choices(side);
     int level = (px + BOOK_MARGIN_STEP / 2) / BOOK_MARGIN_STEP;
     if (level < 0) level = 0;
-    if (level >= BOOK_MARGIN_CHOICES) level = BOOK_MARGIN_CHOICES - 1;
+    if (level >= choices) level = choices - 1;
     return level;
 }
-static int reader_margin_value(int level) {
+static int reader_margin_value_for(int side, int level) {
+    const int choices = reader_margin_choices(side);
     if (level < 0) level = 0;
-    if (level >= BOOK_MARGIN_CHOICES) level = BOOK_MARGIN_CHOICES - 1;
+    if (level >= choices) level = choices - 1;
     return BOOK_MARGIN_MIN + level * BOOK_MARGIN_STEP;
 }
 static EpdRect progress_rect(void) {
@@ -2658,8 +2665,10 @@ static void draw_reader_slider(uint8_t *fb, int slider, bool preview) {
         draw_reader_size_slider(fb, value);
     } else if (slider <= 4) {
         static const char *const names[MARGIN_COUNT] = {"左", "右", "上", "下"};
-        snprintf(label, sizeof(label), "%s%d", names[slider - 1], value);
-        draw_pill_slider(fb, rect, "小", "大", label, reader_margin_level(value), BOOK_MARGIN_CHOICES, 21, 21);
+        const int side = slider - 1;
+        snprintf(label, sizeof(label), "%s%d", names[side], value);
+        draw_pill_slider(fb, rect, "小", "大", label,
+                         reader_margin_level_for(side, value), reader_margin_choices(side), 21, 21);
     } else if (slider == 5) {
         const int index = value < 110 ? 0 : value > 150 ? 40 : value - 110;
         draw_pill_slider(fb, rect, "紧", "松", "行距", index, 41, 21, 21);
@@ -6838,7 +6847,8 @@ static const reader_reflow_t *reader_reflow_context(void) {
     _Static_assert((int)MARGIN_LEFT == READER_REFLOW_LEFT && (int)MARGIN_RIGHT == READER_REFLOW_RIGHT &&
                    (int)MARGIN_TOP == READER_REFLOW_TOP && (int)MARGIN_BOTTOM == READER_REFLOW_BOTTOM &&
                    (int)MARGIN_COUNT == READER_REFLOW_MARGINS && BOOK_MARGIN_MIN == READER_REFLOW_MARGIN_MIN &&
-                   BOOK_MARGIN_MAX == READER_REFLOW_MARGIN_MAX, "reader margin contract");
+                   BOOK_MARGIN_MAX == READER_REFLOW_MARGIN_MAX &&
+                   BOOK_MARGIN_V_MAX == READER_REFLOW_MARGIN_V_MAX, "reader margin contract");
     static const reader_reflow_t reflow = {
         .position = &s_reader_session.position, .px = &s_px,
         .margins = s_margin, .line_spacing = &s_line_spacing,
@@ -7538,13 +7548,13 @@ static int slider_index(EpdRect rect, int x, int count) {
     if (index >= count) index = count - 1;
     return index;
 }
-static int reader_margin_input(EpdRect rect, int x, int current) {
-    int level = reader_margin_level(current);
+static int reader_margin_input_for(int side, EpdRect rect, int x, int current) {
+    int level = reader_margin_level_for(side, current);
     if (x < rect.x + 64) --level;
     else if (x >= rect.x + rect.width - 64) ++level;
-    else level = slider_index(rect, x, BOOK_MARGIN_CHOICES);
-    if (level == reader_margin_level(current)) return current;
-    return reader_margin_value(level);
+    else level = slider_index(rect, x, reader_margin_choices(side));
+    if (level == reader_margin_level_for(side, current)) return current;
+    return reader_margin_value_for(side, level);
 }
 
 static EpdRect reader_slider_rect(int slider) {
@@ -7592,7 +7602,8 @@ static void reader_slider_map(int slider, int x) {
     if (slider == 0) s_reader_preview_px = BOOK_PX_MIN + slider_index(reader_slider_rect(0), x, BOOK_PX_MAX - BOOK_PX_MIN + 1);
     else if (slider >= 1 && slider <= 4)
         s_reader_preview_margin[slider - 1] =
-            reader_margin_value(slider_index(reader_slider_rect(slider), x, BOOK_MARGIN_CHOICES));
+            reader_margin_value_for(slider - 1,
+                slider_index(reader_slider_rect(slider), x, reader_margin_choices(slider - 1)));
     else if (slider == 5) s_reader_preview_line = 110 + slider_index(reader_slider_rect(5), x, 41);
     else if (slider == 6) s_reader_preview_para = app_settings_book_paragraph_value((uint8_t)slider_index(reader_slider_rect(6), x, APP_BOOK_PARAGRAPH_COUNT));
     else if (slider == 7) s_reader_preview_tracking = slider_index(reader_slider_rect(7), x, APP_BOOK_TRACK_COUNT);
@@ -7608,7 +7619,7 @@ static void reader_slider_begin(int slider, int x) {
     EpdRect rect = reader_slider_rect(slider);
     if (slider >= 1 && slider <= 4) {
         int *value = &s_reader_preview_margin[slider - 1];
-        *value = reader_margin_input(rect, x, *value);
+        *value = reader_margin_input_for(slider - 1, rect, x, *value);
         return;
     }
     if (slider == 6) {
@@ -8306,7 +8317,7 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
             if (!ui_rect_hit(margin, x, y)) continue;
             int next[MARGIN_COUNT];
             memcpy(next, s_margin, sizeof(next));
-            next[i] = reader_margin_input(margin, x, s_margin[i]);
+            next[i] = reader_margin_input_for(i, margin, x, s_margin[i]);
             return apply_reader_layout(ctx, s_px, next, app_settings_book_line_spacing(),
                                        app_settings_book_paragraph_spacing());
         }

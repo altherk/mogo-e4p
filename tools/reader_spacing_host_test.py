@@ -26,6 +26,7 @@ unit = r'''
 #define BOOK_PX_MAX BOOK_READER_PX_MAX
 #define BOOK_MARGIN_MIN 0
 #define BOOK_MARGIN_MAX 96
+#define BOOK_MARGIN_V_MAX 138
 enum { MARGIN_LEFT, MARGIN_RIGHT, MARGIN_TOP, MARGIN_BOTTOM, MARGIN_COUNT };
 static int s_line_spacing;
 typedef struct {int x,y,width,height;} EpdRect;
@@ -75,7 +76,11 @@ static int reader_margin_input(EpdRect r,int x,int current){
  (void)r;(void)x;return current;
 }
 #define BOOK_MARGIN_CHOICES 17
+#define BOOK_MARGIN_V_CHOICES 24
+static int reader_margin_choices(int side){return side==MARGIN_TOP||side==MARGIN_BOTTOM?BOOK_MARGIN_V_CHOICES:BOOK_MARGIN_CHOICES;}
 static int reader_margin_value(int level){return level*6;}
+static int reader_margin_value_for(int side,int level){(void)side;return level*6;}
+static int reader_margin_input_for(int side,EpdRect r,int x,int current){(void)side;return reader_margin_input(r,x,current);}
 static EpdRect body_rect_for_tracking(int tracking){
  (void)tracking;return (EpdRect){24,188,636,940};
 }
@@ -118,6 +123,7 @@ static int display_refresh_area(void *hl,int intent,EpdRect r,int flags){
 }
 static void guard_draw_result(void *hl,int result){(void)hl;assert(result==0);}
 static int reader_margin_level(int pixels){return pixels/6;}
+static int reader_margin_level_for(int side,int pixels){(void)side;return pixels/6;}
 '''
 header = (root / 'main/settings/settings.h').read_text()
 for name in ('APP_BOOK_TRACK_MIN', 'APP_BOOK_TRACK_MAX', 'APP_BOOK_TRACK_COUNT', 'APP_BOOK_PARAGRAPH_COUNT'):
@@ -223,7 +229,7 @@ static void drag_cases(void){
   assert(s_reader_slider==slider&&s_reader_slider_dragged);
   feed(10,1,683,r.y+20);assert(feed(11,0,0,0)==APP_REDRAW_PAGE);
   assert(saves==1&&layout_calls==(slider==7?0:1)&&!pushes);
-  const int maximum[]={BOOK_PX_MAX,96,96,96,96,150,app_settings_book_paragraph_value(APP_BOOK_PARAGRAPH_COUNT-1),30};
+  const int maximum[]={BOOK_PX_MAX,96,96,138,138,150,app_settings_book_paragraph_value(APP_BOOK_PARAGRAPH_COUNT-1),30};
   assert(reader_slider_value(slider,false)==maximum[slider]);
  }
  puts("PASS: short/reversed/held drags, all rails, latest-only preview, local rollback and one anchored commit");

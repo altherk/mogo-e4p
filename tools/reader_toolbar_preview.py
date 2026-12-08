@@ -212,7 +212,8 @@ static void body_guides(uint8_t *fb,const char *output){
      bool row=false,inside=false;
      for(size_t at=0;at<count;++at){
       const book_layout_glyph_t *g=&glyphs[at];
-      if(y!=g->y+45&&y!=g->y+46)continue;
+      int lh=g->height*150/100,gy=g->y+g->height+(lh-g->height)/2;
+      if(y!=gy&&y!=gy+1)continue;
       if((unsigned char)text[g->start]<=0x20)continue;
       row=true;
       int first=INT_MAX,last=0;
@@ -238,6 +239,14 @@ static void guide_text_ink(uint8_t *fb){
  for(unsigned spacing=110;spacing<=150;spacing+=40){
   book_layout_set_spacing(spacing,50);assert(book_layout_build(text,strlen(text),body,36));
   memset(reference,255,684*1216/2);book_layout_set_reading_line(0);book_layout_draw_page(reference,0,body,36);
+  if(spacing==110){
+   // 内置字体 hhea 为 1.448em；110% 行距必须以真实 1em 为基准而非 hhea 盒高。
+   assert(ttf_em_px(48)==33&&ttf_em_ascender_px(48)==29);
+   size_t gc=0;const book_layout_glyph_t *gm=book_layout_glyphs(0,&gc);
+   assert(gm&&gc>=6&&gm[0].height==ttf_em_px(36));
+   int row0=gm[0].y,row1=gm[gc-1].y,em36=ttf_em_px(36),lh=em36*110/100;
+   assert(row1-row0==lh+lh*50/100);
+  }
   for(unsigned follow=0;follow<2;++follow)for(int offset=-8;offset<=8;offset+=8){
    memset(fb,255,684*1216/2);book_layout_set_reading_line(3);book_layout_set_reading_line_follow_text(follow);
    book_layout_set_reading_line_offset(offset);book_layout_draw_page(fb,0,body,36);

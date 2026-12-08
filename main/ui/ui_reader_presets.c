@@ -264,8 +264,8 @@ static void draw_mini_page(uint8_t *fb, EpdRect page, const reader_preset_t *p, 
     // 映射到迷你纸页的留白比例。/ Map real margins proportionally into the mini page.
     int ml = 5 + (int)p->margin_left * 7 / 96;
     int mr = 5 + (int)p->margin_right * 7 / 96;
-    int mt = (int)p->margin_top * 5 / 96;
-    int mb = (int)p->margin_bottom * 5 / 96;
+    int mt = (int)p->margin_top * 5 / 138;
+    int mb = (int)p->margin_bottom * 5 / 138;
     int bx = page.x + ml;
     int bw = page.width - ml - mr;
     int by = inner_top + 2 + mt;

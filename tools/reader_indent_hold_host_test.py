@@ -53,6 +53,7 @@ static void guard_draw_result(void *hl,int result){(void)hl;assert(result==0);}
 static app_redraw_t apply_reader_indent(app_ctx_t *ctx,int em,int value){(void)ctx;assert(em>=0&&em<=3&&value>=-100&&value<=100);if(value==saved)return APP_REDRAW_NONE;saved=value;++reflows;return APP_REDRAW_PAGE;}
 static EpdRect reader_slider_rect(int n){(void)n;return(EpdRect){0};}
 static int reader_margin_input(EpdRect r,int x,int margin){(void)r;(void)x;return margin;}
+static int reader_margin_input_for(int side,EpdRect r,int x,int margin){(void)side;return reader_margin_input(r,x,margin);}
 static int app_settings_book_tracking(void){return 4;}
 static int app_settings_book_line_spacing(void){return 120;}
 static int app_settings_book_paragraph_spacing(void){return 0;}

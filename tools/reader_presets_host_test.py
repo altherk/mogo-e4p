@@ -490,6 +490,8 @@ int main(void) {
     // 3) 另一套竖排自定义图片背景样式存入槽位 3 并自定义中文名。
     app_settings_set_font_path("/sdcard/fonts/Kaiti.ttf");
     app_settings_set_book_px(54);
+    app_settings_set_book_margin_top(138);
+    app_settings_set_book_margin_bottom(132);
     app_settings_set_book_vertical(true);
     app_settings_set_book_background_path("/sdcard/pictures/paper.png");
     app_settings_set_book_reading_line(2);
@@ -522,6 +524,7 @@ int main(void) {
     assert(reloaded.slots[0].chrome_items[0][1] == APP_READER_SLOT_DATE);
     assert(reloaded.slots[0].progress_bar == 0);
     assert(!strcmp(reloaded.slots[3].name, "古籍竖排") && reloaded.slots[3].vertical_text == 1);
+    assert(reloaded.slots[3].margin_top == 138 && reloaded.slots[3].margin_bottom == 132);
 
     // 回退只改应用副本，不改原槽位。/ A fallback touches the trial copy, not the saved slot.
     reader_preset_t fallback = reloaded.slots[0];

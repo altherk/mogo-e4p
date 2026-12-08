@@ -2523,7 +2523,11 @@ int main(void) {
     app_settings_set_book_margin_right(12);assert(app_settings_book_margin_right()==12);
     app_settings_set_book_margin_top(18);assert(app_settings_book_margin_top()==18);
     app_settings_set_book_margin_bottom(30);assert(app_settings_book_margin_bottom()==30);
-    app_settings_set_book_margin_top(97);assert(app_settings_book_margin_top()==18);
+    app_settings_set_book_margin_top(138);assert(app_settings_book_margin_top()==138);
+    app_settings_set_book_margin_top(139);assert(app_settings_book_margin_top()==138);
+    app_settings_set_book_margin_bottom(138);assert(app_settings_book_margin_bottom()==138);
+    app_settings_set_book_margin_bottom(139);assert(app_settings_book_margin_bottom()==138);
+    app_settings_set_book_margin_top(18);assert(app_settings_book_margin_top()==18);
     app_settings_set_book_margin_bottom(0);assert(app_settings_book_margin_bottom()==0);
     // 旧单一边距只在左右新键都缺失时接管；只写过一边时另一边回到默认，不被旧键带跑。
     // The legacy single margin takes over both sides only when neither new key exists; after one
@@ -2538,10 +2542,10 @@ int main(void) {
     loaded_margin_l=-1;loaded_margin_r=12;
     app_settings_init();
     assert(app_settings_book_margin_left()==24&&app_settings_book_margin_right()==12);
-    loaded_margin_l=6;loaded_margin_r=12;loaded_margin_t=96;loaded_margin_b=30;
+    loaded_margin_l=6;loaded_margin_r=12;loaded_margin_t=138;loaded_margin_b=30;
     app_settings_init();
     assert(app_settings_book_margin_left()==6&&app_settings_book_margin_right()==12&&
-           app_settings_book_margin_top()==96&&app_settings_book_margin_bottom()==30);
+           app_settings_book_margin_top()==138&&app_settings_book_margin_bottom()==30);
     loaded_margin=loaded_margin_l=loaded_margin_r=loaded_margin_t=loaded_margin_b=-1;
     app_settings_init();
     assert(app_settings_book_margin_left()==24&&app_settings_book_margin_right()==24&&

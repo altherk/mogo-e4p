@@ -37,8 +37,8 @@ typedef struct {
     uint8_t book_fonts;                               ///< 书内字体开关 / Embedded book fonts
     uint8_t margin_left;                              ///< 左边距 0..96 / Left margin
     uint8_t margin_right;                             ///< 右边距 0..96 / Right margin
-    uint8_t margin_top;                               ///< 上边距 0..96 / Top margin
-    uint8_t margin_bottom;                            ///< 下边距 0..96 / Bottom margin
+    uint8_t margin_top;                               ///< 上边距 0..138 / Top margin
+    uint8_t margin_bottom;                            ///< 下边距 0..138 / Bottom margin
     uint8_t line_spacing;                             ///< 行距百分比 110..150 / Line-height percentage
     uint8_t paragraph_spacing;                        ///< 段距百分比 0..100（11 档） / Paragraph gap percentage
     uint8_t tracking;                                 ///< 字距索引 0..30（-15..+15 px） / Tracking index

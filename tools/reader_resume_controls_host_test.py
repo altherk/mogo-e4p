@@ -26,6 +26,7 @@ static void ui_reader_bg_sheet_close(void){}
 #define BOOK_TOC_ROWS 7
 #define BOOK_MARGIN_MIN 0
 #define BOOK_MARGIN_MAX 96
+#define BOOK_MARGIN_V_MAX 138
 enum { MARGIN_LEFT, MARGIN_RIGHT, MARGIN_TOP, MARGIN_BOTTOM, MARGIN_COUNT };
 static int s_margin[MARGIN_COUNT], s_line_spacing;
 #define MODE_GL16 1

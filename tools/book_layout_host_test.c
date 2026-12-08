@@ -30,6 +30,8 @@ static int last_tracking_px;
 static int fitted_target;
 static int test_cjk_advance;
 static int test_opener_bearing;
+static int test_em_percent;
+static int test_em_ascender;
 static int image_probe_count;
 static int rotated_draws;
 static int last_rotated_x, last_rotated_y;
@@ -99,6 +101,15 @@ int ttf_text_width_px(int px, const char* text) {
     return width + n * test_slot_advance[test_slot];
 }
 int ttf_ascender_px(int px) { return px; }
+int ttf_em_px(int px) {
+    if (test_em_percent <= 0 || test_em_percent >= 100) return px;
+    int em = px * test_em_percent / 100;
+    return em > 0 ? em : 1;
+}
+int ttf_em_ascender_px(int px) {
+    if (test_em_ascender > 0) return test_em_ascender;
+    return ttf_em_px(px);
+}
 int ttf_text_left_bearing_px(int px, const char* text) {
     (void)px; (void)text; return test_opener_bearing;
 }
@@ -1456,5 +1467,52 @@ int main(void) {
     book_layout_free();test_zero_width=false;book_layout_enable_selection(false);
     word_and_punctuation_wrap();
     english_hyphenation();
+    // hhea 盒高大于 1em 的字体（如思源系 1.45x / 部分宋体 1.55x）：行高、页底、阅读线、字形选框与竖排列距都按真实 1em 计算。
+    // Faces whose hhea box exceeds 1em (e.g. Noto/Source Han 1.45x or serif 1.55x): line height, bottom fit,
+    // reading guide, glyph selection boxes and vertical column pitch all follow actual 1em.
+    test_em_percent = 69;
+    test_em_ascender = 29;
+    book_layout_enable_selection(true);
+    book_layout_set_first_line_indent(0);
+    book_layout_set_spacing(110, 50);
+    book_layout_set_reading_line(1);
+    book_layout_set_reading_line_offset(0);
+    book_layout_set_reading_line_follow_text(false);
+    {
+        // px=48 -> em=33, 110% -> line_height=36; 高度 108 应放得下 3 行 (used=0,36,72; 72+33=105<=108)。
+        EpdRect em_rect = {0, 0, 144, 108};
+        const char *em_text = "甲乙丙丁戊己庚辛壬";
+        assert(book_layout_build(em_text, strlen(em_text), em_rect, 48));
+        assert(book_layout_page_count() == 1);
+        capture_lines = true; captured_count = 0; drawn[0] = 0; test_guide_segments = 0;
+        book_layout_draw_page(&fb, 0, em_rect, 48);
+        capture_lines = false;
+        assert(captured_count == 3);
+        assert(captured_y[0] == 29 && captured_y[1] == 65 && captured_y[2] == 101);
+        assert(test_guide_first_y == 33 + (36 - 33) / 2);
+        size_t em_glyphs = 0;
+        const book_layout_glyph_t *gm = book_layout_glyphs(0, &em_glyphs);
+        assert(gm && em_glyphs == 9);
+        assert(gm[0].y == 0 && gm[0].height == 33);
+        assert(gm[3].y == 36 && gm[3].height == 33);
+        assert(gm[6].y == 72 && gm[6].height == 33);
+        // 竖排同样以 1em 为列宽基准：px=48 -> em=33, 110% -> pitch=36。
+        book_layout_set_vertical(true);
+        EpdRect em_vrect = {10, 20, 120, 144};
+        assert(book_layout_build(em_text, strlen(em_text), em_vrect, 48));
+        assert(book_layout_page_count() == 1);
+        vertical_draws = 0; test_guide_segments = 0; test_guide_first_x = -1;
+        book_layout_draw_page(&fb, 0, em_vrect, 48);
+        assert(vertical_draws == 3);
+        assert(first_vertical_x - last_vertical_x == 72);
+        assert(test_guide_first_x >= first_vertical_x + 33);
+        book_layout_set_vertical(false);
+        book_layout_free();
+    }
+    book_layout_set_reading_line(0);
+    book_layout_enable_selection(false);
+    book_layout_set_spacing(150, 50);
+    test_em_percent = 0;
+    test_em_ascender = 0;
     puts("book_layout_host_test: PASS; idle rows/columns equal full rendering, stale cursor rejected and large chapter supported");
 }

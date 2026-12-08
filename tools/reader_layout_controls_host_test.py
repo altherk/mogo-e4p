@@ -26,8 +26,10 @@ static int screen_width=684,screen_height=1216;
 #define READER_EDGE_PROGRESS_SPACE 12
 #define BOOK_MARGIN_MIN 0
 #define BOOK_MARGIN_MAX 96
+#define BOOK_MARGIN_V_MAX 138
 #define BOOK_MARGIN_STEP 6
 #define BOOK_MARGIN_CHOICES 17
+#define BOOK_MARGIN_V_CHOICES 24
 enum { MARGIN_LEFT, MARGIN_RIGHT, MARGIN_TOP, MARGIN_BOTTOM, MARGIN_COUNT };
 typedef struct {int x,y,width,height;} EpdRect;
 static bool s_reader_progress_bar=true;
@@ -46,7 +48,7 @@ for name in ('APP_BOOK_TRACK_MIN','APP_BOOK_TRACK_MAX','APP_BOOK_TRACK_COUNT','A
 for name in ('app_settings_book_paragraph_value','app_settings_book_paragraph_level'):
     u+=function(name,r/'main/settings/settings.c')+'\n'
 u+=function('slider_index',f)+'\n'
-for n in ('reader_footer_height','reader_area','body_rect_for_tracking','reader_margin_level','reader_margin_value','reader_margin_input'):
+for n in ('reader_footer_height','reader_area','body_rect_for_tracking','reader_margin_choices','reader_margin_level_for','reader_margin_value_for','reader_margin_input_for'):
     u+=function(n,f)+'\n'
 for n in ('app_settings_book_indent_adjust','app_settings_set_book_indent_adjust'):
     u+=function(n,r/'main/settings/settings.c')+'\n'
@@ -72,20 +74,28 @@ int main(void){
  // All four sides share the fixed 17-step ladder and snap to the nearest 6 px stop.
  assert(BOOK_MARGIN_CHOICES==17);
  for(int i=0;i<17;++i){
-  assert(reader_margin_value(i)==i*6&&reader_margin_level(i*6)==i);
-  if(i>0)assert(reader_margin_level(i*6+2)==i);
-  if(i<16)assert(reader_margin_level(i*6+4)==i+1);
+  assert(reader_margin_value_for(MARGIN_LEFT,i)==i*6&&reader_margin_level_for(MARGIN_LEFT,i*6)==i);
+  if(i>0)assert(reader_margin_level_for(MARGIN_LEFT,i*6+2)==i);
+  if(i<16)assert(reader_margin_level_for(MARGIN_LEFT,i*6+4)==i+1);
  }
- assert(reader_margin_level(-7)==0&&reader_margin_level(100)==16);
- assert(reader_margin_value(-3)==0&&reader_margin_value(99)==96);
+ assert(reader_margin_level_for(MARGIN_LEFT,-7)==0&&reader_margin_level_for(MARGIN_LEFT,100)==16);
+ assert(reader_margin_value_for(MARGIN_LEFT,-3)==0&&reader_margin_value_for(MARGIN_LEFT,99)==96);
  EpdRect rail={36,540,294,66};
- assert(reader_margin_input(rail,rail.x+10,24)==18);
- assert(reader_margin_input(rail,rail.x+rail.width-1,24)==30);
- assert(reader_margin_input(rail,rail.x+64,24)==0);
- assert(reader_margin_input(rail,rail.x+rail.width-64,24)==30);
- assert(reader_margin_input(rail,rail.x+10,0)==0);
- assert(reader_margin_input(rail,rail.x+rail.width-1,96)==96);
- assert(reader_margin_input(rail,rail.x+10,96)==90);
+ assert(reader_margin_input_for(MARGIN_LEFT,rail,rail.x+10,24)==18);
+ assert(reader_margin_input_for(MARGIN_LEFT,rail,rail.x+rail.width-1,24)==30);
+ assert(reader_margin_input_for(MARGIN_LEFT,rail,rail.x+64,24)==0);
+ assert(reader_margin_input_for(MARGIN_LEFT,rail,rail.x+rail.width-64,24)==30);
+ assert(reader_margin_input_for(MARGIN_LEFT,rail,rail.x+10,0)==0);
+ assert(reader_margin_input_for(MARGIN_LEFT,rail,rail.x+rail.width-1,96)==96);
+ assert(reader_margin_input_for(MARGIN_LEFT,rail,rail.x+10,96)==90);
+ assert(BOOK_MARGIN_V_CHOICES==24&&reader_margin_choices(MARGIN_TOP)==24&&reader_margin_choices(MARGIN_BOTTOM)==24);
+ for(int i=0;i<24;++i){
+  assert(reader_margin_value_for(MARGIN_TOP,i)==i*6&&reader_margin_level_for(MARGIN_TOP,i*6)==i);
+ }
+ assert(reader_margin_level_for(MARGIN_TOP,150)==23&&reader_margin_value_for(MARGIN_TOP,99)==138);
+ assert(reader_margin_input_for(MARGIN_TOP,rail,rail.x+rail.width-1,96)==102);
+ assert(reader_margin_input_for(MARGIN_BOTTOM,rail,rail.x+rail.width-1,138)==138);
+ assert(reader_margin_input_for(MARGIN_BOTTOM,rail,rail.x+10,138)==132);
 
  // 四向内缩互不牵连：横排竖排同一公式，左大右小也不会互相顶替。
  // The four insets stay independent: both writing modes share one formula, and a large left
@@ -100,9 +110,9 @@ int main(void){
   const int outer_bottom=screen_height-(s_chrome_visible[1]?24+57-(progress?0:19):(progress?12:0));
   const int top=outer_top+9,bottom=outer_bottom-9;
   const int lefts[]={0,12,24,48,96},rights[]={0,24,48,96};
-  const int tops[]={0,18,48,96},bottoms[]={0,30,48,96};
+  const int tops[]={0,18,48,96,138},bottoms[]={0,30,48,96,138};
   for(unsigned li=0;li<5;++li)for(unsigned ri=0;ri<4;++ri)
-   for(unsigned ti=0;ti<4;++ti)for(unsigned bi=0;bi<4;++bi){
+   for(unsigned ti=0;ti<5;++ti)for(unsigned bi=0;bi<5;++bi){
     s_margin[MARGIN_LEFT]=lefts[li];s_margin[MARGIN_RIGHT]=rights[ri];
     s_margin[MARGIN_TOP]=tops[ti];s_margin[MARGIN_BOTTOM]=bottoms[bi];
     EpdRect a=body_rect_for_tracking(2);

@@ -17,6 +17,7 @@ enum {
 };
 #define READER_REFLOW_MARGIN_MIN 0
 #define READER_REFLOW_MARGIN_MAX 96
+#define READER_REFLOW_MARGIN_V_MAX 138
 
 typedef struct {
     reader_position_t *position; ///< 同步借用当前阅读位置 / Synchronously borrowed reader position

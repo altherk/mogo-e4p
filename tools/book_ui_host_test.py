@@ -514,8 +514,10 @@ static char test_wrapped[512];
 #define UI_BAR_MARGIN 24
 #define BOOK_MARGIN_MIN 0
 #define BOOK_MARGIN_MAX 96
+#define BOOK_MARGIN_V_MAX 138
 #define BOOK_MARGIN_STEP 6
 #define BOOK_MARGIN_CHOICES 17
+#define BOOK_MARGIN_V_CHOICES 24
 #define BOOK_PX_MIN 18
 #define BOOK_PX_MAX 90
 #define EPD_DRAW_ALIGN_LEFT 0
@@ -594,7 +596,7 @@ notepad = source.parents[1] / "ui/ui_shelf_notepad.c"
 unit += f'#include "{source.parents[1] / "assets/shelf_notepad_roll.h"}"\n'
 unit += "enum { PAPER_X" + notepad.read_text().split("enum { PAPER_X", 1)[1].split(";", 1)[0] + ";\n"
 unit += function("ui_notepad_row", notepad)
-for name in ("inline_ink_gray", "reader_margin_level", "reader_margin_value", "slider_index", "reader_margin_input", "reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect", "progress_rect", "copy_text", "clean_filename", "reader_footer_strip_number", "favorite_key", "favorite_read_handle", "favorite_save", "shelf_hidden_key", "shelf_hidden_read_handle", "shelf_hidden_load", "shelf_hidden_save", "shelf_layout", "shelf_rows", "row_rect", "shelf_category_add", "shelf_category_init", "shelf_query", "shelf_category_remember", "shelf_category_restore", "shelf_categories_recount", "sort_shelf", "delete_retry_find", "shelf_scan_cancel", "shelf_scan_context", "shelf_backfill_read_books", "scan_shelf", "refresh_cached_progress",
+for name in ("inline_ink_gray", "reader_margin_choices", "reader_margin_level_for", "reader_margin_value_for", "slider_index", "reader_margin_input_for", "reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect", "progress_rect", "copy_text", "clean_filename", "reader_footer_strip_number", "favorite_key", "favorite_read_handle", "favorite_save", "shelf_hidden_key", "shelf_hidden_read_handle", "shelf_hidden_load", "shelf_hidden_save", "shelf_layout", "shelf_rows", "row_rect", "shelf_category_add", "shelf_category_init", "shelf_query", "shelf_category_remember", "shelf_category_restore", "shelf_categories_recount", "sort_shelf", "delete_retry_find", "shelf_scan_cancel", "shelf_scan_context", "shelf_backfill_read_books", "scan_shelf", "refresh_cached_progress",
              "pending_find", "pending_reserve", "pending_restore", "pending_discard", "pending_mark_latest", "pending_drop_invalidated", "pending_flush", "reader_page_offset", "save_progress", "retry_progress", "layout_name", "manage_panel", "manage_rect", "batch_rect", "manage_back_rect", "bulk_filter_rect", "bulk_nav_rect", "bulk_nav_hit", "leaves", "selected_count", "clear_selection", "toggle_selection", "select_page", "bookmark_selection_clear", "bookmark_selection_prepare", "bookmark_selected_set", "bookmark_selected_at", "bookmark_compact", "search_begin", "refresh_search_matches", "search_finish", "refresh_capacity", "shelf_management_context", "shelf_managed_removed", "manage_apply", "manage_action", "batch_apply", "batch_action", "bulk_turn_page", "bulk_finish", "bulk_action", "bulk_control_at", "menu_handle_enabled", "reader_manual_refresh", "reader_probe_inline_dimensions", "apply_reader_option", "reader_return", "toggle_reader_tools_panel", "reader_key_action", "cancel_auto_resume", "open_error_button", "dismiss_open_error", "open_error_gesture", "open_error_input_owned", "draw_open_error", "show_open_error", "shelf_back_level", "on_key", "on_key_long", "draw_wrapped_name", "open_requested_book", "on_enter", "book_on_exit"):
     fragment = function(name)
     unit += (fragment.replace("calloc(", "selection_alloc(") if name == "bookmark_selection_prepare" else fragment) + "\n"
@@ -873,14 +875,17 @@ int main(void) {
     for (int gray=0; gray<=255; ++gray)
         assert(inline_ink_gray((uint8_t)gray)==gray);
     EpdRect margin_slider={36,540,294,66};
-    int narrow=reader_margin_input(margin_slider,40,36);
-    int wide=reader_margin_input(margin_slider,325,36);
+    int narrow=reader_margin_input_for(MARGIN_LEFT,margin_slider,40,36);
+    int wide=reader_margin_input_for(MARGIN_LEFT,margin_slider,325,36);
     // 端点点按按一档推进：36 的下一档是 42，而不是直接跳到 48。
     // An endpoint tap advances one stop: 36 goes to 42, not straight to 48.
     assert(narrow==30&&wide==42);
     for(int margin=0;margin<=96;margin+=6)
-        assert(reader_margin_value(reader_margin_level(margin))==margin);
-    assert(reader_margin_level(22)==4&&reader_margin_value(4)==24);
+        assert(reader_margin_value_for(MARGIN_LEFT,reader_margin_level_for(MARGIN_LEFT,margin))==margin);
+    assert(reader_margin_level_for(MARGIN_LEFT,22)==4&&reader_margin_value_for(MARGIN_LEFT,4)==24);
+    for(int margin=0;margin<=138;margin+=6)
+        assert(reader_margin_value_for(MARGIN_TOP,reader_margin_level_for(MARGIN_TOP,margin))==margin);
+    assert(reader_margin_input_for(MARGIN_TOP,margin_slider,325,96)==102);
     // 每次提交都要真正重排并保存四向边距，而不是只挪滑块。
     // Actual slider commit must reflow and persist all four insets, not just move the thumb.
     app_ctx_t margin_ctx={0};
