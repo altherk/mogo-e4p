@@ -63,6 +63,8 @@ typedef struct {
     bool active, heading, block_heading, space;
     bool block_linked, block_auxiliary;
     uint8_t heading_level, block_heading_level;
+    uint8_t heading_candidate;
+    size_t heading_first, heading_depth;
     size_t depth, link_depth, auxiliary_depth, paragraph_depth;
     css_style_t current_style, block_style;
     // 规则表是解析器里最大的一块。留在栈上的话，任何从解析回调里往下走的
@@ -841,7 +843,7 @@ static bool image_attr(const char* at, const char* end, bool object,
     return used != 0;
 }
 
-static esp_err_t add_image(writer_t* w, const char* path) {
+static esp_err_t add_image(writer_t* w, const char* path, bool css_background, bool decorative) {
     if (w->text.image_count == HTML_IMAGE_MAX) return ESP_OK;
     esp_err_t err = finish_block(w, false);
     if (err != ESP_OK) return err;
@@ -862,7 +864,12 @@ static esp_err_t add_image(writer_t* w, const char* path) {
     w->family = family;
     if (err != ESP_OK) return err;
     err = finish_block(w, false);
-    if (!w->replay && err == ESP_OK) w->text.blocks[w->text.count - 1].image = index;
+    if (!w->replay && err == ESP_OK) {
+        blk_t *block = &w->text.blocks[w->text.count - 1];
+        block->image = index;
+        block->css_background = css_background;
+        block->decorative_image = decorative;
+    }
     return err;
 }
 
@@ -891,15 +898,37 @@ static esp_err_t body_background(writer_t *w, const char *attrs, const char *end
     if (!length || length > HTML_IMAGE_PATH_MAX || memchr(value, '\\', length)) return ESP_OK;
     char path[HTML_IMAGE_PATH_MAX + 1];
     memcpy(path, value, length); path[length] = 0;
-    esp_err_t err = add_image(w, path);
-    if (!w->replay && err == ESP_OK && w->text.count)
-        w->text.blocks[w->text.count - 1].css_background = true;
-    return err;
+    return add_image(w, path, true, false);
+}
+
+// 仅显式闭合的正文标题可用于章名；段内换行和行内图片仍属于同一元素。
+// Only an explicitly closed body heading can supply a title; breaks and inline images remain in that element.
+static void body_heading_tag(writer_t *w, uint8_t level, bool closing, bool empty, size_t depth) {
+    if (w->replay || w->text.heading_end) return;
+    if (!closing) {
+        w->heading_candidate = !empty && level <= 3 && !w->auxiliary_depth ? level : 0;
+        w->heading_first = w->text.count;
+        w->heading_depth = w->depth;
+        return;
+    }
+    if (level != w->heading_candidate || depth != w->heading_depth) return;
+    w->heading_candidate = 0;
+    size_t first = w->heading_first;
+    bool has_text = false;
+    for (size_t i = first; i < w->text.count; ++i) {
+        const blk_t *block = &w->text.blocks[i];
+        if (block->auxiliary) return;
+        if (block->image < 0 && block->len) has_text = true;
+    }
+    if (has_text) {
+        w->text.heading_first = first;
+        w->text.heading_end = w->text.count;
+    }
 }
 
 static esp_err_t html_parse(const char* html, size_t len, const char* css, size_t css_len,
                             const html_font_map_t* fonts, const char* anchor, size_t source_offset,
-                            size_t* anchor_offset, html_text_t* out, html_text_t* replay) {
+                            size_t* anchor_offset, html_text_t* out, html_text_t* replay, bool heading_only) {
 #if CONFIG_READER_PERF
     READER_PERF_SCOPE(READER_PERF_PARSE);
 #endif
@@ -991,8 +1020,10 @@ static esp_err_t html_parse(const char* html, size_t len, const char* css, size_
                 }
                 // 在块结束之前保留其来源；关闭容器后不影响后面的正文块。
                 // Preserve provenance until the block ends; closing a container must not taint later body text.
+                size_t before_close = 0;
                 if (closing) {
-                    err = leave_to_depth(&w, closing_depth(&w, name));
+                    before_close = closing_depth(&w, name);
+                    err = leave_to_depth(&w, before_close);
                     if (err != ESP_OK) goto fail;
                 } else if (!self_closing && !void_tag(name) &&
                            !name_equal(name, "head") && !name_equal(name, "script") && !name_equal(name, "style")) {
@@ -1050,7 +1081,15 @@ static esp_err_t html_parse(const char* html, size_t len, const char* css, size_
                     }
                     char path[HTML_IMAGE_PATH_MAX + 1];
                     if (image_attr(html + at, html + end, name_equal(name, "object"), path)) {
-                        err = add_image(&w, path);
+                        // 明确展示用角色才是装饰图，不按文件名、位置或空 alt 猜测。
+                        // Require an explicit presentation role; never infer decoration from name, position or empty alt.
+                        const char *role;
+                        size_t role_len;
+                        bool decorative = !w.link_pending && name_equal(name, "img") &&
+                            attr_value(html + at, html + end, "role", &role, &role_len) &&
+                            ((role_len == 12 && !strncasecmp(role, "presentation", role_len)) ||
+                             (role_len == 4 && !strncasecmp(role, "none", role_len)));
+                        err = add_image(&w, path, false, decorative);
                         if (err != ESP_OK) goto fail;
                     }
                     continue;
@@ -1074,8 +1113,12 @@ static esp_err_t html_parse(const char* html, size_t len, const char* css, size_
                     else if (!closing && !self_closing) w.current_style = style_for(&w, name, html + at, html + end);
                     else w.current_style = (css_style_t){0};
                     if (name[0] == 'h' && name[1] >= '1' && name[1] <= '3' && !name[2]) w.heading = !closing && !self_closing;
-                    if (name[0] == 'h' && name[1] >= '1' && name[1] <= '6' && !name[2])
-                        w.heading_level = !closing && !self_closing ? (uint8_t)(name[1] - '0') : 0;
+                    if (name[0] == 'h' && name[1] >= '1' && name[1] <= '6' && !name[2]) {
+                        uint8_t level = (uint8_t)(name[1] - '0');
+                        body_heading_tag(&w, level, closing, self_closing, before_close + 1);
+                        w.heading_level = !closing && !self_closing ? level : 0;
+                        if (heading_only && w.text.heading_end) break;
+                    }
                 }
                 if (!closing && !skip[0]) {
                     const char *value = NULL; size_t length = 0;
@@ -1142,14 +1185,14 @@ esp_err_t html_to_blocks_with_css_target(const char* html, size_t len,
                                         const char* anchor, size_t source_offset,
                                         size_t* anchor_offset, html_text_t* out) {
     if (!out) return ESP_ERR_INVALID_ARG;
-    return html_parse(html, len, css, css_len, fonts, anchor, source_offset, anchor_offset, out, NULL);
+    return html_parse(html, len, css, css_len, fonts, anchor, source_offset, anchor_offset, out, NULL, false);
 }
 
 esp_err_t html_text_resolve_fonts(const char* html, size_t len, const char* css, size_t css_len,
                                  const html_font_map_t* fonts, html_text_t* text) {
     if (!fonts || !fonts->resolve || fonts->observe || !text || !text->utf8 || text->runs)
         return ESP_ERR_INVALID_ARG;
-    return html_parse(html, len, css, css_len, fonts, NULL, SIZE_MAX, NULL, NULL, text);
+    return html_parse(html, len, css, css_len, fonts, NULL, SIZE_MAX, NULL, NULL, text, false);
 }
 
 esp_err_t html_to_blocks_with_css_anchor(const char* html, size_t len,
@@ -1197,6 +1240,11 @@ bool html_text_decode_uri(const char* src, size_t len, char* dst, size_t cap, si
     return true;
 }
 
+esp_err_t html_to_heading_prefix(const char* html, size_t len, html_text_t* out) {
+    if (!out) return ESP_ERR_INVALID_ARG;
+    return html_parse(html, len, NULL, 0, NULL, NULL, SIZE_MAX, NULL, out, NULL, true);
+}
+
 bool html_text_find_anchor(const html_text_t* text, const char* fragment, size_t fragment_len, size_t* offset) {
     if (!text || !text->anchors || !text->strings || !fragment || !fragment_len || !offset) return false;
     for (size_t i = 0; i < text->anchor_count; ++i) {
@@ -1208,6 +1256,18 @@ bool html_text_find_anchor(const html_text_t* text, const char* fragment, size_t
         }
     }
     return false;
+}
+
+// 未声明图片脚注时只认数字标记；目录链接和正文超链接不抢占翻页。
+// Without a declared image note, accept numeric markers only; ordinary links keep the turn zones.
+bool html_text_note_is_marker(const char *text, size_t len) {
+    size_t i = 0;
+    while (i < len && (unsigned char)text[i] <= ' ') ++i;
+    if (i >= len || text[i] != '[') return false;
+    size_t digits = 0;
+    ++i;
+    while (i < len && text[i] >= '0' && text[i] <= '9' && digits < 4) { ++i; ++digits; }
+    return digits && i < len && text[i] == ']';
 }
 
 bool html_text_extract_note(const char* utf8, size_t text_len, const blk_t* blocks, size_t block_count,

@@ -210,29 +210,32 @@ static char s_reader_notice[64];
 static int64_t s_dictionary_notice_until;
 static int err,s_view,s_reader_panel,redraw,images,fallback_image;
 static const char *s_text="body";
-static size_t s_jump_page=1,s_jump_offset=SIZE_MAX;
+static size_t s_jump_page=1,s_jump_offset=SIZE_MAX,body_start;
 static EpdRect s_area;
 static const struct {EpdRect body_area;} output_request={.body_area={10,20,100,200}};
 static size_t book_layout_page_start_offset(size_t page){return page*100;}
+static size_t book_layout_page_text_start_offset(size_t page){assert(page==1);return body_start;}
 static int book_layout_page_image_count(size_t page){assert(page==1);return images;}
 static int book_layout_page_image(size_t page){assert(page==1);return fallback_image;}
 static unsigned observations;
 static bool observed_forward;
 static void book_excerpt_observe(const html_text_t *text,size_t chapter,size_t begin,size_t end,bool forward){
- assert(text==&content&&chapter==2&&begin==(s_jump_offset==SIZE_MAX?100:s_jump_offset)&&end==200);
+ size_t expected=s_jump_offset!=SIZE_MAX&&s_jump_offset>body_start?s_jump_offset:body_start;
+ assert(text==&content&&chapter==2&&begin==expected&&end==200);
  observed_forward=forward;++observations;
 }
 '''
-GATE += function("reader_page_offset", BOOK) + "\n" + function("reader_excerpt_presented", BOOK)
+GATE += "\n".join(function(name, BOOK) for name in
+                  ("reader_page_offset", "reader_excerpt_start", "reader_excerpt_presented"))
 GATE += "\n" + function("reader_image_slots", BOOK)
 GATE += "\nstatic void confirmed(void){\n" + present[present.index("    const bool reader_frame_ok"):present.index("    s_reader_text_frame =")] + "}\n"
 GATE += r'''
 int main(void){
- for(int scenario=0;scenario<23;++scenario){
+ for(int scenario=0;scenario<25;++scenario){
   err=EPD_DRAW_SUCCESS;s_view=READING;s_text="body";s_reader_panel=READER_PANEL_NONE;
   s_dictionary_selection.active=s_dictionary_view.open=tools_band=s_toolbar=s_clear_confirm=s_landscape_notice_open=false;
   images=0;fallback_image=-1;redraw=APP_REDRAW_PAGE;s_area=output_request.body_area;s_excerpt_forward=true;
-  s_reader_notice[0]=0;s_dictionary_notice_until=0;
+  s_reader_notice[0]=0;s_dictionary_notice_until=0;s_jump_offset=SIZE_MAX;body_start=100;
   switch(scenario){
    case 1:err=EPD_DRAW_FAILED;break;case 2:s_view=SHELF;break;case 3:s_text=NULL;break;
    case 4:s_reader_panel=READER_PANEL_TOOLS;break;case 5:s_toolbar=true;break;
@@ -249,14 +252,16 @@ int main(void){
    case 20:break;
    case 21:fallback_image=0;break;
    case 22:s_landscape_notice_open=true;break;
+   case 23:body_start=200;break;
+   case 24:body_start=140;s_jump_offset=110;break;
   }
   assert(reader_image_slots(1)==(images?images:fallback_image>=0?1:0));
   unsigned before=observations;confirmed();
-  bool eligible=scenario==0||(scenario>=12&&scenario<=14)||scenario==20;
+  bool eligible=scenario==0||(scenario>=12&&scenario<=14)||scenario==20||scenario==24;
   assert(observations-before==(unsigned)eligible&&!s_excerpt_forward);
   if(eligible)assert(observed_forward==(scenario!=14));
  }
- puts("PASS: actual output gate rejects errors, overlays, images and partial regions; prefetch joins before observation and saves precede release");
+ puts("PASS: actual output gate rejects errors, overlays, images, partial regions and title-only pages; prefetch joins before observation and saves precede release");
 }
 '''
 
@@ -270,8 +275,8 @@ static size_t s_jump_page,s_jump_offset=SIZE_MAX,s_selected_toc;
 static bool s_excerpt_forward,load_failed,empty_landing;
 static int s_reader_panel,s_view;
 static const char *s_text="body";
-static char s_message[64];
 static size_t book_layout_page_start_offset(size_t page){return empty_landing?0:page<text.count?paragraphs[page].offset:text.len;}
+static size_t book_layout_page_text_start_offset(size_t page){return book_layout_page_start_offset(page);}
 static size_t book_chapter_count(void){return 10;}
 static size_t book_navigation_chapter(size_t target){return target;}
 static const char *book_navigation_anchor(size_t target){(void)target;return NULL;}
@@ -281,6 +286,16 @@ static int book_navigation_title(size_t target,char *out,size_t cap){(void)targe
 static void copy_text(char *out,size_t cap,const char *in){snprintf(out,cap,"%s",in);}
 static void set_reader_view(int view){s_view=view;}
 static void save_progress(void){assert(book_excerpt_flush(book));}
+typedef struct {size_t chapter,page;} reader_jump_origin_t;
+enum {READER_HIDDEN_VISIBLE};
+static reader_jump_origin_t reader_jump_origin(void){return (reader_jump_origin_t){s_reader_session.position.chapter,s_reader_session.position.page};}
+static bool reader_restore_jump_origin(app_ctx_t *ctx,const reader_jump_origin_t *origin){
+ (void)ctx;s_reader_session.position.chapter=origin->chapter;s_reader_session.position.page=origin->page;return s_text!=NULL;
+}
+static int reader_scan_hidden_to(app_ctx_t *ctx,int dir,size_t chapters){
+ (void)ctx;assert(dir==1&&chapters==s_reader_session.position.chapter+1);return READER_HIDDEN_VISIBLE;
+}
+static void prepare_inline_image(void){}
 static bool load_chapter_at(app_ctx_t *ctx,size_t chapter,size_t offset,bool last,const char *anchor,size_t source){
  (void)ctx;(void)last;(void)anchor;(void)source;if(load_failed)return false;
  s_reader_session.position.chapter=chapter;s_reader_session.position.page=offset;s_jump_offset=SIZE_MAX;return true;
@@ -288,10 +303,9 @@ static bool load_chapter_at(app_ctx_t *ctx,size_t chapter,size_t offset,bool las
 static bool load_chapter(app_ctx_t *ctx,size_t chapter,size_t offset,bool last){return load_chapter_at(ctx,chapter,offset,last,NULL,SIZE_MAX);}
 typedef struct {size_t chapter,byte_off;} reader_bookmark_entry_t;
 '''
-NAV += function("reader_page_offset", BOOK) + "\n" + function("reader_excerpt_reposition", BOOK)
-toc = function("action_at", BOOK)
-toc = toc[toc.index("        if (target >= 0 && !s_message[0]) {"):toc.index("    if (s_view == MANAGE)")]
-NAV += "\nstatic app_redraw_t toc_jump(app_ctx_t *ctx,int target){\n" + toc[:toc.rfind("    }")] + "}\n"
+NAV += "\n".join(function(name, BOOK) for name in
+                 ("reader_page_offset", "reader_excerpt_start", "reader_excerpt_reposition"))
+NAV += "\n" + function("reader_toc_select", BOOK)
 panel = function("reader_panel_action", BOOK)
 start = panel.index("                    else if (mark.chapter < book_chapter_count()")
 NAV += "\nstatic void bookmark_jump(app_ctx_t *ctx,reader_bookmark_entry_t mark){if(false){}\n"
@@ -303,7 +317,7 @@ int main(int argc,char **argv){
   fresh();page(0,false);for(unsigned i=1;i<=3;++i)page(i,true);assert(s_value.pages==3);
   s_excerpt_forward=true;unsigned before=io_count;
   if(bookmark)bookmark_jump(&ctx,(reader_bookmark_entry_t){.chapter=2,.byte_off=0});
-  else assert(toc_jump(&ctx,2)==APP_REDRAW_PAGE);
+  else assert(reader_toc_select(&ctx,2)==APP_REDRAW_PAGE);
   assert(io_count>before&&!s_excerpt_forward);expect(lines[0]);
   assert(s_value.pages==0&&!s_visible&&s_value.chapter==2);
   if(reopen){book_excerpt_begin(book);expect(lines[0]);assert(!s_visible&&s_value.pages==0);}
@@ -315,7 +329,7 @@ int main(int argc,char **argv){
  }
  for(unsigned bookmark=0;bookmark<2;++bookmark){
   fresh();page(0,false);for(unsigned i=1;i<=3;++i)page(i,true);load_failed=true;
-  if(bookmark)bookmark_jump(&ctx,(reader_bookmark_entry_t){.chapter=2,.byte_off=0});else (void)toc_jump(&ctx,2);
+  if(bookmark)bookmark_jump(&ctx,(reader_bookmark_entry_t){.chapter=2,.byte_off=0});else (void)reader_toc_select(&ctx,2);
   assert(s_value.pages==3);load_failed=false;
  }
  fresh();page(0,false);for(unsigned i=1;i<=3;++i)page(i,true);
@@ -325,7 +339,7 @@ int main(int argc,char **argv){
  for(unsigned i=2;i<=5;++i){book_excerpt_observe(&text,0,paragraphs[i].offset,book_layout_page_start_offset(i+1),true);expect(lines[i<5?0:5]);}
  // 折叠全部标题的成功落点可有空范围，也必须保存重新累计的起点。/ A title-only landing has an empty range and must still restart cadence durably.
  fresh();page(0,false);for(unsigned i=1;i<=3;++i)page(i,true);
- empty_landing=true;assert(toc_jump(&ctx,2)==APP_REDRAW_PAGE);empty_landing=false;
+ empty_landing=true;assert(reader_toc_select(&ctx,2)==APP_REDRAW_PAGE);empty_landing=false;
  assert(s_value.chapter==2&&s_value.pages==0&&!s_visible);book_excerpt_begin(book);
  expect(lines[0]);assert(s_value.chapter==2&&s_value.pages==0);
  for(unsigned i=1;i<=4;++i){book_excerpt_observe(&text,3,paragraphs[i].offset,book_layout_page_start_offset(i+1),true);expect(lines[i<4?0:4]);}

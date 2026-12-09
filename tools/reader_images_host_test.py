@@ -209,7 +209,7 @@ static size_t s_anchor_count;
 static char *s_link_strings;
 void book_layout_set_links(const html_link_t *links,size_t count){(void)links;(void)count;}
 static size_t s_text_len,s_block_count,s_selected_toc=2,s_jump_offset,s_jump_page;
-static size_t s_chapter_lead_skip;
+static size_t s_chapter_lead_start,s_chapter_lead_skip;
 static unsigned s_chapter_lead_height,s_chapter_lead_row_height;
 static unsigned s_chapter_lead_width;
 static int s_px=10,s_view=READING;
@@ -222,6 +222,7 @@ book_kind_t book_kind(void){return BOOK_KIND_EPUB;}
 static const char *ttf_font_path(void){return "font";}
 static uint64_t ttf_font_layout_key(void){return 1;}
 esp_err_t book_chapter_title(size_t chapter,char *out,size_t cap){snprintf(out,cap,"chapter%zu",chapter);return ESP_OK;}
+bool html_text_note_is_marker(const char *text,size_t len){(void)text;(void)len;return false;}
 void html_text_free(html_text_t *text){
  free(text->utf8);free(text->blocks);free(text->runs);for(size_t i=0;i<text->image_count;++i)free(text->images[i]);free(text->images);memset(text,0,sizeof(*text));
 }
@@ -231,12 +232,12 @@ esp_err_t book_chapter_load_blocks_target(size_t chapter,const char *anchor,size
  out->blocks[0]=(blk_t){.offset=0,.len=3,.image=-1};out->blocks[1]=(blk_t){.offset=4,.len=3,.image=0};
  out->images=calloc(1,sizeof(char*));out->images[0]=strdup("0");out->image_count=1;return ESP_OK;
 }
-static void book_layout_set_chapter_lead(size_t skip,unsigned height){(void)skip;(void)height;}
+static void book_layout_set_chapter_lead_after(size_t start,size_t skip,unsigned height){(void)start;(void)skip;(void)height;}
 static void book_layout_set_chapter_lead_width(unsigned px){(void)px;}
-static void apply_chapter_lead(const char *title,const char *label,size_t skip,unsigned height){
+static void apply_chapter_lead(const char *title,const char *label,size_t start,size_t skip,unsigned height){
  (void)height;
- (void)title;(void)label;s_chapter_lead_skip=skip;s_chapter_lead_height=0;s_chapter_lead_width=0;
- book_layout_set_chapter_lead(skip,0);
+ (void)title;(void)label;s_chapter_lead_start=start;s_chapter_lead_skip=skip;s_chapter_lead_height=0;s_chapter_lead_width=0;
+ book_layout_set_chapter_lead_after(start,skip,0);
 }
 bool book_layout_build_blocks(const char *text,size_t len,const blk_t *blocks,size_t count,EpdRect r,int px){
  (void)text;(void)len;(void)blocks;(void)count;(void)r;(void)px;assert(locked);++reflows;++generation;
@@ -260,7 +261,7 @@ static bool suppress_antialias,monochrome_guides;
 static void app_font_suppress_reading_antialias(bool suppress){assert(locked);suppress_antialias=suppress;}
 static void book_layout_set_reading_line_monochrome(bool enabled){assert(locked);monochrome_guides=enabled;}
 
-static void skip_hidden_image_pages(app_ctx_t *ctx,int dir){(void)ctx;assert(dir==1&&!images_visible&&!locked);++skips;}
+static int skip_hidden_image_pages(app_ctx_t *ctx,int dir){(void)ctx;assert(dir==1&&!images_visible&&!locked);++skips;return 0;}
 static void reader_excerpt_reposition(void){++excerpt_repositions;}
 static bool s_reader_chrome_fp_valid,s_reader_footer_pending,s_reader_image_refresh_pending;
 static bool s_reader_footer_strong,s_water_turn_pending,s_reader_turn_pending,s_night_turn_pending,s_night_manual_clean_pending;
@@ -271,7 +272,7 @@ static void free_book(void){
  book_layout_set_image_dims(NULL,NULL);s_reader_dims_ctx=(reader_dims_ctx_t){0};
 }
 '''
-unit += '\n' + source[source.index('typedef struct {\n    size_t skip;'):source.index('static void chapter_restore_images')]
+unit += '\n' + source[source.index('typedef struct {\n    size_t start, skip;'):source.index('static void chapter_restore_images')]
 for name in ('reader_night_active', 'reader_night_portrait', 'reader_night_switch_visible', 'reader_images_hidden', 'reader_background_path', 'inline_ink_gray', 'reader_image_slots', 'reader_image_slot', 'reader_image_dims', 'alloc_page_bitmap', 'release_page_images', 'prepare_inline_image', 'draw_reader_images', 'reader_bind_chapter', 'chapter_restore_images', 'chapter_restore_lead', 'load_chapter_at_impl', 'load_chapter_at', 'reader_probe_inline_dimensions', 'reader_night_set', 'reader_night_toggle'):
     unit += '\n' + function(name)
 unit += r'''

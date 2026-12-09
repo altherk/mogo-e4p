@@ -80,11 +80,29 @@ def test_recovered_toc_cache():
         cache_source = work / 'book_index_cache.c'
         cache_source.write_text(wrapper.replace(prefix, 'strncmp(source, "/sdcard/", sizeof("/sdcard/") - 1)')
                                 .replace('/sdcard', str(mount)))
+        # 只在宿主翻译单元拦截 ZIP 调用；固件不携带计数桩。
+        # Count actual ZIP calls in the host translation unit only, never in the firmware.
+        epub_source = work / 'book_epub.c'
+        epub_source.write_text(r'''
+#include "zip_reader.h"
+size_t heading_prefix_calls, heading_full_calls, heading_prefix_bytes;
+static esp_err_t count_prefix(zip_reader_t *zip, int index, void *dst, size_t cap) {
+    ++heading_prefix_calls; heading_prefix_bytes += cap;
+    return zip_extract_prefix(zip, index, dst, cap);
+}
+static esp_err_t count_full(zip_reader_t *zip, int index, void *dst, size_t cap) {
+    ++heading_full_calls;
+    return zip_extract(zip, index, dst, cap);
+}
+#define zip_extract_prefix count_prefix
+#define zip_extract count_full
+''' + (ROOT / 'main/book/book_epub.c').read_text())
         exe = work / 'test'
         subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined',
+                        '-DMOGO_EPUB_TEST_HEADING_IO',
                         '-I' + str(ROOT / 'tools/book_epub_stubs'), '-I' + str(ROOT / 'tools/zip_host_stubs'),
                         '-I' + str(ROOT / 'main/book'), str(ROOT / 'tools/book_epub_host_test.c'),
-                        str(ROOT / 'main/book/book_epub.c'), str(ROOT / 'main/book/zip_reader.c'),
+                        str(epub_source), str(ROOT / 'main/book/zip_reader.c'),
                         str(ROOT / 'main/book/html_text.c'), str(cache_source),
                         str(ROOT / 'main/image/book_image_header.c'), '-lz', '-o', str(exe)], check=True)
         book = mount / 'no-epub-toc.epub'
@@ -128,6 +146,27 @@ def test_recovered_toc_cache():
         assert body.read_bytes() != good and book.read_bytes() == data
         assert not list(index.glob('*-epub.bin'))
         print('Recovered EPUB TOC: ready on open; same-file jump, cache hit and CRC fallback passed')
+
+        cold = mount / 'cold-headings.epub'
+        start, heading = '<html><body><!--', '--><h1>North'
+        cross = start + 'x' * (65536 - len(start) - len(heading)) + heading + ' Star</h1></body></html>'
+        assert cross[65536:65541] == ' Star'
+        long_tail = '<!--' + 'x' * 96000 + '-->'
+        pages = [cross, '<html><body><nav><h2>Contents</h2></nav><h1>East<br/>Gate</h1><h1>Separate</h1></body></html>',
+                 f'<html><body><h4>Not a title</h4>{long_tail}</body></html>',
+                 f'<html><body><h1>Provisional</h1>{long_tail}</body></html>']
+        manifest = ''.join(f'<item id="h{i}" href="h{i}.xhtml" media-type="application/xhtml+xml"/>'
+                           for i in range(len(pages)))
+        spine = ''.join(f'<itemref idref="h{i}"/>' for i in range(len(pages)))
+        with zipfile.ZipFile(cold, 'w', compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr('mimetype', 'application/epub+zip', compress_type=zipfile.ZIP_STORED)
+            z.writestr('META-INF/container.xml', '<container><rootfiles><rootfile full-path="book.opf" '
+                       'media-type="application/oebps-package+xml"/></rootfiles></container>')
+            z.writestr('book.opf', f'<package><manifest>{manifest}</manifest><spine>{spine}</spine></package>')
+            for i, page in enumerate(pages):
+                z.writestr(f'h{i}.xhtml', page)
+        subprocess.run([str(exe), '--cold-headings', str(cold)], check=True)
+
 
 
 def main():
@@ -413,7 +452,8 @@ def main():
                 b'\xff\xc0\x00\x0b\x08\x00\x14\x00\x50\x01\x01\x11\x00\xff\xd9')
             files['OPS/text/ch1.xhtml'] = (
                 '<html><head><link rel="stylesheet" href="../styles/book.css"/></head>'
-                '<body><h1>第一幕 标题</h1><p class="center">正文一</p></body></html>')
+                '<body><nav epub:type="toc"><h2>Contents</h2><p><a href="#body">第一幕</a></p></nav>'
+                '<h1 id="body">第一幕 标题</h1><p class="center">正文一</p></body></html>')
             files['OPS/text/interlude.xhtml'] = (
                 '<html><body><p>无样式插页</p></body></html>')
             files['OPS/text/ch2.xhtml'] = (

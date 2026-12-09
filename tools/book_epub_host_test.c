@@ -185,12 +185,52 @@ static void recovered_toc(const char *path, bool open_only) {
     book_epub_close(book);
 }
 
+#ifdef MOGO_EPUB_TEST_HEADING_IO
+extern size_t heading_prefix_calls, heading_full_calls, heading_prefix_bytes;
+static void cold_headings(const char *path) {
+    book_epub_t *book = NULL;
+    char title[160];
+    html_text_t text = {0};
+    assert(book_epub_open(path, &book) == ESP_OK && book_epub_chapter_count(book) == 4);
+    size_t prior = heading_prefix_calls, full = heading_full_calls, bytes = heading_prefix_bytes;
+    for (unsigned i = 0; i < 4; ++i) {
+        assert(book_epub_chapter_title(book, 0, title, sizeof(title)) == ESP_OK && !strstr(title, "North"));
+        assert(book_epub_chapter_title(book, 2, title, sizeof(title)) == ESP_OK && !strstr(title, "Not a title"));
+        assert(book_epub_chapter_title(book, 3, title, sizeof(title)) == ESP_OK && !strcmp(title, "Provisional"));
+    }
+    assert(heading_prefix_calls == prior + 3 && heading_full_calls == full && heading_prefix_bytes == bytes + 3 * 65536u);
+    assert(book_epub_chapter_title(book, 1, title, sizeof(title)) == ESP_OK && !strcmp(title, "East Gate"));
+    assert(book_epub_load(book, 0, &text) == ESP_OK);
+    html_text_free(&text);
+    assert(book_epub_chapter_title_cached(book, 0, title, sizeof(title)) == ESP_OK && !strcmp(title, "North Star"));
+    book_epub_close(book);
+
+    // 完整题头能重开命中；仅前缀读出的标题不可随索引落盘。
+    // Reopen keeps verified titles, not a title read only from an unchecked prefix.
+    assert(book_epub_open(path, &book) == ESP_OK);
+    assert(book_epub_chapter_title_cached(book, 0, title, sizeof(title)) == ESP_OK && !strcmp(title, "North Star"));
+    assert(book_epub_chapter_title_cached(book, 1, title, sizeof(title)) == ESP_OK && !strcmp(title, "East Gate"));
+    assert(book_epub_chapter_title_cached(book, 3, title, sizeof(title)) == ESP_ERR_NOT_FOUND);
+    assert(book_epub_load(book, 3, &text) == ESP_OK);
+    html_text_free(&text);
+    assert(book_epub_chapter_title_cached(book, 3, title, sizeof(title)) == ESP_OK && !strcmp(title, "Provisional"));
+    book_epub_close(book);
+    puts("EPUB cold heading: one prefix per long chapter, closed multiline titles, full-load correction and checked cache passed");
+}
+#endif
+
 int main(int argc, char **argv) {
     assert(argc > 1);
     if (argc == 4 && !strcmp(argv[1], "--recovered-toc")) {
         recovered_toc(argv[2], !strcmp(argv[3], "open"));
         return 0;
     }
+#ifdef MOGO_EPUB_TEST_HEADING_IO
+    if (argc == 3 && !strcmp(argv[1], "--cold-headings")) {
+        cold_headings(argv[2]);
+        return 0;
+    }
+#endif
     for (int a = 1; a < argc; ++a) {
         book_epub_t *book = NULL;
         if (strstr(argv[a], "/good_author_")) {
@@ -233,6 +273,12 @@ int main(int argc, char **argv) {
         }
         if (strstr(argv[a], "good_cross_chapter_opt")) {
             assert(book_epub_chapter_count(book) == 4);
+            // 未载章时的惰性标题也排除内嵌目录。/ Cold title lookup also excludes embedded navigation.
+            book_epub_t *cold = NULL;
+            char title[160] = {0};
+            assert(book_epub_open(argv[a], &cold) == ESP_OK);
+            assert(book_epub_chapter_title(cold, 0, title, sizeof(title)) == ESP_OK && !strcmp(title, "第一幕 标题"));
+            book_epub_close(cold);
             // 先关书内字体加载 ch0，再验证启用后复用 CSS 缓存仍尝试装载实际使用的字体。
             // Load ch0 with fonts off, then re-enable fonts and verify a cache hit still attempts to load the used face.
             font_open_calls = 0;
@@ -240,13 +286,13 @@ int main(int argc, char **argv) {
             html_text_t text = {0};
             assert(book_epub_load(book, 0, &text) == ESP_OK);
             assert(!font_open_calls && find_block(&text, "正文一")->align == 1 && text.image_count == 1);
+            assert(find_block(&text, "Contents")->auxiliary && text.link_count == 1);
             unsigned w = 0, h = 0;
             assert(book_epub_image_dimensions(book, 0, text.images[0], &w, &h) == ESP_OK && w == 80 && h == 20);
             html_text_free(&text);
             // 无目录标题的 ch0 已在 book_epub_load 中提取出正文 h1 标题。
             // Untitled ch0 already resolved its h1 heading during book_epub_load.
-            char title[160] = {0};
-            assert(book_epub_chapter_title(book, 0, title, sizeof(title)) == ESP_OK && !strcmp(title, "第一幕 标题"));
+            assert(book_epub_chapter_title_cached(book, 0, title, sizeof(title)) == ESP_OK && !strcmp(title, "第一幕 标题"));
             // 无样式插页不驱逐缓存；切到同深度 ch2 命中缓存且启用字体后补装字体。
             // A zero-CSS interlude retains the cache; ch2 hits the cache and preloads faces once fonts are enabled.
             assert(book_epub_load(book, 1, &text) == ESP_OK && text.image_count == 0);

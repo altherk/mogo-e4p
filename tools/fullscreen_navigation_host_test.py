@@ -38,6 +38,8 @@ static bool book_shelf_categories_menu_is_open(bool *v){return *v;}
 static void book_shelf_categories_menu_close(bool *v){*v=false;}
 static void set_reader_view(book_view_t v){s_view=v;}
 static void ui_nav_request(app_ctx_t *ctx,int tab){assert(ctx->target==-1);ctx->target=tab;}
+static unsigned opening_cancels;
+static app_redraw_t reader_open_cancel(app_ctx_t *ctx){assert(ctx->target==-1);++opening_cancels;s_view=SHELF;return APP_REDRAW_PAGE;}
 static app_redraw_t dismiss_open_error(void){s_open_error[0]=false;return APP_REDRAW_PAGE;}
 static app_redraw_t dictionary_dismiss(void){s_dictionary_selection.active=false;return APP_REDRAW_PAGE;}
 static app_redraw_t reader_landscape_notice_dismiss(app_ctx_t *ctx,bool confirm){(void)ctx;s_landscape_notice_open=false;landscape_confirmed=confirm;return APP_REDRAW_PAGE;}
@@ -78,6 +80,8 @@ int main(void) {
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && !s_shelf_categories && s_shelf_selecting);
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && !s_shelf_selecting);
     assert(expect_back(&ctx,false)==APP_REDRAW_NONE && ctx.target==-1);
+    s_view=OPENING;
+    assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_view==SHELF && opening_cancels==1 && ctx.target==-1);
     s_view=CATEGORIES; s_category_ui.command=1;
     assert(expect_back(&ctx,false)==APP_REDRAW_NONE && ctx.target==-1);
     puts("PASS: one-layer reader back, nested pickers, bookmark origin, TOC, shelf root and body-to-home");

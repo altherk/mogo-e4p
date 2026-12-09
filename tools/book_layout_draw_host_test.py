@@ -11,6 +11,7 @@ root = Path(__file__).resolve().parents[1]
 source = (root / 'main/book/book_layout.c').read_text()
 start = source.index('static void draw_page_impl(')
 end = source.index('\nvoid book_layout_draw_page(', start)
+text_start = source[source.index('size_t book_layout_page_start_offset('):source.index('size_t book_layout_page_for_offset(')]
 unit = r'''
 #include <assert.h>
 #include <stdint.h>
@@ -20,9 +21,10 @@ unit = r'''
 #include "book_layout.h"
 #include "ttf_font.h"
 static const char *s_text="IMG\ntail";
-static size_t s_count=1,s_len=8,s_pages[]={0};
+static size_t s_count=1,s_len=8,s_pages[]={0},s_lead_start,s_lead_skip,s_lead_page=SIZE_MAX;
+static int s_lead_y;
 static int s_px=10,s_lead_height,s_reading_line,s_reading_line_offset,s_tracking_px;
-static bool s_reading_line_follow_text;
+static bool s_reading_line_follow_text,s_reading_line_monochrome,s_weak_antialias;
 static EpdRect s_rect={0,0,100,100};
 static int right_slack(void){return s_rect.x;}
 static char s_line[16];
@@ -80,7 +82,7 @@ static unsigned *s_link_hits_out_count;
 void ttf_draw_text_px_observed(uint8_t *fb,int x,int y,int px,const char *text,enum EpdFontFlags a,uint8_t fg,uint8_t bg,const ttf_glyph_observer_t *o){(void)o;ttf_draw_text_px(fb,x,y,px,text,a,fg,bg);}
 void ttf_draw_text_px_spaced_observed(uint8_t *fb,int x,int y,int px,const char *text,int tracking,uint8_t fg,uint8_t bg,const ttf_glyph_observer_t *o){(void)o;ttf_draw_text_px_spaced(fb,x,y,px,text,tracking,fg,bg);}
 void ttf_draw_text_px_fitted_observed(uint8_t *fb,int x,int y,int px,const char *text,int tracking,int target,uint8_t fg,uint8_t bg,const ttf_glyph_observer_t *o){(void)o;ttf_draw_text_px_fitted(fb,x,y,px,text,tracking,target,fg,bg);}
-'''+source[source.index('typedef struct { int start, end; bool vertical; } reading_guide_span_t;'):source.index('\nvoid book_layout_set_runs(')].replace('    record_glyph(NULL, p);', '    (void)p;')+source[start:end]+r'''
+'''+source[source.index('typedef struct { int start, end; bool vertical; } reading_guide_span_t;'):source.index('\nvoid book_layout_set_runs(')].replace('    record_glyph(NULL, p);', '    (void)p;')+text_start+source[start:end]+r'''
 int main(void){
  uint8_t fb=0;
  draw_page_impl(&fb,0,s_rect,10);assert(painted==1&&baseline==45);

@@ -45,6 +45,7 @@ unit = r'''
 #include <stdio.h>
 #include <string.h>
 #include "book_policy.h"
+#include "reader_turn.h"
 
 typedef int esp_err_t;
 #define ESP_OK 0
@@ -52,6 +53,7 @@ typedef int esp_err_t;
 #define ESP_ERR_NOT_FOUND -2
 
 typedef struct { int leaf; } app_ctx_t;
+typedef enum { APP_REDRAW_NONE, APP_REDRAW_PAGE } app_redraw_t;
 typedef enum { SHELF, READING, TOC } book_view_t;
 typedef enum { READER_PANEL_NONE, READER_PANEL_TOOLS } reader_panel_t;
 typedef enum { BOOK_KIND_TXT, BOOK_KIND_EPUB, BOOK_KIND_MOBI, BOOK_KIND_AZW3 } book_kind_t;
@@ -86,12 +88,12 @@ static bool dictionary_handle(const book_layout_glyph_t *g, size_t count, int x,
 }
 
 static struct {
-    struct { size_t chapter, page; } position;
+    reader_position_t position;
     struct { char chapter_title[128]; } book;
 } s_reader_session;
 
 typedef struct { size_t chapter; size_t source_offset; const char *title; bool cached; } mock_nav_t;
-static uint32_t mock_offsets[16];
+static uint32_t mock_offsets[256];
 static const char *mock_ch_titles[16];
 static bool mock_ch_cached[16];
 static size_t mock_ch_count;
@@ -118,6 +120,7 @@ static uint32_t book_chapter_byte_offset(size_t i) { return i < mock_ch_count ? 
 static size_t book_navigation_count(void) { return mock_nav_count; }
 static size_t book_navigation_chapter(size_t i) { return i < mock_nav_count ? mock_navs[i].chapter : SIZE_MAX; }
 static size_t book_navigation_source_offset(size_t i) { return i < mock_nav_count ? mock_navs[i].source_offset : SIZE_MAX; }
+static const char *book_navigation_anchor(size_t i) { return i < mock_nav_count ? "id" : NULL; }
 static bool book_navigation_txt_position(size_t chapter, size_t text_off, size_t *out) {
     if (mock_kind != BOOK_KIND_TXT || !mock_nav_count) return false;
     size_t best = SIZE_MAX;
@@ -159,7 +162,8 @@ static size_t book_layout_page_for_offset(size_t off) {
 static void lock_draw(void) { assert(!draw_locked); draw_locked = true; ++lock_calls; }
 static void unlock_draw(void) { assert(draw_locked); draw_locked = false; }
 static void invalidate_prep(void) { ++prep_inv_calls; }
-static void save_progress(void) { ++save_calls; }
+static size_t saved_chapter;
+static void save_progress(void) { ++save_calls; saved_chapter = s_reader_session.position.chapter; }
 static void prepare_inline_image(void) { ++img_prep_calls; }
 static void reader_excerpt_reposition(void) { ++excerpt_calls; }
 static size_t current_toc_position(void) { return cur_toc_override; }
@@ -168,8 +172,25 @@ static void set_reader_view(book_view_t view) {
     if (view == READING && close_on_reading_view) { s_text = NULL; s_view = SHELF; return; }
     s_view = view;
 }
-static void skip_hidden_image_pages(app_ctx_t *ctx, int dir) {
-    (void)ctx; ++skip_calls; last_skip_dir = dir;
+static size_t hide_from = SIZE_MAX, hide_until = SIZE_MAX, hide_leading_pages;
+static bool book_layout_page_is_hidden_image(size_t page) {
+    size_t ch = s_reader_session.position.chapter;
+    return (ch >= hide_from && ch < hide_until) || (ch == 1 && page < hide_leading_pages);
+}
+static size_t reader_page_offset(size_t page) { return mock_pages[page]; }
+static void free_book(void) { s_text = NULL; }
+static bool load_chapter(app_ctx_t *ctx, size_t chapter, size_t off, bool last) {
+    (void)ctx;
+    s_reader_session.position = (reader_position_t){chapter, last ? mock_page_count - 1 : book_layout_page_for_offset(off)};
+    return true;
+}
+static bool load_chapter_at(app_ctx_t *ctx, size_t chap, size_t off, bool last,
+                            const char *anchor, size_t source) {
+    assert(anchor && source==0);
+    return load_chapter(ctx,chap,off,last);
+}
+static void count_skip(int dir) {
+    ++skip_calls; last_skip_dir = dir;
     if (drop_text_on_skip) s_text = NULL;
 }
 static bool load_chapter_byte_target(app_ctx_t *ctx, size_t chapter, uint32_t ch_start,
@@ -200,11 +221,20 @@ static int book_toc_jump_hit(uint16_t x, uint16_t y) {
 }
 '''
 
+origin_definition = BOOK.read_text().split("} reader_jump_origin_t;", 1)[0].rsplit("typedef struct {", 1)[1]
+unit += "typedef struct {" + origin_definition + "} reader_jump_origin_t;\n"
+unit += function("reader_turn_load", BOOK) + "\n"
+unit += function("reader_scan_hidden_to", BOOK) + "\n"
+unit += function("skip_hidden_image_pages", BOOK).replace(
+    "return reader_scan_hidden_to", "count_skip(direction); return reader_scan_hidden_to") + "\n"
 for name in (
+    "reader_jump_origin",
+    "reader_restore_jump_origin",
     "book_chapter_for_bytes",
     "toc_nav_for_target",
     "toc_jump_update_preview",
     "toc_jump_to_progress",
+    "reader_toc_select",
     "book_gesture_capture_drag",
 ):
     unit += function(name, BOOK) + "\n"
@@ -311,6 +341,46 @@ int main(void) {
     mock_slider_captured = true;
     assert(book_gesture_capture_drag(&ctx, 100, 520));
 
+    // 99% 落入纯隐藏书末时回到正文；不能把临时落点存为续读进度。
+    // A 99% target on a hidden-only tail falls back to text without persisting the transient landing.
+    s_text = utf8_body; s_text_len = sizeof(utf8_body)-1; s_view = TOC;
+    mock_ch_count = 2; mock_total = 10000; mock_offsets[0] = 0; mock_offsets[1] = 9500;
+    hide_from = 1; hide_until = 2;
+    s_reader_session.position = (reader_position_t){0, 0};
+    reset_counters();
+    assert(toc_jump_to_progress(&ctx, 99) && s_view == READING);
+    assert(s_reader_session.position.chapter == 0 && saved_chapter == 0 && save_calls == 2);
+    assert(s_reader_session.position.page == mock_page_count - 1 && skip_calls == 2 && last_skip_dir == -1);
+
+    // 一批还未找到正文时回目录，重载原章并保留原始页与目录元数据。
+    // Keep the TOC and restore the original page/metadata when one batch has no visible destination yet.
+    reset_counters(); s_view = TOC;
+    s_reader_session.position = (reader_position_t){0, 1};
+    s_selected_toc = 0; s_jump_page = 1; s_jump_offset = 8;
+    copy_text(s_reader_session.book.chapter_title, sizeof(s_reader_session.book.chapter_title), "original");
+    mock_ch_count = 131; mock_total = 13100;
+    for (size_t i = 0; i < mock_ch_count; ++i) mock_offsets[i] = i * 100;
+    hide_from = 1; hide_until = 130;
+    assert(!toc_jump_to_progress(&ctx, 1) && s_view == TOC && save_calls == 1 && saved_chapter == 0);
+    assert(s_reader_session.position.chapter == 0 && s_reader_session.position.page == 1);
+    assert(s_selected_toc == 0 && s_jump_page == 1 && s_jump_offset == 8 && !strcmp(s_reader_session.book.chapter_title, "original"));
+    // 目录明选纯隐藏章保留原页；若同章稍后有正文，前进到第一处可见页。
+    // Explicitly selecting an all-hidden chapter retains the origin; a mixed chapter lands at its first visible page.
+    mock_ch_count=mock_nav_count=3;
+    mock_navs[1]=(mock_nav_t){1,0,"选中的章",true};
+    mock_page_count=4;mock_pages[0]=0;mock_pages[1]=80;mock_pages[2]=160;mock_pages[3]=240;
+    s_view=TOC;s_text="visible";s_reader_session.position=(reader_position_t){0,1};s_selected_toc=0;
+    strcpy(s_reader_session.book.chapter_title,"原章节");
+    reset_counters();hide_from=1;hide_until=2;
+    assert(reader_toc_select(&ctx,1)==APP_REDRAW_PAGE && s_view==TOC);
+    assert(s_reader_session.position.chapter==0 && s_reader_session.position.page==1);
+    assert(save_calls==1 && saved_chapter==0 && s_selected_toc==0 && !excerpt_calls);
+    assert(!strcmp(s_reader_session.book.chapter_title,"原章节"));
+    reset_counters();hide_from=hide_until=SIZE_MAX;hide_leading_pages=2;
+    assert(reader_toc_select(&ctx,1)==APP_REDRAW_PAGE && s_view==READING);
+    assert(s_reader_session.position.chapter==1 && s_reader_session.position.page==2);
+    assert(save_calls==2 && saved_chapter==1 && s_selected_toc==1 && excerpt_calls==1);
+    assert(!strcmp(s_reader_session.book.chapter_title,"选中的章"));
     puts("PASS: TOC progress jump (fast same-chapter, cross-chapter byte target, 0%/100% boundaries, rollback, pure-RAM preview, slider capture, locale sort)");
     return 0;
 }
@@ -324,7 +394,7 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build") as folder:
             "cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
             "-fsanitize=address,undefined",
             "-I", str(ROOT / "main/book"),
-            str(path / "test.c"),
+            str(path / "test.c"), str(ROOT / "main/book/reader_turn.c"),
             "-o", str(path / "test"),
         ],
         check=True,

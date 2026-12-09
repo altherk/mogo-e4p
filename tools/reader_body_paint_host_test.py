@@ -80,6 +80,8 @@ static void ui_reader_notice_confirm_draw(uint8_t *fb,const char *message,const 
 static void ui_text_set_system_scale(bool on){(void)on;}
 static void ui_nav_status(uint8_t *fb){(void)fb;++chrome_calls;}
 static void draw_reader_header(uint8_t *fb){(void)fb;++chrome_calls;}
+static bool book_layout_page_has_chapter_lead(size_t page){return page==0;}
+static int book_layout_chapter_lead_y(size_t page){(void)page;return 0;}
 static void draw_vertical_heading(uint8_t *fb,EpdRect body){(void)fb;(void)body;++chrome_calls;}
 static void draw_vertical_heading_text(uint8_t *fb,EpdRect body,const char *title,const char *label){(void)title;(void)label;draw_vertical_heading(fb,body);}
 static bool book_layout_page_chapter_title(size_t page,char *title,size_t capacity){(void)page;if(capacity)title[0]=0;return false;}

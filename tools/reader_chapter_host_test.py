@@ -169,11 +169,12 @@ static void heading_cases(void) {
     // 章首装饰图 + h3<br/> 标题（典型精排 EPUB/AZW3/MOBI）：关闭书内样式时折叠装饰图与原文标题并启用标题样式。
     // Leading decorative banner + split h3 heading: uniform mode folds banner and heading and enables the band.
     title = "第001章 初生";
-    html = "<div class='top'><img src='../Images/top1.png'/></div>"
+    html = "<div class='top'><img role='presentation' src='../Images/top1.png'/></div>"
            "<h3 class='head'><span class='num'>第001章</span><br/>初生</h3><p>正文第一段</p>";
     c = read_candidate_styled(true, true);
     assert(!c.lead_skip && !c.lead_height);
     reader_chapter_resolve_lead(&c.content, c.toc_title, false, true, 900, 294, &lead);
+    assert(c.content.blocks[0].decorative_image && !c.content.blocks[0].css_background);
     assert(!strcmp(lead.label, "第001章") && !strcmp(lead.heading, "初生"));
     assert(lead.lead_skip == c.content.blocks[3].offset && lead.lead_height == 294);
     // 开启隐藏插图（含夜间模式）时，即使保留书内样式也能跳过隐藏首图并启用标题样式。
@@ -209,6 +210,25 @@ static void heading_cases(void) {
     c = read_candidate_styled(false, true);
     assert(!c.lead_skip && !c.lead_height);
     html_text_free(&c.content);
+    // 匹配题头也不能把真实图片误认成装饰（包括同名图片或空 alt）。
+    // A matching heading cannot turn a real image into artwork to fold, even with the same name or empty alt.
+    html = "<div class='top'><img alt='' src='../Images/top1.png'/></div>"
+           "<h3>第001章 初生</h3><p>正文</p>";
+    c = read_candidate_styled(false, true);
+    assert(!c.content.blocks[0].decorative_image && c.lead_start == c.content.blocks[1].offset);
+    assert(c.lead_skip == c.content.blocks[2].offset && c.lead_height == 294);
+    html_text_free(&c.content);
+    html = "<img role='none' src='banner.png'/><img src='plate.jpg'/><h3>第001章 初生</h3><p>正文</p>";
+    c = read_candidate_styled(false, true);
+    assert(c.content.blocks[0].decorative_image && !c.content.blocks[1].decorative_image);
+    assert(c.lead_start == c.content.blocks[2].offset && c.lead_skip == c.content.blocks[3].offset);
+    assert(c.lead_height == 294);
+    html_text_free(&c.content);
+    html = "<a href='#plate'><img role='presentation' src='plate.jpg'/></a><h3>第001章 初生</h3><p>正文</p>";
+    c = read_candidate_styled(false, true);
+    assert(!c.content.blocks[0].decorative_image && c.lead_start == c.content.blocks[1].offset);
+    assert(c.lead_skip == c.content.blocks[2].offset && c.lead_height == 294);
+    html_text_free(&c.content);
     // 隐藏插图下的纯插图页不预留题头，确保跨章跳过路径仍可识别。
     // Image-only chapter with hidden images reserves nothing so chapter-skip still detects it.
     html = "<img src='plate.jpg'/>";
@@ -236,6 +256,87 @@ static void heading_cases(void) {
         html = "<p><a href='#ch1'>第001章 初生</a></p><p>正文</p>";
         c = read_candidate_styled(false, true);
         assert(c.lead_skip == 0 && c.lead_height == 294);
+        html_text_free(&c.content);
+        title = "Dawn";
+        html = "<h1>Dawn</h1><p>Dawn.</p><p>She woke.</p>";
+        c = read_candidate_styled(false, true);
+        assert(c.lead_skip == c.content.blocks[1].offset && c.lead_height == 294);
+        html_text_free(&c.content);
+        html = "<h1>Dawn</h1><h2 id='section'>Dawn at Sea</h2><p>She woke.</p>";
+        c = read_candidate_styled(false, true);
+        assert(c.lead_skip == c.content.blocks[1].offset && c.lead_height == 294);
+        html_text_free(&c.content);
+        html = "<h3>Dawn<sup><a epub:type='noteref' href='#note'>[1]</a></sup></h3><p id='note'>Explanation.</p>";
+        c = read_candidate_styled(false, true);
+        assert(c.content.link_count == 1 && !c.content.links[0].image_noteref);
+        assert(!c.lead_skip && !c.lead_height);
+        html_text_free(&c.content);
+        title = "第001章 初生";
+        html = "<h2>第001章</h2><h4 id='section'>初生</h4><p>正文</p>";
+        c = read_candidate_styled(false, true);
+        assert(c.lead_skip == c.content.blocks[1].offset && c.lead_height == 294);
+        html_text_free(&c.content);
+        title = "Dusk";
+        html = "<h1>Dusk</h1><h4>Dusk patrol: a coded signal</h4><p>She woke.</p>";
+        c = read_candidate_styled(false, true);
+        assert(c.lead_skip == c.content.blocks[1].offset && c.lead_height == 294);
+        html_text_free(&c.content);
+        title = "第001章 初生";
+        html = "<h2>第001章</h2><p>初生</p><p>初生。</p>";
+        c = read_candidate_styled(false, true);
+        assert(c.lead_skip == c.content.blocks[2].offset && c.lead_height == 294);
+        html_text_free(&c.content);
+        title = "Dawn";
+        html = "<p>Dawn broke over the bay.</p><p>She woke.</p>";
+        c = read_candidate_styled(false, true);
+        assert(!c.lead_skip && c.lead_height == 294);
+        html_text_free(&c.content);
+        title = "Run";
+        html = "<p>Run.</p><p>He bolted out of the house.</p>";
+        c = read_candidate_styled(false, true);
+        assert(!c.lead_skip && c.lead_height == 294);
+        html_text_free(&c.content);
+        html = "<p>— Run</p><p>He bolted out of the house.</p>";
+        c = read_candidate_styled(false, true);
+        assert(!c.lead_skip && c.lead_height == 294);
+        html_text_free(&c.content);
+        title = "Nowhere";
+        html = "<p>Now here</p><p>Then there, then home.</p>";
+        c = read_candidate_styled(false, true);
+        assert(!c.lead_skip && c.lead_height == 294);
+        html_text_free(&c.content);
+        title = "Now here";
+        html = "<p>Now　here</p><p>Then there, then home.</p>";
+        c = read_candidate_styled(false, true);
+        assert(c.lead_skip == c.content.blocks[1].offset && c.lead_height == 294);
+        html_text_free(&c.content);
+        title = "Run";
+        html = "<p>Run</p><p>He bolted out of the house.</p>";
+        c = read_candidate_styled(false, true);
+        assert(c.lead_skip == c.content.blocks[1].offset && c.lead_height == 294);
+        html_text_free(&c.content);
+        title = "第一章 Run";
+        html = "<h2>第一章</h2><p>Run.</p><p>He bolted out of the house.</p>";
+        c = read_candidate_styled(false, true);
+        assert(c.lead_skip == c.content.blocks[1].offset && c.lead_height == 294);
+        html_text_free(&c.content);
+        title = "Dawn";
+        html = "<nav epub:type='toc'><h4>Dawn</h4><p><a href='#main'>Dawn</a></p></nav>"
+               "<h1 id='main'>Dawn</h1><p>Main text.</p>";
+        c = read_candidate_styled(false, true);
+        assert(c.content.count == 4 && c.content.blocks[0].auxiliary && c.content.blocks[1].auxiliary);
+        assert(!c.content.blocks[2].auxiliary && c.content.link_count == 1);
+        assert(c.content.links[0].offset < c.lead_start && c.lead_start == c.content.blocks[2].offset);
+        assert(c.lead_skip == c.content.blocks[3].offset && c.lead_height == 294);
+        html_text_free(&c.content);
+        html = "<nav epub:type='toc'><h4>Dawn</h4></nav><p>Ordinary body.</p>";
+        c = read_candidate_styled(false, true);
+        assert(!c.lead_skip && !c.lead_height && c.content.blocks[0].auxiliary);
+        html_text_free(&c.content);
+        title = "Across the Bay";
+        html = "<p>the Bay</p><p>She woke.</p>";
+        c = read_candidate_styled(false, true);
+        assert(!c.lead_skip && c.lead_height == 294);
         html_text_free(&c.content);
         title = "第005章 轻装动力臂";
         html = "<p>韩萧看着桌上的轻装动力臂，陷入沉思。</p>";

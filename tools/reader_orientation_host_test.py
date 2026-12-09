@@ -115,7 +115,7 @@ layout += r'''
 #define READER_FOOTER_PROGRESS_SPACE 19
 #define READER_EDGE_PROGRESS_SPACE 12
 enum {MARGIN_LEFT,MARGIN_RIGHT,MARGIN_TOP,MARGIN_BOTTOM,MARGIN_COUNT};
-enum {READING,SHELF,TOC};
+enum {READING,SHELF,TOC,OPENING};
 enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_SETTINGS};
 typedef struct {int unused;} book_shake_gate_t;
 typedef struct {void *acc;uint8_t *fb;int64_t now_ms;bool user_activity;} app_ctx_t;
@@ -313,6 +313,9 @@ int main(void){
  assert(reader_page_offset(s_reader_session.position.page)==anchor&&s_orientation_retry_ms==125000);
  // 竖屏目标失败但原布局恢复：系统入口仍必须清理到竖屏；双失败也不能留下无效借用。
  // If portrait fails but the old layout restores, the system boundary still closes in portrait; double failures must also release invalid borrows.
+ s_view=OPENING;int opens_saves=saves, opens_renders=rendered, opens_builds=build_attempt;
+ assert(!on_system_overlay(&ctx)&&saves==opens_saves&&rendered==opens_renders&&build_attempt==opens_builds);
+ s_view=READING;
  fail_mask=1;build_attempt=0;on_system_overlay(&ctx);assert(direction==0&&s_view==SHELF&&!s_text&&!s_orientation.automatic);
  open_book();s_orientation.automatic=true;fail_mask=3;build_attempt=0;
  assert(reader_orientation_apply(DISPLAY_ORIENTATION_RIGHT));assert(direction==0&&s_view==SHELF&&!s_text&&!s_reader_session.layout_owned&&!s_orientation.automatic);

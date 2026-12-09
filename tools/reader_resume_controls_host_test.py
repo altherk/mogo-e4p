@@ -68,6 +68,8 @@ static void copy_text(char *to,size_t cap,const char *from){snprintf(to,cap,"%s"
 static void lock_draw(void){assert(!draw_locked);draw_locked=true;}
 static void unlock_draw(void){assert(draw_locked);draw_locked=false;}
 static void invalidate_prep(void){}
+static uint32_t layout_generation;
+static uint32_t book_layout_generation(void){return layout_generation;}
 static bool book_file_path_supported(const char *path){return path&&*path;}
 // 合并后的 toggle/turn 正文会调题头重算；本测试不验证它，桩为空并把依赖的全局补齐。
 // The merged toggle/turn bodies call the heading refresh; this test never asserts it, so stub
@@ -84,10 +86,19 @@ static bool book_layout_build_blocks(const char *text,size_t len,const void *blo
 static void save_progress(void){++saves;}
 static unsigned excerpt_repositions;
 static void reader_excerpt_reposition(void){++excerpt_repositions;}
-static size_t book_chapter_count(void){return 2;}
-static bool load_chapter(app_ctx_t *ctx,size_t chapter,int off,bool last){(void)ctx;(void)off;if(load_failed)return false;s_chapter=chapter;s_page=last?book_layout_page_count()-1:0;return true;}
+static size_t test_chapters,load_error_at;
+static unsigned loads;
+static size_t book_chapter_count(void){return test_chapters;}
+static bool load_chapter(app_ctx_t *ctx,size_t chapter,size_t off,bool last){
+ (void)ctx;assert(chapter<test_chapters);++loads;
+ if(load_failed||chapter==load_error_at)return false;
+ ++layout_generation;s_chapter=chapter;s_page=last?book_layout_page_count()-1:book_layout_page_for_offset(off);return true;
+}
 static void set_reader_view(int view){s_view=view;}
-static void skip_hidden_image_pages(app_ctx_t *ctx,int dir){(void)ctx;(void)dir;}
+static size_t s_selected_toc,s_jump_page;
+static bool hidden_chapter[131];
+static size_t reader_page_offset(size_t page){return book_layout_page_start_offset(page);}
+static bool book_layout_page_is_hidden_image(size_t page){(void)page;return hidden_chapter[s_chapter];}
 static uint8_t app_settings_reader_full_pages(void){return full_pages;}
 static int effect=1;
 static int app_settings_reader_turn_effect(void){return effect;}
@@ -107,6 +118,7 @@ static void book_layout_set_first_line_indent(unsigned em){assert(draw_locked);l
 static void book_layout_set_first_line_indent_adjust(int px){assert(draw_locked);layout_adjustment=px;}
 """
 unit += f'\n#include "{ROOT / "main/book/reader_turn.c"}"\n'
+unit += 'static reader_hidden_cursor_t s_hidden_turn;\n'
 unit += function('reader_turn_load', BOOK) + '\n'
 from reader_reflow_test_code import reflow_code
 unit += reflow_code("indent")
@@ -126,7 +138,8 @@ static void reset(bool full,bool tools,size_t page,size_t chapter){
  s_reader_panel=tools?READER_PANEL_TOOLS:READER_PANEL_NONE;s_reader_slider=2;
  reflows=paints=saves=s_stats_pending_turns=s_session_turns=s_turns=s_unsaved=excerpt_repositions=0;
  s_progress_frame_ms=1;
- failed_reflows=0;load_failed=false;full_pages=0;s_reader_text_frame=s_reader_stable_frame=true;
+ failed_reflows=0;load_failed=false;full_pages=0;
+ memset(hidden_chapter,0,sizeof(hidden_chapter));s_hidden_turn.direction=0;test_chapters=2;load_error_at=SIZE_MAX;loads=0;s_reader_text_frame=s_reader_stable_frame=true;
  s_reader_turn_pending=s_water_turn_pending=s_reader_cleanup=false;s_jump_offset=0;
  s_reader_image_refresh_pending=false;s_page_images=NULL;
 }
@@ -177,6 +190,52 @@ int main(void){
  reset(true,false,2,0);test_images=2;s_reader_slider=-1;assert(turn_page(&ctx,1)==APP_REDRAW_AREA&&!s_water_turn_pending&&!s_reader_turn_pending);
  reset(true,false,2,0);test_images=0;s_reader_text_frame=s_reader_stable_frame=false;s_reader_slider=-1;
  assert(turn_page(&ctx,1)==APP_REDRAW_AREA&&!s_water_turn_pending&&!s_reader_turn_pending);
+ // 走到隐藏章所在的两端时保持原页，不记页数或续读，也不重画空页。
+ // A hidden chapter at either edge does not change the position, turn count, checkpoint or frame.
+ for(int dir=-1;dir<=1;dir+=2){
+  size_t chapter=dir==1?0:1,page=dir==1?8:0;
+  reset(false,false,page,chapter);s_reader_slider=-1;hidden_chapter[1-chapter]=true;
+  s_selected_toc=3;s_jump_page=page;s_jump_offset=page*layout_span+1;
+  strcpy(s_reader_session.book.chapter_title,"TOC section");
+  assert(turn_page(&ctx,dir)==APP_REDRAW_NONE);
+  assert(s_chapter==chapter&&s_page==page&&s_selected_toc==3&&s_jump_page==page);
+  assert(s_jump_offset==page*layout_span+1&&!strcmp(s_reader_session.book.chapter_title,"TOC section"));
+  assert(!s_unsaved&&!paints&&!journal_turns);
+  hidden_chapter[1-chapter]=false;
+ }
+ // 一次处理不完的隐藏章不得使翻页卡死；下一次同向按键从未扫描章继续。
+ // A long hidden run cannot trap a turn; the next same-direction input resumes at the unscanned chapter.
+ for(int dir=-1;dir<=1;dir+=2){
+  size_t from=dir==1?0:130,to=130-from,page=dir==1?8:0,landing=8-page;
+  reset(false,false,page,from);s_reader_slider=-1;test_chapters=131;
+  for(size_t i=1;i<130;++i)hidden_chapter[i]=true;
+  s_selected_toc=3;s_jump_page=page;s_jump_offset=page*layout_span+1;
+  strcpy(s_reader_session.book.chapter_title,"TOC section");
+  assert(turn_page(&ctx,dir)==APP_REDRAW_NONE);
+  assert(s_chapter==from&&s_page==page&&s_selected_toc==3&&s_jump_page==page);
+  assert(s_jump_offset==page*layout_span+1&&!strcmp(s_reader_session.book.chapter_title,"TOC section"));
+  assert(s_hidden_turn.next_chapter==to&&s_hidden_turn.direction==dir&&loads==130);
+  assert(!paints&&!journal_turns&&!s_unsaved&&!saves);
+  assert(turn_page(&ctx,dir)==APP_REDRAW_AREA&&s_chapter==to&&s_page==landing);
+  assert(paints==1&&journal_turns==1&&!s_hidden_turn.direction&&loads==131);
+ }
+ // 重新排版或反向操作会取消旧游标；扫描失败不保存隐藏章。
+ // Reflow or reversal discards an old cursor; scan failures never save a hidden chapter.
+ for(int cancel=0;cancel<2;++cancel){
+  reset(false,false,8,0);s_reader_slider=-1;test_chapters=131;
+  for(size_t i=1;i<130;++i)hidden_chapter[i]=true;
+  assert(turn_page(&ctx,1)==APP_REDRAW_NONE&&s_hidden_turn.direction==1);
+  if(cancel){
+   ++layout_generation;
+   assert(turn_page(&ctx,1)==APP_REDRAW_NONE&&s_chapter==0&&s_page==8&&loads==260);
+   assert(s_hidden_turn.direction==1&&s_hidden_turn.generation==layout_generation);
+  }else{
+   assert(turn_page(&ctx,-1)==APP_REDRAW_AREA&&s_page==7&&!s_hidden_turn.direction);
+  }
+ }
+ reset(false,false,8,0);s_reader_slider=-1;test_chapters=4;hidden_chapter[1]=true;load_error_at=2;
+ assert(turn_page(&ctx,1)==APP_REDRAW_NONE&&s_chapter==0&&s_page==8&&loads==3);
+ assert(!s_hidden_turn.direction&&!paints&&!journal_turns&&!saves);
  test_images=0;
  reset(false,true,0,0);assert(turn_page(&ctx,-1)==APP_REDRAW_PAGE);
  assert(s_chrome_visible[0]&&!s_toolbar&&s_page==0&&!paints&&!s_stats_pending_turns&&!excerpt_repositions);

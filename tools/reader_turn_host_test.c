@@ -43,6 +43,11 @@ static reader_turn_result_t move(fixture_t *f, int direction) {
     return move_with(f, direction, true);
 }
 
+static size_t long_chapter_pages(void) { return 301; }
+static bool middle_pages_hidden(size_t page) { return page > 0 && page < 300; }
+
+static bool all_pages_hidden(size_t page) { (void)page; return true; }
+
 int main(void) {
     fixture_t f = {.position = {1, 1}};
     assert(move(&f, 1) == READER_TURN_MOVED && f.position.page == 2);
@@ -79,6 +84,21 @@ int main(void) {
     assert(move(&f, 1) == READER_TURN_EDGE && f.saves == 0 && f.loads == 0);
     assert(move(&f, 0) == READER_TURN_EDGE && f.position.chapter == 2 && f.position.page == 3);
 
+    // 同一章内的隐藏页只读内存，不消耗跨章预算；到边界与 I/O 失败有不同结果。
+    // Same-chapter hidden pages use no I/O budget; a book edge and a failed load are distinct outcomes.
+    for (int dir = -1; dir <= 1; dir += 2) {
+        f = (fixture_t){.position = {0, dir > 0 ? 1 : 299}};
+        reader_turn_ops_t ops = {.context = &f, .load = load};
+        reader_hidden_result_t scan = reader_turn_skip_hidden(&f.position, dir, 1, long_chapter_pages,
+                                                              middle_pages_hidden, &ops);
+        assert(scan.status == READER_HIDDEN_VISIBLE && !f.loads && f.position.page == (dir > 0 ? 300 : 0));
+        scan = reader_turn_skip_hidden(&f.position, dir, 1, long_chapter_pages, all_pages_hidden, &ops);
+        assert(scan.status == READER_HIDDEN_EDGE && !f.loads);
+        f = (fixture_t){.position = {1, dir > 0 ? 300 : 0}, .fail = true};
+        scan = reader_turn_skip_hidden(&f.position, dir, 3, long_chapter_pages, all_pages_hidden, &ops);
+        assert(scan.status == READER_HIDDEN_FAILED && f.loads == 1 && f.position.chapter == 1);
+    }
+
     reader_turn_frame_t frame = {.area_redraw = true, .from_text = true,
         .from_stable = true, .water_effect = true, .chapter_changed = true};
     reader_turn_effects_t effect = reader_turn_effects(&frame);
@@ -105,5 +125,5 @@ int main(void) {
     frame.area_redraw = false;
     effect = reader_turn_effects(&frame);
     assert(!effect.text && !effect.water && effect.footer_strong);
-    puts("PASS: real turn control order, loader-owned failure positions, book edges and frame effects");
+    puts("PASS: real turn control order, loader-owned failure positions, bounded hidden scans, book edges and frame effects");
 }

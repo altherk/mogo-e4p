@@ -5,7 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
-- 关闭「书内样式」后，EPUB / AZW3 / MOBI 书籍的「标题样式」现会忽略 CSS 背景底图，折叠章首装饰图与 `h1`–`h6`/匹配段落原文标题，并在标题后接插图时照常渲染标题样式，切换开关即时生效；封面页、纯插图页及含图片脚注的原文题头保持不变。/ Turning off Book Styles now makes EPUB, AZW3, and MOBI heading styles ignore CSS body backdrops, fold leading decorative banners and matching `h1`–`h6` or plain-paragraph titles, and keep heading bands when illustrations follow, updating immediately on toggle while leaving covers, illustration-only pages, and image-noteref headings intact.
+- 关闭「书内样式」后，章节标题样式仍可在章首插图之后生效；独立正文句、书内目录、独立小节、真实插图和两类脚注保留。翻页会跳过纯隐藏底图，书末不会多出空白页；遇到连续的大段隐藏章节，同向再翻可继续跳过；开书扫描隐藏章节时可取消，目录跳转不把隐藏落点写为续读点，「上一章」会越过纯隐藏章。没有正式目录题头时保留 EPUB 的完整多行章名。/ With Book Styles off, heading styles still apply after opening illustrations. Standalone body sentences, embedded contents, subsections, real illustrations, and both footnote types remain. Turns skip hidden-only backdrops without adding a blank final page, and another same-direction turn continues past a long hidden run. Opening can be cancelled while scanning hidden chapters. TOC jumps never save a hidden landing, Previous Chapter skips hidden-only chapters, and EPUB fallback titles keep all lines of a heading.
+- 阅读行高按字体实际字身计算，上下边距可调至 138 px；竖排给超宽旋转字形留出列间空隙，零右边距也不裁掉它们。/ Reader line height follows the font’s em, top and bottom margins reach 138 px, and oversized rotated glyphs in vertical text keep both column clearance and their ink at zero right margin.
 - 待机、关机壁纸可按样式选择「快速」（一轮清屏）或「标准」（三轮清屏，默认）；透明书封、透明背景阅读票根和书架拼贴沿用原有方式。TF 卡全屏图片预览统一使用快速刷新。/ Standby and shutdown wallpapers offer per-style Fast (one clear) and Standard (three clears, default). Transparent covers, transparent reading tickets and bookshelf collages retain their existing behavior. Full-screen TF image previews always use Fast.
 
 ## v1.3.1 · 2026-12-08

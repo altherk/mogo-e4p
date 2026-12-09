@@ -43,6 +43,7 @@ HARNESS = r'''
 #include <string.h>
 #include <sys/stat.h>
 #include "reader_session.h"
+#include "reader_turn.h"
 #include "memory_peak.h"
 #include "book_source.h"
 #include "book_layout.h"
@@ -59,7 +60,8 @@ HARNESS = r'''
 #define MALLOC_CAP_8BIT 2
 #define MALLOC_CAP_INTERNAL 4
 #define UI_LOCK_WIDTH 684
-typedef struct {unsigned now_ms;} app_ctx_t;
+typedef struct {unsigned now_ms; int leaf;} app_ctx_t;
+typedef enum {APP_REDRAW_NONE, APP_REDRAW_PAGE} app_redraw_t;
 typedef struct {bool present,mounted;} board_sd_info_t;
 typedef struct pending_progress {
     char path[BOOK_STORE_PATH_MAX]; book_progress_t value;
@@ -67,7 +69,7 @@ typedef struct pending_progress {
 } pending_progress_t;
 struct book_progress_watch {int unused;};
 typedef struct {int unused;} reader_dims_ctx_t;
-enum {SHELF,READING,READER_PANEL_NONE=0};
+enum {SHELF,READING,OPENING,READER_PANEL_NONE=0};
 static pending_progress_t *s_pending;
 static reader_session_t s_reader_session;
 static reader_orientation_t s_orientation;
@@ -88,7 +90,7 @@ static const char *app_settings_book_background_path(void){return background_pat
 static char s_open_error[128];
 static char s_message[256],s_latest_path[BOOK_STORE_PATH_MAX],s_reader_notice[128];
 static char s_chapter_heading_title[128],s_chapter_heading_label[32],s_chapter_toc_title[128];
-static bool s_reader_return_home,s_book_fonts_applied;
+static bool s_reader_return_home,s_book_fonts_applied,s_scan_pending;
 static bool s_shelf_key_mode,s_shelf_key_paint_pending,s_save_failed;
 static bool s_water_turn_pending,s_reader_turn_pending,s_reader_text_frame,s_reader_stable_frame,s_excerpt_forward;
 static bool s_reader_entry_full,s_reader_image_refresh_pending,s_clear_confirm,s_batch_confirm;
@@ -123,7 +125,7 @@ static const memory_peak_heap_t ample={1000000,1000000,1000000,1000000};
 static memory_peak_heap_t peak_heap, after_covers, after_prefetch, after_glyphs;
 static bool peak_busy, cover_busy, draw_busy;
 static unsigned peak_finishes;
-static unsigned checkpoints, cover_quiesces, cover_cancels;
+static unsigned checkpoints, checkpoint_closes, checkpoint_successes, cover_quiesces, cover_cancels;
 static int s_shelf_covers;
 static void book_shelf_covers_cancel(int *state){assert(state==&s_shelf_covers);++cover_cancels;}
 static void invalidate_covers(void){book_shelf_covers_cancel(&s_shelf_covers);peak_heap=after_covers;event('c');}
@@ -152,7 +154,7 @@ static esp_err_t pico_boot_book_begin(const char *path){
     if(checkpoint_attempt<checkpoint_error_count)return checkpoint_errors[checkpoint_attempt++];
     return ESP_OK;
 }
-static void pico_boot_book_end(bool ok){(void)ok;}
+static void pico_boot_book_end(bool ok){++checkpoint_closes;checkpoint_successes += ok;}
 size_t book_open_min_psram_block(const char *path){return strstr(path,".txt")?50000:0;}
 static char s_requested_open[288];
 static bool s_requested_open_home, s_requested_resume;
@@ -225,8 +227,24 @@ static void book_excerpt_reset(void){}
 static void reader_bind_chapter(void){s_text=s_reader_session.content.utf8;}
 static void release_page_images(void){s_page_images=NULL;}
 bool book_progress_load(const char *path,uint32_t size,book_progress_t *out){(void)path;++persist_calls;event('P');if(!has_persisted||persisted.file_size!=size)return false;*out=persisted;return true;}
-static bool load_chapter(app_ctx_t *ctx,size_t chapter,size_t offset,bool end){(void)ctx;assert(!end);event('L');loaded_chapter=chapter;loaded_offset=offset;if(load_fails)return false;s_reader_session.content.utf8=malloc(8);strcpy(s_reader_session.content.utf8,"text");reader_bind_chapter();s_reader_session.position.chapter=chapter;s_reader_session.position.page=2;s_page_images=(void*)1;return true;}
-static void skip_hidden_image_pages(app_ctx_t *ctx,int direction){(void)ctx;assert(direction==1);event('H');if(skip_loses){reader_session_release_chapter(&s_reader_session);reader_bind_chapter();}}
+static size_t hide_before, hide_from;
+static unsigned chapter_loads;
+static int64_t clock_us, chapter_cost;
+static int64_t esp_timer_get_time(void){return clock_us;}
+bool book_layout_page_is_hidden_image(size_t page){
+    (void)page; size_t chapter=s_reader_session.position.chapter;
+    return chapter<hide_before || chapter>=hide_from;
+}
+static size_t reader_page_offset(size_t page){return page*40;}
+static bool load_chapter(app_ctx_t *ctx,size_t chapter,size_t offset,bool end){
+    (void)ctx;event('L');++chapter_loads;clock_us+=chapter_cost;loaded_chapter=chapter;loaded_offset=offset;
+    if(load_fails || (skip_loses&&chapter_loads>1)) return false;
+    reader_session_release_chapter(&s_reader_session);
+    s_reader_session.content.utf8=malloc(8);strcpy(s_reader_session.content.utf8,"text");reader_bind_chapter();
+    s_reader_session.position=(reader_position_t){chapter,end?book_layout_page_count()-1:2};s_page_images=(void*)1;
+    return true;
+}
+static void prepare_inline_image(void){}
 static bool shelf_hidden_load(const char *path){assert(!strcmp(path,s_reader_session.book.path));event('B');return hidden;}
 static esp_err_t shelf_hidden_save(const char *path,bool hide){(void)path;assert(!hide);hidden=false;event('b');return ESP_OK;}
 static void copy_text(char *dst,size_t cap,const char *src);
@@ -249,13 +267,15 @@ static void reset(void){
     prefetch_borrowed=false;free_book();while(s_pending)pending_discard(s_pending->path);
     assert(!watch_count&&!reader_session_has_source(&s_reader_session));
     s_reader_session=(reader_session_t){0};s_text=NULL;s_open_error[0]=s_message[0]=s_latest_path[0]=0;
+    assert(!s_open_pending.peak);
+    chapter_loads=0;hide_before=0;hide_from=SIZE_MAX;clock_us=chapter_cost=0;
     supported=sd_present=sd_mounted=regular=true;deleted=unreadable=false;
     embedded=true;hide_images=hidden=save_fails=load_fails=skip_loses=fail_watch=false;
     global_px=59;fail_reserve=source_error=0;file_size=2000;chapters=12;
     reserve_calls=persist_calls=source_opens=source_closes=0;has_persisted=false;
     s_view=SHELF;s_reader_return_home=true;
     events[0]=0;
-    checkpoints=cover_quiesces=cover_cancels=peak_finishes=0;
+    checkpoints=checkpoint_closes=checkpoint_successes=cover_quiesces=cover_cancels=peak_finishes=0;
     usb_active=weather_evict_result=false;
     bookmark_migrated=0;bookmark_migrate_calls=weather_evict_calls=0;
     checkpoint_error_count=checkpoint_attempt=0;
@@ -270,6 +290,35 @@ static void seed(const char *path,bool dirty,uint32_t size){
 }
 int main(void){
     app_ctx_t ctx={.now_ms=12345};const char *a="/sdcard/  测试书 \t.epub",*b="/flash/other.txt";
+    // 每批交回页面，最后只提交真实正文；同一次扫描中可取消且不写位置。
+    // Return to the page between slices; only visible content commits, and cancel never checkpoints a candidate.
+    reset();hide_before=130;chapters=131;ctx.leaf=5;
+    unsigned journal_before=journal_records, excerpt_before=excerpt_begins;
+    assert(open_book(&ctx,a) && s_view==OPENING && chapter_loads==1 && !peak_finishes && !checkpoint_closes);
+    for(unsigned tick=0;tick<32;++tick){
+        assert(reader_open_tick(&ctx)==APP_REDRAW_NONE && s_view==OPENING && chapter_loads==1+4*(tick+1));
+        assert(journal_records==journal_before && excerpt_begins==excerpt_before);
+    }
+    assert(reader_open_tick(&ctx)==APP_REDRAW_PAGE && s_view==READING && loaded_chapter==130 && chapter_loads==131);
+    assert(journal_records==journal_before+1 && excerpt_begins==excerpt_before+1 && peak_finishes==1 && checkpoint_successes==1);
+    reset();hide_before=7;chapter_cost=30000;ctx.leaf=5;assert(open_book(&ctx,a) && s_view==OPENING);
+    assert(reader_open_tick(&ctx)==APP_REDRAW_NONE && chapter_loads==2);
+    unsigned records=journal_records, excerpts=excerpt_begins;
+    events[0]=0;
+    assert(reader_open_cancel(&ctx)==APP_REDRAW_PAGE && s_view==SHELF && ctx.leaf==5);
+    assert(!strchr(events,'S') && journal_records==records && excerpt_begins==excerpts);
+    assert(checkpoint_closes==1 && !checkpoint_successes && peak_finishes==1 && source_closes==1 && !watch_count);
+    reader_open_finish_pending(&ctx,false);
+    assert(peak_finishes==1 && checkpoint_closes==1 && source_closes==1);
+    // 旧续读点在隐藏书末时向回找可见页。/ Recover a legacy resume point at a hidden tail.
+    reset();hide_from=5;has_persisted=true;
+    persisted=(book_progress_t){.file_size=2000,.chapter=6,.byte_off=80};
+    assert(app_book_request_resume(a)&&open_requested_book(&ctx)&&s_view==OPENING);
+    while (s_view==OPENING) {assert(chapter_loads<16);(void)reader_open_tick(&ctx);}
+    assert(s_view==READING && s_reader_return_home && loaded_chapter==4 && loaded_offset==0);
+    reset();hide_before=12;assert(open_book(&ctx,a) && s_view==OPENING);
+    while (s_view==OPENING) (void)reader_open_tick(&ctx);
+    assert(s_view==SHELF && s_open_error[0] && !checkpoint_successes && !watch_count);
     for(int preflight=0;preflight<9;++preflight){
         reset();switch(preflight){case 0:supported=false;break;case 1:sd_present=false;break;case 2:sd_mounted=false;break;case 3:deleted=true;break;case 4:unreadable=true;break;case 5:regular=false;break;case 6:file_size=-1;break;case 7:file_size=(off_t)UINT32_MAX+1;break;case 8:file_size=BOOK_STORE_FLASH_FILE_MAX+1;break;}
         assert(!open_checked(&ctx,preflight==8?b:a));assert(!reserve_calls&&!source_opens&&!*events);
@@ -325,7 +374,7 @@ int main(void){
     reset();assert(open_checked(&ctx,a));assert(!strcmp(s_reader_session.book.title,"测试书"));
     assert(loaded_chapter==0&&loaded_offset==0&&s_px==59&&s_view==READING);
     assert(s_reader_entry_full&&s_reader_image_refresh_pending&&s_stats_last_ms==ctx.now_ms);
-    assert(!strcmp(events,"RSFYAROETPXLHSB"));
+    assert(!strcmp(events,"RSFYAROETPXLSB"));
     assert(cover_quiesces==1&&cover_cancels==1&&checkpoints==1);report("first");
     // 同书重开会交还干净预留；第二次预留不能合并。/ Reopening drops a clean reservation, so the second reserve cannot be merged.
     reserve_calls=0;fail_reserve=2;events[0]=0;assert(!open_checked(&ctx,a));
@@ -362,7 +411,8 @@ int main(void){
     assert(pending_find(a)&&pending_find(a)->dirty&&pending_find(b)->dirty&&!hidden&&!s_book_fonts_applied);
     assert(!strcmp(s_reader_session.book.path,b)&&source_closes==1&&!strncmp(events,"RSF",3));report("switch-dirty");
     for(int failure=0;failure<2;++failure){reset();load_fails=failure==0;skip_loses=failure==1;
-        assert(!open_checked(&ctx,a));assert(!reader_session_has_source(&s_reader_session)&&!s_text&&!watch_count);
+        if (failure) {hide_before=1;assert(open_book(&ctx,a) && s_view==OPENING);assert(reader_open_tick(&ctx)==APP_REDRAW_PAGE);}
+        else assert(!open_checked(&ctx,a));assert(!reader_session_has_source(&s_reader_session)&&!s_text&&!watch_count);
         assert(source_closes==1&&s_view==SHELF);report("chapter-error");free_book();free_book();assert(source_closes==1);
     }
     for(int cycle=0;cycle<100;++cycle){reset();hide_images=true;assert(open_checked(&ctx,a));assert(!s_reader_image_refresh_pending&&bookmark_snapshot);free_book();free_book();assert(!bookmark_snapshot);assert(!s_text&&!watch_count&&!reader_session_has_source(&s_reader_session));}
@@ -422,14 +472,17 @@ def main():
                  if re.search(r'^static [^\n]+\b' + name + r'\(', source, re.M)]
     functions += ['copy_text', 'clean_filename', 'pending_find', 'pending_reserve',
                   'pending_restore', 'pending_discard', 'pending_mark_latest', 'free_book']
-    functions += [name for name in ('reader_open_replace', 'reader_open_describe', 'reader_open_load')
-                  if re.search(r'^static [^\n]+\b' + name + r'\(', source, re.M)]
-    functions.extend(['cancel_auto_resume', 'app_book_request_open', 'app_book_request_open_from_home',
-                      'app_book_request_resume', 'open_book_preflight', 'open_book_impl',
-                      'open_book_attempt', 'show_open_error', 'open_book', 'open_requested_book'])
+    functions.extend(['reader_open_replace', 'reader_open_describe', 'reader_open_load', 'reader_turn_load',
+                      'cancel_auto_resume', 'app_book_request_open', 'app_book_request_open_from_home',
+                      'app_book_request_resume', 'open_book_preflight', 'reader_open_commit', 'open_book_impl',
+                      'open_book_attempt', 'show_open_error', 'reader_open_finish_pending', 'reader_open_cancel',
+                      'reader_open_slice_expired', 'reader_open_tick', 'open_book', 'open_requested_book'])
     code = HARNESS
     if '#include "reader_open.h"' in source:
         code += '\n#include "reader_open.h"\n'
+    start = source.index("typedef enum { BOOK_OPEN_FAILED")
+    end = source.index("static reader_open_pending_t s_open_pending;")
+    code += source[start:end] + "static reader_open_pending_t s_open_pending;\n"
     for name in functions:
         body = extract(source, name)
         if name == 'pending_reserve':
@@ -453,7 +506,7 @@ def main():
                  '-I' + str(ROOT / 'tools/book_layout_stubs')]
         if 'app_font_suppress_reading_antialias' in source:
             flags += ['-DMOGO_READER_NIGHT_27=1']
-        sources = [str(ROOT / 'main/book/reader_session.c'), str(test)]
+        sources = [str(ROOT / 'main/book/reader_session.c'), str(ROOT / 'main/book/reader_turn.c'), str(test)]
         if '#include "reader_open.h"' in source:
             sources.append(str(args.controller))
         subprocess.run(flags + sources + ['-o', str(binary)], check=True)

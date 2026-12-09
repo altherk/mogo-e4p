@@ -45,7 +45,7 @@
 // 索引载荷格式随标题/锚点池化而变：旧缓存里的定长字段读不出指针，必须整体失效。
 // The index payload changed with the title/anchor pooling: fixed fields in an old cache cannot be
 // turned back into pointers, so every older cache has to lapse.
-#define EPUB_CACHE_VERSION 14u
+#define EPUB_CACHE_VERSION 16u
 #define EPUB_META_CACHE_VERSION 2u
 #define EPUB_BODY_CACHE_VERSION 1u
 #define EPUB_CSS_MAX (256u * 1024u)
@@ -89,6 +89,8 @@ typedef struct {
     int zip_index; ///< ZIP 条目 / ZIP entry
     uint32_t offset; ///< spine 累计原始字节 / Cumulative source bytes in spine
     const char* title; ///< 池内标题 / Title inside the pool
+    const char* heading_preview; ///< 仅本次打开的前缀标题，不写缓存 / In-memory prefix title, never cached
+    bool heading_probed; ///< 本次打开已尝试前缀探测 / Prefix query attempted in this open
     bool titled; ///< 已从目录命名 / Named from navigation
     bool nav_titled; ///< 正式 NCX/NAV 指向本章 / Linked by the authored navigation
     bool heading_checked; ///< 缺目录标题时已检查正文 / Body checked for a missing navigation label
@@ -265,7 +267,8 @@ static bool epub_cache_load(const char* source, book_epub_t* book) {
         chapter_t entry;
         ok = fread(&entry, sizeof(entry), 1, cache) == 1;
         if (!ok) break;
-        entry.title = NULL;
+        entry.title = entry.heading_preview = NULL;
+        entry.heading_probed = false;
         book->chapters[i] = entry;
         ok = cache_read_text(book, cache, &book->chapters[i].title);
     }
@@ -326,7 +329,8 @@ static void epub_cache_save(const char* source, const book_epub_t* book) {
     bool ok = fwrite(&payload, 1, sizeof(payload), cache) == sizeof(payload);
     for (size_t i = 0; ok && i < book->count; ++i) {
         chapter_t entry = book->chapters[i];
-        entry.title = NULL;
+        entry.title = entry.heading_preview = NULL;
+        entry.heading_probed = false;
         ok = fwrite(&entry, sizeof(entry), 1, cache) == 1 &&
              cache_write_text(cache, book->chapters[i].title);
     }
@@ -1146,56 +1150,70 @@ void book_epub_set_fonts_enabled(book_epub_t *book, bool on) {
 }
 bool book_epub_is_comic(const book_epub_t *book) { return book && book->comic; }
 size_t book_epub_chapter_count(const book_epub_t *book) { return book ? book->count : 0; }
-// 从已载入的章节 HTML 解析首个 h1-h3 标题，避免载章后再次解压同一 ZIP 条目。
-// Extract the first h1-h3 heading from an already-loaded chapter buffer to avoid inflating the ZIP entry twice.
-static void chapter_heading_from_html(book_epub_t *book, size_t i, const char *html, size_t len) {
+// 复用解析出的同一题头元素，段内换行以空格保留词边界。
+// Reuse one parsed heading element, with spaces between its rendered text blocks.
+static bool chapter_heading_text(const html_text_t *text, char title[EPUB_TITLE_CAP]) {
+    size_t used = 0;
+    for (size_t i = text->heading_first; i < text->heading_end; ++i) {
+        const blk_t *block = &text->blocks[i];
+        if (block->image >= 0 || !block->len) continue;
+        if (!used && block->offset >= 65536u) break;
+        const char *label = text->utf8 + block->offset;
+        if (used && used + 1 >= EPUB_TITLE_CAP - 1) break;
+        size_t room = EPUB_TITLE_CAP - 1 - used - (used != 0);
+        size_t n = block->len < room ? block->len : room;
+        while (n < block->len && n && ((unsigned char)label[n] & 0xc0) == 0x80) --n;
+        if (!n) break;
+        if (used) title[used++] = ' ';
+        memcpy(title + used, label, n);
+        used += n;
+        if (n < block->len) break;
+    }
+    title[used] = 0;
+    return used != 0;
+}
+
+static void chapter_heading_from_blocks(book_epub_t *book, size_t i, const html_text_t *text) {
     chapter_t *chapter = &book->chapters[i];
-    if (chapter->titled || chapter->heading_checked || !html) return;
+    if (chapter->titled || chapter->heading_checked) return;
     chapter->heading_checked = true;
-    const char *end = html + (len < 65536 ? len : 65536);
-    const char *at = html;
-    while (at < end && *at) {
-        const char *open = memchr(at, '<', (size_t)(end - at));
-        if (!open || end - open < 4) break;
-        if ((open[1] == 'h' || open[1] == 'H') && open[2] >= '1' && open[2] <= '3' &&
-            (space(open[3]) || open[3] == '>')) {
-            const char *body = memchr(open + 3, '>', (size_t)(end - open - 3));
-            if (!body) break;
-            ++body;
-            char title[EPUB_TITLE_CAP] = "";
-            const char *cursor = body;
-            while (cursor < end && (size_t)(cursor - body) < 1024) {
-                const char *tag = memchr(cursor, '<', (size_t)(end - cursor));
-                if (!tag) break;
-                if (!decode((span_t){cursor, (size_t)(tag - cursor)}, title, sizeof(title), true, false)) break;
-                if (end - tag >= 4 && tag[1] == '/' && (tag[2] == 'h' || tag[2] == 'H') && tag[3] == open[2]) {
-                    size_t n = strlen(title);
-                    while (n && title[n - 1] == ' ') title[--n] = 0;
-                    if (n) { chapter->title = text_intern_cap(book, title, EPUB_TITLE_CAP); chapter->titled = true; book->headings_dirty = true; }
-                    break;
-                }
-                cursor = memchr(tag, '>', (size_t)(end - tag));
-                if (!cursor) break;
-                ++cursor;
-            }
-            if (chapter->titled) break;
-        }
-        at = open + 1;
+    chapter->heading_preview = NULL;
+    char title[EPUB_TITLE_CAP];
+    if (!chapter_heading_text(text, title)) return;
+    const char *stored = text_intern_cap(book, title, EPUB_TITLE_CAP);
+    if (stored) {
+        chapter->title = stored;
+        chapter->titled = book->headings_dirty = true;
     }
 }
 
-// 目录缺项时只解析当前可见章节的标题，不在开书时解压所有章节。
-// Resolve missing navigation labels lazily so opening a large book remains fast.
+// 冷查只读一次有界前缀；不完整、未校验的输入不产生可持久化章名。
+// Read a bounded prefix once; unchecked partial input must not produce a persistent title.
 static void chapter_heading(book_epub_t *book, size_t i) {
     chapter_t *chapter = &book->chapters[i];
-    if (chapter->titled || chapter->heading_checked) return;
-    char *html = NULL; size_t len = 0;
-    if (load_entry(book, chapter->zip_index, &html, &len) != ESP_OK) {
-        chapter->heading_checked = true;
-        return;
+    if (chapter->titled || chapter->heading_checked || chapter->heading_probed) return;
+    chapter->heading_probed = true;
+    size_t size = zip_entry_size(book->zip, chapter->zip_index);
+    if (!size || size > EPUB_ENTRY_MAX) return;
+    size_t prefix = size < 65536u ? size : 65536u;
+    char *html = psram(prefix);
+    if (!html) return;
+    esp_err_t err = prefix == size ? zip_extract(book->zip, chapter->zip_index, html, prefix)
+                                   : zip_extract_prefix(book->zip, chapter->zip_index, html, prefix);
+    html_text_t text = {0};
+    if (err == ESP_OK && html_to_heading_prefix(html, prefix, &text) == ESP_OK) {
+        if (prefix == size) chapter_heading_from_blocks(book, i, &text);
+        else {
+            char title[EPUB_TITLE_CAP];
+            if (chapter_heading_text(&text, title)) chapter->heading_preview = text_intern_cap(book, title, EPUB_TITLE_CAP);
+        }
     }
-    chapter_heading_from_html(book, i, html, len);
+    html_text_free(&text);
     free(html);
+}
+
+static const char *chapter_display_title(const chapter_t *chapter) {
+    return !chapter->titled && chapter->heading_preview ? chapter->heading_preview : chapter->title;
 }
 
 static bool front_matter_title(const char *title) {
@@ -1690,14 +1708,15 @@ static void navigation_prepare(book_epub_t *book) {
         // 无正式目录时仅检查书前少量正文题头，避免打开大 EPUB 时解压全部章节。
         // With no authored TOC, inspect only early headings instead of inflating every chapter.
         if (!authored && !reached_chapters && i < 6 && !chapter->titled) chapter_heading(book, i);
-        bool front = front_matter_title(chapter->title) ||
-                     (!chapter->titled && front_matter_path(zip_entry_name(book->zip, chapter->zip_index)));
+        const char *label = chapter_display_title(chapter);
+        bool front = front_matter_title(label) ||
+                     (!chapter->titled && !chapter->heading_preview && front_matter_path(zip_entry_name(book->zip, chapter->zip_index)));
         chapter->toc_visible = !front;
         if (chapter->toc_visible) {
             if (book->visible_index) book->visible_index[book->navigation_count] = (uint16_t)i;
             ++book->navigation_count;
         }
-        if (!front && numbered_chapter_title(chapter->title)) reached_chapters = true;
+        if (!front && numbered_chapter_title(label)) reached_chapters = true;
     }
     book->navigation_ready = true;
 }
@@ -1773,9 +1792,10 @@ size_t book_epub_navigation_source_offset(book_epub_t *book, size_t position) {
 esp_err_t book_epub_chapter_title(book_epub_t *book, size_t i, char *buf, size_t cap) {
     if (!book || i >= book->count || !buf || !cap) return ESP_ERR_INVALID_ARG;
     chapter_heading(book, i);
-    buf[0] = 0; size_t n = strlen(book->chapters[i].title);
+    const char *label = chapter_display_title(&book->chapters[i]);
+    buf[0] = 0; size_t n = strlen(label);
     if (n >= cap) return ESP_ERR_INVALID_SIZE;
-    memcpy(buf, book->chapters[i].title, n + 1); return ESP_OK;
+    memcpy(buf, label, n + 1); return ESP_OK;
 }
 esp_err_t book_epub_chapter_title_cached(const book_epub_t *book, size_t i, char *buf, size_t cap) {
     if (!book || i >= book->count || !buf || !cap) return ESP_ERR_INVALID_ARG;
@@ -2286,7 +2306,6 @@ esp_err_t book_epub_load_target(book_epub_t *book, size_t i, const char *anchor,
     memset(out, 0, sizeof(*out)); if (!book || i >= book->count) return ESP_ERR_INVALID_ARG;
     char *text; size_t len; esp_err_t err = load_entry(book, book->chapters[i].zip_index, &text, &len);
     if (err != ESP_OK) return err;
-    chapter_heading_from_html(book, i, text, len);
     size_t css_len = 0;
     bool css_borrowed = false;
     char *css = chapter_css(book, zip_entry_name(book->zip, book->chapters[i].zip_index),
@@ -2327,7 +2346,10 @@ esp_err_t book_epub_load_target(book_epub_t *book, size_t i, const char *anchor,
     }
     if (!css_borrowed) free(css);
     free(text);
-    if (err == ESP_OK) chapter_breaks_prepare(book, i, out);
+    if (err == ESP_OK) {
+        chapter_heading_from_blocks(book, i, out);
+        chapter_breaks_prepare(book, i, out);
+    }
     return err;
 }
 esp_err_t book_epub_load_anchor(book_epub_t *book, size_t i, const char *anchor,

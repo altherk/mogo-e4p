@@ -48,6 +48,7 @@ typedef struct {
     bool chapter_start; ///< 已核实的正文章首，另起一页 / Verified body chapter start, begins a new page
     bool linked; ///< 全段为链接文字，不能仅凭书名当正文题头 / Entire block is linked text, not a body heading by label alone
     bool auxiliary; ///< 目录及书前信息容器内的文字 / Text inside navigation or front-matter containers
+    bool decorative_image; ///< 文档显式标注为展示用图片 / Image explicitly marked presentational
     bool css_background; ///< 来自 body CSS 背景图，关闭书内样式时忽略 / From body CSS background-image, ignored when book styles are off
     int image; ///< 图片序号，文字为 -1 / Image index, -1 for text
     uint32_t image_width, image_height; ///< 有界头部探测，未知为零 / Probed dimensions, zero when unknown
@@ -83,6 +84,7 @@ typedef struct {
     size_t len; ///< 不含结尾零的字节数 / Bytes excluding terminating NUL
     blk_t* blocks; ///< 模块分配的非空块表 / Owned nonempty block table
     size_t count; ///< 块数 / Block count
+    size_t heading_first, heading_end; ///< 首个闭合、非辅助 h1–h3 的半开块区间；end 为零表示无 / First closed non-auxiliary h1–h3 block range, end zero if absent
     char** images; ///< 相对图片路径 / Relative image paths
     size_t image_count; ///< 图片数 / Image count
     html_run_t* runs; ///< 模块分配的 run 表，被块表借用 / Owned run table, borrowed by the blocks
@@ -97,6 +99,9 @@ typedef struct {
 
 /// 输出须为空；成功交出所有权，失败清空输出；空输入成功且零块。/ Output must be empty; success transfers ownership, failure clears output; empty input succeeds with zero blocks.
 esp_err_t html_to_blocks(const char* html, size_t len, html_text_t* out);
+/// 只探测前缀；找到首个闭合正文题头后不再解析后续标记。输出只用于读取题头。
+/// Probe a prefix, stopping at the first closed body heading. Use the output only for that heading.
+esp_err_t html_to_heading_prefix(const char* html, size_t len, html_text_t* out);
 /// 先应用书内 CSS，再应用页面内样式；两段输入均只借用。/ Apply in-book CSS before page styles; both inputs are borrowed.
 esp_err_t html_to_blocks_with_css(const char* html, size_t len,
                                    const char* css, size_t css_len, html_text_t* out);
@@ -126,6 +131,9 @@ bool html_text_decode_uri(const char* src, size_t len, char* dst, size_t cap, si
 /// 在已解析锚点表中查找精确匹配的 fragment，命中时写入正文偏移并返回 true。
 /// Look up an exact fragment match in parsed anchors and return its normalized text offset.
 bool html_text_find_anchor(const html_text_t* text, const char* fragment, size_t fragment_len, size_t* offset);
+
+/// 判定阅读页可打开的数字脚注文字。/ Recognize numeric note labels accepted by the reader.
+bool html_text_note_is_marker(const char *text, size_t len);
 /// 从已解析的正文块表中提取位于 offset 的脚注段落纯文本到 out（NUL 结尾）；
 /// 拒绝段中返回锚点，剥离段首 "[N]" 标记并按 UTF-8 字符边界截断追加省略号。
 /// Extract one plain-text footnote paragraph at offset into NUL-terminated out, rejecting

@@ -253,6 +253,9 @@ int ttf_draw_text_px_vertical(
 /// How many pixels a vertical column of this text takes; same measure ttf_draw_text_px_vertical
 /// returns, so UI layout can reserve room for it.
 int ttf_vertical_text_height_px(int pixel_height, const char* text, int tracking_px);
+/// 测量竖排中旋转墨迹的最大横向宽度，沿用绘制字体段，归还原字体槽。
+/// Measure maximum cross-column ink width of rotated glyphs using the draw runs; restore the original face.
+int ttf_vertical_rotated_ink_width_px(int pixel_height, const char *text);
 
 void ttf_measure_line(int size, const char* text, int* above, int* below);
 void ttf_measure_line_px(int pixel_height, const char* text, int* above, int* below);

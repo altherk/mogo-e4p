@@ -92,6 +92,7 @@ const char *app_settings_font_path(void) { return "builtin"; }
 
 static uint8_t s_fb[684 * 1216];
 static unsigned s_dark_pixels;
+int epd_rotated_display_width(void){return 684;}
 void epd_draw_pixel(int x, int y, uint8_t c, uint8_t *fb) {
     if (!fb || x < 0 || x >= 684 || y < 0 || y >= 1216) return;
     fb[y * 684 + x] = c;
@@ -334,6 +335,7 @@ def main():
             "#pragma once\n#include <stdint.h>\n"
             "typedef struct { int x, y, width, height; } EpdRect;\n"
             "enum EpdFontFlags { EPD_DRAW_ALIGN_LEFT = 1, EPD_DRAW_ALIGN_RIGHT = 2, EPD_DRAW_ALIGN_CENTER = 4 };\n"
+            "int epd_rotated_display_width(void);\n"
             "void epd_draw_pixel(int x, int y, uint8_t color, uint8_t *fb);\n"
         )
         (work / "settings.h").write_text(

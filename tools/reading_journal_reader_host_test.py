@@ -21,7 +21,7 @@ unit = r'''
 #include <string.h>
 #include "book_file_path.h"
 #define ESP_OK 0
-enum {READING,SHELF,CATEGORIES,SEARCH,PRESET_RENAME};
+enum {READING,SHELF,CATEGORIES,SEARCH,PRESET_RENAME,OPENING};
 enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_SETTINGS,READER_PANEL_BACKGROUND,READER_PANEL_TYPOGRAPHY_PRESETS};
 typedef struct {int64_t now_ms;} app_ctx_t;
 static int s_reader_slider;
@@ -80,6 +80,7 @@ static int s_orientation;
 static void reader_orientation_cancel(int *state){(void)state;}
 static bool on_system_overlay_opts(app_ctx_t *ctx,bool save_after){(void)ctx;++overlay_calls;overlay_saved_after=save_after;return false;}
 static void unlock_draw(void){}
+static void reader_open_finish_pending(app_ctx_t *ctx,bool success){(void)ctx;(void)success;}
 static void save_progress(void){++saves;mock_pending.dirty=false;mock_pending.progress_saved=true;mock_pending.persisted_revision=mock_revision;}
 static int book_progress_set_last_path(const char *p){assert(!strcmp(p,"/book.epub"));++latest;++mock_revision;return ESP_OK;}
 '''

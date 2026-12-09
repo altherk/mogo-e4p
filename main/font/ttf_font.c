@@ -3259,6 +3259,30 @@ int ttf_draw_text_px_rotated(
     return cell;
 }
 
+int ttf_vertical_rotated_ink_width_px(int pixel_height, const char *text) {
+    if (!font_ready || !text) return 0;
+    pixel_height = clamp_px(pixel_height);
+    const int saved = ttf_font_selected();
+    int width = 0;
+    bool in_digits = false, rotate_digits = false;
+    const char *cursor = text;
+    while (*cursor) {
+        size_t start = (size_t)(cursor - text);
+        uint32_t cp = decode_utf8(&cursor);
+        const bool digit = cp >= '0' && cp <= '9';
+        if (digit && !in_digits) rotate_digits = vertical_digit_run_rotates(cursor);
+        in_digits = digit;
+        if (digit ? !rotate_digits : !vertical_rotated_cp(vertical_substitute_cp(cp))) continue;
+        run_apply(start);
+        uint32_t draw_cp;
+        bool rotate;
+        const glyph_entry_t *glyph = vertical_glyph_for(cp, pixel_height, &draw_cp, &rotate);
+        if (glyph && (digit || rotate) && glyph->bitmap && glyph->height > width) width = glyph->height;
+    }
+    ttf_font_select(saved);
+    return width;
+}
+
 int ttf_draw_text_px_vertical_observed(
     uint8_t* framebuffer, int x, int y, int pixel_height, const char* text,
     int tracking_px, uint8_t fg, uint8_t bg, const ttf_glyph_observer_t *observer
@@ -3268,6 +3292,9 @@ int ttf_draw_text_px_vertical_observed(
     pixel_height = clamp_px(pixel_height);
     warm_runs(pixel_height, text);
     const int baseline = ttf_ascender_px(pixel_height);
+    const int screen_width = epd_rotated_display_width();
+    const int rotation_em = ttf_em_px(pixel_height);
+    const int rotation_ascender = rotation_em < pixel_height ? ttf_em_ascender_px(pixel_height) : baseline;
     // 字身框取字体自己的全角步进，而不是请求的字号：这个字体在给定 px 下全角只走约 0.69 em，
     // 拿 px 当框会把半角数字往右推四分之一个字，题头编号就和汉字不在一条竖轴上。
     // The cell is the font's own fullwidth advance, not the requested pixel size: this face advances
@@ -3332,7 +3359,24 @@ int ttf_draw_text_px_vertical_observed(
         } else if (!centered) in_centered_run = false;
         if (cp != ' ' && cp != '\t') {
             if (rotate) {
-                blit_rotated(framebuffer, x, y, cell, pixel_height, baseline, glyph, fg, bg);
+                const int left = pixel_height - baseline + glyph->top - glyph->height;
+                int fit = left;
+                if (rotation_em < pixel_height) {
+                    // 横向落在实际字身内，纵向推进与字形尺寸不变；超宽墨迹不裁切，居中分摊。
+                    // Fit cross-column ink in the real em, without changing advance or scale. Center oversized ink.
+                    fit = rotation_em - rotation_ascender + glyph->top - glyph->height;
+                    int room = rotation_em - glyph->height;
+                    if (room < 0) fit = room / 2;
+                    else if (fit < 0) fit = 0;
+                    else if (fit > room) fit = room;
+                }
+                // 零边距的边列向屏内借位，保留超宽字形及原有纵向推进。
+                // Shift edge columns' ink onto the screen without shrinking wide glyphs or changing vertical advance.
+                if (x >= 0 && x < screen_width && glyph->height <= screen_width) {
+                    if (fit < -x) fit = -x;
+                    if (fit > screen_width - x - glyph->height) fit = screen_width - x - glyph->height;
+                }
+                blit_rotated(framebuffer, x + (fit - left), y, cell, pixel_height, baseline, glyph, fg, bg);
             } else {
                 // 全角句读抬到字格右上角；半角字形（数字、西文标点）按整串在字身框里水平居中，
                 // 否则整串会贴着左边，看起来和汉字错开半格。

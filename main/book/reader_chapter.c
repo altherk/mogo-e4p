@@ -51,71 +51,71 @@ static bool block_is_hidden_image(const blk_t *block, bool book_styles, bool ima
     return !images_visible || (!book_styles && block->css_background);
 }
 
-static bool block_has_image_noteref(const html_text_t *content, const blk_t *block) {
+static bool block_has_noteref(const html_text_t *content, const blk_t *block) {
     for (size_t i = 0; i < content->link_count; ++i) {
         const html_link_t *link = &content->links[i];
-        if (link->image_noteref && link->offset >= block->offset &&
-            link->offset < block->offset + block->len)
+        if (link->offset >= block->offset + block->len) break;
+        if (link->offset >= block->offset && link->offset < content->len &&
+            link->len <= content->len - link->offset &&
+            (link->image_noteref || html_text_note_is_marker(content->utf8 + link->offset, link->len)))
             return true;
     }
     return false;
 }
 
-// 去除空白与常见标题分隔符，用于普通段落标题的严格比对，避免吞掉正文首段。
-// Strip whitespace and heading separators for strict plain-paragraph matching so body prose is never folded.
-static void normalize_heading_text(const char *src, char *dst, size_t cap) {
+static bool block_has_anchor(const html_text_t *content, const blk_t *block) {
+    for (size_t i = 0; i < content->anchor_count; ++i) {
+        size_t offset = content->anchors[i].offset;
+        if (offset >= block->offset && offset - block->offset < block->len) return true;
+    }
+    return false;
+}
+
+// 只有标题标签忽略分隔符；普通段落保留标点与词界，只统一空白宽度。
+// Only tagged headings ignore separators; plain prose retains punctuation and word boundaries.
+static void normalize_heading_text(const char *src, char *dst, size_t cap, bool tagged) {
     if (!dst || !cap) return;
     dst[0] = 0;
     if (!src) return;
     size_t out = 0;
+    bool pending_space = false;
     for (size_t i = 0; src[i] && out + 1 < cap;) {
         unsigned char c = (unsigned char)src[i];
-        if (c == ' ' || (c >= '\t' && c <= '\r') || c == ':' || c == '-' || c == '_' ||
-            c == '|' || c == '/' || c == '.') {
-            ++i;
+        size_t space = c == ' ' || (c >= '\t' && c <= '\r') ? 1u :
+            c == 0xc2 && (unsigned char)src[i + 1] == 0xa0 ? 2u :
+            !strncmp(src + i, "　", 3) ? 3u : 0u;
+        if (space) {
+            pending_space = !tagged && out != 0;
+            i += space;
             continue;
         }
-        if (c == 0xc2 && (unsigned char)src[i + 1] == 0xa0) { i += 2; continue; }
-        if ((c == 0xe3 && (unsigned char)src[i + 1] == 0x80 &&
-             ((unsigned char)src[i + 2] == 0x80 || (unsigned char)src[i + 2] == 0x81)) ||
-            (c == 0xef && (unsigned char)src[i + 1] == 0xbc && (unsigned char)src[i + 2] == 0x9a) ||
-            (c == 0xe2 && (unsigned char)src[i + 1] == 0x80 && (unsigned char)src[i + 2] == 0x94) ||
-            (c == 0xc2 && (unsigned char)src[i + 1] == 0xb7)) {
-            i += c == 0xc2 ? 2 : 3;
-            continue;
+        if (tagged) {
+            if (c < 0x80 && strchr(":-_|/.", c)) { ++i; continue; }
+            if (!strncmp(src + i, "、", 3) || !strncmp(src + i, "：", 3) ||
+                !strncmp(src + i, "—", 3)) { i += 3; continue; }
+            if (!strncmp(src + i, "·", 2)) { i += 2; continue; }
+        }
+        if (pending_space) {
+            if (out + 2 >= cap) break;
+            dst[out++] = ' ';
+            pending_space = false;
         }
         dst[out++] = src[i++];
     }
     dst[out] = 0;
 }
 
-static bool has_extra_sentence_punct(const char *text, const char *toc) {
-    static const char *const marks[] = {"。", "，", "“", "”", "；"};
-    for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); ++i) {
-        if (strstr(text, marks[i]) != NULL && strstr(toc, marks[i]) == NULL) return true;
-    }
-    return false;
-}
-
-static bool plain_block_matches_heading(const char *text, const char *toc,
-                                        const char *heading, const char *label) {
+static bool normalized_heading_matches(const char *text, const char *toc,
+                                       const char *heading, const char *label, bool tagged) {
     char norm_text[128], norm_toc[128], norm_head[128], norm_label[64];
-    normalize_heading_text(text, norm_text, sizeof(norm_text));
+    normalize_heading_text(text, norm_text, sizeof(norm_text), tagged);
     if (!norm_text[0]) return false;
-    normalize_heading_text(toc, norm_toc, sizeof(norm_toc));
-    normalize_heading_text(heading, norm_head, sizeof(norm_head));
-    normalize_heading_text(label, norm_label, sizeof(norm_label));
-    if ((norm_toc[0] && !strcmp(norm_text, norm_toc)) ||
-        (norm_head[0] && !strcmp(norm_text, norm_head)) ||
-        (norm_label[0] && !strcmp(norm_text, norm_label)))
-        return true;
-    size_t text_len = strlen(norm_text), toc_len = strlen(norm_toc);
-    if (text_len >= 3 && toc_len >= text_len && strstr(norm_toc, norm_text) != NULL)
-        return true;
-    if (toc_len >= 3 && text_len <= toc_len + 24 && strstr(norm_text, norm_toc) != NULL &&
-        !has_extra_sentence_punct(norm_text, norm_toc))
-        return true;
-    return false;
+    normalize_heading_text(toc, norm_toc, sizeof(norm_toc), tagged);
+    normalize_heading_text(heading, norm_head, sizeof(norm_head), tagged);
+    normalize_heading_text(label, norm_label, sizeof(norm_label), tagged);
+    return (norm_toc[0] && !strcmp(norm_text, norm_toc)) ||
+           (norm_head[0] && !strcmp(norm_text, norm_head)) ||
+           (norm_label[0] && !strcmp(norm_text, norm_label));
 }
 
 static void split_chapter_title(const char *toc_title, char heading[128], char label[32]) {
@@ -150,14 +150,25 @@ static void split_chapter_title(const char *toc_title, char heading[128], char l
     }
 }
 
+// 只在已知章号与章名之间容许分隔差异，例如「第一章：初生」与「第一章 初生」。
+// Allow separator variants only between an explicit chapter label and its matching title.
+static bool plain_numbered_title_matches(const char *text, const char *heading, const char *label) {
+    if (strncmp(label, "第", strlen("第")) || !heading[0]) return false;
+    char body_title[128], body_label[32];
+    split_chapter_title(text, body_title, body_label);
+    return body_label[0] && normalized_heading_matches(body_label, NULL, NULL, label, false) &&
+           normalized_heading_matches(body_title, NULL, heading, NULL, false);
+}
+
 static size_t fold_heading_run(const html_text_t *content, size_t start, bool uniform,
                                bool book_styles, bool images_visible,
                                const char *toc_title, const char *heading, const char *label,
                                size_t *end_out, bool *noteref_blocked) {
     size_t cursor = start, matched = 0, last_end = start;
+    bool needs_title_after_label = false;
     *noteref_blocked = false;
-    // 最多看四个标题块：标题可能被拆成"第一章"、"出发"、"——副标题"这样几块。
-    // Up to four heading blocks: a heading can arrive split across several.
+    // 原书模式保留最多四段的旧规则；统一模式只允许未带跳转锚点的第二段补全单独的章号。
+    // Authored mode keeps the legacy four-block rule; uniform mode only lets an unanchored second block complete a lone chapter number.
     while (cursor < content->count && matched < 4) {
         const blk_t *block = &content->blocks[cursor];
         if (uniform && matched > 0 &&
@@ -166,8 +177,9 @@ static size_t fold_heading_run(const html_text_t *content, size_t start, bool un
             ++cursor;
             continue;
         }
-        if (block->image >= 0) break;
+        if (block->image >= 0 || (uniform && block->auxiliary)) break;
         bool is_heading_tag = uniform ? (block->heading || block->heading_level > 0) : block->heading;
+        if (uniform && matched && (!needs_title_after_label || block_has_anchor(content, block))) break;
         if (!is_heading_tag && (!uniform || block->linked)) break;
         char body_heading[128] = {0};
         size_t len = block->len;
@@ -181,17 +193,25 @@ static size_t fold_heading_run(const html_text_t *content, size_t start, bool un
         const char *trimmed = body_heading;
         while (*trimmed == ' ' || *trimmed == '\t' || !strncmp(trimmed, "　", 3))
             trimmed += (*trimmed == ' ' || *trimmed == '\t') ? 1 : 3;
-        bool hit = is_heading_tag
-            ? heading_text_matches(trimmed, toc_title, heading, label)
-            : plain_block_matches_heading(trimmed, toc_title, heading, label);
-        if (!hit) break;
-        // 装饰题头不带链接热区；若会吞掉图片脚注，改用可点的原文题头。
-        // Decorative leads have no hit targets; keep the authored headings if folding would hide an image note.
-        if (block_has_image_noteref(content, block)) {
+        // 统一模式仅按完整章名或章号折叠，不把含有相同字样的小节吞掉。
+        // In uniform mode require a whole title or chapter number, not a section that merely contains it.
+        const bool require_exact = uniform || !is_heading_tag;
+        bool hit = !require_exact ? heading_text_matches(trimmed, toc_title, heading, label)
+            : normalized_heading_matches(trimmed, toc_title, heading,
+                                         uniform && needs_title_after_label ? NULL : label, is_heading_tag);
+        if (!hit && uniform && !is_heading_tag && !matched)
+            hit = plain_numbered_title_matches(trimmed, heading, label);
+        // 脚注文字本身可能令严格匹配失败；此时也不能用题头带盖掉已匹配的章号。
+        // Note labels can defeat a strict match; in that case do not replace the already matched chapter number either.
+        if (block_has_noteref(content, block) &&
+            (hit || (is_heading_tag && heading_text_matches(trimmed, toc_title, heading, label)))) {
             *noteref_blocked = true;
             *end_out = start;
             return 0;
         }
+        if (!hit) break;
+        needs_title_after_label = !matched && label[0] &&
+            normalized_heading_matches(trimmed, NULL, NULL, label, is_heading_tag);
         ++matched;
         ++cursor;
         last_end = cursor;
@@ -225,27 +245,28 @@ void reader_chapter_resolve_lead(const html_text_t *content, const char *toc_tit
     // Reserve nothing when the whole chapter is hidden images or blanks so image-only skipping stays intact.
     if (content->count && start >= content->count) return;
 
-    if (start < content->count && content->blocks[start].image >= 0) {
-        // 保留书内样式时，章首可见插图独占该页，不预留题头。
-        // With book styles on, a visible leading illustration owns the page and reserves no heading.
+    if (start < content->count && (content->blocks[start].image >= 0 ||
+                                   (uniform && content->blocks[start].auxiliary))) {
+        // 保留书内样式时，章首可见插图不预留题头。
+        // With book styles on, reserve no heading for a visible leading illustration.
         if (!uniform) return;
-        // 关闭书内样式时：若章首装饰图后紧跟与目录匹配的标题，折叠装饰图与原文标题并启用统一标题样式；
-        // 封面页或纯插图页后没有匹配标题，保持原样不被覆盖。
-        // With book styles off: if leading decorative image(s) precede a matching heading, fold them
-        // into the unified heading style; covers and illustration-only sheets have no following heading
-        // and stay untouched.
+        // 明确的装饰图可折叠；保留书内目录等辅助内容和真实首图，在其后替换匹配的正文章名。
+        // Explicit decorations can fold; keep embedded contents and real art before the matched body heading.
         size_t probe = start;
         unsigned leading_images = 0;
+        bool keep_prefix = false;
         while (probe < content->count) {
             const blk_t *block = &content->blocks[probe];
             if (block_is_hidden_image(block, book_styles, images_visible)) { ++probe; continue; }
             if (block->image >= 0) {
                 if (leading_images >= 2) break;
+                keep_prefix |= !block->decorative_image;
                 ++leading_images;
                 ++probe;
                 continue;
             }
             if (is_blank_utf8(content->utf8 + block->offset, block->len)) { ++probe; continue; }
+            if (block->auxiliary) { keep_prefix = true; ++probe; continue; }
             break;
         }
         if (probe < content->count && content->blocks[probe].image < 0) {
@@ -254,9 +275,10 @@ void reader_chapter_resolve_lead(const html_text_t *content, const char *toc_tit
             size_t matched = fold_heading_run(content, probe, uniform, book_styles, images_visible,
                                               toc_title, out->heading, out->label,
                                               &end_block, &noteref_blocked);
-            if (!noteref_blocked && matched > 0) {
+            if (!noteref_blocked && matched > 0 && body_height > (int)heading_height) {
+                if (keep_prefix) out->lead_start = content->blocks[probe].offset;
                 out->lead_skip = end_block < content->count ? content->blocks[end_block].offset : content->len;
-                out->lead_height = body_height > (int)heading_height ? heading_height : 0;
+                out->lead_height = heading_height;
             }
         }
         return;
@@ -306,6 +328,7 @@ esp_err_t reader_chapter_read_styled(reader_chapter_t *out, size_t chapter, cons
                                     body_height, heading_height, &lead);
         memcpy(out->heading, lead.heading, sizeof(out->heading));
         memcpy(out->label, lead.label, sizeof(out->label));
+        out->lead_start = lead.lead_start;
         out->lead_skip = lead.lead_skip;
         out->lead_height = lead.lead_height;
     }

@@ -173,7 +173,8 @@ jump_unit = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-typedef struct {bool user_activity;int64_t now_ms;} app_ctx_t;
+#include "reader_turn.h"
+typedef struct {bool user_activity;int64_t now_ms; int leaf;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_PAGE} app_redraw_t;
 enum {SHELF,READING,READER_PANEL_NONE,READER_PANEL_TOOLS};
 #define ESP_OK 0
@@ -188,10 +189,10 @@ static bool s_reader_stable_frame,s_reader_tools_toggle;
 static bool s_night_enabled,s_night_turn_pending,comic;
 static bool book_is_epub_comic(void){return comic;}
 static int64_t s_stats_activity_ms,s_reader_notice_until;
-static size_t s_selected_toc;
+static size_t s_selected_toc, s_jump_offset, s_jump_page;
 static char s_reader_notice[128],s_message[128],s_chapter_heading_title[128];
 static struct {
- struct {size_t chapter,page;} position;
+ reader_position_t position;
  struct {char chapter_title[128];} book;
 } s_reader_session;
 typedef struct {size_t chapter,source_offset;const char *anchor;const char *title;} nav_entry_t;
@@ -207,7 +208,9 @@ static bool nav_uncached,txt_nav;
 static unsigned toc_lookups;
 static size_t book_chapter_count(void){return ch_count;}
 static size_t book_navigation_count(void){++toc_lookups;return nav_count;}
-static size_t current_toc_position(void){++toc_lookups;return cur_toc;}
+static size_t actual_current_toc_position(void);
+static bool use_actual_toc;
+static size_t current_toc_position(void){++toc_lookups;return use_actual_toc?actual_current_toc_position():cur_toc;}
 static size_t reader_page_offset(size_t page){return page;}
 static bool book_navigation_txt_position(size_t chapter,size_t off,size_t *pos){
  (void)chapter;(void)off;if(!txt_nav)return false;*pos=cur_toc;return true;
@@ -229,7 +232,8 @@ static esp_err_t book_navigation_title_cached(size_t i,char *out,size_t cap){
 static esp_err_t book_chapter_title_cached(size_t i,char *out,size_t cap){return book_chapter_title(i,out,cap);}
 static void copy_text(char *dst,size_t cap,const char *src){snprintf(dst,cap,"%s",src);}
 static void reader_footer_strip_number(char *dst,size_t cap,const char *src){copy_text(dst,cap,src);}
-static void save_progress(void){++saves;}
+static size_t saved_chapter;
+static void save_progress(void){++saves;saved_chapter=s_reader_session.position.chapter;}
 static void invalidate_prep(void){++invalidates;}
 static void reader_excerpt_reposition(void){++repositions;}
 static bool load_chapter_at(app_ctx_t *ctx,size_t chapter,size_t off,bool end,const char *anchor,size_t source){
@@ -239,11 +243,22 @@ static bool load_chapter_at(app_ctx_t *ctx,size_t chapter,size_t off,bool end,co
  loaded_chapter=chapter;loaded_anchor=anchor;loaded_source=source;
  return true;
 }
-static void skip_hidden_image_pages(app_ctx_t *ctx,int dir){
- (void)ctx;++skips;last_skip_dir=dir;if(drop_text_on_skip)s_text=NULL;
+static size_t hidden_chapter=SIZE_MAX;
+static size_t book_layout_page_count(void){return 1;}
+static bool book_layout_page_is_hidden_image(size_t page){(void)page;return s_reader_session.position.chapter==hidden_chapter;}
+static void free_book(void){s_text=NULL;}
+static void prepare_inline_image(void){}
+static bool load_chapter(app_ctx_t *ctx,size_t chapter,size_t offset,bool last){
+ (void)last;return load_chapter_at(ctx,chapter,offset,false,NULL,SIZE_MAX);
 }
+static void count_skip(int dir){++skips;last_skip_dir=dir;if(drop_text_on_skip)s_text=NULL;}
 '''
-for name in ('reader_night_active', 'reader_footer_chapter_name', 'reader_chapter_jump_target', 'reader_chapter_jump_available',
+jump_unit += 'typedef struct {' + source.split('} reader_jump_origin_t;', 1)[0].rsplit('typedef struct {', 1)[1] + '} reader_jump_origin_t;\n'
+jump_unit += function('current_toc_position', BOOK).replace('current_toc_position', 'actual_current_toc_position') + '\n'
+jump_unit += function('reader_turn_load', BOOK) + '\n'
+jump_unit += function('reader_scan_hidden_to', BOOK).replace('const reader_turn_ops_t ops', 'count_skip(direction); const reader_turn_ops_t ops') + '\n'
+jump_unit += function('skip_hidden_image_pages', BOOK) + '\n'
+for name in ('reader_jump_origin', 'reader_restore_jump_origin', 'reader_night_active' , 'reader_footer_chapter_name', 'reader_chapter_jump_target', 'reader_chapter_jump_available',
              'reader_chapter_bar_title', 'reader_jump_chapter'):
     jump_unit += function(name, BOOK) + '\n'
 jump_unit += r'''
@@ -282,7 +297,7 @@ int main(void){
  assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&loaded_chapter==1&&loaded_source==SIZE_MAX&&loaded_anchor&&!strcmp(loaded_anchor,"sec2")&&s_selected_toc==2);
  cur_toc=2;
  assert(reader_chapter_jump_available(0)&&reader_chapter_jump_available(1));
- // 上一章同样跳过坏目录项回到 index 0，并保持 skip_hidden_image_pages 正向(1)。
+ // 上一章略过无效目录项，先在选中章内找可见页。
  // Previous chapter also skips invalid entry 1 back to index 0, with forward hidden-image skip.
  assert(reader_jump_chapter(&ctx,-1)==APP_REDRAW_PAGE&&loaded_chapter==0&&loaded_source==120&&last_skip_dir==1&&s_selected_toc==0);
  cur_toc=3;
@@ -340,6 +355,16 @@ int main(void){
  assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&s_view==SHELF&&s_reader_panel==READER_PANEL_NONE);
  reset_jump();s_reader_session.position.chapter=1;drop_text_on_skip=true;
  assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&s_view==SHELF&&s_reader_panel==READER_PANEL_NONE);
+ // 正文 C 按上一章会越过纯隐藏的 B，落到正文 A，目录和进度都改为 A。
+ // Previous from prose C crosses hidden-only B and commits prose A and its own TOC metadata.
+ reset_jump();nav_count=3;ch_count=3;s_reader_session.position.chapter=2;s_selected_toc=2;use_actual_toc=true;
+ nav_items[0]=(nav_entry_t){0,SIZE_MAX,NULL,"Earlier prose"};
+ nav_items[1]=(nav_entry_t){1,SIZE_MAX,NULL,"Hidden CSS-only"};
+ nav_items[2]=(nav_entry_t){2,SIZE_MAX,NULL,"Current prose"};
+ hidden_chapter=1;
+ assert(reader_jump_chapter(&ctx,-1)==APP_REDRAW_PAGE);
+ assert(s_reader_session.position.chapter==0 && saved_chapter==0 && s_selected_toc==0 && actual_current_toc_position()==0);
+ assert(!strcmp(s_reader_session.book.chapter_title,"Earlier prose"));
  puts("PASS: floating chapter jump resolves TOC/anchors/offsets/raw chapters, trims title whitespace, honors boundaries, recovers from load failures and marks bare night jumps");
 }
 '''
@@ -347,5 +372,5 @@ with tempfile.TemporaryDirectory(dir=ROOT / 'build') as folder:
     path = Path(folder)
     (path / 'jump_test.c').write_text(jump_unit)
     subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
-                    '-fsanitize=address,undefined', str(path / 'jump_test.c'), '-o', str(path / 'jump_test')], check=True)
+                    '-fsanitize=address,undefined', '-I', str(ROOT / 'main/book'), str(path / 'jump_test.c'), str(ROOT / 'main/book/reader_turn.c'), '-o', str(path / 'jump_test')], check=True)
     subprocess.run([str(path / 'jump_test')], check=True)

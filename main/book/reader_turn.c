@@ -24,6 +24,39 @@ reader_turn_result_t reader_turn_move(reader_position_t *position, int direction
     return READER_TURN_MOVED;
 }
 
+reader_hidden_result_t reader_turn_scan_hidden(reader_position_t *position, int direction, size_t chapters,
+                                              size_t (*pages)(void), bool (*hidden)(size_t),
+                                              const reader_turn_ops_t *ops, unsigned budget,
+                                              bool (*pause)(void *), void *pause_ctx) {
+    unsigned loads = 0;
+    while (hidden(position->page)) {
+        if (direction > 0 && position->page + 1 < pages()) {
+            ++position->page;
+        } else if (direction < 0 && position->page) {
+            --position->page;
+        } else {
+            size_t chapter;
+            if (direction > 0 && position->chapter + 1 < chapters) chapter = position->chapter + 1;
+            else if (direction < 0 && position->chapter) chapter = position->chapter - 1;
+            else return (reader_hidden_result_t){.status = READER_HIDDEN_EDGE};
+            if (loads == budget || (pause && pause(pause_ctx)))
+                return (reader_hidden_result_t){.status = READER_HIDDEN_MORE, .next_chapter = chapter};
+            ++loads;
+            if (!ops->load(ops->context, chapter, direction < 0))
+                return (reader_hidden_result_t){.status = READER_HIDDEN_FAILED};
+        }
+    }
+    return (reader_hidden_result_t){.status = READER_HIDDEN_VISIBLE};
+}
+
+reader_hidden_result_t reader_turn_skip_hidden(reader_position_t *position, int direction, size_t chapters,
+                                              size_t (*pages)(void), bool (*hidden)(size_t),
+                                              const reader_turn_ops_t *ops) {
+    enum { CHAPTER_SCAN_BUDGET = 128 };
+    return reader_turn_scan_hidden(position, direction, chapters, pages, hidden, ops,
+                                   CHAPTER_SCAN_BUDGET, NULL, NULL);
+}
+
 reader_turn_effects_t reader_turn_effects(const reader_turn_frame_t *frame) {
     return (reader_turn_effects_t){
         .text = !frame->chrome_changed && frame->area_redraw && !frame->images &&

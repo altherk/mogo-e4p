@@ -187,7 +187,7 @@ static int test_tick_us=12000,test_tick_sets;
 static int e0470_page_turn_tick_us(void){return test_tick_us;}
 static void e0470_page_turn_set_tick_us(int us){test_tick_us=us;++test_tick_sets;}
 static int book_layout_page_image_count(unsigned page){return !test_hide_images&&test_types[s_chapter][page]?1:0;}
-static unsigned book_layout_page_count(void){return 2;}
+static size_t book_layout_page_count(void){return 2;}
 static unsigned book_chapter_count(void){return 2;}
 static bool app_settings_reader_hide_images(void){return test_hide_images;}
 static uint8_t app_settings_reader_full_pages(void){return test_full_pages;}
@@ -198,7 +198,10 @@ static void track_ticket_stats_at(app_ctx_t *ctx,bool flush,unsigned chapter,int
 static void app_reading_journal_record(const char *path,const char *title,uint32_t size,unsigned chapter,uint32_t ms,uint32_t turns,int pct){
     (void)path;(void)title;(void)size;(void)chapter;(void)ms;(void)turns;(void)pct;
 }
-static void skip_hidden_image_pages(app_ctx_t *ctx,int dir){(void)ctx;(void)dir;}
+static size_t s_jump_page,s_selected_toc;
+static size_t reader_page_offset(size_t page){return page;}
+static bool book_layout_page_is_hidden_image(size_t page){(void)page;return false;}
+static uint32_t book_layout_generation(void){return 1;}
 static bool load_chapter(app_ctx_t *ctx,unsigned chapter,int off,bool last){(void)ctx;(void)off;if(test_load_failed)return false;s_chapter=chapter;s_page=last?1:0;return true;}
 static void set_reader_view(int view){s_view=view;}
 static void lock_draw(void){consume_prep_symbols();}
@@ -225,6 +228,7 @@ static bool update_display_reader_joined(void *hl,EpdRect body,EpdRect top,EpdRe
 static enum EpdDrawError update_display_water_turn(void *hl,EpdRect area,int dir){(void)hl;(void)dir;assert(test_tick_us==E0470_TURN_FAST_TICK_US);return record(WATER,MODE_GL16,area);}
 '''
 shelf += f'\n#include "{root / "main/book/reader_turn.c"}"\n'
+shelf += 'static reader_hidden_cursor_t s_hidden_turn;\n'
 shelf += function("main/apps/app_book.c", "reader_turn_load") + "\n"
 shelf += function("main/apps/app_book.c", "shelf_header_action_rect") + "\n"
 shelf += function("main/apps/app_book.c", "draw_notepad_row") + "\n"

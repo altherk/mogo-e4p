@@ -4,6 +4,7 @@
  */
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
 #include "reader_position.h"
 
 typedef enum {
@@ -25,6 +26,38 @@ typedef struct {
 reader_turn_result_t reader_turn_move(reader_position_t *position, int direction,
                                       size_t pages, size_t chapters,
                                       const reader_turn_ops_t *ops);
+
+typedef enum {
+    READER_HIDDEN_VISIBLE, ///< 找到可见页 / Found a visible page
+    READER_HIDDEN_EDGE, ///< 隐藏区到达书界 / Hidden run reaches the book boundary
+    READER_HIDDEN_FAILED, ///< 下一章未能加载 / The next chapter could not be loaded
+    READER_HIDDEN_MORE, ///< 跨章预算已用尽，保留下一章 / Chapter load budget spent; retain the next chapter
+} reader_hidden_status_t;
+
+typedef struct {
+    reader_hidden_status_t status; ///< 扫描结果 / Scan outcome
+    size_t next_chapter; ///< 仅 MORE 时可用，从该章顺向或逆向继续 / Only valid on MORE; resume from this chapter
+} reader_hidden_result_t;
+
+typedef struct {
+    reader_position_t origin; ///< 等待继续时仍显示的页 / Page still on screen while waiting to continue
+    size_t next_chapter; ///< 继续扫描的首个未读章 / First unscanned chapter to visit next
+    int direction; ///< 0 表示无待续扫描 / Zero when no scan is pending
+    uint32_t generation; ///< 仅在同一次原页布局中可续扫 / Resume only on the same origin layout
+} reader_hidden_cursor_t;
+
+/// 同章页在内存扫描；只限制跨章 I/O 次数。调用方决定隐藏落点是否回滚。
+/// Scan pages within a chapter in RAM and bound only chapter I/O. The caller decides whether to roll back a hidden landing.
+reader_hidden_result_t reader_turn_skip_hidden(reader_position_t *position, int direction, size_t chapters,
+                                              size_t (*pages)(void), bool (*hidden)(size_t),
+                                              const reader_turn_ops_t *ops);
+
+/// 限制本次跨章 I/O 次数，并在每次 I/O 前检查是否应交还调用者；pause 可为空。
+/// Limit chapter I/O per slice and consult an optional pause callback before each load.
+reader_hidden_result_t reader_turn_scan_hidden(reader_position_t *position, int direction, size_t chapters,
+                                              size_t (*pages)(void), bool (*hidden)(size_t),
+                                              const reader_turn_ops_t *ops, unsigned budget,
+                                              bool (*pause)(void *), void *pause_ctx);
 
 typedef struct {
     bool chrome_changed; ///< 本次收起了覆盖层 / This turn dismissed an overlay

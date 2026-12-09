@@ -126,6 +126,7 @@ ssize_t recovery_read(int fd, void *dst, size_t n) {
 enum { W = 400, H = 360 };
 static uint8_t fb[W * H], ref_fb[W * H], expected_tail[W * H];
 
+int epd_rotated_display_width(void) { return W; }
 void epd_draw_pixel(int x, int y, uint8_t color, uint8_t *pixels) {
     if (x < 0 || x >= W || y < 0 || y >= H) return;
     pixels[y * W + x] = color;

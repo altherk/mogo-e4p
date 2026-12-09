@@ -72,9 +72,16 @@ bool book_layout_vertical(void);
 /// EPUB 章节首页预留标题区并跳过已经在题头显示的前置标题块；每章重排前调用。
 /// Reserve a first-page chapter heading and skip heading blocks already shown there; call before each chapter layout.
 void book_layout_set_chapter_lead(size_t skip_bytes, unsigned height_px);
-/// 竖排首页从右边缘起预留的题头列宽（像素）；题头由调用方按同一宽度竖向绘制。
+/// 保留 start 前的内容，在其后以题头替换 [start,end)；重排前调用。
+/// Preserve content before start and replace [start,end) with a heading after it; set before layout.
+void book_layout_set_chapter_lead_after(size_t start, size_t end, unsigned height_px);
+/// 查询题头实际所在页（可能在章首内容之后）。/ Check the actual heading page, which may follow opener content.
+bool book_layout_page_has_chapter_lead(size_t page);
+/// 横排题头在页内的顶部偏移（短幅首图在上方时非零）。/ Horizontal band top within the page, nonzero below short opener art.
+int book_layout_chapter_lead_y(size_t page);
+/// 竖排题头页从右边缘起预留的题头列宽（像素）；题头由调用方按同一宽度竖向绘制。
 /// 横排忽略它。每章重排前与 chapter_lead 一起调用。
-/// Column width reserved from the right of the first vertical page for a vertical chapter
+/// Column width reserved from the right of the vertical heading page for a vertical chapter
 /// heading, in pixels; the caller draws the heading into that same width. Horizontal setting
 /// ignores it. Call it with chapter_lead before each chapter layout.
 void book_layout_set_chapter_lead_width(unsigned width_px);
@@ -110,7 +117,10 @@ int book_layout_page_image_count(size_t page);
 /// / Image i of this page: index, y within the page, and display width/height.
 bool book_layout_page_image_at(size_t page, int i, int* image, int* y, int* width, int* height);
 
+/// 可见的整页图序号；无图或已隐藏时返回 -1。/ Visible whole-page image index, or -1 if absent or hidden.
 int book_layout_page_image(size_t page);
+/// 页内只有被隐藏的图和可忽略空白，翻页时可跳过。/ A page containing only hidden images and ignored spacers can be skipped on turns.
+bool book_layout_page_is_hidden_image(size_t page);
 /// 布局代次，重排或释放后改变，用于使页内位图缓存失效。/ Layout generation changes after rebuild/free, invalidating page bitmap caches.
 uint32_t book_layout_generation(void);
 /// 释放页表，不释放原文。/ Free layout storage, never the borrowed text.
@@ -123,8 +133,10 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px);
 void book_layout_set_weak_antialias(bool weak);
 /// 查找字节偏移所属页，越界偏移夹到末页。/ Find page containing a byte offset; excessive offsets clamp to the last page.
 size_t book_layout_page_for_offset(size_t off);
-/// 返回页首原文字节偏移；越界页返回文本长度。/ Return source byte offset at page start; invalid pages return text length.
+/// 返回页首续读锚点；越界页返回文本长度。/ Return the source resume anchor for the page; invalid pages return text length.
 size_t book_layout_page_start_offset(size_t page);
+/// 返回正文起点，排除折叠的题头前缀；越界页返回文本长度。/ Return the body start excluding the folded title prefix; invalid pages return text length.
+size_t book_layout_page_text_start_offset(size_t page);
 
 /// 空闲预绘游标；不持有正文或字体指针，布局代次变化立即失效。
 /// Idle drawing cursor: borrows no text/font pointers and expires on layout generation changes.

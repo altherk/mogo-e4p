@@ -46,11 +46,13 @@ static bool s_book_styles = true;
 // Vertical setting: the same wrapping and kinsoku logic, with the advance running down and the
 // stack running leftward.
 static bool s_vertical;
-// 竖排首页右起为竖排题头预留的列宽，调用方按同一宽度绘制题头。
-// Columns reserved from the right of the first vertical page for a vertical chapter heading; the
+// 竖排题头页从右起预留的列宽，调用方按同一宽度绘制题头。
+// Columns reserved from the right of the vertical heading page for a vertical chapter heading; the
 // caller draws the heading into the same width.
 static unsigned s_chapter_lead_width;
-static size_t s_lead_skip;
+static size_t s_lead_start, s_lead_skip;
+static size_t s_lead_page = SIZE_MAX;
+static int s_lead_y;
 static unsigned s_lead_height;
 
 static const blk_t* s_blocks;
@@ -452,6 +454,10 @@ static size_t skip_blank_lines(size_t off) {
     return off;
 }
 
+static bool image_block_visible(const blk_t* block) {
+    return s_images_visible && (s_book_styles || !block->css_background);
+}
+
 // 保留原文字节位置；原书模式只跳过插图相邻留白，统一模式还跳过文本空行。
 // Preserve source offsets; original style skips image spacers, uniform style also skips blank text lines.
 static size_t skip_image_spacing(size_t off) {
@@ -465,7 +471,7 @@ static size_t skip_image_spacing(size_t off) {
         if (block->image >= 0) {
             // 关闭书内样式时忽略由 CSS body background-image 注入的装饰底图。
             // Ignore decorative backdrops synthesized from CSS body background-image when book styles are off.
-            if (s_images_visible && (s_book_styles || !block->css_background)) break;
+            if (image_block_visible(block)) break;
         } else {
             if (!image_spacing_block(block)) break;
             size_t first = (size_t)(block - s_blocks), last = first + 1;
@@ -563,6 +569,8 @@ void book_layout_free(void) {
     s_image_count = s_image_capacity = 0;
     s_text = NULL;
     s_count = s_capacity = s_len = 0;
+    s_lead_page = SIZE_MAX;
+    s_lead_y = 0;
     s_px = 0;
     s_blocks = NULL;
     s_block_count = 0;
@@ -602,9 +610,13 @@ bool book_layout_book_styles(void) { return s_book_styles; }
 void book_layout_set_vertical(bool vertical) { s_vertical = vertical; }
 bool book_layout_vertical(void) { return s_vertical; }
 void book_layout_set_chapter_lead_width(unsigned width_px) { s_chapter_lead_width = width_px; }
-void book_layout_set_chapter_lead(size_t skip_bytes, unsigned height_px) {
-    s_lead_skip = skip_bytes;
+void book_layout_set_chapter_lead_after(size_t start, size_t end, unsigned height_px) {
+    s_lead_start = start;
+    s_lead_skip = end;
     s_lead_height = height_px;
+}
+void book_layout_set_chapter_lead(size_t skip_bytes, unsigned height_px) {
+    book_layout_set_chapter_lead_after(0, skip_bytes, height_px);
 }
 
 void book_layout_set_image_dims(book_layout_image_dims_fn fn, void* ctx) {
@@ -692,10 +704,11 @@ bool book_layout_page_image_at(size_t page, int i, int* image, int* y, int* widt
     return true;
 }
 
-int book_layout_page_image(size_t page) {
-    if (page >= s_count || !s_block_count) return -1;
+static const blk_t* whole_page_image_block(size_t page) {
+    if (page >= s_count || !s_block_count) return NULL;
     const blk_t* block = block_at(s_pages[page]);
-    if (!block || block->offset != s_pages[page] || block->image < 0) return -1;
+    if (!block || block->offset != s_pages[page] || block->image < 0 ||
+        book_layout_page_has_chapter_lead(page)) return NULL;
     // 图片流进正文之后，插图常常正好落在页首，只判断"页首是图片块"会把普通文字页也算成整页插图。
     // 这里要求这一页的范围【只覆盖这一个图片块】，才是真正需要强刷的整页灰阶图。
     // Once images flow into the page an inline image often sits at the top, so testing only the
@@ -704,7 +717,31 @@ int book_layout_page_image(size_t page) {
     size_t after = block->offset + block->len;
     if (after < s_len && s_text[after] == '\n') ++after;
     size_t page_end = page + 1 < s_count ? s_pages[page + 1] : s_len;
-    return page_end == after ? block->image : -1;
+    if (after == page_end) return block;
+    // 延后题头前的独立首图可带模板空白；其他页面保留既有整页图判定。
+    // The opener before a deferred title may include template spacers; keep other pages unchanged.
+    return page + 1 == s_lead_page && after < page_end && skip_image_spacing(after) >= page_end
+        ? block : NULL;
+}
+
+int book_layout_page_image(size_t page) {
+    const blk_t* block = whole_page_image_block(page);
+    return block && image_block_visible(block) ? block->image : -1;
+}
+
+bool book_layout_page_is_hidden_image(size_t page) {
+    if (page >= s_count || !s_block_count) return false;
+    if (book_layout_page_has_chapter_lead(page)) return false;
+    size_t begin = book_layout_page_text_start_offset(page);
+    size_t end = book_layout_page_start_offset(page + 1);
+    // 导航允许被布局跳过的空白，但不跳过纯正文空页、有题头的页或含可见插图的页。
+    // Navigation tolerates spacers skipped by layout, but never skips a text-only blank page, a title page or a visible illustration.
+    if (begin >= end || skip_image_spacing(begin) < end) return false;
+    const blk_t* first = block_at(begin);
+    if (!first) return false;
+    for (const blk_t* block = first; block < s_blocks + s_block_count && block->offset < end; ++block)
+        if (block->image >= 0 && !image_block_visible(block)) return true;
+    return false;
 }
 
 // 行高以当前字体真实 1em 字身为 100% 基准，避免 hhea 上下留白偏大的字体被行距百分比二次放大。
@@ -735,10 +772,28 @@ static bool append_page(size_t off) {
         s_page_img_start = starts;
         s_capacity = cap;
     }
+    // 仅题头的首页用其原文前缀作锚点；插图或正文续页保留自己的真实字节起点。
+    // Anchor a title-only opener in its folded source prefix, not at the next image or body page.
+    if (s_count && s_lead_page == s_count - 1 && s_pages[s_lead_page] == off &&
+        off > s_lead_start && s_page_img_start[s_lead_page] == s_image_count)
+        s_pages[s_lead_page] = s_lead_start;
     s_pages[s_count] = off;
     s_page_img_start[s_count] = (uint32_t)s_image_count;
     ++s_count;
     s_page_img_start[s_count] = (uint32_t)s_image_count;
+    return true;
+}
+
+static bool has_chapter_lead(void) {
+    return s_lead_height || (s_vertical && s_chapter_lead_width);
+}
+
+// 先保留前置内容的页序与偏移，再为题头开启一页；竖排可能已在图后建好空页。
+// Preserve preceding pages and offsets, then start the heading; vertical flow may already have opened an empty page.
+static bool begin_deferred_lead(int64_t used) {
+    if (!used && s_page_img_start[s_count - 1] == s_image_count) s_pages[s_count - 1] = s_lead_start;
+    else if (!append_page(s_lead_start)) return false;
+    s_lead_page = s_count - 1;
     return true;
 }
 
@@ -1020,13 +1075,25 @@ line_ready:
 
 /* ---- 竖排 / Vertical setting ---- */
 
+// 大于字身的旋转墨迹需自带列间留白；分页、直绘和预绘共用这一列距。
+// Oversize rotated ink needs inter-column clearance; pagination, direct draws and prefetch share this pitch.
+static int vertical_column_pitch(size_t off, int px) {
+    slot_select_for(off);
+    int pitch = line_height_for(px);
+    ttf_draw_set_runs(s_line_run_count ? s_line_runs : NULL, s_line_run_count);
+    int ink = ttf_vertical_rotated_ink_width_px(px, s_line);
+    ttf_draw_set_runs(NULL, 0);
+    slot_select_for(off);
+    return ink && ink + 2 > pitch ? ink + 2 : pitch;
+}
+
 // 竖排分页：整页自右向左铺列，列内自上而下；插图独占一页，前后各断一次。
 // 每字是正立、抬到字格右上角还是转 90°，由字体引擎的竖排绘制统一决定。
 // Vertical pagination: columns fill the page right to left and each column runs down; an
 // illustration takes a page of its own, breaking both before and after it. Whether a glyph stands
 // upright, lifts into the cell's corner or turns 90° is the font engine's vertical drawing rule.
 static bool build_vertical(size_t len) {
-    size_t off = s_lead_skip;
+    size_t off = s_lead_start ? 0 : s_lead_skip;
     size_t visible = skip_image_spacing(off);
     if (visible < len) off = visible;
     else if (!s_images_visible) {
@@ -1034,20 +1101,24 @@ static bool build_vertical(size_t len) {
             if (s_blocks[i].image >= 0 && s_blocks[i].offset >= off) { off = s_blocks[i].offset; break; }
     }
     if (!append_page(off)) return false;
-    // 首页右起为竖排题头留出列宽；留太多时第一列正文会另起一页，不会卡住。
-    // The first page keeps room for a vertical chapter heading at its right; if that is too wide
-    // the first body column starts a new page instead of stalling.
-    int64_t used = s_count == 1 && s_chapter_lead_width < (unsigned)s_rect.width
-        ? (int64_t)s_chapter_lead_width : 0;
+    if (!s_lead_start && has_chapter_lead()) s_lead_page = 0;
+    const int lead_width = s_chapter_lead_width < (unsigned)s_rect.width ? (int)s_chapter_lead_width : 0;
+    int64_t used = s_lead_page == 0 ? lead_width : 0;
     while (off < len) {
+        if (s_lead_start && s_lead_page == SIZE_MAX && off >= s_lead_start) {
+            if (!begin_deferred_lead(used)) return false;
+            used = lead_width;
+            off = s_lead_skip;
+            continue;
+        }
         size_t visible_off = skip_image_spacing(off);
         if (visible_off != off) { off = visible_off; continue; }
         const blk_t* block = block_at(off);
         if (block && block->image >= 0 && off == block->offset) {
             int img_w = 0, img_h = 0;
-            // 首页题头占的就是顶部这一条，插图不能在题头上开画。
-            // The first page's heading owns the top band, so an illustration may not start there.
-            bool heading_band = s_count == 1 && s_lead_height > 0;
+            // 题头页的预留带不能与一张独占页的图重叠。
+            // A full-page illustration cannot share the heading reservation.
+            bool heading_band = s_lead_page == s_count - 1;
             if (image_display_size(block->image, &img_w, &img_h)) {
                 if ((used || heading_band) && !append_page(off)) return false;
                 if (!record_page_image(block->image, 0, img_w, img_h)) return false;
@@ -1065,7 +1136,7 @@ static bool build_vertical(size_t len) {
             }
             continue;
         }
-        int lead = s_count == 1 ? (int)s_lead_height : 0;
+        int lead = s_lead_page == s_count - 1 ? (int)s_lead_height : 0;
         size_t next;
         bool paragraph_end, heading;
         int px, run_height, indent, margin_before, margin_after;
@@ -1073,8 +1144,7 @@ static bool build_vertical(size_t len) {
         if (!take_line(off, s_rect.height - lead, 0, &next, &paragraph_end, &px, &heading,
                        &run_height, &indent, &align, &margin_before, &margin_after,
                        NULL, NULL)) return false;
-        slot_select_for(off);
-        int pitch = line_height_for(px);
+        int pitch = vertical_column_pitch(off, px);
         if (pitch > s_rect.width) return false;
         int leading = used ? margin_before : 0;
         if (used + leading + pitch > s_rect.width) {
@@ -1101,6 +1171,7 @@ bool book_layout_build_blocks(const char* utf8, size_t len, const blk_t* blocks,
         px <= 0 || px > INT_MAX / 3 ||
         rect.width <= 0 || rect.height <= 0 || rect.x < 0 || rect.y < 0 ||
         rect.x > INT_MAX - rect.width || rect.y > INT_MAX - rect.height) return false;
+    if (s_lead_start && (s_lead_start >= s_lead_skip || !has_chapter_lead())) return false;
     ttf_font_select(TTF_FONT_SLOT_SYSTEM);
     int line_height = line_height_for(px);
     if (line_height > rect.height) return false;
@@ -1134,7 +1205,7 @@ bool book_layout_build_blocks(const char* utf8, size_t len, const blk_t* blocks,
     s_line = heap_caps_malloc(s_line_capacity, PSRAM_CAPS);
     for (unsigned i = 0; s_glyph_enabled && i < 2; ++i)
         s_glyph_maps[i].glyphs = heap_caps_malloc(BOOK_LAYOUT_GLYPH_MAX * sizeof(book_layout_glyph_t), PSRAM_CAPS);
-    size_t off = s_lead_skip;
+    size_t off = s_lead_start ? 0 : s_lead_skip;
     if (!s_line) goto fail;
     if (s_vertical) {
         if (!build_vertical(len)) goto fail;
@@ -1150,12 +1221,28 @@ bool book_layout_build_blocks(const char* utf8, size_t len, const blk_t* blocks,
             if (blocks[i].image >= 0 && blocks[i].offset >= off) { off = blocks[i].offset; break; }
     }
     if (!append_page(off)) goto fail;
-    int64_t used = s_lead_height;
+    if (!s_lead_start && has_chapter_lead()) s_lead_page = 0;
+    int64_t used = s_lead_page == 0 ? s_lead_height : 0;
     // 上一段留下的段距，还没决定是否落在本页：页底放不下时压缩到剩余空间。
     // Gap from the previous paragraph, not yet committed: at the page bottom it shrinks to the
     // space that is left instead of pushing the next line over.
     int64_t pending_gap = 0;
     while (off < len) {
+        if (s_lead_start && s_lead_page == SIZE_MAX && off >= s_lead_start) {
+            // 小幅首图下放得下题头就同页排；未知尺寸或满页图片后另起题头页。
+            // Keep the band below short opener art on the same page; start a new page after full or unknown art.
+            if (s_page_img_start[s_count - 1] < s_image_count && used + s_lead_height <= rect.height) {
+                s_lead_page = s_count - 1;
+                s_lead_y = (int)used;
+            } else {
+                if (!begin_deferred_lead(used)) goto fail;
+                used = 0;
+            }
+            used += s_lead_height;
+            pending_gap = 0;
+            off = s_lead_skip;
+            continue;
+        }
         size_t visible = skip_image_spacing(off);
         if (visible != off) { off = visible; continue; }
         const blk_t* block = block_at(off);
@@ -1237,6 +1324,19 @@ size_t book_layout_page_start_offset(size_t page) {
     return page < s_count ? s_pages[page] : s_len;
 }
 
+bool book_layout_page_has_chapter_lead(size_t page) {
+    return page < s_count && page == s_lead_page;
+}
+
+int book_layout_chapter_lead_y(size_t page) {
+    return book_layout_page_has_chapter_lead(page) ? s_lead_y : 0;
+}
+
+size_t book_layout_page_text_start_offset(size_t page) {
+    size_t off = book_layout_page_start_offset(page);
+    return book_layout_page_has_chapter_lead(page) && off < s_lead_skip ? s_lead_skip : off;
+}
+
 size_t book_layout_page_for_offset(size_t off) {
     size_t lo = 0, hi = s_count;
     while (lo + 1 < hi) {
@@ -1310,9 +1410,9 @@ static void draw_vertical_column(uint8_t* fb, EpdRect rect, int left, int pitch,
 // 竖排绘制：与 build_vertical 走同样的折列与页界，只是这里落笔。
 // Vertical drawing: the same column walk and page boundaries as build_vertical, inking as it goes.
 static void draw_vertical_page(uint8_t* fb, size_t page, EpdRect rect) {
-    size_t off = s_pages[page];
+    size_t off = book_layout_page_text_start_offset(page);
     size_t end = page + 1 < s_count ? s_pages[page + 1] : s_len;
-    int64_t used = page == 0 && s_chapter_lead_width < (unsigned)rect.width
+    int64_t used = page == s_lead_page && s_chapter_lead_width < (unsigned)rect.width
         ? (int64_t)s_chapter_lead_width : 0;
     uint32_t img_at = s_page_img_start ? s_page_img_start[page] : 0;
     const uint32_t img_end = s_page_img_start ? s_page_img_start[page + 1] : 0;
@@ -1333,7 +1433,7 @@ static void draw_vertical_page(uint8_t* fb, size_t page, EpdRect rect) {
             if (off < end && s_text[off] == '\n') ++off;
             continue;
         }
-        int lead = page == 0 ? (int)s_lead_height : 0;
+        int lead = page == s_lead_page ? (int)s_lead_height : 0;
         size_t next;
         size_t line_start = off, line_end = off;
         bool paragraph_end, heading;
@@ -1346,8 +1446,7 @@ static void draw_vertical_page(uint8_t* fb, size_t page, EpdRect rect) {
             if (s_glyph_out) s_glyph_out->overflow = true;
             return;
         }
-        slot_select_for(off);
-        int pitch = line_height_for(px);
+        int pitch = vertical_column_pitch(off, px);
         int leading = used ? margin_before : 0;
         if (used + leading + pitch > rect.width) { ttf_font_select(TTF_FONT_SLOT_SYSTEM); return; }
         used += leading;
@@ -1408,9 +1507,10 @@ static void draw_page_impl(uint8_t* fb, size_t page, EpdRect rect, int px) {
     // text lays out alongside it.
     if (book_layout_page_image(page) >= 0 && book_layout_page_image_count(page) == 0) return;
     if (s_vertical) { draw_vertical_page(fb, page, rect); return; }
-    size_t off = s_pages[page];
+    const int lead_y = book_layout_chapter_lead_y(page);
+    size_t off = lead_y ? s_pages[page] : book_layout_page_text_start_offset(page);
     size_t end = page + 1 < s_count ? s_pages[page + 1] : s_len;
-    int64_t used = page == 0 ? s_lead_height : 0;
+    int64_t used = page == s_lead_page && !lead_y ? s_lead_height : 0;
     int64_t pending_gap = 0;
     // 本页插图按出现顺序排在池里，游标走到哪个块就用哪条记录，不必再查表。
     // This page's images sit in the pool in encounter order, so the walk just consumes them in
@@ -1422,6 +1522,12 @@ static void draw_page_impl(uint8_t* fb, size_t page, EpdRect rect, int px) {
         pending_gap=s_idle_draw->gap;
     }
     while (off < end) {
+        if (lead_y && off >= s_lead_start && off < s_lead_skip) {
+            used = lead_y + s_lead_height;
+            pending_gap = 0;
+            off = s_lead_skip;
+            continue;
+        }
         size_t visible = skip_image_spacing(off);
         if (visible != off) { off = visible; continue; }
         const blk_t* image_block = block_at(off);

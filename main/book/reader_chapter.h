@@ -8,6 +8,7 @@
 typedef struct {
     char heading[128]; ///< 题头正文 / Heading title
     char label[32]; ///< 题头编号 / Heading label
+    size_t lead_start; ///< 题头开始偏移；非零时保留之前的内容 / Heading start; nonzero preserves preceding content
     size_t lead_skip; ///< 正文中折叠题头的结束偏移 / End offset of folded body headings
     unsigned lead_height; ///< 页面提供的横排题头带高；竖排由页面测量。/ Page-provided horizontal heading band; the page measures vertical geometry.
 } reader_chapter_lead_t;
@@ -17,6 +18,7 @@ typedef struct {
     char toc_title[128]; ///< 章节原始导航标题，供切换书内样式时重算题头。/ Raw chapter navigation title for recomputing leads on style switches.
     char heading[128]; ///< 题头正文 / Heading title
     char label[32]; ///< 题头编号 / Heading label
+    size_t lead_start; ///< 题头开始偏移；非零时保留之前的内容 / Heading start; nonzero preserves preceding content
     size_t lead_skip; ///< 正文中折叠题头的结束偏移 / End offset of folded body headings
     unsigned lead_height; ///< 页面提供的横排题头带高；竖排由页面测量。/ Page-provided horizontal heading band; the page measures vertical geometry.
     size_t anchor_offset; ///< 书源返回的锚点或源偏移映射 / Source-resolved anchor or source offset

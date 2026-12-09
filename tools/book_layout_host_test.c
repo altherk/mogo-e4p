@@ -171,6 +171,11 @@ int ttf_draw_text_px_vertical(uint8_t* fb, int x, int y, int px, const char* tex
     strcat(drawn, text);
     return ttf_text_width_px(px, text);
 }
+static int test_rotated_ink_width;
+int ttf_vertical_rotated_ink_width_px(int px, const char *text) {
+    (void)px;
+    return strchr(text, '|') ? test_rotated_ink_width : 0;
+}
 int ttf_vertical_text_height_px(int px, const char* text, int tracking_px) {
     int total = ttf_text_width_px(px, text);
     if (tracking_px > 0) {
@@ -521,6 +526,39 @@ static void uniform_book_styles(void) {
     assert(book_layout_page_image_count(0) == 1 && book_layout_page_image_at(0, 0, &img_index, NULL, NULL, NULL) && img_index == 1);
     assert(book_layout_page_start_offset(0) == bg_chapter.blocks[1].offset);
     book_layout_free(); book_layout_set_image_dims(NULL, NULL); html_text_free(&bg_chapter);
+    const char *backdrop_only = "<body class='vol'></body>";
+    assert(html_to_blocks_with_css(backdrop_only, strlen(backdrop_only), bg_css, strlen(bg_css), &bg_chapter) == ESP_OK);
+    assert(bg_chapter.count == 1 && bg_chapter.blocks[0].css_background);
+    for (int vertical = 0; vertical < 2; ++vertical) {
+        book_layout_set_vertical(vertical);
+        for (int styles = 0; styles < 2; ++styles) {
+            book_layout_set_book_styles(styles);
+            assert(book_layout_build_blocks(bg_chapter.utf8, bg_chapter.len, bg_chapter.blocks,
+                                            bg_chapter.count, rect, 10));
+            assert(book_layout_page_count() == 1 && book_layout_page_image_count(0) == 0);
+            assert(book_layout_page_image(0) == (styles ? 0 : -1));
+            assert(book_layout_page_is_hidden_image(0) == !styles);
+        }
+    }
+    book_layout_free(); html_text_free(&bg_chapter);
+    // 翻页跳过的页可含底图相邻的空白，但不能跳过正文、可见图或无图的空白页。
+    // Navigation may skip whitespace beside hidden art, but not prose, visible art, or text-only blank pages.
+    const char *spacer_cases[] = {"<body class='vol'><p>　</p></body>",
+        "<body class='vol'><p>　</p><p>正文</p></body>",
+        "<body class='vol'><p>　</p><img src='figure.png'/><p>　</p></body>", "<p>　</p>"};
+    book_layout_set_book_styles(false);
+    for (int vertical = 0; vertical < 2; ++vertical) {
+        book_layout_set_vertical(vertical);
+        for (size_t i = 0; i < sizeof(spacer_cases) / sizeof(*spacer_cases); ++i) {
+            assert(html_to_blocks_with_css(spacer_cases[i], strlen(spacer_cases[i]), bg_css,
+                                           strlen(bg_css), &bg_chapter) == ESP_OK);
+            assert(book_layout_build_blocks(bg_chapter.utf8, bg_chapter.len, bg_chapter.blocks,
+                                            bg_chapter.count, rect, 10));
+            assert(book_layout_page_is_hidden_image(0) == (i == 0));
+            if (i == 0) assert(book_layout_page_count() == 1 && book_layout_page_image(0) == -1);
+            book_layout_free(); html_text_free(&bg_chapter);
+        }
+    }
     book_layout_set_vertical(false); book_layout_set_images_visible(true);
     // 相同字体段在统一模式下回到阅读字体；重新开启无需重新解析原书。
     // The same font spans use the reader face in uniform mode; re-enabling needs no source reparse.
@@ -694,7 +732,8 @@ int main(void) {
     book_layout_draw_page(&fb, 0, illustrated_rect, 10);
     assert(!strcmp(drawn, "AABB"));
     assert(book_layout_build_blocks("IMG", 3, illustrated_blocks, 1, illustrated_rect, 10));
-    assert(book_layout_page_count() == 1 && book_layout_page_image(0) == 0);
+    assert(book_layout_page_count() == 1 && book_layout_page_image(0) == -1);
+    assert(book_layout_page_is_hidden_image(0));
     book_layout_set_images_visible(true);
     // 真实 HTML 的换行、分页空白、全角及零宽占位不应在插图前后产生额外页面。
     // Real HTML line/page-break whitespace and fullwidth/zero-width spacers must not create image-adjacent pages.
@@ -1367,6 +1406,119 @@ int main(void) {
     assert(book_layout_page_image(1) == 0 && book_layout_page_start_offset(2) == 4);
     book_layout_set_chapter_lead(0, 0);
     book_layout_set_image_dims(fixture_image, &composed);
+    // 题头独占首页时，题头页和图页能独立保存及恢复；折叠文字不能在首页重画。
+    // A title-only opener and the image page each round-trip, without repainting folded title text.
+    const char *titled_image = "<h2>第一章</h2><img src='plate.jpg'/><p>正文</p>";
+    html_text_t titled = {0};
+    assert(html_to_blocks(titled_image, strlen(titled_image), &titled) == ESP_OK && titled.count == 3);
+    book_layout_set_image_dims(NULL, NULL);
+    for (int vertical = 0; vertical < 2; ++vertical) {
+        book_layout_set_vertical(vertical);
+        for (int known = 0; known < 2; ++known) {
+            titled.blocks[1].image_width = known ? 100 : 0;
+            titled.blocks[1].image_height = known ? 120 : 0;
+            book_layout_set_chapter_lead(titled.blocks[1].offset, vertical ? 0 : 20);
+            book_layout_set_chapter_lead_width(vertical ? 30 : 0);
+            assert(book_layout_build_blocks(titled.utf8, titled.len, titled.blocks, titled.count,
+                                            column_box, 10));
+            assert(book_layout_page_count() == 3 && book_layout_page_image(0) == -1);
+            assert(book_layout_page_start_offset(0) == 0);
+            assert(book_layout_page_text_start_offset(0) == titled.blocks[1].offset);
+            assert(!book_layout_page_is_hidden_image(0));
+            assert(book_layout_page_start_offset(1) == titled.blocks[1].offset);
+            for (size_t page = 0; page < 3; ++page)
+                assert(book_layout_page_for_offset(book_layout_page_start_offset(page)) == page);
+            assert(book_layout_page_image(1) == 0);
+            drawn[0] = 0;
+            book_layout_draw_page(&fb, 0, column_box, 10);
+            assert(!drawn[0]);
+        }
+    }
+    book_layout_free(); html_text_free(&titled);
+    book_layout_set_chapter_lead(0, 0);
+    book_layout_set_chapter_lead_width(0);
+    book_layout_set_image_dims(fixture_image, &composed);
+    // 无角色首图在前，题头从自己的锚点开始，保留正文和已知/未知尺寸插图。
+    // Unmarked art comes first; the heading has its own anchor, with prose and images retained.
+    const char *opener_heading = "<img src='opening.jpg'/><p>　</p><h2>第一章</h2><p>正文</p>";
+    assert(html_to_blocks(opener_heading, strlen(opener_heading), &titled) == ESP_OK);
+    book_layout_set_image_dims(fixture_image, &titled);
+    for (int vertical = 0; vertical < 2; ++vertical) {
+        book_layout_set_vertical(vertical);
+        for (int known = 0; known < 2; ++known) {
+            size_t title_start = titled.blocks[2].offset, text_start = titled.blocks[3].offset;
+            titled.blocks[0].image_width = known ? 55 : 0;
+            titled.blocks[0].image_height = known ? 55 : 0;
+            book_layout_set_chapter_lead_after(title_start, text_start, vertical ? 0 : 20);
+            book_layout_set_chapter_lead_width(vertical ? 30 : 0);
+            assert(book_layout_build_blocks(titled.utf8, titled.len, titled.blocks, titled.count, column_box, 10));
+            assert(book_layout_page_count() == 2 && book_layout_page_image(0) == 0);
+            assert(!book_layout_page_has_chapter_lead(0) && book_layout_page_has_chapter_lead(1));
+            assert(book_layout_page_for_offset(title_start) == 1 && book_layout_page_start_offset(1) == title_start);
+            assert(book_layout_page_text_start_offset(1) == text_start);
+            drawn[0] = 0;
+            book_layout_draw_page(&fb, 1, column_box, 10);
+            assert(!strcmp(drawn, "正文"));
+        }
+    }
+    // 短幅首图无需额外翻页；题头和正文从图下开始。
+    // A short opener needs no page turn: the heading and prose start below it.
+    book_layout_set_vertical(false);
+    titled.blocks[0].image_width = titled.blocks[0].image_height = 10;
+    book_layout_set_chapter_lead_after(titled.blocks[2].offset, titled.blocks[3].offset, 12);
+    book_layout_set_chapter_lead_width(0);
+    assert(book_layout_build_blocks(titled.utf8, titled.len, titled.blocks, titled.count,
+                                    (EpdRect){0, 0, 140, 100}, 10));
+    assert(book_layout_page_count() == 1 && book_layout_page_has_chapter_lead(0));
+    assert(book_layout_page_image_count(0) == 1 && book_layout_chapter_lead_y(0) == 15);
+    drawn[0] = 0;
+    book_layout_draw_page(&fb, 0, (EpdRect){0, 0, 140, 100}, 10);
+    assert(!strcmp(drawn, "正文"));
+    book_layout_free(); html_text_free(&titled);
+    book_layout_set_chapter_lead(0, 0);
+    book_layout_set_chapter_lead_width(0);
+    book_layout_set_image_dims(fixture_image, &composed);
+    // 辅助目录流在题头页前，目录链接仍可点击，正文章名的锚点则指向题头页。
+    // The auxiliary TOC and its tappable link stay before the heading page; the body anchor lands on the heading.
+    const char *toc_prefix = "<nav epub:type='toc'><h4>Dawn</h4><p><a href='#main'>Go</a></p></nav>"
+        "<h1 id='main'>Dawn</h1><p>Main text.</p>";
+    assert(html_to_blocks(toc_prefix, strlen(toc_prefix), &titled) == ESP_OK);
+    assert(titled.count == 4 && titled.link_count == 1);
+    const EpdRect toc_rect = {0, 0, 140, 100};
+    for (int vertical = 0; vertical < 2; ++vertical) {
+        book_layout_set_vertical(vertical);
+        book_layout_set_links(titled.links, titled.link_count);
+        book_layout_set_chapter_lead_after(titled.blocks[2].offset, titled.blocks[3].offset, vertical ? 0 : 12);
+        book_layout_set_chapter_lead_width(vertical ? 30 : 0);
+        assert(book_layout_build_blocks(titled.utf8, titled.len, titled.blocks, titled.count, toc_rect, 10));
+        assert(book_layout_page_count() == 2 && !book_layout_page_has_chapter_lead(0));
+        assert(book_layout_page_has_chapter_lead(1) && book_layout_page_for_offset(titled.blocks[2].offset) == 1);
+        assert(book_layout_page_text_start_offset(1) == titled.blocks[3].offset);
+        drawn[0] = 0;
+        book_layout_draw_page(&fb, 0, toc_rect, 10);
+        assert(!strcmp(drawn, "DawnGo"));
+        bool hit = false;
+        for (int y = 0; !hit && y < toc_rect.height; ++y)
+            for (int x = 0; !hit && x < toc_rect.width; ++x)
+                hit = book_layout_link_at(0, x, y) == 0;
+        assert(hit);
+        drawn[0] = 0;
+        book_layout_draw_page(&fb, 1, toc_rect, 10);
+        assert(!strcmp(drawn, "Main text."));
+    }
+    book_layout_free(); html_text_free(&titled);
+    book_layout_set_links(NULL, 0);
+    book_layout_set_chapter_lead(0, 0);
+    book_layout_set_chapter_lead_width(0);
+    // 两列实际各需 20 像素，页宽 39 时必须分页而不能挤进同一页。
+    // At 20 pixels per column, a 39-pixel page must not squeeze both columns together.
+    book_layout_set_vertical(true);
+    book_layout_set_spacing(110, 0);
+    test_rotated_ink_width = 18;
+    assert(book_layout_build("|\n|", 3, (EpdRect){0, 0, 39, 60}, 10));
+    assert(book_layout_page_count() == 2 && book_layout_page_start_offset(1) == 2);
+    test_rotated_ink_width = 0;
+    book_layout_set_spacing(150, 50);
     // 关掉竖排回到横排：同一段文字从左边缘排起。
     // Turning it off returns to horizontal setting, where the same text starts at the left edge.
     book_layout_set_vertical(false);

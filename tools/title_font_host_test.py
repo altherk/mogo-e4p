@@ -146,10 +146,40 @@ void ui_font_draw_text_px(uint8_t *fb,int x,int y,int px,const char *s,enum EpdF
 void ui_font_draw_title_px(uint8_t *fb,int x,int y,int px,const char *s,enum EpdFontFlags a){(void)fb;(void)x;(void)y;(void)px;(void)s;(void)a;assert(0);}
 static uint8_t pixels[400*200];
 static bool record_coverage;
+static int screen_width=400;
+int epd_rotated_display_width(void){return screen_width;}
 void epd_draw_pixel(int x,int y,uint8_t c,uint8_t *fb){assert(x>=0&&x<400&&y>=0&&y<200);if(record_coverage)fb[y*400+x]=c>>4;else{assert(c==0);fb[y*400+x]=1;}++painted;}
 static uint8_t *owned_font_copy(const char *path,size_t *bytes){
  FILE *file=fopen(path,"rb");assert(file);assert(!fseek(file,0,SEEK_END));long size=ftell(file);assert(size>0);rewind(file);
  uint8_t *data=heap_caps_malloc((size_t)size,3);assert(fread(data,1,(size_t)size,file)==(size_t)size&&!fclose(file));*bytes=(size_t)size;return data;
+}
+static void check_vertical_rotated_column(void){
+ // 紧行距下边列须保留超宽字形的全部墨迹，推进量保持不变。
+ // At tight pitch edge columns keep all of a wide glyph's ink and preserve its advance.
+ const int sizes[]={48,90};
+ const char *samples[]={"`","g","|"};
+ record_coverage=true;
+ for(size_t n=0;n<sizeof(sizes)/sizeof(*sizes);++n){
+  int px=sizes[n], em=ttf_em_px(px), pitch=em*110/100;
+  int edge=200, x=edge-pitch+(pitch-em)/2;
+  const int wide=ttf_vertical_rotated_ink_width_px(px,"|");
+  assert(wide>pitch && !ttf_vertical_rotated_ink_width_px(px,"第123章"));
+  for(size_t i=0;i<sizeof(samples)/sizeof(*samples);++i){
+   screen_width=400;memset(pixels,15,sizeof(pixels));painted=0;
+   int advance=ttf_draw_text_px_vertical(pixels,100,30,px,samples[i],0,0,15);
+   unsigned full_ink=painted;
+   assert(full_ink>0 && advance==ttf_vertical_text_height_px(px,samples[i],0));
+   screen_width=edge;
+   const int pens[]={0,x};
+   for(size_t j=0;j<sizeof(pens)/sizeof(*pens);++j){
+    int pen=pens[j];
+    memset(pixels,15,sizeof(pixels));painted=0;
+    assert(ttf_draw_text_px_vertical(pixels,pen,30,px,samples[i],0,0,15)==advance && painted==full_ink);
+    for(int row=0;row<200;++row)for(int col=edge;col<400;++col)assert(pixels[row*400+col]==15);
+   }
+  }
+ }
+ screen_width=400;
 }
 static void check_weak_antialias(void){
  const char *sample="圆润文字 Oo";
@@ -209,7 +239,7 @@ int main(int argc,char **argv){
    for(unsigned n=0;n<15;++n)ui_text_title_vc(pixels,200,80,px,title,text,EPD_DRAW_ALIGN_CENTER);
    assert(live==warm&&opens==initial_opens&&active_fd==1&&!strcmp(ttf_font_path(),argv[face+1]));
   }
-  if(!face)check_weak_antialias();
+  if(!face){check_vertical_rotated_column();check_weak_antialias();}
   // 设置字体名称复用实际活动字库；AA开关恢复，字号适配而不换字库。
   // The settings name reuses the real face, restores AA and fits UI sizes without opening another font.
   for(ui_scale=100;ui_scale<=200;ui_scale+=50){

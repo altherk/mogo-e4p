@@ -271,6 +271,7 @@ static book_progress_t test_saved_progress;
 static bool test_usb_active;
 static bool usb_storage_active(void){return test_usb_active;}
 static size_t book_layout_page_count(void){return 3;}
+static bool book_layout_page_is_hidden_image(size_t page){(void)page;return false;}
 static size_t book_layout_page_start_offset(size_t page){return page*100;}
 static unsigned percent(size_t page){return (unsigned)page*20;}
 static int book_progress_save(const char* p,const book_progress_t* value){
@@ -288,7 +289,7 @@ static void invalidate_covers(void){}
 static shelf_entry_t s_managed;
 static bool s_delete_confirm,s_file_removed,s_clear_confirm;
 static char s_manage_message[128];
-typedef enum {SHELF,SETTINGS,READING,TOC,MANAGE,BULK,IMPORT,SEARCH,EDIT,CATEGORIES,HIGHLIGHT_NOTE,PRESET_RENAME} book_view_t;
+typedef enum {SHELF,SETTINGS,READING,TOC,MANAGE,BULK,IMPORT,SEARCH,EDIT,CATEGORIES,HIGHLIGHT_NOTE,PRESET_RENAME,OPENING} book_view_t;
 static book_view_t s_view,s_search_parent;
 static bool s_shelf_selecting;
 static char s_cache_library[40]="builtin";
@@ -497,10 +498,13 @@ static void free_book(void){s_text=NULL;s_path[0]=0;}
 static void refresh_cached_progress(app_ctx_t* ctx);
 static void return_to_cached_shelf(app_ctx_t* ctx){(void)ctx;}
 static bool test_open_fail;
-static bool open_book_attempt(app_ctx_t* ctx,const char* path,bool *retry){
+enum { BOOK_OPEN_FAILED, BOOK_OPEN_READY };
+static void reader_open_finish_pending(app_ctx_t *ctx,bool ready){(void)ctx;(void)ready;}
+static app_redraw_t reader_open_cancel(app_ctx_t *ctx){(void)ctx;s_view=SHELF;return APP_REDRAW_PAGE;}
+static int open_book_attempt(app_ctx_t* ctx,const char* path,bool return_home,bool *retry){
     *retry=false;(void)ctx;assert(path[0]);test_open_calls++;
     if(test_open_fail){snprintf(s_message,sizeof(s_message),"启动记录保存失败，请重试");return false;}
-    s_view=READING;return true;
+    s_view=READING;s_reader_return_home=return_home;return BOOK_OPEN_READY;
 }
 static char test_wrapped[512];
 #define UI_PX_CAPTION 28
@@ -567,10 +571,10 @@ static bool app_settings_main_fast_refresh(void){return false;}
 // Chapter-heading stubs: extracted layout functions call them; the host build
 // does not verify heading pixels.
 static char s_chapter_heading_title[128], s_chapter_heading_label[32];
-static size_t s_chapter_lead_skip;
+static size_t s_chapter_lead_start,s_chapter_lead_skip;
 static unsigned s_chapter_lead_row_height;
-static void apply_chapter_lead(const char *title, const char *label, size_t skip, unsigned height) {(void)title;(void)label;(void)skip;(void)height;}
-static void refresh_chapter_lead(void) { apply_chapter_lead(s_chapter_heading_title, s_chapter_heading_label, s_chapter_lead_skip, s_chapter_lead_row_height); }
+static void apply_chapter_lead(const char *title, const char *label, size_t start, size_t skip, unsigned height) {(void)title;(void)label;(void)start;(void)skip;(void)height;}
+static void refresh_chapter_lead(void) { apply_chapter_lead(s_chapter_heading_title, s_chapter_heading_label, s_chapter_lead_start, s_chapter_lead_skip, s_chapter_lead_row_height); }
 '''
 unit += r"""
 static book_shelf_categories_t s_shelf_categories;
@@ -616,7 +620,7 @@ static void reader_excerpt_reposition(void){}
 unit += function("reader_sync_font_layout") + "\n"
 unit += function("on_font_changed") + "\n"
 assert turn_src.count("save_progress(") == 1
-assert turn_src.index("READER_TURN_LOAD_FAILED") < turn_src.index("save_progress(") < turn_src.index("skip_hidden_image_pages(")
+assert turn_src.index("READER_TURN_LOAD_FAILED") < turn_src.index("save_progress(") < turn_src.index("reader_turn_skip_hidden(")
 present = function("present")
 assert 0 <= present.index("reader_present_output(") < present.index("reader_progress_note_frame(")
 assert "reader_progress_tick(ctx)" in function("on_tick")

@@ -40,6 +40,7 @@ UNIT = r'''
 #define FB_W 220
 #define FB_H 128
 static uint8_t fb[FB_W * FB_H];
+int epd_rotated_display_width(void){return FB_W;}
 void epd_draw_pixel(int x,int y,uint8_t c,uint8_t *f){(void)f;if(x>=0&&x<FB_W&&y>=0&&y<FB_H)fb[y*FB_W+x]=c>>4;}
 void *heap_caps_malloc(size_t n,int c){(void)c;return malloc(n);}
 void *heap_caps_calloc(size_t n,size_t s,int c){(void)c;return calloc(n,s);}
