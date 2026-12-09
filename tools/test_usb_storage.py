@@ -2,8 +2,8 @@
 
 SPDX-FileCopyrightText: 2026 mindreset
 SPDX-License-Identifier: Apache-2.0
-中文：验证 S31 总线与模拟开关、独占存储卡、失败重试与启动失败收尾。
-English: Verify S31 bus/switch setup, exclusive card ownership, retries and failed-start cleanup.
+中文：验证 S31 总线与模拟开关、连接提示、独占存储卡、失败重试与启动失败收尾。
+English: Verify S31 bus/switch setup, connection status, exclusive card ownership, retries and failed-start cleanup.
 """
 from pathlib import Path
 import subprocess
@@ -125,15 +125,54 @@ int tinyusb_msc_delete_storage(tinyusb_msc_storage_handle_t h){
 }
 int tinyusb_driver_uninstall(void){assert(!borrowed&&!connected);if(usb_error)return usb_error;driver=false;return ESP_OK;}
 int tinyusb_msc_uninstall_driver(void){assert(!borrowed&&!driver);if(msc_error)return msc_error;msc=false;return ESP_OK;}
-bool tud_mounted(void){return connected;}
+bool tud_mounted(void){assert(driver);return connected;}
 void tud_disconnect(void){assert(driver);connected=false;}
 bool home_library_quiesce(unsigned t){assert(t==2000);return true;}
 bool book_cover_jobs_quiesce(unsigned t){assert(t==2000);++cover_calls;return cover_ok;}
 bool ui_avatar_quiesce(unsigned t){assert(t==2000);++avatar_calls;return avatar_ok;}
 static int collage_invalidations;
 void book_lock_collage_invalidate(void){++collage_invalidations;}
-static void stopped(void){assert(mounted&&!usb_storage_active()&&!usb_storage_connected());assert(!s_cleanup_pending&&!s_card&&!s_storage&&!host&&!driver&&!msc&&switch_level==1);}
-static void retained(void){assert(!mounted&&usb_storage_active()&&!usb_storage_connected()&&s_cleanup_pending&&s_card&&host&&switch_level==0);assert(usb_storage_start()==ESP_ERR_INVALID_STATE);}
+static void stopped(void){assert(mounted&&!usb_storage_active()&&!usb_storage_poll_connected(0));assert(!s_cleanup_pending&&!s_card&&!s_storage&&!host&&!driver&&!msc&&switch_level==1);}
+static void retained(void){assert(!mounted&&usb_storage_active()&&!usb_storage_poll_connected(0)&&s_cleanup_pending&&s_card&&host&&switch_level==0);assert(usb_storage_start()==ESP_ERR_INVALID_STATE);}
+static void test_host_status(void) {
+    assert(usb_storage_start() == ESP_OK);
+    assert(!usb_storage_poll_connected(0));
+    assert(!usb_storage_poll_connected(999));
+    connected = false;
+    assert(!usb_storage_poll_connected(1000));
+    connected = true;
+    assert(!usb_storage_poll_connected(1100));
+    assert(!usb_storage_poll_connected(2099));
+    assert(usb_storage_poll_connected(2100));
+
+    // 多次短暂复位不能累计为断连。/ Brief resets must not accumulate into a disconnect.
+    for (int64_t ms = 2200; ms < 6200; ms += 1000) {
+        connected = false;
+        assert(usb_storage_poll_connected(ms));
+        assert(usb_storage_poll_connected(ms + 850));
+        connected = true;
+        assert(usb_storage_poll_connected(ms + 900));
+    }
+    connected = false;
+    assert(usb_storage_poll_connected(6200));
+    assert(usb_storage_poll_connected(7199));
+    assert(!usb_storage_poll_connected(7200));
+    assert(borrowed && !mounted && usb_storage_active());
+    connected = true;
+    assert(!usb_storage_poll_connected(7300));
+    assert(usb_storage_poll_connected(8300));
+
+    delete_error = ESP_FAIL;
+    assert(usb_storage_stop() == ESP_FAIL);
+    assert(!usb_storage_poll_connected(8301));
+    delete_error = 0;
+    assert(usb_storage_stop() == ESP_OK);
+    stopped();
+    assert(usb_storage_start() == ESP_OK);
+    assert(!usb_storage_poll_connected(10000));
+    assert(usb_storage_stop() == ESP_OK);
+    stopped();
+}
 int main(void){
     usb_storage_phy_init();usb_storage_phy_init();assert(!switch_resets);
     cover_ok=false;assert(usb_storage_start()==ESP_ERR_NOT_FINISHED);stopped();assert(cover_calls==1&&thumbnail_invalidations==1&&!avatar_calls&&!remounts&&!switch_resets);
@@ -142,7 +181,8 @@ int main(void){
     assert(usb_storage_stop()==ESP_OK);stopped();
     stats_flush_ok=false;assert(usb_storage_start()==ESP_FAIL);stopped();assert(!stats_invalidated);
     stats_flush_ok=true;
-    for(int i=0;i<3;++i){assert(usb_storage_start()==ESP_OK&&usb_storage_connected());busy=3;assert(usb_storage_stop()==ESP_OK);stopped();}
+    test_host_status();
+    for(int i=0;i<3;++i){assert(usb_storage_start()==ESP_OK&&usb_storage_active());busy=3;assert(usb_storage_stop()==ESP_OK);stopped();}
     assert(usb_storage_start()==ESP_OK);delete_error=ESP_FAIL;int before=remounts;
     assert(usb_storage_stop()==ESP_FAIL);retained();assert(borrowed&&remounts==before);
     delete_error=0;assert(usb_storage_stop()==ESP_OK);stopped();
@@ -160,7 +200,7 @@ int main(void){
     stage=delete_error=0;assert(usb_storage_stop()==ESP_OK);stopped();
     assert(collage_invalidations>0);
     assert(switch_resets==1&&switch_directions==1);
-    puts("USB S31: stats commit/invalidate, 4-bit 20MHz bus, GPIO36 switch, job guards, delayed writes, 3 stop failures, 6 start failures, exclusive remount and retry passed");
+    puts("USB S31: connection debounce/reconnect, stats commit/invalidate, 4-bit 20MHz bus, GPIO36 switch, job guards, delayed writes, 3 stop failures, 6 start failures, exclusive remount and retry passed");
 }
 '''
 with tempfile.TemporaryDirectory() as d:

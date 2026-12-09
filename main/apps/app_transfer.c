@@ -2292,7 +2292,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
     }
     if (s_usb_entry) {
         if (!s_usb_start_pending) {
-            bool connected = usb_storage_connected();
+            bool connected = usb_storage_poll_connected(ctx->now_ms);
             if (connected == s_usb_host_connected) return APP_REDRAW_NONE;
             s_usb_host_connected = connected;
             return APP_REDRAW_PAGE;
@@ -2302,7 +2302,6 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
         esp_err_t err = usb_storage_start();
         if (err == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
         s_usb_start_pending = false;
-        s_usb_host_connected = usb_storage_connected();
         if (err != ESP_OK)
             snprintf(s_usb_message, sizeof(s_usb_message), ui_tr("USB 模式启动失败：%s"), esp_err_to_name(err));
         return APP_REDRAW_PAGE;

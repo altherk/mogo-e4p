@@ -46,6 +46,8 @@
 #define USB_SD_WIDTH 1
 #endif
 
+#define USB_HOST_STATUS_SETTLE_MS 1000
+
 static const char *TAG = "usb_storage";
 static sdmmc_card_t *s_card;
 static tinyusb_msc_storage_handle_t s_storage;
@@ -55,6 +57,8 @@ static usb_phy_handle_t s_serial_phy;
 static bool s_host_ready, s_usb_ready, s_msc_ready;
 static bool s_active;
 static bool s_cleanup_pending;
+static bool s_host_connected, s_host_status_pending;
+static int64_t s_host_status_since_ms;
 
 // MSC 用完内部 PHY 后，把它交还给串口/JTAG，电脑才能再次自动刷写。
 // Return the shared internal PHY to Serial/JTAG after MSC so flashing can reconnect.
@@ -95,7 +99,23 @@ static void ana_sw(bool local_sd) { (void)local_sd; }
 #endif
 
 bool usb_storage_active(void) { return s_active; }
-bool usb_storage_connected(void) { return s_active && !s_cleanup_pending && tud_mounted(); }
+
+bool usb_storage_poll_connected(int64_t now_ms) {
+    if (!s_active || s_cleanup_pending) return false;
+    // 总线复位会暂时清除枚举状态；不要用瞬时状态驱动墨水屏重绘。
+    // Bus resets can briefly clear enumeration; don't redraw e-paper on transient states.
+    bool mounted = tud_mounted();
+    if (mounted == s_host_connected) {
+        s_host_status_pending = false;
+    } else if (!s_host_status_pending) {
+        s_host_status_pending = true;
+        s_host_status_since_ms = now_ms;
+    } else if (now_ms - s_host_status_since_ms >= USB_HOST_STATUS_SETTLE_MS) {
+        s_host_connected = mounted;
+        s_host_status_pending = false;
+    }
+    return s_host_connected;
+}
 
 void usb_storage_phy_init(void) {
     restore_serial_phy();
@@ -166,6 +186,8 @@ esp_err_t usb_storage_start(void) {
     err = tinyusb_driver_install(&usb);
     if (err != ESP_OK) goto fail;
     s_usb_ready = true;
+    s_host_connected = false;
+    s_host_status_pending = false;
     s_active = true;
     ESP_LOGI(TAG, "TF card exposed as USB MSC");
     return ESP_OK;
