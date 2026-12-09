@@ -14,11 +14,11 @@ Custom standby and shutdown wallpaper deepens midtones and widens the separation
 
 待机与关机页可为各个可选样式独立设置「刷新方式」：**快速**先清屏一轮，再从白底以完整 48 相 GL16 输出；**标准**先清屏三轮，再以完整 48 相 GC16 输出。默认标准，推荐给大片白底、容易看出残影的壁纸；快速减少闪烁和等待。切换速度不应用图片、不重新生成缓存。失败不在同一次出图中重试。
 
-透明书封、透明背景阅读票根与书架拼贴不显示选项，保留快速策略。透明书封仍与当前页合成；透明票根合成成功、主动拼贴已显示圆锁且屏幕历史可靠时不额外清屏。关机票根的同名透明背景仍落在独立白底，不保留锁屏前的页面。文件管理打开 TF 图片、壁纸长按大图和自定义阅读背景全屏预览固定用快速，预览不修改壁纸偏好；普通缩略图及内置对比图不受影响。
+透明书封、透明背景阅读票根与书架拼贴不显示选项，保留快速策略。透明书封与透明票根叠加成功后沿用当前页；屏幕历史可靠时，透明叠加及已显示圆锁的主动拼贴都不额外清屏。关机票根的同名透明背景仍落在独立白底，不保留锁屏前的页面。文件管理打开 TF 图片、壁纸长按大图和自定义阅读背景全屏预览固定用快速，预览不修改壁纸偏好；普通缩略图及内置对比图不受影响。
 
 Each eligible standby/shutdown style remembers its own setting: **Fast** clears once and presents from white with complete 48-phase GL16; **Standard** clears three times and presents with complete 48-phase GC16. Standard is the default and helps limit ghosting on large white backgrounds. Changing refresh mode neither applies the art nor rebuilds caches. Failed draws do not retry inline.
 
-Transparent covers, transparent-background tickets and library collages keep the existing fast policy and have no selector. A valid standby ticket composite or manual collage badge skips the extra clear. The transparent shutdown ticket still uses its independent white canvas. Full-size SD previews from Files, the wallpaper picker and the custom reading-background gallery always use Fast without changing preferences; ordinary thumbnails and built-in test art are unchanged.
+Transparent covers, transparent-background tickets and library collages keep the existing fast policy and have no selector. A successful transparent cover or ticket composite, or an already displayed manual collage badge, skips the extra clear when display history is valid. The transparent shutdown ticket still uses its independent white canvas. Full-size SD previews from Files, the wallpaper picker and the custom reading-background gallery always use Fast without changing preferences; ordinary thumbnails and built-in test art are unchanged.
 
 ## 书籍封面 / Book Cover
 

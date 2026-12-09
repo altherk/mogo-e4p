@@ -11,9 +11,9 @@
  * 用户修订：锁屏先准备完整前缓冲再清屏出图，缩短白屏等待；主动拼贴反馈例外。
  * User revision: prepare the complete lock frame before clearing the panel to shorten the white-screen wait; manual collage feedback is the exception.
  * 冻结修订（2026-12-08）：实测大面积白底有单轮残影；可选壁纸支持快速（单轮/GL16）和标准（三轮/GC16）。
- * 透明书封、透明票根与拼贴保留快速策略；待机透明票根与圆锁有可靠历史时不清屏。先备图，刷新失败不在本次出图中重试。
+ * 透明书封、透明票根与拼贴保留快速策略；待机透明叠加与圆锁有可靠历史时不清屏。透明书封原先直接差分，避免叠加同一底页时额外清屏。先备图，刷新失败不在本次出图中重试。
  * Frozen revision (2026-12-08): a single clear left ghosts on large white areas; eligible art offers Fast (one clear/GL16) and Standard (three clears/GC16).
- * Transparent covers, transparent tickets and collages keep the fast policy; standby transparent tickets and badges skip clearing with valid history. Prepare art before scanning and do not retry inline.
+ * Transparent covers, transparent tickets and collages keep the fast policy. Standby transparent overlays and badges reuse valid history; this restores differential drawing for transparent covers without clearing their unchanged underlay. Prepare art before scanning and do not retry inline.
  * 用户修订：拼贴的新整帧缓存移到完整显示之后写入，密码层覆盖前提交。
  * User revision: persist new collage frames after complete presentation and before PIN overlays.
  * 用户修订：主动拼贴锁屏提前显示白底圆锁；可靠的圆锁历史直接输出完整拼贴，不额外清屏；取消占位和四步显影。
@@ -925,9 +925,9 @@ void enter_lock_and_sleep(
         (void)ui_builtin_image_draw(framebuffer, UI_BUILTIN_IMAGE_LOCK);
     }
     const int64_t lock_t_art = esp_timer_get_time();
-    // 透明票根和圆锁优先沿用可靠历史；独立画面（含坏图回退）按当前样式的刷新模式出图。
-    // Transparent tickets and badges prefer valid history; standalone art and fallback use the selected style's refresh mode.
-    const bool reuse_history = feedback_visible || (ticket && overlay && lock_drawn);
+    // 成功叠加的透明票根、透明书封及圆锁沿用可靠历史；独立画面和坏图回退按样式刷新。
+    // Reuse valid history for successful transparent overlays and badges; standalone art and fallback use the selected refresh mode.
+    const bool reuse_history = feedback_visible || (overlay && lock_drawn);
     const int64_t lock_t_clear = esp_timer_get_time();
     enum EpdDrawError result;
     if (reuse_history) result = update_display_full_clean_once_if_needed(hl);
