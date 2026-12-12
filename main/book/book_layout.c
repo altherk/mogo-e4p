@@ -1445,7 +1445,7 @@ static void native_markup_options(native_markup_metrics_t *metrics,EpdRect rect,
     if (s_book_styles) memcpy(metrics->fonts.family,s_native_faces,sizeof(s_native_faces));
     int indent=(int)s_first_line_indent_em*ttf_text_width_px(px,"　")+s_first_line_indent_adjust_px;
     *options=(re_chapter_options_t){
-        .style={.font_px=(uint16_t)px,.line_percent=(uint16_t)s_line_percent,.book_style=s_book_styles,
+        .style={.font_px=(uint16_t)px,.line_percent=(uint16_t)s_line_percent,.book_style=s_book_styles,.reader_margins=true,
             .body_em=s_vertical?0:line_em_for(px),.body_ascent=ttf_em_ascender_px(px),.margin_right=s_right_slack,
             .paragraph_indent=RE_CSS_LENGTH(indent,RE_CSS_PX),.paragraph_space=RE_CSS_LENGTH(gap_for(pitch,false),RE_CSS_PX),
             .force_indent=!s_book_styles,.force_space=!s_book_styles,.antialias=metrics->fonts.antialias,

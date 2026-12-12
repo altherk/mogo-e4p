@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 修复开启「书内样式」后部分书籍左右留白过大、将边距调到零仍无法收窄的问题。/ Fixed excessive side insets that persisted even at zero margins in some books with Book Styles enabled.
+
 - 横排正文按阅读字体的实际字身计算行高，行距可调 0%～50%，旧设置与预设保留原倍率。行尾「？！」等连续标点优先收紧空白，页底在整行字迹能安全放下时不再为行下留白提前翻页。/ Horizontal text uses the reading font’s em and offers 0–50% extra leading. Existing settings and presets retain their multipliers. Closing punctuation can share spare space, and trailing line padding alone no longer forces a page turn when the ink fits safely.
 
 - 用卡上大字体阅读时，开书和跨章会复用字框和字形位图，横排还会按字体文件顺序分批读取字框，减少读卡时来回跳转；手动切换上、下一章时只保存一次进度，关书时减少进度与书摘的文件操作。/ Opening books and changing chapters reuse glyph bounds and bitmaps for large card fonts. Horizontal layout also batches glyph bounds in file order to reduce backward seeks. Manual chapter changes save the position once, and closing a book needs fewer file operations for progress and excerpts.

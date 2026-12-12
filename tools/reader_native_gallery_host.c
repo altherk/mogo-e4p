@@ -576,7 +576,37 @@ static void product_txt_borrow(const char *dir) {
     reader_session_close(&session);assert(!psram);
 }
 
+// 原书给页面和正文同时留白时，非首行仍紧贴用户版心，首行保留作者缩进。
+// Page and paragraph insets must not shift wrapped lines; keep the authored first-line indent.
+static void product_prose_margins(void) {
+    static const char text[]="甲乙丙丁戊己庚辛壬癸甲乙丙丁戊己庚辛壬癸甲乙丙丁戊己庚辛壬癸";
+    char html[512];
+    snprintf(html,sizeof(html),"<html><head><style>body{padding:1em}p{margin:0 .5%%;text-indent:2em;text-align:justify}"
+        "</style></head><body><div style='padding:0 12px'><p>%s</p></div></body></html>",text);
+    re_doc_t doc={.ops=&ops,.state=html,.format=RE_DOC_EPUB};
+    html_slice_block_t block={0,sizeof(text)-1};
+    html_text_t content={.utf8=(char *)text,.len=sizeof(text)-1,.slice_blocks=&block,.count=1};
+    book_layout_enable_selection(true);book_layout_set_book_styles(true);
+    const EpdRect areas[]={{0,64,W,1060},{24,64,W-24-96,1060}};
+    unsigned previous=0;
+    for (unsigned i=0;i<2;++i) {
+        EpdRect r=areas[i];
+        assert(book_layout_build_doc(&doc,0,&content,r,60));
+        re_xpointer_t xp;
+        assert(book_layout_native_position(0,0,&xp));
+        memset(frames[0],0xff,FRAME);book_layout_draw_page(frames[0],0,r,60);
+        size_t count=0;const book_layout_glyph_t *g=book_layout_glyphs(0,&count);
+        assert(g && count==30 && g[0].x==r.x+120);
+        unsigned line=1;
+        while (line<count && g[line].y==g[0].y) ++line;
+        assert(line<count && g[line].x==r.x && (!i || line<previous));
+        previous=line;
+    }
+    book_layout_free();
+}
+
 static void product_markup(const char *dir) {
+    product_prose_margins();
     static const char html[]="<html><head><style>p{margin-top:8px} em{font-style:italic;color:#555;background:#aaa}</style></head>"
         "<body><h2>Incoming tide</h2><p>   A <em>letter</em> from the <a href='#pier'>pier</a> in winter.</p>"
         "<p id='pier'>往后的海潮从平静的海面吹来。 The tide washes softly onto the shore.</p></body></html>";

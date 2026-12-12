@@ -71,6 +71,7 @@ typedef struct {
     uint8_t heading_theme; ///< 0 跟随原书；1–5 为装饰题头 / 0 follows book, 1–5 request decorated headings
     uint8_t paragraph_align; ///< 对齐覆盖，使用 re_css_align_t / Alignment override, re_css_align_t
     bool plain_text; ///< 纯文本保留原空白与分段，不读作者 CSS / Plain text preserves whitespace and breaks without author CSS
+    bool reader_margins; ///< 阅读版心已扣除用户边距，不再叠加书页和普通正文的留白 / Reader geometry already accounts for page and prose insets
     bool book_style, force_family, force_size, force_space, force_indent, force_align, night, antialias;
 } re_css_prefs_t;
 

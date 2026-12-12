@@ -343,6 +343,61 @@ static bool substantive_text(const re_dom_t *dom,uint32_t id) {
     while (p<end && re_css_space(*p)) ++p;
     return p<end;
 }
+static bool has_token(const char *s, const char *word) {
+    while (s && *s) {
+        while (re_css_space(*s)) ++s;
+        const char *p = s;
+        while (*s && !re_css_space(*s)) ++s;
+        if (re_css_eq(S(p, s), word)) return true;
+    }
+    return false;
+}
+// 只穿过普通正文容器。引用、列表、表格、诗节和装饰盒内的段落仍使用局部留白。
+// Only cross plain prose containers. Preserve local insets inside quotes, lists, tables, verse and decorated boxes.
+static bool verse_tokens(const char *tokens) {
+    return has_token(tokens,"poem") || has_token(tokens,"poetry") || has_token(tokens,"verse") || has_token(tokens,"stanza");
+}
+static bool prose_box(const re_dom_t *dom,uint32_t id,const int32_t *v) {
+    switch (re_dom_node(dom,id)->tag) {
+    case RE_TAG_P: case RE_TAG_DIV: case RE_TAG_MAIN: case RE_TAG_ARTICLE: case RE_TAG_SECTION: break;
+    default: return false;
+    }
+    if (v[RE_CSS_DISPLAY]!=RE_CSS_BLOCK || v[RE_CSS_FLOAT]!=RE_CSS_NO_FLOAT || v[RE_CSS_TEXT_INDENT]<0 ||
+        v[RE_CSS_WHITE_SPACE]==RE_CSS_WS_PRE || v[RE_CSS_WHITE_SPACE]==RE_CSS_WS_PRE_WRAP ||
+        v[RE_CSS_WHITE_SPACE]==RE_CSS_WS_PRE_LINE || v[RE_CSS_BACKGROUND]<15) return false;
+    for (unsigned i=0;i<4;++i) if (v[RE_CSS_BORDER_STYLE_T+i]!=RE_CSS_BORDER_NONE) return false;
+    return !verse_tokens(re_dom_attr(dom,id,"class")) && !verse_tokens(re_dom_attr(dom,id,"epub:type"));
+}
+// 只包裹图片或题头的块保留装饰；以题头开篇的整章仍按正文处理。
+// Preserve art-only wrappers, not entire chapters that happen to start with a heading.
+static bool artwork_only(const re_dom_t *dom,const re_node_t *n) {
+    bool found=false;
+    for (uint32_t i=n->first_child;i;i=re_dom_node(dom,i)->next_sibling) {
+        const re_node_t *child=re_dom_node(dom,i);
+        if (child->tag==RE_TAG_TEXT && !substantive_text(dom,i)) continue;
+        if (child->tag==RE_TAG_A && child->first_child && !re_dom_node(dom,child->first_child)->next_sibling)
+            child=re_dom_node(dom,child->first_child);
+        unsigned tag=child->tag;
+        if (tag!=RE_TAG_IMG && tag!=RE_TAG_IMAGE && tag!=RE_TAG_SVG && !(tag>=RE_TAG_H1 && tag<=RE_TAG_H6)) return false;
+        found=true;
+    }
+    return found;
+}
+static void reader_insets(const re_css_styles_t *styles,const re_dom_t *dom,uint32_t id,int32_t *v) {
+    const re_node_t *n=re_dom_node(dom,id);
+    if (n->tag==RE_TAG_HTML || n->tag==RE_TAG_BODY) {
+        v[RE_CSS_MARGIN_T]=v[RE_CSS_MARGIN_B]=v[RE_CSS_PADDING_T]=v[RE_CSS_PADDING_B]=PX(0);
+    } else {
+        if (!(v[RE_CSS_MARGIN_L] || v[RE_CSS_MARGIN_R] || v[RE_CSS_PADDING_L] || v[RE_CSS_PADDING_R])) return;
+        if (!prose_box(dom,id,v) || artwork_only(dom,n)) return;
+        for (uint32_t p=n->parent;p;p=re_dom_node(dom,p)->parent) {
+            unsigned tag=re_dom_node(dom,p)->tag;
+            if (tag==RE_TAG_BODY || tag==RE_TAG_HTML) break;
+            if (!prose_box(dom,p,re_css_style(styles,p)->value)) return;
+        }
+    }
+    v[RE_CSS_MARGIN_L]=v[RE_CSS_MARGIN_R]=v[RE_CSS_PADDING_L]=v[RE_CSS_PADDING_R]=PX(0);
+}
 static bool theme_contents(const re_dom_t *dom,uint32_t id,unsigned *left,bool *has_text) {
     const re_node_t *n=re_dom_node(dom,id);
     if (!*left) return false;
@@ -411,6 +466,7 @@ static esp_err_t compute(re_arena_t *arena, const re_css_t *css, const re_dom_t 
         const re_node_t *n = re_dom_node(dom, i);
         const re_style_t *parent = i ? &entry(s, s->nodes[n->parent])->style : NULL;
         compute_node(&computed, &start, parent, &s->prefs, css, dom, i, &rem);
+        if (s->prefs.reader_margins && s->prefs.book_style && n->tag!=RE_TAG_TEXT) reader_insets(s,dom,i,computed.value);
         if (scan_heading && !(n->flags&(RE_NODE_HIDDEN|RE_NODE_CONTINUED|RE_NODE_FLOW_MARK)) &&
             computed.value[RE_CSS_DISPLAY]!=RE_CSS_NONE) {
             if (n->tag>=RE_TAG_H1 && n->tag<=RE_TAG_H3 && heading_scan_visible(s,dom,n->parent)) {
@@ -460,15 +516,6 @@ static esp_err_t sheet_sink(void *ctx, const uint8_t *data, size_t len) {
     memcpy(in->data + in->len, data, len); in->len += len;
     return ESP_OK;
 }
-static bool rel_token(const char *s, const char *word) {
-    while (s && *s) {
-        while (re_css_space(*s)) ++s;
-        const char *p = s;
-        while (*s && !re_css_space(*s)) ++s;
-        if (re_css_eq(S(p, s), word)) return true;
-    }
-    return false;
-}
 esp_err_t re_css_add_dom(re_css_t *css, const re_doc_t *doc, size_t frag, const re_dom_t *dom) {
     if (!css || !dom || (doc && frag >= re_doc_count(doc))) return ESP_ERR_INVALID_ARG;
     sheet_input_t in = {0};
@@ -488,7 +535,7 @@ esp_err_t re_css_add_dom(re_css_t *css, const re_doc_t *doc, size_t frag, const 
         esp_err_t err = ESP_OK;
         if (n->tag == RE_TAG_LINK) {
             const char *rel = re_dom_attr(dom, id, "rel"), *href = re_dom_attr(dom, id, "href");
-            if (!doc || !href || !*href || !rel_token(rel, "stylesheet") || rel_token(rel, "alternate") ||
+            if (!doc || !href || !*href || !has_token(rel, "stylesheet") || has_token(rel, "alternate") ||
                 re_dom_attr(dom, id, "disabled")) continue;
             ++sources;
             in.expected=re_doc_resource_size(doc,frag,href);

@@ -619,6 +619,39 @@ static void cascade(void) {
     assert(!blocks);
     puts("PASS: UA/linked/embedded/inline/user layers, important and specificity, typed box/style values and shared instances");
 }
+static void reader_margins(void) {
+    static const char html[]=
+        "<html id=root><head><style>html,body{margin:4%;padding:1em!important}"
+        "section,div,p{margin:8px 5px;padding:3px 2px}p{text-indent:2em;text-align:justify}"
+        "</style></head><body id=page><section id=chapter><h2 style='margin-left:1em'>Title</h2>"
+        "<div id=wrap><p id=plain style='font-weight:bold;margin-left:1em!important'>Text</p></div>"
+        "<blockquote><div><p id=quote>Quote</p></div></blockquote>"
+        "<ul><li><p id=item>Item</p></li></ul><table><tr><td><p id=cell>Cell</p></td></tr></table>"
+        "<div epub:type='z3998:fiction poem'><p id=verse>Verse</p></div><p class=stanza id=stanz>Verse</p>"
+        "<div style='border:1px solid black'><p id=panel>Box</p></div>"
+        "<div id=art> <a href='#plain'><img src='art.png'></a> </div><p id=hanging style='text-indent:-1em'>Note</p>"
+        "</section></body></html>";
+    re_arena_t a,rules,computed;init(&a);init(&rules);init(&computed);
+    re_dom_t *dom;assert(parse(&a,html,sizeof(html)-1,RE_FRAGMENT_HTML_UTF8,19,&dom)==ESP_OK);
+    re_css_t *css=re_css_create(&rules);re_css_styles_t *s=NULL;
+    re_css_prefs_t prefs={.font_px=20,.book_style=true,.reader_margins=true};
+    assert(css && re_css_add_dom(css,NULL,0,dom)==ESP_OK && re_css_compute(&computed,css,dom,&prefs,&s)==ESP_OK);
+    const char *plain[]={"root","page","chapter","wrap","plain"};
+    for (unsigned i=0;i<sizeof(plain)/sizeof(*plain);++i) {
+        for (unsigned side=0;side<4;++side) {
+            assert(prop(s,dom,plain[i],RE_CSS_MARGIN_T+side)==CV_PX(i>=2 && !(side%2)?8:0));
+            assert(prop(s,dom,plain[i],RE_CSS_PADDING_T+side)==CV_PX(i>=2 && !(side%2)?3:0));
+        }
+    }
+    assert(prop(s,dom,"plain",RE_CSS_TEXT_INDENT)==CV_PX(40) && prop(s,dom,"plain",RE_CSS_TEXT_ALIGN)==RE_CSS_JUSTIFY);
+    assert(prop(s,dom,"plain",RE_CSS_FONT_WEIGHT)==700);
+    const char *local[]={"quote","item","cell","verse","stanz","panel","art","hanging"};
+    for (unsigned i=0;i<sizeof(local)/sizeof(*local);++i) {
+        assert(prop(s,dom,local[i],RE_CSS_MARGIN_L)==CV_PX(5));
+        assert(prop(s,dom,local[i],RE_CSS_PADDING_R)==CV_PX(2));
+    }
+    reset(&computed);reset(&rules);reset(&a);assert(!blocks);
+}
 static void css_torture(void) {
     re_arena_t arena, style, rules;
     init(&arena); init(&style); init(&rules);
@@ -2471,5 +2504,5 @@ static void position_map_pages(void) {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
-    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); classic_headings(); horizontal_boxes(); body_closers(); body_last_line(); justify_mixed_without_spaces(); table_grid(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages();
+    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); reader_margins(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); classic_headings(); horizontal_boxes(); body_closers(); body_last_line(); justify_mixed_without_spaces(); table_grid(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages();
 }
