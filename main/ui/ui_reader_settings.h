@@ -23,18 +23,31 @@ typedef struct {
     bool turn_effect; ///< 水波纹效果 / Ripple effect
     bool vertical_turn; ///< 上下点击翻页 / Vertical tap zones
     bool statusbar; ///< 显示状态栏 / Visible status bar
-    bool hide_images; ///< 跳过书内插图 / Skip inline images
     bool vertical_text; ///< 竖排正文 / Vertical body text
-    bool book_styles; ///< 保留书内样式 / Keep in-book styles
     bool touch_disabled; ///< 关闭阅读屏幕触摸 / Reader screen touch disabled
     ui_reader_settings_group_t group; ///< 当前设置分组 / Visible settings group
     bool grid_tap; ///< 九宫格点按 / Custom grid taps
-    bool night_locked; ///< 锁定隐藏插图和翻页效果 / Lock illustration visibility and turn effect
+    bool night_locked; ///< 锁定翻页效果 / Lock the turn effect
 } ui_reader_settings_values_t;
+
+typedef enum {
+    UI_BOOK_STYLES,   ///< 书内样式 / Book styles
+    UI_BOOK_FONTS,    ///< 书内字体 / Embedded fonts
+    UI_BOOK_TEXT_INK, ///< 正文黑度优化 / Text contrast
+    UI_BOOK_HIDE_IMAGES, ///< 隐藏插图 / Hide illustrations
+    UI_BOOK_DISPLAY_COUNT
+} ui_book_display_row_t;
 
 /// 阅读设置顶部；与页面命中共用，字号限制为100至200。/ Shared sheet top for drawing and hit testing, clamped to 100–200 percent.
 int ui_reader_settings_top(unsigned system_font_size);
-/// 十项设置所属分组；无效索引返回 GROUP_COUNT。/ Group for each setting; invalid indices return GROUP_COUNT.
+/// 精排设置子页与命中共用坐标，开关值由页面提供。/ Shared book formatting sheet geometry; the page supplies switch states.
+int ui_book_display_top(unsigned scale);
+/// 返回子页整行热区，越界时为空。/ Return the full row hit area, or an empty rectangle for invalid rows.
+EpdRect ui_book_display_rect(unsigned scale, int row);
+/// 只绘制子页开关与说明，夜间锁定插图。/ Paint switches and details only; lock illustration visibility at night.
+void ui_book_display_draw(uint8_t *fb, unsigned scale, const bool values[UI_BOOK_DISPLAY_COUNT], bool night);
+
+/// 八项设置所属分组；无效索引返回 GROUP_COUNT。/ Group for each setting; invalid indices return GROUP_COUNT.
 ui_reader_settings_group_t ui_reader_settings_group(int index);
 /// 分组页签共用绘制和命中矩形。/ Shared tab painting and hit bounds.
 EpdRect ui_reader_settings_tab_rect(unsigned system_font_size, int index);

@@ -52,7 +52,7 @@ static uint8_t s_book_tracking = 15;
 static uint8_t s_book_indent = 2;
 static uint8_t s_book_indent_adjust = 20;
 static bool s_book_vertical = false;
-static bool s_book_styles = true;
+static bool s_book_styles = true, s_book_text_ink = true;
 static uint8_t s_book_title_style = APP_BOOK_TITLE_STYLE_DEFAULT;
 static uint8_t s_book_title_size = APP_BOOK_TITLE_SIZE_DEFAULT;
 static uint8_t s_book_reading_line = 0;
@@ -119,6 +119,8 @@ int8_t app_settings_book_indent_adjust(void) { return s_book_indent_adjust <= 12
 void app_settings_set_book_indent_adjust(int8_t v) { s_book_indent_adjust = v >= -20 ? v + 20 : 100 - v; }
 bool app_settings_book_vertical(void) { return s_book_vertical; }
 void app_settings_set_book_vertical(bool on) { s_book_vertical = on; }
+bool app_settings_book_text_ink(void) { return s_book_text_ink; }
+bool app_settings_set_book_text_ink(bool on) { s_book_text_ink = on; return true; }
 bool app_settings_book_styles(void) { return s_book_styles; }
 bool app_settings_set_book_styles(bool on) { s_book_styles = on; return true; }
 uint8_t app_settings_book_title_style(void) { return s_book_title_style; }
@@ -490,6 +492,8 @@ int main(void) {
     assert(reader_preset_matches_current(&store.slots[0]));
     assert(reader_preset_find_matching_current(&store) == 0);
 
+    assert(store.slots[0].text_ink && app_settings_set_book_text_ink(false));
+    assert(!reader_preset_matches_current(&store.slots[0]));
     // 3) 另一套竖排自定义图片背景样式存入槽位 3 并自定义中文名。
     app_settings_set_font_path("/sdcard/fonts/Kaiti.ttf");
     app_settings_set_book_px(54);
@@ -506,12 +510,13 @@ int main(void) {
     assert(reader_preset_used_count(&store) == 2);
     assert(reader_preset_find_matching_current(&store) == 3);
 
-    // 4) 原子保存到 TF 卡并重新加载，核对全部 34 项字段一致。
+    // 4) 原子写卡再加载，核对全部字段。/ Check all fields after an atomic card save and reload.
     assert(reader_preset_store_save(&store) == ESP_OK);
     reader_preset_store_t reloaded;
     reader_preset_store_init(&reloaded);
     assert(reader_preset_store_load(&reloaded) == ESP_OK);
     assert(reader_preset_used_count(&reloaded) == 2);
+    assert(reloaded.slots[0].text_ink && !reloaded.slots[3].text_ink);
     assert(!strcmp(reloaded.slots[0].font_path, "/sdcard/fonts/Songti.ttf"));
     assert(reloaded.slots[0].book_px == 44 && reloaded.slots[0].weight_fine == 6);
     assert(reloaded.slots[0].antialias == APP_BOOK_AA_WEAK && reloaded.slots[0].book_fonts == 0);

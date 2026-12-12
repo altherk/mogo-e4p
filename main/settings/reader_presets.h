@@ -24,8 +24,8 @@ extern "C" {
 #define READER_PRESET_FONT_PATH_MAX 160
 #define READER_PRESET_BG_PATH_MAX 288
 
-/// 单条阅读排版样式快照（涵盖全部 34 项视觉与排版参数）。
-/// One reader typography preset snapshot covering all 34 visual/layout settings.
+/// 单条阅读排版样式快照（涵盖视觉与排版参数）。
+/// One reader typography preset snapshot covering visual and layout settings.
 typedef struct {
     bool used;                                        ///< 槽位是否已保存 / Whether this slot holds a saved preset
     char name[READER_PRESET_NAME_MAX];                ///< 自定义名称；空串表示按默认「样式 N」显示 / Custom name; empty uses default "样式 N"
@@ -45,6 +45,7 @@ typedef struct {
     uint8_t indent;                                   ///< 首行缩进 0..3 字 / First-line indent in em
     int8_t indent_adjust;                             ///< 缩进微调 -100..100 px / Indent pixel adjustment
     uint8_t vertical_text;                            ///< 竖排正文开关 / Vertical body text
+    uint8_t text_ink;                                 ///< 正文黑度优化 / Darker authored text
     uint8_t book_styles;                              ///< 书内样式开关 / In-book styles
     uint8_t title_style;                              ///< 章节题头样式 / Chapter heading style
     uint8_t title_size;                               ///< 章节题头字号 36..78 / Chapter heading size

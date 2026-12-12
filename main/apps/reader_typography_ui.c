@@ -146,10 +146,7 @@ void reader_typography_paint(uint8_t *fb,const reader_typography_t *values) {
     draw_font_pair(fb, s_weight_card, "字重", weight_value, UI_ICON_CHEVRON_RIGHT);
     draw_font_pair(fb, s_title_style_card, "标题样式", values->heading, UI_ICON_CHEVRON_RIGHT);
     draw_font_pair(fb, s_layout_card, "行距与边距", "段距 · 缩进", UI_ICON_CHEVRON_RIGHT);
-    const EpdRect row = s_bookfont_card;
-    ui_text_box(fb, (EpdRect){row.x+20, row.y+8, row.width-130, row.height-16}, 27, "书内字体", EPD_DRAW_ALIGN_LEFT, false);
-    ui_reader_settings_switch(fb, (EpdRect){row.x+row.width-90, row.y+row.height/2-19, 69, 39}, values->embedded);
-    ui_hairline(fb, row.y+row.height-1, row.x+20, row.width-40, 0xa0);
+    draw_font_pair(fb, s_book_display_card, "精排设置", "样式 · 字体 · 插图", UI_ICON_CHEVRON_RIGHT);
     const bool night_locked = values->night_locked;
     const app_book_antialias_t aa = night_locked ? APP_BOOK_AA_OFF : values->antialias;
     draw_font_pair(fb, s_antialias_card, "抗锯齿",

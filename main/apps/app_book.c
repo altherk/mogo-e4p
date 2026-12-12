@@ -13,8 +13,8 @@
  * Same-day feedback revision: reader sheets drop footer Done/Continue buttons, retain top-left Back and reclaim height for controls, previews and lists; Back shares 64 px paint/hit bounds with press feedback.
  * 用户2026-11-08修订：阅读设置新增关闭触摸，须先绑定触摸开关；正文与阅读弹层屏蔽屏幕，保留底部三键和实体键，离开阅读恢复。
  * User revision 2026-11-08: reader touch lock requires a touch-toggle binding; suppress screen input in the body and reader sheets, retain panel/physical keys, and restore touch outside reading.
- * 用户同日重设计修订：书内样式放在「页面」，关闭触摸放在「操作」，整行显示说明与开关，保留两项功能。
- * Same-day redesign revision: book styles live under Page and touch lock under Input, each with a full-width description and switch.
+ * 用户 2026-12-12 修订：为避免重复入口，精排设置仅放在「排版」；关闭触摸仍在「操作」。
+ * User revision 2026-12-12: keep Book formatting only under Typography to avoid duplicate entries; touch lock stays under Input.
  * 用户同日修订：提示改用白底黑框大字卡片，分行说明恢复方法；触摸提示显示2秒，收起时整屏归一一次，解决停留过长与墨色不匀。
  * Same-day user revision: use a large white/black card with separate recovery instructions; show touch feedback for two seconds and normalize once on dismissal to fix long waits and uneven ink.
  * 用户 2026-11-06 修订：正文长按仅用于临时选字查词，留白不再打开目录，避免同一手势冲突；目录保留工具栏入口。
@@ -132,8 +132,7 @@
  * Turns dismiss tools/sliders without changing visibility; reflow anchors the selected destination so unread text is not skipped.
  * 用户修订：字重用横向减/加胶囊，每次微调1/16像素覆盖率；保持字形比例/字宽，不加载额外整份字库。
  * User revision: a horizontal minus/plus pill adjusts coverage by 1/16 pixel per tap, preserving advances/proportions without another font.
- * 用户确认：字体/字重与书内字体/排版分别并排，移除阅读背景入口；字号和阅读线继续可调。
- * User approval: pair face/weight and embedded-face/typography, removing the background entry while keeping size and reading rules adjustable.
+ * 排版原书内字体开关改为精排设置入口，返回时保留入口上下文。/ Replace the typography font toggle with Book formatting and return to its opener.
  * 用户 2026-10-25 修订：阅读背景入口迁至设置页「个性化功能」，本文件不再保留选择面板；背景的解码与绘制路径不变。
  * User revision of 2026-10-25: the reading-background entry moves to Settings personalization, so this file keeps no picker panel; decoding and painting paths stay unchanged.
  * 用户 2026-10-25 续定：背景下恢复下一页预渲染与水波纹；水波纹门改用「稳定文字帧」（含背景），
@@ -379,6 +378,7 @@ typedef enum {
     READER_PANEL_HIGHLIGHTS,
     READER_PANEL_STATS_RECENT,
     READER_PANEL_REFRESH_SETTINGS,
+    READER_PANEL_BOOK_DISPLAY,
     READER_PANEL_TURN_SETTINGS,
     READER_PANEL_TAP_GRID,
     READER_PANEL_KEY_SETTINGS,
@@ -2172,7 +2172,7 @@ static void draw_font_settings(uint8_t* fb) {
     const reader_typography_t values = {
         .px=s_px, .weight=app_settings_book_weight_fine(), .rule=app_settings_book_reading_line(),
         .face=ttf_font_display_name(), .heading=reader_title_style_name(app_settings_book_title_style()),
-        .embedded=app_settings_book_fonts(), .night_locked=reader_night_active(),
+        .night_locked=reader_night_active(),
         .antialias=app_settings_book_antialias(),
     };
     reader_typography_paint(fb,&values);
@@ -2287,6 +2287,18 @@ static int reading_settings_top(void) {
     return ui_reader_settings_top(app_settings_system_font_size());
 }
 
+static void draw_book_display(uint8_t *fb) {
+    const unsigned scale = app_settings_system_font_size();
+    const int top = ui_book_display_top(scale);
+    draw_sheet(fb, top, "精排设置");
+    draw_sheet_back(fb, top);
+    const bool values[UI_BOOK_DISPLAY_COUNT] = {
+        [UI_BOOK_STYLES] = app_settings_book_styles(), [UI_BOOK_FONTS] = app_settings_book_fonts(),
+        [UI_BOOK_TEXT_INK] = app_settings_book_text_ink(), [UI_BOOK_HIDE_IMAGES] = reader_images_hidden(),
+    };
+    ui_book_display_draw(fb, scale, values, reader_night_active());
+}
+
 static void draw_reading_settings(uint8_t* fb) {
     draw_sheet(fb, reading_settings_top(), "阅读设置");
     draw_sheet_back(fb, reading_settings_top());
@@ -2299,9 +2311,7 @@ static void draw_reading_settings(uint8_t* fb) {
         .vertical_turn = app_settings_reader_vertical_turn(),
         .grid_tap = app_settings_reader_tap_mode() == APP_READER_TAP_GRID,
         .statusbar = app_settings_reader_statusbar(),
-        .hide_images = reader_images_hidden(),
         .vertical_text = app_settings_book_vertical(),
-        .book_styles = app_settings_book_styles(),
         .touch_disabled = app_settings_reader_touch_disabled(),
         .group = s_reader_settings_group,
     };
@@ -2549,6 +2559,7 @@ static void draw_reader_panel(uint8_t* fb) {
     }
     else if (s_reader_panel == READER_PANEL_STATS_RECENT) draw_reader_stats_recent(fb);
     else if (s_reader_panel == READER_PANEL_REFRESH_SETTINGS) draw_reading_settings(fb);
+    else if (s_reader_panel == READER_PANEL_BOOK_DISPLAY) draw_book_display(fb);
     else if (s_reader_panel == READER_PANEL_TURN_SETTINGS) draw_turn_settings(fb);
     else if (s_reader_panel == READER_PANEL_TAP_GRID) draw_tap_grid(fb);
     else if (s_reader_panel == READER_PANEL_KEY_SETTINGS) draw_key_settings(fb);
@@ -5741,6 +5752,37 @@ static app_redraw_t select_settings_group(int tab) {
     invalidate_prep();
     return APP_REDRAW_PAGE;
 }
+
+static app_redraw_t book_display_action(app_ctx_t *ctx, uint16_t x, uint16_t y) {
+    const unsigned scale = app_settings_system_font_size();
+    const int top = ui_book_display_top(scale);
+    if (y < top) s_reader_panel = READER_PANEL_NONE;
+    else if (ui_rect_hit(reader_sheet_back_rect(top), x, y)) s_reader_panel = READER_PANEL_FONT_SETTINGS;
+    else if (ui_rect_hit(ui_book_display_rect(scale, UI_BOOK_STYLES), x, y)) return apply_reader_option(ctx, 3);
+    else if (ui_rect_hit(ui_book_display_rect(scale, UI_BOOK_HIDE_IMAGES), x, y)) {
+        if (reader_night_active()) return APP_REDRAW_NONE;
+        return apply_reader_option(ctx, 1);
+    } else if (ui_rect_hit(ui_book_display_rect(scale, UI_BOOK_FONTS), x, y)) {
+        // 字体重排留给浅栈的 on_tick。/ Defer font reflow to the shallow on_tick stack.
+        app_settings_set_book_fonts(!app_settings_book_fonts());
+        s_fonts_reload_pending = true;
+    } else if (ui_rect_hit(ui_book_display_rect(scale, UI_BOOK_TEXT_INK), x, y)) {
+        lock_draw();
+        invalidate_prep();
+        const bool next = !app_settings_book_text_ink();
+        const bool ok = app_settings_set_book_text_ink(next);
+        if (ok) book_layout_set_text_ink(next);
+        unlock_draw();
+        if (!ok) {
+            copy_text(s_reader_notice, sizeof(s_reader_notice), "保存失败，请重试");
+            s_reader_notice_until = esp_timer_get_time() / 1000 + 1800;
+        }
+        return APP_REDRAW_PAGE;
+    } else return APP_REDRAW_NONE;
+    invalidate_prep();
+    return APP_REDRAW_PAGE;
+}
+
 static app_redraw_t reading_settings_action(app_ctx_t *ctx, uint16_t x, uint16_t y) {
     for (int tab = 0; tab < UI_READER_SETTINGS_GROUP_COUNT; ++tab) {
         if (!ui_rect_hit(ui_reader_settings_tab_rect(app_settings_system_font_size(), tab), x, y)) continue;
@@ -5765,21 +5807,16 @@ static app_redraw_t reading_settings_action(app_ctx_t *ctx, uint16_t x, uint16_t
     } else if (ui_rect_hit(reading_setting_rect(3), x, y)) {
         s_reader_panel = READER_PANEL_KEY_SETTINGS;
         reader_controls_key_begin();
-    } else if (ui_rect_hit(reading_setting_rect(7), x, y)) {
+    } else if (ui_rect_hit(reading_setting_rect(5), x, y)) {
         s_reader_panel = READER_PANEL_CHROME_SETTINGS;
         reader_style_chrome_begin();
-    } else if (ui_rect_hit(reading_setting_rect(8), x, y)) {
-        return apply_reader_option(ctx, 3);
-    } else if (ui_rect_hit(reading_setting_rect(9), x, y)) {
+    } else if (ui_rect_hit(reading_setting_rect(7), x, y)) {
         return reader_toggle_touch(ctx);
-    } else {
-        for (int i = 0; i < 3; ++i) {
-            if (!ui_rect_hit(reading_setting_rect(4 + i), x, y)) continue;
-            if (i == 1 && reader_night_active()) return APP_REDRAW_NONE;
-            return apply_reader_option(ctx, i);
-        }
-        return APP_REDRAW_NONE;
-    }
+    } else if (ui_rect_hit(reading_setting_rect(4), x, y)) {
+        return apply_reader_option(ctx, 0);
+    } else if (ui_rect_hit(reading_setting_rect(6), x, y)) {
+        return apply_reader_option(ctx, 2);
+    } else return APP_REDRAW_NONE;
     invalidate_prep();
     return APP_REDRAW_PAGE;
 }
@@ -6008,6 +6045,7 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         invalidate_prep();
         return APP_REDRAW_PAGE;
     }
+    if (s_reader_panel == READER_PANEL_BOOK_DISPLAY) return book_display_action(ctx, x, y);
     if (s_reader_panel == READER_PANEL_REFRESH_SETTINGS)
         return reading_settings_action(ctx, x, y);
     if (s_reader_panel == READER_PANEL_KEY_SETTINGS || s_reader_panel == READER_PANEL_KEY_PICKER) {
@@ -6080,7 +6118,6 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         EpdRect font = s_font_card;
         EpdRect layout = s_layout_card;
         EpdRect rule = s_rule_card;
-        EpdRect bookfont = s_bookfont_card;
         if (ui_rect_hit(reader_sheet_back_rect(top), x, y)) {
             s_reader_panel = READER_PANEL_TOOLS;
             invalidate_prep(); return APP_REDRAW_PAGE;
@@ -6141,15 +6178,8 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
             s_reader_panel = READER_PANEL_RULE_SETTINGS;
             return APP_REDRAW_PAGE;
         }
-        if (ui_rect_hit(bookfont, x, y)) {
-            // 触摸回调的栈比 on_tick 深得多：在这里直接重排一章会把主任务栈顶穿（实测溢出过一次）。
-            // 只记下意愿，交给下一轮 on_tick 在浅栈上做。
-            // The touch callback runs far deeper than on_tick, and laying a chapter out from here
-            // overran the main task stack (measured once). Record the intent and let the next
-            // on_tick do it on a shallow stack.
-            bool on = !app_settings_book_fonts();
-            app_settings_set_book_fonts(on);
-            s_fonts_reload_pending = true;
+        if (ui_rect_hit(s_book_display_card, x, y)) {
+            s_reader_panel = READER_PANEL_BOOK_DISPLAY;
             invalidate_prep();
             return APP_REDRAW_PAGE;
         }
@@ -6453,6 +6483,7 @@ static void reader_preset_preview_layout(const reader_preset_t *preset) {
     book_layout_set_first_line_indent_adjust(app_settings_book_indent_adjust());
     book_layout_set_vertical(app_settings_book_vertical());
     book_layout_set_book_styles(app_settings_book_styles());
+    book_layout_set_text_ink(app_settings_book_text_ink());
     book_layout_set_reading_line(app_settings_book_reading_line());
     book_layout_set_reading_line_follow_text(app_settings_book_reading_line_follow_text());
     book_layout_set_reading_line_offset(app_settings_book_reading_line_offset());
@@ -6971,6 +7002,7 @@ static void on_enter(app_ctx_t* ctx) {
     while (ble_pt_pop_raw(&old_raw)) {}
     book_layout_set_spacing(app_settings_book_line_spacing(), app_settings_book_paragraph_spacing());
     book_layout_set_book_styles(app_settings_book_styles());
+    book_layout_set_text_ink(app_settings_book_text_ink());
     // 插图通栏：无背景时整屏宽是面板常量，进入阅读页说一次，之后每次重排都沿用同一条带。
     // 有阅读背景时不开通栏：背景内框靠用户调边距对齐，插图必须跟着正文栏，否则会压到框上。
     // 背景只能在设置页开关，离开阅读页会 free_book，回页重开时本句按新状态重新发布。
@@ -8282,7 +8314,8 @@ static app_back_result_t book_edge_back(app_ctx_t *ctx) {
         case READER_PANEL_TAP_GRID:
             if (!reader_controls_grid_back()) s_reader_panel = READER_PANEL_TURN_SETTINGS;
             break;
-        case READER_PANEL_WEIGHT_SETTINGS: case READER_PANEL_LAYOUT_SETTINGS: case READER_PANEL_RULE_SETTINGS:
+        case READER_PANEL_BOOK_DISPLAY: case READER_PANEL_WEIGHT_SETTINGS:
+        case READER_PANEL_LAYOUT_SETTINGS: case READER_PANEL_RULE_SETTINGS:
         case READER_PANEL_TITLE_STYLE: case READER_PANEL_FONT_PICKER: s_reader_panel = READER_PANEL_FONT_SETTINGS; break;
         case READER_PANEL_TYPOGRAPHY_PRESETS:
             if (!reader_presets_back()) s_reader_panel = READER_PANEL_FONT_SETTINGS;

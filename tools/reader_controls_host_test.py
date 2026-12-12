@@ -22,7 +22,7 @@ typedef struct {bool consumed,user_activity;int64_t now_ms;} app_ctx_t;
 typedef enum {UI_GESTURE_SWIPE_U,UI_GESTURE_SWIPE_D,UI_GESTURE_SWIPE_L,UI_GESTURE_SWIPE_R,UI_GESTURE_TAP,UI_GESTURE_CANCEL,UI_GESTURE_PRESS,UI_GESTURE_MOVE} ui_gesture_type_t;
 typedef struct {ui_gesture_type_t type;unsigned x0,y0,x,y;} ui_gesture_event_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_PAGE} app_redraw_t;
-enum {READING,SHELF,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_FONT_SETTINGS,READER_PANEL_LAYOUT_SETTINGS,READER_PANEL_TITLE_STYLE,READER_PANEL_BACKGROUND_PREVIEW};
+enum {READING,SHELF,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_FONT_SETTINGS,READER_PANEL_LAYOUT_SETTINGS,READER_PANEL_TITLE_STYLE,READER_PANEL_BOOK_DISPLAY,READER_PANEL_BACKGROUND_PREVIEW};
 #define UI_LOCK_WIDTH 684
 #define UI_LOCK_HEIGHT 1216
 static int s_view=READING,s_reader_panel=READER_PANEL_NONE,s_reader_slider=3,s_pressed_control=2;
@@ -53,7 +53,7 @@ static int64_t esp_timer_get_time(void){return 1000000;}
 '''
 unit+='static unsigned font_scale=100;\nstatic unsigned app_settings_system_font_size(void){return font_scale;}\n'
 unit+=function('reader_sheet_back_rect',book)+'\n'+function('reader_ui_extra',typography)+'\n'+function('reader_font_card',typography)+'\n'
-for name in ['s_font_card','s_weight_card','s_title_style_card','s_layout_card','s_bookfont_card','s_rule_card','s_antialias_card']:
+for name in ['s_font_card','s_weight_card','s_title_style_card','s_layout_card','s_book_display_card','s_rule_card','s_antialias_card']:
  unit+=re.search(r'^#define '+name+r' .*',s,re.M)[0]+'\n'
 for name in ('TITLE_STYLE_SHEET_TOP',):
  unit+=re.search(r'^#define '+name+r' .*',s,re.M)[0]+'\n'
@@ -63,6 +63,9 @@ style=book.with_name('reader_style_settings.c')
 unit+=re.search(r'static struct \{ int scroll; bool drag; \} s_heading;',style.read_text())[0]+'\n'
 unit+=function('reader_style_heading_begin',style)+'\n'
 action=function('reader_panel_action',book)
+a=action.index('        if (ui_rect_hit(s_book_display_card, x, y)) {')
+b=action.index('        if (y >= top) return APP_REDRAW_NONE;',a)
+unit+='static app_redraw_t tap_format(int x,int y){\n'+action[a:b]+'return APP_REDRAW_NONE;}\n'
 a=action.index('        if (ui_rect_hit(s_title_style_card, x, y)) {')
 b=action.index('        if (ui_rect_hit(s_antialias_card, x, y)) {',a)
 unit+='static app_redraw_t tap_title(int x,int y){\n'+action[a:b]+'return APP_REDRAW_NONE;}\n'
@@ -99,10 +102,14 @@ int main(void){
  reset(&ctx);s_scan_pending=true;assert(!reader_tools_swipe(&ctx,&e));
  reset(&ctx);s_view=SHELF;assert(!reader_tools_swipe(&ctx,&e));
  reset(&ctx);s_text=NULL;assert(!reader_tools_swipe(&ctx,&e));
- const EpdRect cards[]={s_font_card,s_weight_card,s_title_style_card,s_layout_card,s_bookfont_card,s_rule_card,s_antialias_card};
+ const EpdRect cards[]={s_font_card,s_weight_card,s_title_style_card,s_layout_card,s_book_display_card,s_rule_card,s_antialias_card};
  for(unsigned i=0;i<7;++i){EpdRect r=cards[i];assert(r.x>=36&&r.y>=580&&r.x+r.width<=648&&r.y+r.height<=1200);
   for(unsigned j=0;j<i;++j){EpdRect q=cards[j];assert(r.x+r.width<=q.x||q.x+q.width<=r.x||r.y+r.height<=q.y||q.y+q.height<=r.y);}}
  for(font_scale=100;font_scale<=200;font_scale+=10){
+  EpdRect format=s_book_display_card;
+  s_reader_panel=READER_PANEL_FONT_SETTINGS;
+  assert(tap_format(format.x+format.width/2,format.y+format.height/2)==APP_REDRAW_PAGE);
+  assert(s_reader_panel==READER_PANEL_BOOK_DISPLAY);
   EpdRect title=s_title_style_card;
   for(int corner=0;corner<4;++corner){
    s_reader_panel=READER_PANEL_FONT_SETTINGS;s_reader_slider=3;s_heading.scroll=214;s_heading.drag=true;

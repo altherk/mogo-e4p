@@ -18,6 +18,7 @@ typedef struct {
 typedef struct {
     uint8_t *fb; ///< 不清屏、不推屏，帧由页面所有 / Frame is owned by the page, neither cleared nor presented here
     int x, y; ///< 指令视口在屏幕上的原点 / Command viewport origin on the screen
+    bool text_ink; ///< 加深浅底上的书内文字 / Darken authored text on light backgrounds
     bool night_ink; ///< 合成反色前使用黑字，不叠作者底色 / Black ink without author backgrounds before compositor inversion
     const reader_native_fonts_t *fonts; ///< 分页和预绘共用的设置快照 / Settings snapshot shared with pagination and prepaint
     void *ctx;

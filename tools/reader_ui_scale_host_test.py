@@ -96,6 +96,7 @@ static const char *reader_title_style_name(int style){(void)style;return "静页
 #define APP_BOOK_WEIGHT_FINE_MAX 32
 static bool app_settings_book_vertical(void){return true;}
 static bool app_settings_book_styles(void){return true;}
+static bool app_settings_book_text_ink(void){return true;}
 static bool app_settings_book_fonts(void){return true;}
 typedef enum { APP_BOOK_AA_OFF, APP_BOOK_AA_STANDARD, APP_BOOK_AA_WEAK } app_book_antialias_t;
 static app_book_antialias_t app_settings_book_antialias(void){return APP_BOOK_AA_WEAK;}
@@ -151,7 +152,7 @@ for name in ('reader_more_rows', 'reader_more_top','reader_more_rect','reading_s
 for name in ('reader_ui_extra','reader_font_top','reader_font_card','reader_slider_rect',
              'draw_pill_slider','draw_reader_size_slider','draw_font_pair'):
     unit+=function(name,typography)+'\n'
-for name in ['s_font_card','s_weight_card','s_title_style_card','s_layout_card','s_bookfont_card','s_rule_card','s_antialias_card']:
+for name in ['s_font_card','s_weight_card','s_title_style_card','s_layout_card','s_book_display_card','s_rule_card','s_antialias_card']:
     unit+=re.search(r'^#define '+name+r' .*',s,re.M)[0]+'\n'
 controls=ROOT/'main/apps/reader_controls_ui.c'
 controls_header=controls.with_suffix('.h').read_text()
@@ -168,7 +169,7 @@ for name in ('reader_controls_chrome_row_rect','chrome_row_visible','chrome_heig
 unit+=re.search(r'typedef struct \{[^}]*\} reader_typography_t;',s,re.S)[0]+'\n'
 for name in ('reader_weight_value','reader_typography_paint'):
     unit+=function(name,typography)+'\n'
-for name in ('draw_font_settings', 'draw_reader_more', 'draw_reading_settings'):
+for name in ('draw_font_settings', 'draw_reader_more', 'draw_book_display', 'draw_reading_settings'):
     unit+=function(name,book)+'\n'
 unit+=function('reader_font_picker_top',typography)+'\n'+function('reader_font_pick_rect',typography)+'\n'
 view=ROOT/'main/apps/reader_view.c'
@@ -202,7 +203,8 @@ static void check_night_controls(uint8_t *fb,bool locked){
  if(locked)assert(lock_x==bg.x+bg.width-20&&lock_y==bg.y+bg.height/2);
  s_reader_settings_group=UI_READER_SETTINGS_PAGE;
  lock_count=0;draw_reading_settings(fb);
- EpdRect images=reading_setting_rect(5);
+ assert(!lock_count);draw_book_display(fb);
+ EpdRect images=ui_book_display_rect(scale,UI_BOOK_HIDE_IMAGES);
  assert(lock_count==locked);
  if(locked)assert(lock_x==images.x+images.width-90+49&&lock_y==images.y+images.height/2);
  s_reader_settings_group=UI_READER_SETTINGS_REFRESH;
@@ -228,7 +230,7 @@ int main(void){uint8_t fb[1]={0};
    assert((ttf_draws-ttf_before)==(face==0?0u:2u));
    for(s_reader_settings_group=0;s_reader_settings_group<UI_READER_SETTINGS_GROUP_COUNT;++s_reader_settings_group){
     draw_reading_settings(fb);
-    for(int i=0;i<10;++i){EpdRect a=reading_setting_rect(i);
+    for(int i=0;i<8;++i){EpdRect a=reading_setting_rect(i);
      if(ui_reader_settings_group(i)!=s_reader_settings_group){assert(!a.width&&!a.height);continue;}
      assert(a.width==612&&a.y>=reading_settings_top()+196&&a.y+a.height<=1200);
      for(int j=0;j<i;++j)if(ui_reader_settings_group(j)==s_reader_settings_group)assert(!overlap(a,reading_setting_rect(j)));

@@ -73,6 +73,8 @@ static bool reader_images_hidden(void) { ++setting_reads; return (flags & 8) != 
 static bool app_settings_book_vertical(void) { ++setting_reads; return (flags & 16) != 0; }
 #ifndef LEGACY
 static bool app_settings_reader_shake_turn(void) { ++setting_reads; return (flags & 32) != 0; }
+static bool app_settings_book_fonts(void) { ++setting_reads; return (flags & 1) != 0; }
+static bool app_settings_book_text_ink(void) { ++setting_reads; return (flags & 2) != 0; }
 static bool app_settings_book_styles(void) { ++setting_reads; return (flags & 64) != 0; }
 static bool app_settings_reader_touch_disabled(void) { ++setting_reads; return (flags & 128) != 0; }
 #endif
@@ -103,7 +105,7 @@ int main(void) {
     const int setting_count=7;
     const unsigned flag_count=32;
 #else
-    const int setting_count=10;
+    const int setting_count=8;
     const unsigned flag_count=256;
 #endif
     for (unsigned si = 0; si < sizeof(scales) / sizeof(*scales); ++si) {
@@ -131,6 +133,9 @@ int main(void) {
 #endif
                 record("case %u %u %u\n", scale, pages, flags);
                 draw_reading_settings(framebuffer);
+#ifndef LEGACY
+                if (s_reader_settings_group == UI_READER_SETTINGS_PAGE) draw_book_display(framebuffer);
+#endif
                 draw_turn_settings(framebuffer);
             }
         }
@@ -147,7 +152,7 @@ int main(void) {
     ui_reader_settings_switch(framebuffer, (EpdRect){556, 660, 69, 39}, true);
 #endif
 #ifndef LEGACY
-    const ui_reader_settings_values_t values = {150, 30, true, false, true, false, true, false, true, UI_READER_SETTINGS_PAGE, false, false};
+    const ui_reader_settings_values_t values = {150, 30, true, false, true, true, true, UI_READER_SETTINGS_PAGE, false, false};
     const ui_reader_settings_values_t before = values;
     unsigned reads_before = setting_reads;
     recording = false;

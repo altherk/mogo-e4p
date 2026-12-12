@@ -14,7 +14,7 @@ typedef struct {
     int px,weight,rule;
     const char *face,*heading;
     app_book_antialias_t antialias;
-    bool embedded,night_locked;
+    bool night_locked;
 } reader_typography_t;
 
 /// 绘制抽屉内容，页面拥有外壳、设置和推屏。/ Paint the sheet contents; the page owns the shell, settings and screen updates.
@@ -25,7 +25,7 @@ void reader_typography_paint(uint8_t *fb,const reader_typography_t *values);
 #define s_weight_card reader_font_card(1)
 #define s_title_style_card reader_font_card(2)
 #define s_layout_card reader_font_card(3)
-#define s_bookfont_card reader_font_card(4)
+#define s_book_display_card reader_font_card(4)
 #define s_rule_card reader_font_card(5)
 #define s_antialias_card reader_font_card(6)
 

@@ -605,7 +605,52 @@ static void product_prose_margins(void) {
     book_layout_free();
 }
 
+static unsigned product_tone(int x,int y) { return (frames[0][(size_t)y*(W/2)+(unsigned)x/2]>>(4*(x&1)))&15u; }
+
+// 用同一页绘制开关前后两帧，覆盖继承色、图注灰阶、反白与夜间路径。
+// Repaint a sealed page to check inherited ink, caption tones, reverse text and night rendering.
+static void product_text_ink(void) {
+    static const char html[]="<html><body style='color:#1a1a1a'><p>东<span style='color:#555'>海</span>"
+        "<span style='color:#8c2e0b'>注</span></p></body></html>";
+    static const char reverse[]="<html><body><p style='background-color:#111;color:#999'>东海注</p></body></html>";
+    static const char text[]="东海注";
+    html_slice_block_t block={0,sizeof(text)-1};
+    html_text_t content={.utf8=(char *)text,.len=sizeof(text)-1,.slice_blocks=&block,.count=1};
+    const EpdRect rect={24,64,W-48,1060};
+    book_layout_enable_selection(true);
+    for(int v=0;v<2;++v) for(int mode=0;mode<4;++mode) {
+        re_doc_t doc={.ops=&ops,.state=(void *)(mode==1?reverse:html),.format=RE_DOC_EPUB};
+        book_layout_set_vertical(v!=0);book_layout_set_book_styles(mode!=2);
+        book_layout_set_reading_line_monochrome(mode==3);
+        assert(book_layout_build_doc(&doc,0,&content,rect,60));
+        uint32_t generation=book_layout_generation();
+        for(int on=0;on<2;++on) {
+            book_layout_set_text_ink(on!=0);
+            memset(frames[0],0xff,FRAME);book_layout_draw_page(frames[0],0,rect,60);
+            assert(book_layout_generation()==generation && book_layout_page_count()==1);
+            if(!on) memcpy(frames[1],frames[0],FRAME);
+            if(mode!=0) {assert(!memcmp(frames[1],frames[0],FRAME));continue;}
+            size_t count=0;const book_layout_glyph_t *g=book_layout_glyphs(0,&count);
+            assert(g&&count==3);
+            const unsigned want[2][3]={{2,5,4},{0,2,1}};
+            for(size_t j=0;j<count;++j){
+                unsigned darkest=15;
+                // 取中间半格，排除竖排相邻字的出界笔画。/ Sample the central half-cell to exclude adjacent vertical overhang.
+                for(int y=g[j].y+g[j].height/4;y<g[j].y+3*g[j].height/4;++y)
+                    for(int x=g[j].x+g[j].width/4;x<g[j].x+3*g[j].width/4;++x){
+                        unsigned tone=product_tone(x,y);if(tone<darkest)darkest=tone;
+                    }
+                assert(darkest==want[on][j]);
+            }
+        }
+        book_layout_free();
+    }
+    book_layout_set_reading_line_monochrome(false);book_layout_set_text_ink(false);
+    book_layout_set_vertical(false);book_layout_set_book_styles(true);
+}
+
 static void product_markup(const char *dir) {
+    product_text_ink();
     product_prose_margins();
     static const char html[]="<html><head><style>p{margin-top:8px} em{font-style:italic;color:#555;background:#aaa}</style></head>"
         "<body><h2>Incoming tide</h2><p>   A <em>letter</em> from the <a href='#pier'>pier</a> in winter.</p>"
@@ -1407,7 +1452,6 @@ static const uint8_t *product_image_borrow(size_t page,unsigned slot,uint16_t *w
     *w=image_sizes[slot][0]; *h=image_sizes[slot][1];
     return prepared[slot];
 }
-static unsigned product_tone(int x,int y) { return (frames[0][(size_t)y*(W/2)+(unsigned)x/2]>>(4*(x&1)))&15u; }
 typedef struct {
     adapter_probe_t epub;
     const html_text_t *content;

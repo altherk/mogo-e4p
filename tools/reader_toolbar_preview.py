@@ -75,6 +75,7 @@ static int s_px=36,s_reader_slider=-1;
 static ui_reader_settings_group_t s_reader_settings_group;
 static int app_settings_book_weight_fine(void){return 0;}
 static int app_settings_book_title_style(void){return 3;}
+static bool app_settings_book_text_ink(void){return true;}
 static bool app_settings_book_fonts(void){return true;}
 static app_book_antialias_t app_settings_book_antialias(void){return APP_BOOK_AA_STANDARD;}
 static struct {struct {char path[32];} book;} s_reader_session = {{"/sdcard/books/preview.txt"}};
@@ -133,7 +134,7 @@ static const char *ui_reader_bg_settings_summary(char *buf,size_t cap){snprintf(
     code += 'static void ui_reader_presets_draw_entry(uint8_t *fb,int top,bool has_saved_presets){(void)fb;(void)top;(void)has_saved_presets;}\n'
     for name in ('s_rule_follow', 's_rule_offset_up', 's_rule_offset_reset', 's_rule_offset_down'):
         code += re.search(r'^const EpdRect ' + name + r' = .*;', TYPOGRAPHY.read_text(), re.M)[0] + '\n'
-    for name in ('s_font_card', 's_weight_card', 's_title_style_card', 's_layout_card', 's_bookfont_card', 's_rule_card', 's_antialias_card'):
+    for name in ('s_font_card', 's_weight_card', 's_title_style_card', 's_layout_card', 's_book_display_card', 's_rule_card', 's_antialias_card'):
         code += re.search(r'^#define ' + name + r' .*', TYPOGRAPHY.with_suffix('.h').read_text(), re.M)[0] + '\n'
     for name in ('draw_reader_tool_icon','reader_controls_chapter_bar_title','reader_controls_chapter_bar_paint','reader_controls_toolbar_paint'):
         code += host.function(name, host.CONTROLS) + '\n'
@@ -152,7 +153,7 @@ static const char *ui_reader_bg_settings_summary(char *buf,size_t cap){snprintf(
                  'draw_rule_settings', 'reader_weight_rect','reader_typography_weight_paint','draw_weight_settings',
                  'indent_choice_rect','indent_adjust_rect','reader_typography_indent_paint','reader_typography_indent_nudge_paint',
                  'draw_reader_more', 'reading_setting_rect',
-                 'reading_settings_top', 'draw_reading_settings', 'draw_reader_chapter_bar', 'draw_reader_toolbar'):
+                 'reading_settings_top', 'draw_book_display', 'draw_reading_settings', 'draw_reader_chapter_bar', 'draw_reader_toolbar'):
         code += host.function(name, TYPOGRAPHY if name in typography_names else BOOK) + '\n'
     code += re.sub(r'^#include[^\n]*\n', '', (ROOT / 'main/ui/ui_reader_settings.c').read_text(), flags=re.M)
     settings = ROOT / 'main/settings/settings.h'
@@ -332,10 +333,10 @@ static void night_guide_ink(uint8_t *fb){
 int main(int argc,char **argv){
  assert(argc==3);assert(ttf_font_open(argv[2])==ESP_OK);assert(ttf_font_ready());
  uint8_t *fb=malloc(684*1216/2);assert(fb);
- static const char *const names[]={"toolbar","typography","settings-input","settings-page","settings-refresh","more"};
- for(font_scale=100;font_scale<=200;font_scale+=50)for(int frame=0;frame<6;++frame){
+ static const char *const names[]={"toolbar","typography","settings-input","settings-page","settings-refresh","more","book-display"};
+ for(font_scale=100;font_scale<=200;font_scale+=50)for(int frame=0;frame<7;++frame){
   background(fb);
-  s_reader_panel=frame==0?READER_PANEL_TOOLS:frame==1?READER_PANEL_FONT_SETTINGS:frame==5?READER_PANEL_MORE:READER_PANEL_REFRESH_SETTINGS;
+  s_reader_panel=frame==0?READER_PANEL_TOOLS:frame==1?READER_PANEL_FONT_SETTINGS:frame==5?READER_PANEL_MORE:frame==6?READER_PANEL_BOOK_DISPLAY:READER_PANEL_REFRESH_SETTINGS;
   s_reader_settings_group=frame-2;
   draw_reader_panel(fb);
   char path[1024];snprintf(path,sizeof(path),"%s/%s-%u.raw",argv[1],names[frame],font_scale);save(path,fb);

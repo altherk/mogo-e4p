@@ -17,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # 分组设置三页与翻页模式的绘制基准。/ Drawing baseline for three grouped settings pages and turn mode.
 LEGACY_EXPECTED = 'e7505b2b4d4f68496928912eb860e0f127fe3b926351886d3f3bbb6a3e116625'
 LEGACY_LAYOUT_EXPECTED = 'f4cd5f17b9dff9276e437339aa958bccb80b22b7bc93c025f04ecc6b15475bea'
-EXPECTED = '678e88378e9856243525ef19639d2d35ad4291efcbc0b4dab8c08118e3dd4ced'
-LAYOUT_EXPECTED = 'ea1e48c5dc19188c02687998056f61ddb989962d818228bda860f72b55680ee0'
+EXPECTED = '1ca2925f5a23d4f6ebd7d9ee02049731be7c5fca43fe23433bb80dee244a7d5b'
+LAYOUT_EXPECTED = '2bd1e344f8dc695c9ff01f7cd57394bce2ba877c84607883e29582b4f779f0b2'
 
 
 def main():
@@ -28,7 +28,7 @@ def main():
     source = args.reference or ROOT / 'main/apps/app_book.c'
     legacy = bool(args.reference)
     names = ['reading_setting_rect', 'reading_settings_top',
-             'draw_reading_settings', 'draw_turn_settings']
+             'draw_book_display', 'draw_reading_settings', 'draw_turn_settings']
     if legacy:
         names = ['reader_ui_extra', 'reading_setting_rect', 'reading_settings_top',
                  'draw_reading_switch', 'reader_panel_text_vc', 'draw_reading_card',

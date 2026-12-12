@@ -244,6 +244,9 @@ static void text_run(reader_native_draw_t *d,const re_page_t *page,const re_pain
     int px=classic?c->aux:font_px(s),x=d->x+c->box.x,y=d->y+c->baseline;
     uint8_t fg=d->night_ink?0:(uint8_t)min(15,c->gray), bg=d->night_ink?15:background(page,c->node);
     if(classic){fg=c->gray;bg=15-fg;}
+    // 仅在最终绘字时映射一次，近黑归黑，保留图注与脚注的灰阶差；不动反白和浅色装饰。
+    // Map ink once at paint time: snap near-black to black, retain caption/note contrast and spare reverse or pale text.
+    else if(d->text_ink && !d->night_ink && bg>=12 && fg<=10) fg=fg>3?fg-3:0;
     observe_t state={.draw=d,.node=c->node,.offset=c->offset}; ttf_glyph_observer_t ob={observe,&state};
     if(c->kind==RE_PAINT_TEXT_RUN && !(c->flags&RE_PAINT_VERTICAL) && !classic){
         // 选区按横排字身定位，避免首行栅格框伸入页眉、后续行互相覆盖。

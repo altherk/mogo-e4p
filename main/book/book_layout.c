@@ -128,6 +128,7 @@ static bool s_reading_line_monochrome;
 static bool s_weak_antialias;
 static bool s_images_visible = true;
 static bool s_book_styles = true;
+static bool s_text_ink;
 // 竖排：同一套折行与禁则逻辑，只是推进方向朝下、堆叠方向朝左。
 // Vertical setting: the same wrapping and kinsoku logic, with the advance running down and the
 // stack running leftward.
@@ -474,6 +475,7 @@ void book_layout_set_images_visible(bool visible) { s_images_visible = visible; 
 bool book_layout_images_visible(void) { return s_images_visible; }
 void book_layout_set_book_styles(bool enabled) { s_book_styles = enabled; }
 bool book_layout_book_styles(void) { return s_book_styles; }
+void book_layout_set_text_ink(bool enabled) { s_text_ink = enabled; }
 void book_layout_set_vertical(bool vertical) { s_vertical = vertical; }
 bool book_layout_vertical(void) { return s_vertical; }
 void book_layout_set_image_dims(book_layout_image_dims_fn fn, void* ctx) {
@@ -2877,7 +2879,7 @@ static bool draw_native_text(uint8_t *fb,size_t index,EpdRect rect,book_layout_d
     fonts.antialias=ttf_get_antialias();fonts.stroke=(int8_t)ttf_get_stroke_adjust_fine();
     native_draw_context_t context={index,p,&native_part(index,false)->map};
     reader_native_draw_t d={.fb=fb,.x=rect.x,.y=rect.y,.night_ink=s_reading_line_monochrome,.fonts=&fonts,.ctx=&context,
-                             .image=lookup_native_image,
+                             .text_ink=s_book_styles && s_text_ink, .image=lookup_native_image,
                              .glyph=s_glyph_out&&s_glyph_out->glyphs?record_native_glyph:NULL};
     re_paint_cursor_t once;
     re_paint_cursor_t *cursor=idle?&idle->native:&once;

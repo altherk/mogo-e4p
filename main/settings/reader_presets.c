@@ -71,7 +71,8 @@ typedef struct __attribute__((packed)) {
     uint8_t chrome_height[2];
     uint8_t chrome_items[2][3];
     uint8_t progress_bar;
-    uint8_t reserved;
+    // 复用 v1 的零值保留位，旧样式默认优化。/ Reuse the zeroed v1 byte so old presets default to darker text.
+    uint8_t text_ink_off;
     uint16_t name_len;
     uint16_t font_len;
     uint16_t bg_len;
@@ -230,6 +231,7 @@ void reader_preset_sanitize(reader_preset_t *preset) {
     if (preset->indent_adjust > 100) preset->indent_adjust = 100;
 
     preset->vertical_text = preset->vertical_text ? 1 : 0;
+    preset->text_ink = preset->text_ink ? 1 : 0;
     preset->book_styles = preset->book_styles ? 1 : 0;
     if (preset->title_style >= APP_BOOK_TITLE_STYLE_COUNT) preset->title_style = APP_BOOK_TITLE_STYLE_DEFAULT;
     preset->title_size = clamp_title_size(preset->title_size);
@@ -279,6 +281,7 @@ void reader_preset_capture_current(reader_preset_t *out, const char *name) {
     out->indent = app_settings_book_indent();
     out->indent_adjust = app_settings_book_indent_adjust();
     out->vertical_text = app_settings_book_vertical() ? 1 : 0;
+    out->text_ink = app_settings_book_text_ink();
     out->book_styles = app_settings_book_styles() ? 1 : 0;
 
     out->title_style = app_settings_book_title_style();
@@ -320,6 +323,7 @@ bool reader_preset_matches_current(const reader_preset_t *preset) {
     if (preset->indent != current.indent) return false;
     if (preset->indent_adjust != current.indent_adjust) return false;
     if (preset->vertical_text != current.vertical_text) return false;
+    if (preset->text_ink != current.text_ink) return false;
     if (preset->book_styles != current.book_styles) return false;
     if (preset->title_style != current.title_style) return false;
     if (preset->title_size != current.title_size) return false;
@@ -426,6 +430,7 @@ static esp_err_t read_file_into(const char *path, reader_preset_store_t *out) {
         p->indent = d.indent;
         p->indent_adjust = d.indent_adjust;
         p->vertical_text = d.vertical_text;
+        p->text_ink = !d.text_ink_off;
         p->book_styles = d.book_styles;
         p->title_style = d.title_style;
         p->title_size = d.title_size;
@@ -498,6 +503,7 @@ static esp_err_t write_binary_file(const char *path, const reader_preset_store_t
             d->indent = p->indent;
             d->indent_adjust = p->indent_adjust;
             d->vertical_text = p->vertical_text;
+            d->text_ink_off = !p->text_ink;
             d->book_styles = p->book_styles;
             d->title_style = p->title_style;
             d->title_size = p->title_size;
