@@ -85,6 +85,16 @@ execute_process(COMMAND "${image_python}" "${CMAKE_CURRENT_LIST_DIR}/../tools/co
 if(NOT builtin_image_result EQUAL 0)
     message(FATAL_ERROR "Built-in image compression failed")
 endif()
+# 保留原始授权字体；固件只嵌入可重复生成的无损轮廓包。/ Keep the original licensed face; embed only its reproducible lossless outline pack.
+set(builtin_font_source "${CMAKE_CURRENT_LIST_DIR}/assets/builtin.ttf")
+set(builtin_font_pack "${CMAKE_CURRENT_BINARY_DIR}/builtin_font.btf")
+set(builtin_font_packer "${CMAKE_CURRENT_LIST_DIR}/../tools/pack_builtin_font.py")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${builtin_font_source}" "${builtin_font_packer}")
+execute_process(COMMAND "${image_python}" "${builtin_font_packer}" "${builtin_font_source}" "${builtin_font_pack}"
+    RESULT_VARIABLE builtin_font_result)
+if(NOT builtin_font_result EQUAL 0)
+    message(FATAL_ERROR "Built-in font compression failed")
+endif()
 file(SIZE "${CMAKE_CURRENT_LIST_DIR}/assets/weather_backgrounds.bin" weather_background_size)
 if(NOT weather_background_size EQUAL 310464)
     message(FATAL_ERROR "Weather masks must be regenerated with tools/generate_weather_backgrounds.py")
@@ -199,6 +209,21 @@ idf_component_register(
         "ui/ui_reader_background.c"
         "ui/ui_reader_bg_settings.c"
         "apps/app_book.c"
+        "apps/reader_footnote_ui.c"
+        "apps/reader_view.c"
+        "apps/reader_selection_ui.c"
+        "apps/reader_annotations.c"
+        "apps/reader_controller.c"
+        "apps/reader_motion.c"
+        "apps/reader_controls_ui.c"
+        "apps/reader_controls_settings.c"
+        "apps/reader_style_settings.c"
+        "apps/reader_typography_ui.c"
+        "apps/reader_font_picker.c"
+        "apps/reader_presets_panel.c"
+        "apps/reader_preset_apply.c"
+        "apps/reader_bookmarks_panel.c"
+
         "apps/book_toc.c"
         "apps/app_dashboard.c"
         "apps/app_components.c"
@@ -222,18 +247,22 @@ idf_component_register(
         "book/book_mini_library.c"
         "book/book_shelf_manage.c"
         "book/reader_session.c"
+        "book/reader_art.c"
         "book/reader_chapter.c"
         "book/reader_open.c"
+        "book/reader_progress_queue.c"
         "book/reader_prefetch.c"
         "book/reader_present.c"
         "book/reader_turn.c"
         "book/reader_reflow.c"
+        "book/reader_font_reflow.c"
         "book/reader_chrome.c"
         "book/book_progress.c"
         "book/book_progress_store.c"
         "book/book_path_state.c"
         ${read_sync_sources}
         "book/book_bookmark_store.c"
+        "book/book_bookmark_compat.c"
         "book/book_highlight_store.c"
         "book/book_category_ops.c"
         "book/book_folder_plan.c"
@@ -246,13 +275,20 @@ idf_component_register(
         "book/book_lock_collage.c"
         "book/book_lock_bookmark.c"
         "book/book_source.c"
+        "book/re_fmt_epub.c"
+        "book/re_fmt_kf8.c"
+        "book/re_fmt_mobi.c"
+        "book/re_fmt_txt.c"
         "book/book_index_cache.c"
         "book/book_txt.c"
+        "book/book_txt_codec.c"
         "book/book_epub.c"
         "book/book_mobi.c"
         "book/book_mobi_markup.c"
         "book/book_kf8.c"
         "book/book_kf8_indx.c"
+        "book/book_palm_ncx.c"
+        "book/book_palm_toc.c"
         "book/book_kf8_markup.c"
         "book/book_metadata.c"
         "book/book_cover.c"
@@ -264,7 +300,34 @@ idf_component_register(
         "book/book_shelf_covers.c"
         "image/book_image_header.c"
         "book/book_cover_auto.c"
-        "book/zip_reader.c"
+        "reader_engine/re_zip_archive.c"
+        "reader_engine/re_arena.c"
+        "reader_engine/re_doc.c"
+        "reader_engine/re_chapter.c"
+        "reader_engine/re_css.c"
+        "reader_engine/re_css_lex.c"
+        "reader_engine/re_css_match.c"
+        "reader_engine/re_css_selector.c"
+        "reader_engine/re_css_values.c"
+        "reader_engine/re_dom.c"
+        "reader_engine/re_footnote.c"
+        "reader_engine/re_html.c"
+        "reader_engine/re_html_entity.c"
+        "reader_engine/re_legacy_text.c"
+        "reader_engine/re_utf8_scalar.c"
+        "reader_engine/re_img_cache.c"
+        "reader_engine/re_layout_h.c"
+        "reader_engine/re_line_edge.c"
+        "reader_engine/re_layout_v.c"
+        "reader_engine/re_xpointer.c"
+        "reader_engine/re_xpointer_wire.c"
+        "reader_engine/re_woff1.c"
+        "reader_engine/re_zip.c"
+        "reader_engine/re_nav_stack.c"
+        "reader_engine/re_paint.c"
+        "reader_engine/re_position_map.c"
+        "reader_engine/re_toc.c"
+        "reader_engine/re_font_obfuscation.c"
         "book/html_text.c"
         "book/reader_selection.c"
         "book/book_dictionary.c"
@@ -272,8 +335,10 @@ idf_component_register(
         "ui/ui_reader_dictionary.c"
         "ui/ui_reader_highlight.c"
         "book/book_layout.c"
+        "book/reader_native_draw.c"
         "book/book_hyphen_en.c"
         "book/gbk.c"
+        "font/builtin_font_pack.c"
         "font/ttf_font.c"
         "font/ttf_font_preview.c"
         "font/ttf_font_source.c"
@@ -292,7 +357,7 @@ idf_component_register(
     EMBED_FILES
         "${builtin_image_dir}/lock_4bpp.kbz"
         "assets/avatar_4bpp.bin"
-        "assets/builtin.ttf"
+        "${builtin_font_pack}"
         "${builtin_image_dir}/weather_backgrounds.wbr"
         "assets/ui-hanzi.bin"
         "assets/display-test.png"
@@ -360,6 +425,18 @@ set_source_files_properties(
     PROPERTIES COMPILE_OPTIONS "-O2"
 )
 
+# 书源冷读和进度存储共享 RISC-V 寄存器保存/恢复序言，保留固件空间；不改全局优化或绘制热路径。
+# Share RISC-V register save/restore prologues in cold book adapters and checkpoint storage; leave global optimization and render hot paths unchanged.
+set_source_files_properties(
+    "book/book_epub.c"
+    "book/book_mobi.c"
+    "book/book_kf8.c"
+    "book/book_progress.c"
+    "book/book_progress_store.c"
+    "book/reader_progress_queue.c"
+    PROPERTIES COMPILE_OPTIONS "-msave-restore"
+)
+
 # 所有固件均编入夜间模式；仅宿主夹具可省略此宏来对照日间路径。
 # Include Night mode in every firmware build; host fixtures may omit this define for daytime comparisons.
-target_compile_definitions(${COMPONENT_LIB} PRIVATE MOGO_READER_NIGHT_27=1)
+target_compile_definitions(${COMPONENT_LIB} PRIVATE MOGO_READER_NIGHT_27=1 MOGO_PACKED_BUILTIN_TTF=1)

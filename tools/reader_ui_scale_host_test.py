@@ -16,7 +16,8 @@ def function(name,path):
 ROOT=Path(__file__).resolve().parents[1]
 book=ROOT/'main/apps/app_book.c'
 kit=ROOT/'main/ui/ui_kit.c'
-s=book.read_text()
+typography=book.with_name('reader_typography_ui.c')
+s=typography.with_suffix('.h').read_text()
 unit=r'''
 #include <assert.h>
 #include <stdint.h>
@@ -99,8 +100,9 @@ static bool app_settings_book_fonts(void){return true;}
 typedef enum { APP_BOOK_AA_OFF, APP_BOOK_AA_STANDARD, APP_BOOK_AA_WEAK } app_book_antialias_t;
 static app_book_antialias_t app_settings_book_antialias(void){return APP_BOOK_AA_WEAK;}
 static struct {struct {char path[32];} book;} s_reader_session = {{"/sdcard/books/preview.txt"}};
-static struct {unsigned count;} s_highlights;
-static bool s_highlights_loaded;
+typedef struct {unsigned count;} mock_highlight_view_t;
+static const mock_highlight_view_t *reader_annotations_view(void){return NULL;}
+#define book_highlights_t mock_highlight_view_t
 static bool book_is_epub_comic(void){return false;}
 static unsigned app_settings_book_reading_line(void){return 2;}
 static const char *ttf_font_display_name(void){return "测试字体的名称";}
@@ -133,8 +135,8 @@ static void ui_text_box_bw(uint8_t *fb,EpdRect box,int px,const char *text,enum 
 }
 '''
 unit+=function('ui_text_value_box',kit)+'\n'
-unit+=function('draw_reader_chapter_bar_title',book)+'\n'
-unit+=function('draw_reading_font_name',book).replace('static void draw_reading_font_name(', 'static void actual_reading_font_name(')+'\n'
+unit+=function('reader_controls_chapter_bar_title',ROOT/'main/apps/reader_controls_ui.c')+'\n'
+unit+=function('draw_reading_font_name',typography).replace('static void draw_reading_font_name(', 'static void actual_reading_font_name(')+'\n'
 unit+=r'''
 static void draw_reading_font_name(uint8_t *fb,EpdRect box,const char *text){
  last_box=box;int old_slot=selected_slot;bool old_aa=antialias;
@@ -144,33 +146,48 @@ static void draw_reading_font_name(uint8_t *fb,EpdRect box,const char *text){
 unit+=declarations()+'\n'+implementation()+'\nstatic ui_reader_settings_group_t s_reader_settings_group;\n'
 unit+='static void draw_sheet_back(uint8_t *fb,int top){(void)fb;(void)top;}\n'
 unit+=function('draw_sheet',book)+'\n'
-for name in ('reader_more_rows', 'reader_more_top','reader_more_rect','reader_ui_extra','reader_font_top','reader_font_card','reader_slider_rect',
-             'draw_pill_slider','draw_reader_size_slider','draw_font_pair','reading_setting_rect','reading_settings_top',
-             'draw_reading_switch'):
+for name in ('reader_more_rows', 'reader_more_top','reader_more_rect','reading_setting_rect','reading_settings_top'):
     unit+=function(name,book)+'\n'
+for name in ('reader_ui_extra','reader_font_top','reader_font_card','reader_slider_rect',
+             'draw_pill_slider','draw_reader_size_slider','draw_font_pair'):
+    unit+=function(name,typography)+'\n'
 for name in ['s_font_card','s_weight_card','s_title_style_card','s_layout_card','s_bookfont_card','s_rule_card','s_antialias_card']:
     unit+=re.search(r'^#define '+name+r' .*',s,re.M)[0]+'\n'
-unit+=function('reader_panel_text_vc',book)+'\n'
-unit+=re.search(r'^#define CHROME_SETTINGS_TOP .*',s,re.M)[0]+'\n'
-unit+='\n'.join(re.findall(r'^#define CHROME_(?:ROW_.*|PROGRESS_ROW.*)',s,re.M))+'\n'
+controls=ROOT/'main/apps/reader_controls_ui.c'
+controls_header=controls.with_suffix('.h').read_text()
+unit+='\n'.join(re.findall(r'^#define (?:CHROME_SETTINGS_TOP .*|CHROME_ROW_.*|CHROME_PROGRESS_ROW.*)',controls_header,re.M))+'\n'
 unit+=r'''
-static int s_chrome_scroll,s_chrome_height[2]={144,121};
-static bool s_chrome_visible[2]={true,true},s_reader_progress_bar=true;
 typedef int app_reader_slot_item_t;
-static app_reader_slot_item_t app_settings_reader_chrome_item(unsigned bar,unsigned slot){(void)bar;(void)slot;return 0;}
 static const char *reader_chrome_item_label(app_reader_slot_item_t item){(void)item;return "页码与全书进度";}
-static bool s_presets_loaded,s_presets_card_mounted;
-static int s_presets_store;
-static unsigned reader_preset_used_count(const void *store){(void)store;return 0;}
+static bool reader_presets_has_saved(void){return false;}
 static void ui_reader_presets_draw_entry(uint8_t *fb,int top,bool has_saved_presets){(void)fb;(void)top;(void)has_saved_presets;}
 '''
-for name in ('chrome_row_rect','chrome_row_visible','draw_chrome_row'):
-    unit+=function(name,book)+'\n'
-unit+=function('reader_weight_value',book)+'\n'
+unit+=re.search(r'typedef struct \{[^}]*\} reader_controls_chrome_t;',controls_header,re.S)[0]+'\n'
+for name in ('reader_controls_chrome_row_rect','chrome_row_visible','chrome_height_button','draw_chrome_row'):
+    unit+=function(name,controls)+'\n'
+unit+=re.search(r'typedef struct \{[^}]*\} reader_typography_t;',s,re.S)[0]+'\n'
+for name in ('reader_weight_value','reader_typography_paint'):
+    unit+=function(name,typography)+'\n'
 for name in ('draw_font_settings', 'draw_reader_more', 'draw_reading_settings'):
     unit+=function(name,book)+'\n'
-unit+=function('reader_font_picker_top',book)+'\n'+function('reader_font_pick_rect',book)+'\n'
-unit+='static bool s_bookmark_edit;\n'+function('bookmark_row_step',book)+'\n'+function('bookmark_rows',book)+'\n'+function('bookmark_row_rect',book)+'\n'
+unit+=function('reader_font_picker_top',typography)+'\n'+function('reader_font_pick_rect',typography)+'\n'
+view=ROOT/'main/apps/reader_view.c'
+header=view.with_suffix('.h').read_text()
+unit+=header[header.index('#define READER_BOOKMARK_SHEET_TOP'):header.index('/// 只绘制已有正文')]
+unit+=r'''
+#ifndef ui_tr
+#define ui_tr(text) (text)
+#endif
+static void ui_draw_button(uint8_t *fb,EpdRect r,const char *text,bool active){
+ ui_text_box(fb,r,22,text,EPD_DRAW_ALIGN_CENTER,active);
+}
+static void epd_draw_line(int x,int y,int right,int bottom,uint8_t gray,uint8_t *fb){
+ (void)gray;(void)fb;assert(x>=0&&right<=684&&y>=0&&bottom<=1216);
+}
+'''
+for name in ('reader_view_bookmark_step','reader_view_bookmark_rows','reader_view_bookmark_rect','bookmark_text','reader_view_bookmarks'):
+    unit+=function(name,view)+'\n'
+unit+=function('fit_text',book)+'\n'
 unit+=r'''
 static bool overlap(EpdRect a,EpdRect b){return a.x<b.x+b.width&&b.x<a.x+a.width&&a.y<b.y+b.height&&b.y<a.y+a.height;}
 static void check_night_controls(uint8_t *fb,bool locked){
@@ -196,16 +213,17 @@ static void check_night_controls(uint8_t *fb,bool locked){
 }
 int main(void){uint8_t fb[1]={0};
  for(face=0;face<3;++face)for(scale=100;scale<=200;scale+=10){
-   for(s_chrome_scroll=0;s_chrome_scroll<=CHROME_ROW_MAX_SCROLL;s_chrome_scroll+=CHROME_ROW_PITCH)
-     for(int row=0;row<CHROME_ROW_COUNT;++row)draw_chrome_row(fb,row);
+   reader_controls_chrome_t values={.height={144,121},.visible={true,true},.progress=true};
+   for(int scroll=0;scroll<=CHROME_ROW_MAX_SCROLL;scroll+=CHROME_ROW_PITCH)
+     for(int row=0;row<CHROME_ROW_COUNT;++row)draw_chrome_row(fb,&values,scroll,row);
    check_night_controls(fb,true);check_night_controls(fb,false);
    assert(!antialias&&selected_slot==2);
    EpdRect ch_box={226,1004,232,64};last_box=ch_box;
    unsigned ttf_before=ttf_draws;
-   draw_reader_chapter_bar_title(fb,ch_box,36,"第十八章 风起云涌之长篇章节标题测试");
+   reader_controls_chapter_bar_title(fb,ch_box,36,"第十八章 风起云涌之长篇章节标题测试");
    assert(!antialias&&selected_slot==2);
    assert((ttf_draws-ttf_before)==(face==0?0u:1u));
-   draw_reader_chapter_bar_title(fb,ch_box,36,"序章");
+   reader_controls_chapter_bar_title(fb,ch_box,36,"序章");
    assert(!antialias&&selected_slot==2);
    assert((ttf_draws-ttf_before)==(face==0?0u:2u));
    for(s_reader_settings_group=0;s_reader_settings_group<UI_READER_SETTINGS_GROUP_COUNT;++s_reader_settings_group){
@@ -219,7 +237,21 @@ int main(void){uint8_t fb[1]={0};
    for(int i=0;i<7;++i){EpdRect a=reader_font_card(i);assert(a.y>=reader_font_top()+100&&a.y+a.height<=1200);for(int j=0;j<i;++j)assert(!overlap(a,reader_font_card(j)));}
    EpdRect slider=reader_slider_rect(0);assert(slider.y>reader_font_top()+100&&slider.y+slider.height<reader_font_card(0).y);
    for(int i=0;i<9;++i){EpdRect a=reader_font_pick_rect(i);assert(a.y>reader_font_picker_top()+120&&a.y+a.height<1141);for(int j=0;j<i;++j)assert(!overlap(a,reader_font_pick_rect(j)));}
-   for(int edit=0;edit<2;++edit){s_bookmark_edit=edit;assert(bookmark_rows()>=3);for(int row=0;row<bookmark_rows();++row){EpdRect a=bookmark_row_rect(row);assert(a.y+a.height<=560+(edit?520:600));if(row)assert(!overlap(a,bookmark_row_rect(row-1)));}}
+   for(int edit=0;edit<2;++edit){
+    const int step=reader_view_bookmark_step(scale),rows=reader_view_bookmark_rows(step,edit);
+    reader_view_bookmarks_t sheet={.step=step,.row_count=rows,.pages=2,.edit=edit,.confirm=edit,.selected_count=1};
+    assert(rows>=3&&rows<=READER_BOOKMARK_VISIBLE_ROWS);
+    for(int row=0;row<rows;++row){
+     EpdRect a=reader_view_bookmark_rect(step,row);assert(a.y+a.height<=560+(edit?520:600));
+     if(row)assert(!overlap(a,reader_view_bookmark_rect(step,row-1)));
+     strcpy(sheet.row[row].title,"测试书签标题｜Pagination with the original chapter title");
+     sheet.row[row].chapter=row+12;sheet.row[row].page=row?0:103;sheet.row[row].current=row==0;sheet.row[row].selected=row==1;
+    }
+    reader_view_bookmarks_t before;
+    memcpy(&before,&sheet,sizeof(before));
+    unsigned was=glyphs;reader_view_bookmarks(fb,&sheet,fit_text);assert(glyphs>was);
+    assert(!memcmp(&before,&sheet,sizeof(before)));
+   }
  }
  assert(glyphs>500);
  scaling=false;scale=200;assert(ui_text_effective_px(30)==32);

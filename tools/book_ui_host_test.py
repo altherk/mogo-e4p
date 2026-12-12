@@ -7,6 +7,8 @@ English: Extract real static helpers without linking hardware page dependencies.
 """
 from pathlib import Path
 from shelf_cover_test_support import declarations as cover_declarations, implementation as cover_implementation
+from reader_progress_test_code import CONTROLLER, checkpoint_types, queue_code
+from reader_font_reflow_test_code import FONT_REFLOW, layout_declaration
 import re
 import subprocess
 import tempfile
@@ -129,6 +131,8 @@ static bool book_search_match(const char* name,const char* query){return !*query
 static int book_chapter_count(void){return 1;}
 static size_t book_navigation_count(void){return (size_t)book_chapter_count();}
 #define BOOK_TOC_ROWS 7
+static size_t book_toc_visible_count(size_t count){return count;}
+static void book_toc_warm_page(int page,size_t count){(void)page;(void)count;}
 static int book_toc_pages(size_t chapters){return chapters?1+(int)((chapters-1)/BOOK_TOC_ROWS):1;}
 static int s_filter;
 static bool s_recent_sort;
@@ -192,12 +196,12 @@ static shelf_entry_t* s_shelf;
 static size_t s_shelf_capacity;
 static int s_count,s_visible_count;
 static char s_message[128],s_shelf_warning[128],s_storage[128],s_open_error[128];
-static bool s_pending_invalidated,test_oom,test_degraded;
+static bool test_oom,test_degraded;
 static bool pico_boot_asset_allowed(const char *path){(void)path;return true;}
 static void ui_header_bg_sync(void){}
 static unsigned s_store_revision;
 typedef struct {char path[288];bool is_flash;} book_store_root_t;
-typedef struct {uint32_t file_size;uint16_t chapter;uint32_t byte_off;uint8_t px,pct;uint32_t last_open_s;} book_progress_t;
+typedef struct {uint32_t file_size;uint16_t chapter;uint32_t byte_off;uint8_t px,pct;uint32_t last_open_s;bool has_position;uint8_t position[60];} book_progress_t;
 typedef bool (*book_progress_visit_fn)(const char*,const book_progress_t*,void*);
 typedef struct {char path[BOOK_STORE_PATH_MAX];book_progress_t value;} test_progress_t;
 static test_progress_t test_progress[8];
@@ -242,22 +246,20 @@ static int book_metadata_cached(const char* path,char* title,size_t tcap,char* a
 static bool book_title_get(const char* path,char* out,size_t cap){(void)path;(void)out;(void)cap;return false;}
 static void book_title_clean_import(char* title){(void)title;}
 static bool book_title_from_path(const char* path,char* out,size_t cap){const char* name=strrchr(path,'/');name=name?name+1:path;size_t n=strlen(name);const char* dot=strrchr(name,'.');if(dot)n=(size_t)(dot-name);if(n>=cap)n=cap-1;memcpy(out,name,n);out[n]=0;return n>0;}
-typedef struct pending_progress {char path[288];book_progress_t value;uint32_t persisted_revision;bool dirty,progress_saved;book_progress_watch_t* watch;struct pending_progress* next;} pending_progress_t;
-static pending_progress_t* s_pending;
 typedef book_shelf_retry_t delete_retry_t;
 static delete_retry_t* s_delete_retries;
-static char s_latest_path[288],test_last_path[288];
-static bool s_save_failed;
-static int64_t s_progress_frame_ms,s_save_retry_ms;
+static char test_last_path[288];
+static reader_checkpoint_t s_checkpoint;
 static char s_requested_open[288];
 static bool s_requested_open_home,s_requested_resume,s_reader_return_home;
 static int64_t s_resume_next_ms,s_resume_deadline_ms;
 static int test_open_calls;
 static char* s_text;
 enum { MARGIN_LEFT, MARGIN_RIGHT, MARGIN_TOP, MARGIN_BOTTOM, MARGIN_COUNT };
-static int s_unsaved,s_px=48,s_margin[MARGIN_COUNT]={36,36,0,0},s_line_spacing=130;
-static bool s_book_fonts_applied;
+static int s_px=48,s_margin[MARGIN_COUNT]={36,36,0,0},s_line_spacing=130;
+static bool s_book_fonts_applied,s_fonts_reload_pending;
 static bool app_settings_book_fonts(void){return false;}
+static void app_settings_set_book_fonts(bool on){(void)on;}
 static const char *app_settings_book_background_path(void){return "";}
 static void book_set_embedded_fonts(bool enabled){(void)enabled;}
 #define BOOK_KIND_EPUB 1
@@ -271,7 +273,20 @@ static book_progress_t test_saved_progress;
 static bool test_usb_active;
 static bool usb_storage_active(void){return test_usb_active;}
 static size_t book_layout_page_count(void){return 3;}
-static bool book_layout_page_is_hidden_image(size_t page){(void)page;return false;}
+static bool test_hidden_page,test_map_slice,test_can_capture,test_legacy_coordinates;
+static bool book_layout_slice_has_legacy_coordinates(void){return test_legacy_coordinates;}
+static unsigned native_captures,slice_maps,checkpoint_invalidations;
+static bool book_layout_page_is_hidden_image(size_t page){(void)page;return test_hidden_page;}
+static bool book_layout_native_position(size_t offset,uint16_t chapter,uint8_t (*out)[60]){
+    ++native_captures;
+    if(!test_can_capture)return false;
+    (*out)[0]=(uint8_t)chapter;(*out)[1]=(uint8_t)(offset/100);return true;
+}
+static bool book_layout_slice_legacy_offset(size_t offset,uint32_t *out){
+    ++slice_maps;
+    if(!test_map_slice)return false;
+    *out=(uint32_t)offset+45000;return true;
+}
 static size_t book_layout_page_start_offset(size_t page){return page*100;}
 static unsigned percent(size_t page){return (unsigned)page*20;}
 static int book_progress_save(const char* p,const book_progress_t* value){
@@ -284,7 +299,7 @@ static void save_progress(void);
 static int test_excerpt_flush_calls;
 static bool book_excerpt_flush(const char *path){assert(path&&*path);++test_excerpt_flush_calls;return true;}
 static void track_ticket_stats(app_ctx_t *ctx){(void)ctx;}
-static void invalidate_prep(void){}
+static void invalidate_prep(void){++checkpoint_invalidations;}
 static void invalidate_covers(void){}
 static shelf_entry_t s_managed;
 static bool s_delete_confirm,s_file_removed,s_clear_confirm;
@@ -340,9 +355,9 @@ static EpdRect s_area;
 static void prepare_covers(app_ctx_t *ctx){(void)ctx;++test_cover_prepares;}
 static void render(app_ctx_t *ctx,uint8_t *fb){(void)ctx;(void)fb;++test_shelf_renders;}
 static bool s_resume_pending,s_reader_cleanup,s_shake_enabled,s_reader_entry_full;
-static bool s_shake_sensor_on,s_shake_cfg_pending,test_sensor_powered,test_sensor_sleep_fail;
-static int64_t s_shake_touch_ms;
-static book_shake_gate_t s_shake_gate;
+typedef void *sc7a20h_handle_t;
+static bool test_sensor_powered,test_sensor_sleep_fail;
+static struct { bool sensor_on,cfg_pending; int64_t touch_ms; book_shake_gate_t gate; } s_motion;
 static void board_sensor_sleep(void *acc){assert(acc);if(!test_sensor_sleep_fail)test_sensor_powered=false;}
 static bool sc7a20h_powered(void *acc){return acc&&test_sensor_powered;}
 static bool test_reader_statusbar=true,test_hold_refresh,test_hide_images,test_power_turn;
@@ -354,16 +369,7 @@ static EpdRect ui_pager_rect(int which){return (EpdRect){which==UI_PAGER_PREVIOU
 static bool test_images_visible=true;
 static int test_reflow_failures,test_reflows,test_image_preparations;
 static EpdRect test_reflow_rect;
-static size_t s_text_len=4,s_block_count;
-typedef struct {int image;unsigned image_width,image_height;} blk_t;
-static blk_t* s_blocks;
-static char **s_images;
-static size_t s_image_count;
-static unsigned test_image_probes;
-static int book_chapter_image_dimensions(size_t chapter,const char *name,unsigned *width,unsigned *height){
-    (void)chapter;assert(!test_draw_locked);assert(name);++test_image_probes;*width=60;*height=15;return ESP_OK;
-}
-static void vTaskDelay(unsigned ticks){(void)ticks;}
+static size_t s_text_len=4;
 static void release_page_images(void){}
 static char s_reader_notice[96];static int64_t s_reader_notice_until;
 static bool s_landscape_notice_open, s_landscape_notice_mute;
@@ -373,8 +379,10 @@ static app_redraw_t reader_landscape_notice_dismiss(app_ctx_t *ctx, bool confirm
 static int64_t test_clock_us=1000000;
 static int64_t esp_timer_get_time(void){return test_clock_us;}
 static void prepare_inline_image(void){test_image_preparations++;}
-static bool book_layout_build_blocks(const char* text,size_t len,const void* blocks,size_t count,EpdRect rect,int px){
-    (void)text;(void)len;(void)blocks;(void)count;(void)px;assert(test_draw_locked);test_reflows++;test_reflow_rect=rect;
+#undef reader_session_build_layout
+#define reader_session_build_layout(session,chapter,rect,px) ((void)(session),test_build_chapter(s_text,s_text_len,rect,px))
+static bool test_build_chapter(const char* text,size_t len,EpdRect rect,int px){
+    (void)text;(void)len;(void)px;assert(test_draw_locked);test_reflows++;test_reflow_rect=rect;
     if(test_reflow_failures){--test_reflow_failures;return false;}return true;
 }
 static size_t book_layout_page_for_offset(size_t off){return off/100;}
@@ -570,11 +578,6 @@ static bool app_settings_main_fast_refresh(void){return false;}
 // 题头预留区 stub：提取的排版函数会调用，宿主不验证题头像素。
 // Chapter-heading stubs: extracted layout functions call them; the host build
 // does not verify heading pixels.
-static char s_chapter_heading_title[128], s_chapter_heading_label[32];
-static size_t s_chapter_lead_start,s_chapter_lead_skip;
-static unsigned s_chapter_lead_row_height;
-static void apply_chapter_lead(const char *title, const char *label, size_t start, size_t skip, unsigned height) {(void)title;(void)label;(void)start;(void)skip;(void)height;}
-static void refresh_chapter_lead(void) { apply_chapter_lead(s_chapter_heading_title, s_chapter_heading_label, s_chapter_lead_start, s_chapter_lead_skip, s_chapter_lead_row_height); }
 '''
 unit += r"""
 static book_shelf_categories_t s_shelf_categories;
@@ -600,27 +603,44 @@ notepad = source.parents[1] / "ui/ui_shelf_notepad.c"
 unit += f'#include "{source.parents[1] / "assets/shelf_notepad_roll.h"}"\n'
 unit += "enum { PAPER_X" + notepad.read_text().split("enum { PAPER_X", 1)[1].split(";", 1)[0] + ";\n"
 unit += function("ui_notepad_row", notepad)
-for name in ("inline_ink_gray", "reader_margin_choices", "reader_margin_level_for", "reader_margin_value_for", "slider_index", "reader_margin_input_for", "reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect", "progress_rect", "copy_text", "clean_filename", "reader_footer_strip_number", "favorite_key", "favorite_read_handle", "favorite_save", "shelf_hidden_key", "shelf_hidden_read_handle", "shelf_hidden_load", "shelf_hidden_save", "shelf_layout", "shelf_rows", "row_rect", "shelf_category_add", "shelf_category_init", "shelf_query", "shelf_category_remember", "shelf_category_restore", "shelf_categories_recount", "sort_shelf", "delete_retry_find", "shelf_scan_cancel", "shelf_scan_context", "shelf_backfill_read_books", "scan_shelf", "refresh_cached_progress",
-             "pending_find", "pending_reserve", "pending_restore", "pending_discard", "pending_mark_latest", "pending_drop_invalidated", "pending_flush", "reader_page_offset", "save_progress", "retry_progress", "layout_name", "manage_panel", "manage_rect", "batch_rect", "manage_back_rect", "bulk_filter_rect", "bulk_nav_rect", "bulk_nav_hit", "leaves", "selected_count", "clear_selection", "toggle_selection", "select_page", "bookmark_selection_clear", "bookmark_selection_prepare", "bookmark_selected_set", "bookmark_selected_at", "bookmark_compact", "search_begin", "refresh_search_matches", "search_finish", "refresh_capacity", "shelf_management_context", "shelf_managed_removed", "manage_apply", "manage_action", "batch_apply", "batch_action", "bulk_turn_page", "bulk_finish", "bulk_action", "bulk_control_at", "menu_handle_enabled", "reader_manual_refresh", "reader_probe_inline_dimensions", "apply_reader_option", "reader_return", "toggle_reader_tools_panel", "reader_key_action", "cancel_auto_resume", "open_error_button", "dismiss_open_error", "open_error_gesture", "open_error_input_owned", "draw_open_error", "show_open_error", "shelf_back_level", "on_key", "on_key_long", "draw_wrapped_name", "open_requested_book", "on_enter", "book_on_exit"):
-    fragment = function(name)
+unit += queue_code()
+# 编译真实设备提交分支；输入页和坐标映射用确定性替身。/ Compile the device save branch with deterministic page/map fakes.
+unit += "\n#define ESP_PLATFORM 1\n"
+for name in ("commit_progress", "reader_controller_save_progress"):
+    unit += function(name, CONTROLLER) + "\n"
+unit += "\n#undef ESP_PLATFORM\n"
+for name in ("reader_controller_retry_progress", "reader_controller_progress_turn",
+             "reader_controller_progress_frame", "reader_controller_progress_due"):
+    unit += function(name, CONTROLLER) + "\n"
+for name in ("reader_motion_touch", "reader_motion_reset_gate", "reader_motion_after_sleep", "reader_motion_exit"):
+    unit += function(name, source.with_name("reader_motion.c")) + "\n"
+for name in ("reader_margin_choices", "reader_margin_level_for", "reader_margin_value_for", "slider_index", "reader_margin_input_for", "reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect", "progress_rect", "copy_text", "clean_filename", "reader_footer_strip_number", "favorite_key", "favorite_read_handle", "favorite_save", "shelf_hidden_key", "shelf_hidden_read_handle", "shelf_hidden_load", "shelf_hidden_save", "shelf_layout", "shelf_rows", "row_rect", "shelf_category_add", "shelf_category_init", "shelf_query", "shelf_category_remember", "shelf_category_restore", "shelf_categories_recount", "sort_shelf", "delete_retry_find", "shelf_scan_cancel", "shelf_scan_context", "shelf_backfill_read_books", "scan_shelf", "refresh_cached_progress",
+             "pending_discard", "pending_drop_invalidated", "reader_page_offset", "measure_progress", "save_progress", "reader_stage_jump_origin", "reader_flush_jump_origin", "retry_progress", "layout_name", "manage_panel", "manage_rect", "batch_rect", "manage_back_rect", "bulk_filter_rect", "bulk_nav_rect", "bulk_nav_hit", "leaves", "selected_count", "clear_selection", "toggle_selection", "select_page", "bookmark_selection_clear", "bookmark_selection_prepare", "bookmark_selected_set", "bookmark_selected_at", "bookmark_compact", "reader_bookmarks_reset_panel", "search_begin", "refresh_search_matches", "search_finish", "refresh_capacity", "shelf_management_context", "shelf_managed_removed", "manage_apply", "manage_action", "batch_apply", "batch_action", "bulk_turn_page", "bulk_finish", "bulk_action", "bulk_control_at", "menu_handle_enabled", "reader_manual_refresh", "apply_reader_option", "reader_return", "toggle_reader_tools_panel", "reader_key_action", "cancel_auto_resume", "open_error_button", "dismiss_open_error", "open_error_gesture", "open_error_input_owned", "draw_open_error", "show_open_error", "shelf_back_level", "on_key", "on_key_long", "draw_wrapped_name", "open_requested_book", "reader_apply_book_fonts", "on_enter", "book_on_exit"):
+    panel_functions={"bookmark_selection_clear","bookmark_selection_prepare","bookmark_selected_set","bookmark_selected_at","bookmark_compact","reader_bookmarks_reset_panel"}
+    fragment = function(name,source.with_name("reader_bookmarks_panel.c")) if name in panel_functions else function(name)
     unit += (fragment.replace("calloc(", "selection_alloc(") if name == "bookmark_selection_prepare" else fragment) + "\n"
-unit += re.search(r"^enum \{ READER_PROGRESS_SAVE_TURNS[^\n]+;", source.read_text(), re.M).group(0) + "\n"
 for name in ("app_book_reader_body_visible", "reader_progress_note_turn", "reader_progress_note_frame", "reader_progress_tick"):
     unit += function(name) + "\n"
 turn_src = function("turn_page")
-assert ".save = NULL" in turn_src and "reader_progress_note_turn(chapter_changed);" in turn_src
+controller_turn = function("reader_controller_turn", source.with_name("reader_controller.c"))
+assert "turn.save=NULL" in controller_turn and "reader_progress_note_turn(chapter_changed);" in turn_src
+unit += layout_declaration()
 unit += r"""
-static char s_font_path[192];
-static uint64_t s_font_layout_key, test_reader_layout_key = 10;
+static reader_font_layout_t s_font_layout;
+static uint64_t test_reader_layout_key = 10;
 static const char *ttf_font_path(void){return test_system_face ? "system.ttf" : "reader.ttf";}
 static uint64_t ttf_font_layout_key(void){return test_system_face ? 99 : test_reader_layout_key;}
-static bool reader_reflow_build(void);
+static bool reader_reflow_build(size_t offset,size_t *page);
 static void reader_excerpt_reposition(void){}
 """
+for name in ("reader_font_layout_capture", "reader_font_layout_matches"):
+    unit += function(name, FONT_REFLOW) + "\n"
+unit += function("reader_font_layout_failed") + "\n"
 unit += function("reader_sync_font_layout") + "\n"
 unit += function("on_font_changed") + "\n"
 assert turn_src.count("save_progress(") == 1
-assert turn_src.index("READER_TURN_LOAD_FAILED") < turn_src.index("save_progress(") < turn_src.index("reader_turn_skip_hidden(")
+assert "READER_STEP_CHAPTER_FAILED && s_text) save_progress(" in turn_src
+assert controller_turn.index("return READER_STEP_CHAPTER_FAILED") < controller_turn.index("reader_turn_skip_hidden(")
 present = function("present")
 assert 0 <= present.index("reader_present_output(") < present.index("reader_progress_note_frame(")
 assert "reader_progress_tick(ctx)" in function("on_tick")
@@ -628,13 +648,14 @@ for name in ("book_on_exit", "lock_persist", "book_on_media_lost"):
     assert "save_progress();" in function(name), name
 assert "save_progress();" not in function("before_lock")
 assert ".on_lock_persist = lock_persist" in source.read_text()
+unit += function("reader_controller_remote_allowed", source.with_name('reader_controller.c')) + "\n"
 for name in ("shelf_turn_page", "app_book_remote_action", "shelf_page_arrow_rect", "reader_swipe_direction"):
     unit += function(name) + "\n"
 unit += "static unsigned app_settings_system_font_size(void){return 100;}\n"
 from reader_reflow_test_code import reflow_code
 unit += reflow_code("layout", "option_locked")
 for name in ("apply_reader_layout", "reader_ui_extra", "reader_slider_rect", "reader_slider_map", "reader_slider_begin", "reader_slider_move", "reader_slider_commit"):
-    unit += function(name) + "\n"
+    unit += function(name, source.with_name('reader_typography_ui.c') if name in ('reader_ui_extra','reader_slider_rect') else source) + "\n"
 scan_source = source.parents[1] / "book/book_shelf_scan.c"
 manage_source = source.parents[1] / "book/book_shelf_manage.c"
 board_sd_header = scan_source.parents[2] / "components/board_support/include/board_sd.h"
@@ -660,9 +681,9 @@ static void test_idle_progress(void) {
     test_touch_t touch={0};
     app_ctx_t ctx={.touch=&touch};
     s_view=READING;s_reader_panel=READER_PANEL_NONE;s_clear_confirm=false;
-    s_text="text";s_chapter=7;s_unsaved=0;s_reader_notice[0]=0;s_save_retry_ms=0;
+    s_text="text";s_chapter=7;s_checkpoint.unsaved=0;s_reader_notice[0]=0;s_checkpoint.attempt_ms=0;
     strcpy(s_path,"/flash/books/idle.txt");
-    assert(pending_reserve(s_path));pending_mark_latest(s_path);
+    assert(reader_progress_reserve(s_path));reader_progress_mark_latest(s_path);
     int calls=test_save_calls, last_calls=test_last_calls;
 
     // 连续三倍阈值的翻页不中断；只有最新出屏位置在空闲时落盘。
@@ -671,14 +692,14 @@ static void test_idle_progress(void) {
         s_page=(size_t)i%3;
         ctx.now_ms=ctx.last_input_ms=1000+1050*i;
         reader_progress_note_turn(false);
-        assert(!s_progress_frame_ms&&reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==calls);
+        assert(!s_checkpoint.frame_ms&&reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==calls);
         test_clock_us=(ctx.now_ms+820)*1000;
         reader_progress_note_frame(true);
         ctx.now_ms+=1049;
         assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==calls);
     }
-    assert(s_unsaved==READER_PROGRESS_SAVE_TURNS);
-    ctx.now_ms=s_progress_frame_ms+READER_PROGRESS_IDLE_MS-1;
+    assert(s_checkpoint.unsaved==READER_PROGRESS_SAVE_TURNS);
+    ctx.now_ms=s_checkpoint.frame_ms+READER_PROGRESS_IDLE_MS-1;
     assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==calls);
 
     reader_progress_note_frame(false);
@@ -698,7 +719,7 @@ static void test_idle_progress(void) {
     assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==calls);
     ++ctx.now_ms;
     assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==++calls&&test_last_calls==last_calls+1);
-    assert(!s_unsaved&&!s_save_failed&&test_saved_progress.chapter==7&&test_saved_progress.byte_off==200);
+    assert(!s_checkpoint.unsaved&&!s_checkpoint.failed&&test_saved_progress.chapter==7&&test_saved_progress.byte_off==200);
     ctx.now_ms+=READER_PROGRESS_IDLE_MS;
     assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==calls);
 
@@ -706,84 +727,155 @@ static void test_idle_progress(void) {
     // A single cross-chapter turn arms the idle checkpoint immediately and commits the new chapter after quiet idle.
     s_chapter=8;s_page=2;ctx.last_input_ms=ctx.now_ms;
     reader_progress_note_turn(true);
-    assert(s_unsaved==READER_PROGRESS_SAVE_TURNS&&!s_progress_frame_ms&&test_save_calls==calls);
+    assert(s_checkpoint.unsaved==READER_PROGRESS_SAVE_TURNS&&!s_checkpoint.frame_ms&&test_save_calls==calls);
     test_clock_us=(ctx.now_ms+820)*1000;reader_progress_note_frame(true);
-    ctx.now_ms=s_progress_frame_ms+READER_PROGRESS_IDLE_MS-1;
+    ctx.now_ms=s_checkpoint.frame_ms+READER_PROGRESS_IDLE_MS-1;
     assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==calls);
     ++ctx.now_ms;
     assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==++calls);
-    assert(!s_unsaved&&test_saved_progress.chapter==8&&test_saved_progress.byte_off==200);
+    assert(!s_checkpoint.unsaved&&test_saved_progress.chapter==8&&test_saved_progress.byte_off==200);
 
     // 失败不紧循环，退避后以新位置重试；显式保存不受帧和空闲门槛限制。
     // Back off on failure and retry at the new position; explicit saves bypass frame and idle gates.
     for (int i=0;i<READER_PROGRESS_SAVE_TURNS;++i) reader_progress_note_turn(false);
     s_page=0;ctx.last_input_ms=ctx.now_ms;
     test_clock_us=(ctx.now_ms+820)*1000;reader_progress_note_frame(true);
-    const int64_t fail_at=s_progress_frame_ms+READER_PROGRESS_IDLE_MS;
+    const int64_t fail_at=s_checkpoint.frame_ms+READER_PROGRESS_IDLE_MS;
     ctx.now_ms=fail_at;test_save_error=ESP_FAIL;
     assert(reader_progress_tick(&ctx)==APP_REDRAW_PAGE&&test_save_calls==++calls);
-    assert(s_save_failed&&s_unsaved==READER_PROGRESS_SAVE_TURNS&&pending_find(s_path)->dirty);
+    assert(s_checkpoint.failed&&s_checkpoint.unsaved==READER_PROGRESS_SAVE_TURNS&&pending_find(s_path)->dirty);
     test_save_error=ESP_OK;s_page=1;ctx.last_input_ms=fail_at+1000;
     reader_progress_note_turn(false);test_clock_us=(ctx.last_input_ms+820)*1000;reader_progress_note_frame(true);
     ctx.now_ms=fail_at+READER_PROGRESS_RETRY_MS-1;
     assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==calls);
     ++ctx.now_ms;
     assert(reader_progress_tick(&ctx)==APP_REDRAW_PAGE&&test_save_calls==++calls);
-    assert(!s_save_failed&&!s_unsaved&&test_saved_progress.byte_off==100);
+    assert(!s_checkpoint.failed&&!s_checkpoint.unsaved&&test_saved_progress.byte_off==100);
     s_page=2;reader_progress_note_turn(false);
     test_clock_us=ctx.now_ms*1000;reader_progress_note_frame(true);
     ctx.now_ms+=READER_PROGRESS_IDLE_MS;
     assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==calls);
     reader_progress_note_frame(false);
     save_progress();
-    assert(test_save_calls==++calls&&!s_unsaved&&test_saved_progress.byte_off==200);
+    assert(test_save_calls==++calls&&!s_checkpoint.unsaved&&test_saved_progress.byte_off==200);
 
     // 离开正文后，还能在书架空闲时重试已排队的位置。
     // After leaving the body, the idle shelf can still retry the queued position.
     s_page=1;reader_progress_note_turn(false);test_save_error=ESP_FAIL;save_progress();
-    assert(test_save_calls==++calls&&s_save_failed);
+    assert(test_save_calls==++calls&&s_checkpoint.failed);
     s_text=NULL;s_view=SHELF;test_save_error=ESP_OK;ctx.now_ms+=READER_PROGRESS_RETRY_MS;
     assert(reader_progress_tick(&ctx)==APP_REDRAW_PAGE&&test_save_calls==calls+1);
-    assert(!s_save_failed&&test_saved_progress.byte_off==100);
+    assert(!s_checkpoint.failed&&test_saved_progress.byte_off==100);
     pending_discard(s_path);
+}
+static void test_native_checkpoint(void) {
+    s_checkpoint=(reader_checkpoint_t){.unsaved=1};
+    s_view=OPENING;s_text="text";s_chapter=19;s_page=2;
+    strcpy(s_path,"/flash/books/native-checkpoint.epub");
+    const int calls=test_save_calls, excerpts=test_excerpt_flush_calls;
+    const unsigned captures=native_captures, mappings=slice_maps, invalidations=checkpoint_invalidations;
+    s_reader_session.sliced=true;test_legacy_coordinates=true;
+    test_can_capture=true;
+    save_progress();
+    assert(test_save_calls==calls && test_excerpt_flush_calls==excerpts && native_captures==captures);
+    s_view=READING;test_hidden_page=true;
+    save_progress();test_hidden_page=false;
+    assert(test_save_calls==calls && test_excerpt_flush_calls==excerpts && native_captures==captures);
+    save_progress();
+    assert(s_checkpoint.failed && s_checkpoint.unsaved==1 && test_excerpt_flush_calls==excerpts+1);
+    assert(test_save_calls==calls && native_captures==captures && checkpoint_invalidations==invalidations);
+
+    assert(reader_progress_reserve(s_path));reader_progress_mark_latest(s_path);
+    s_checkpoint.failed=false;
+    save_progress();
+    assert(s_checkpoint.failed && s_checkpoint.unsaved==1 && checkpoint_invalidations==invalidations+1);
+    assert(test_save_calls==calls && native_captures==captures+1 && slice_maps==mappings+1);
+    test_map_slice=true;
+    save_progress();
+    assert(!s_checkpoint.failed && !s_checkpoint.unsaved && checkpoint_invalidations==invalidations+2);
+    assert(test_save_calls==calls+1 && test_saved_progress.has_position && test_saved_progress.byte_off==45200);
+    assert(test_saved_progress.chapter==19 && test_saved_progress.position[0]==19 && test_saved_progress.position[1]==2);
+    test_legacy_coordinates=false;test_map_slice=false;s_page=1;
+    save_progress();
+    assert(test_save_calls==calls+2 && test_saved_progress.has_position && test_saved_progress.byte_off==0);
+    assert(test_saved_progress.position[1]==1 && slice_maps==mappings+3);
+    s_reader_session.sliced=false;test_can_capture=false;
+    pending_discard(s_path);
+}
+static void test_jump_progress(void) {
+    const char *path="/flash/books/jump.txt";
+    s_px=48;s_view=READING;s_text="text";s_chapter=3;s_page=1;s_checkpoint=(reader_checkpoint_t){.unsaved=1};
+    strcpy(s_path,path);assert(reader_progress_reserve(path));reader_progress_mark_latest(path);
+    int writes=test_save_calls, last_writes=test_last_calls, excerpts=test_excerpt_flush_calls;
+    // 真实队列先保留起点，成功只写落点；书摘也只随最终位置刷新一次。
+    // The real queue holds the origin, then writes only the landing and flushes excerpts once.
+    reader_stage_jump_origin();
+    book_progress_t origin;
+    assert(reader_progress_restore(path,s_file_size,&origin)&&origin.chapter==3&&origin.byte_off==100);
+    assert(test_save_calls==writes&&test_last_calls==last_writes&&test_excerpt_flush_calls==excerpts&&s_checkpoint.unsaved==1);
+    s_chapter=4;s_page=0;save_progress();
+    assert(test_save_calls==++writes&&test_last_calls==++last_writes&&test_excerpt_flush_calls==++excerpts);
+    assert(test_saved_progress.chapter==4&&!reader_progress_dirty()&&!s_checkpoint.unsaved);
+    // 失败时即使页表已换，也不能保存试探页。已确认且位置未变时不重写。
+    // Never save a probe page on failure. A confirmed unchanged origin needs no new write.
+    reader_stage_jump_origin();reader_flush_jump_origin();assert(test_save_calls==writes);
+    s_page=2;reader_stage_jump_origin();s_chapter=5;s_page=0;reader_flush_jump_origin();
+    assert(test_save_calls==++writes&&test_saved_progress.chapter==4&&test_saved_progress.byte_off==200);
+    // 落点写入失败只能重试落点，不可把临时起点当作成功提交。
+    // A failed landing write retries the landing, never the temporary origin.
+    s_chapter=4;s_page=1;reader_stage_jump_origin();s_chapter=5;s_page=2;test_save_error=ESP_FAIL;save_progress();
+    assert(test_save_calls==++writes&&s_checkpoint.failed&&reader_progress_restore(path,s_file_size,&origin));
+    assert(origin.chapter==5&&origin.byte_off==200&&!pending_find(path)->staged);
+    test_save_error=0;retry_progress();
+    assert(test_save_calls==++writes&&!s_checkpoint.failed&&test_saved_progress.chapter==5);
+    // 丢失正文时脏记录不能随会话释放，写失败后仍能重试原书位。
+    // Closing on layout loss must retain the dirty record for retry after failed storage.
+    s_chapter=6;s_page=1;reader_stage_jump_origin();s_text=NULL;s_path[0]=0;
+    assert(!reader_progress_discard_clean(path));test_save_error=ESP_FAIL;reader_flush_jump_origin();
+    assert(s_checkpoint.failed&&test_save_calls==++writes&&reader_progress_restore(path,s_file_size,&origin)&&origin.chapter==6);
+    test_save_error=0;retry_progress();
+    assert(test_save_calls==++writes&&!pending_find(path)&&!s_checkpoint.failed&&test_saved_progress.chapter==6);
+    strcpy(s_path,path);s_text="text";assert(reader_progress_reserve(path));reader_progress_mark_latest(path);
+    reader_stage_jump_origin();s_text=NULL;reader_flush_jump_origin();
+    assert(test_save_calls==++writes&&!pending_find(path)&&!reader_progress_dirty());
 }
 static void test_close_progress(void) {
     const char *path="/flash/books/close.txt", *older="/flash/books/older.txt";
     app_ctx_t ctx={0};
-    s_px=48;s_unsaved=0;s_view=READING;s_reader_panel=READER_PANEL_NONE;
+    s_px=48;s_checkpoint.unsaved=0;s_view=READING;s_reader_panel=READER_PANEL_NONE;
     s_text="text";s_chapter=0;s_page=0;
-    strcpy(s_path,path);assert(pending_reserve(path));pending_mark_latest(path);
+    strcpy(s_path,path);assert(reader_progress_reserve(path));reader_progress_mark_latest(path);
     int writes=test_save_calls, last_writes=test_last_calls, excerpts=test_excerpt_flush_calls;
     save_progress();
     assert(test_save_calls==++writes&&test_last_calls==++last_writes&&test_saved_progress.byte_off==0);
-    s_unsaved=READER_PROGRESS_SAVE_TURNS;
+    s_checkpoint.unsaved=READER_PROGRESS_SAVE_TURNS;
     save_progress();
-    assert(test_save_calls==writes&&test_last_calls==last_writes&&!s_unsaved);
+    assert(test_save_calls==writes&&test_last_calls==last_writes&&!s_checkpoint.unsaved);
     assert(test_excerpt_flush_calls==excerpts+2);
 
     // 先补写旧书后，当前书即使没翻页也必须恢复最近顺序。
     // After retrying an older book, restore the active book's recency even if its position matches.
-    assert(pending_reserve(older));
+    assert(reader_progress_reserve(older));
     pending_find(older)->dirty=true;pending_find(older)->value.byte_off=999;
     retry_progress();writes+=2;++last_writes;
     assert(test_save_calls==writes&&test_last_calls==last_writes&&!pending_find(older));
-    assert(!strcmp(test_last_path,path)&&test_saved_progress.byte_off==0&&!s_save_failed);
+    assert(!strcmp(test_last_path,path)&&test_saved_progress.byte_off==0&&!s_checkpoint.failed);
 
-    s_page=1;s_unsaved=1;test_last_error=ESP_FAIL;
+    s_page=1;s_checkpoint.unsaved=1;test_last_error=ESP_FAIL;
     save_progress();
-    assert(test_save_calls==++writes&&test_last_calls==++last_writes&&s_save_failed);
+    assert(test_save_calls==++writes&&test_last_calls==++last_writes&&s_checkpoint.failed);
     assert(pending_find(path)->dirty&&pending_find(path)->progress_saved);
     test_last_error=ESP_OK;
     save_progress();
-    assert(test_save_calls==writes&&test_last_calls==++last_writes&&!s_save_failed&&!s_unsaved);
+    assert(test_save_calls==writes&&test_last_calls==++last_writes&&!s_checkpoint.failed&&!s_checkpoint.unsaved);
     pending_discard(path);
 
     for (int home=0;home<2;++home) for (int changed=0;changed<2;++changed) {
         s_view=READING;s_text="text";s_page=1;s_reader_return_home=home;
-        strcpy(s_path,path);assert(pending_reserve(path));pending_mark_latest(path);
+        strcpy(s_path,path);assert(reader_progress_reserve(path));reader_progress_mark_latest(path);
         save_progress();
         assert(test_save_calls==++writes&&test_last_calls==++last_writes);
-        if (changed) { s_page=2;s_unsaved=1; }
+        if (changed) { s_page=2;s_checkpoint.unsaved=1; }
         test_nav_target=-1;
         if (home) {
             assert(reader_return(&ctx)==APP_REDRAW_NONE&&test_nav_target==0&&s_text);
@@ -793,20 +885,34 @@ static void test_close_progress(void) {
             assert(reader_return(&ctx)==APP_REDRAW_PAGE&&test_nav_target==-1&&s_view==SHELF);
         }
         writes+=changed;last_writes+=changed;
-        assert(test_save_calls==writes&&test_last_calls==last_writes&&!s_text&&!s_unsaved);
-        assert(!s_save_failed&&test_saved_progress.byte_off==(changed?200u:100u));
+        assert(test_save_calls==writes&&test_last_calls==last_writes&&!s_text&&!s_checkpoint.unsaved);
+        assert(!s_checkpoint.failed&&test_saved_progress.byte_off==(changed?200u:100u));
         pending_discard(path);
     }
 
-    s_text="text";strcpy(s_path,path);assert(pending_reserve(path));pending_mark_latest(path);
+    s_text="text";strcpy(s_path,path);assert(reader_progress_reserve(path));reader_progress_mark_latest(path);
     save_progress();
     assert(test_save_calls==++writes&&test_last_calls==++last_writes);
     assert(book_progress_forget(path)==ESP_OK);
     save_progress();
-    assert(test_save_calls==writes&&test_last_calls==last_writes&&s_save_failed);
+    assert(test_save_calls==writes&&test_last_calls==last_writes&&s_checkpoint.failed);
     pending_drop_invalidated();
-    assert(!pending_find(path)&&!s_save_failed);
-    s_text=NULL;s_path[0]=0;
+    assert(!pending_find(path)&&!s_checkpoint.failed);
+
+    // 同路径同大小的替换也不得恢复未保存旧页，定时重试不能复活该记录。
+    // Even a same-path, same-size replacement must not restore or retry the old pending page.
+    assert(reader_progress_reserve(path));reader_progress_mark_latest(path);
+    s_page=1;s_checkpoint.unsaved=1;test_save_error=ESP_FAIL;
+    save_progress();assert(test_save_calls==++writes&&s_checkpoint.failed);
+    book_progress_t restored={0};
+    assert(reader_progress_restore(path,s_file_size,&restored)&&restored.byte_off==100);
+    assert(book_progress_forget(path)==ESP_OK);
+    assert(!reader_progress_restore(path,s_file_size,&restored));
+    s_view=SHELF;s_text=NULL;s_path[0]=0;test_save_error=ESP_OK;
+    retry_progress();
+    assert(!pending_find(path)&&reader_progress_had_invalidation()&&!s_checkpoint.failed);
+    assert(test_save_calls==writes&&test_last_calls==last_writes);
+    s_checkpoint.unsaved=0;
 }
 int main(void) {
     for(unsigned placeholder=0;placeholder<2;++placeholder){
@@ -876,8 +982,6 @@ int main(void) {
     for(int i=0;i<10;++i){EpdRect r=row_rect(i);assert(r.y==306+i*68&&r.y+r.height<=986);}
     s_view=MANAGE;assert(shelf_rows()==9);s_view=SHELF;
     s_visible_count=0;s_view=SHELF;test_shelf_style=0;
-    for (int gray=0; gray<=255; ++gray)
-        assert(inline_ink_gray((uint8_t)gray)==gray);
     EpdRect margin_slider={36,540,294,66};
     int narrow=reader_margin_input_for(MARGIN_LEFT,margin_slider,40,36);
     int wide=reader_margin_input_for(MARGIN_LEFT,margin_slider,325,36);
@@ -1124,20 +1228,20 @@ int main(void) {
     test_degraded=true;scan_shelf(&ctx);assert(s_count==65&&s_shelf_warning[0]);test_degraded=false;
     test_root_count=2;strcpy(test_roots[1].path,"/nonexistent-book-root");scan_shelf(&ctx);assert(s_count==65&&s_shelf_warning[0]);test_root_count=1;
     free(s_shelf);s_shelf=NULL;s_shelf_capacity=0;s_count=0;test_oom=true;scan_shelf(&ctx);assert(s_count==0&&s_shelf_warning[0]);test_oom=false;
-    strcpy(s_path,"/sdcard/books/a.txt");s_text="text";s_page=1;s_unsaved=8;
-    assert(pending_reserve(s_path));pending_mark_latest(s_path);test_save_error=-1;save_progress();
-    assert(s_unsaved==8&&s_save_failed&&pending_find(s_path)->dirty);
-    book_progress_t restored={0};assert(pending_reserve("/sdcard/books/b.txt"));pending_mark_latest("/sdcard/books/b.txt");
-    assert(pending_restore(s_path,s_file_size,&restored)&&restored.byte_off==100);
-    assert(!pending_restore(s_path,s_file_size+1,&restored));pending_mark_latest(s_path);
-    test_save_error=0;test_last_error=-1;save_progress();assert(s_unsaved==8&&pending_find(s_path)->progress_saved);
-    int calls=test_save_calls;save_progress();assert(test_save_calls==calls&&s_unsaved==8);
-    test_last_error=0;retry_progress();assert(!s_unsaved&&!s_save_failed);
-    s_unsaved=7;retry_progress();assert(!s_unsaved);
+    strcpy(s_path,"/sdcard/books/a.txt");s_text="text";s_page=1;s_checkpoint.unsaved=8;
+    assert(reader_progress_reserve(s_path));reader_progress_mark_latest(s_path);test_save_error=-1;save_progress();
+    assert(s_checkpoint.unsaved==8&&s_checkpoint.failed&&pending_find(s_path)->dirty);
+    book_progress_t restored={0};assert(reader_progress_reserve("/sdcard/books/b.txt"));reader_progress_mark_latest("/sdcard/books/b.txt");
+    assert(reader_progress_restore(s_path,s_file_size,&restored)&&restored.byte_off==100);
+    assert(!reader_progress_restore(s_path,s_file_size+1,&restored));reader_progress_mark_latest(s_path);
+    test_save_error=0;test_last_error=-1;save_progress();assert(s_checkpoint.unsaved==8&&pending_find(s_path)->progress_saved);
+    int calls=test_save_calls;save_progress();assert(test_save_calls==calls&&s_checkpoint.unsaved==8);
+    test_last_error=0;retry_progress();assert(!s_checkpoint.unsaved&&!s_checkpoint.failed);
+    s_checkpoint.unsaved=7;retry_progress();assert(!s_checkpoint.unsaved);
     pending_progress_t* earlier=pending_find(s_path);earlier->dirty=true;earlier->progress_saved=false;
-    assert(pending_reserve("/sdcard/books/b.txt"));pending_progress_t* newer=pending_find("/sdcard/books/b.txt");newer->dirty=true;
-    pending_mark_latest("/sdcard/books/b.txt");pending_mark_latest(s_path);
-    s_text=NULL;retry_progress();assert(!strcmp(test_last_path,s_path)&&!s_save_failed);
+    assert(reader_progress_reserve("/sdcard/books/b.txt"));pending_progress_t* newer=pending_find("/sdcard/books/b.txt");newer->dirty=true;
+    reader_progress_mark_latest("/sdcard/books/b.txt");reader_progress_mark_latest(s_path);
+    s_text=NULL;retry_progress();assert(!strcmp(test_last_path,s_path)&&!s_checkpoint.failed);
     strcpy(s_managed.path,s_path);s_view=MANAGE;s_delete_confirm=true;s_clear_confirm=true;
     EpdRect cancel=manage_rect(0,2);manage_action(&ctx,cancel.x+1,cancel.y+1);assert(!s_clear_confirm&&test_delete_calls==0);
     EpdRect del=manage_rect(3,4);manage_action(&ctx,del.x+1,del.y+1);assert(s_clear_confirm&&s_delete_confirm&&test_delete_calls==0);
@@ -1190,14 +1294,14 @@ int main(void) {
     batch_apply(&ctx);assert(s_count==64&&selected_count()==1&&s_shelf[0].removed);
     calls=test_delete_calls;batch_apply(&ctx);assert(s_count==63&&!selected_count()&&test_delete_calls==calls);
     // 保存失败的 A 不应因无关 B 变动而丢失。/ An unrelated B change must retain A's failed save.
-    strcpy(s_path,"/sdcard/books/a.txt");s_text="text";s_page=2;s_unsaved=8;
-    assert(pending_reserve(s_path));pending_mark_latest(s_path);test_save_error=-1;save_progress();
+    strcpy(s_path,"/sdcard/books/a.txt");s_text="text";s_page=2;s_checkpoint.unsaved=8;
+    assert(reader_progress_reserve(s_path));reader_progress_mark_latest(s_path);test_save_error=-1;save_progress();
     book_on_exit(&ctx);assert(book_progress_forget("/sdcard/books/b.txt")==ESP_OK);book_store_notify_changed();on_enter(&ctx);
-    assert(pending_restore("/sdcard/books/a.txt",s_file_size,&restored)&&restored.byte_off==200);
-    test_save_error=0;calls=test_save_calls;retry_progress();assert(test_save_calls==calls+1&&!s_save_failed);
+    assert(reader_progress_restore("/sdcard/books/a.txt",s_file_size,&restored)&&restored.byte_off==200);
+    test_save_error=0;calls=test_save_calls;retry_progress();assert(test_save_calls==calls+1&&!s_checkpoint.failed);
     // 同路径替换即使 NVS 清理失败，也不能回写旧进度。/ Replacing A must not restore stale progress even when cleanup fails.
-    strcpy(s_path,"/sdcard/books/a.txt");s_text="text";s_unsaved=8;assert(pending_reserve(s_path));
-    pending_mark_latest(s_path);test_save_error=-1;save_progress();book_on_exit(&ctx);
+    strcpy(s_path,"/sdcard/books/a.txt");s_text="text";s_checkpoint.unsaved=8;assert(reader_progress_reserve(s_path));
+    reader_progress_mark_latest(s_path);test_save_error=-1;save_progress();book_on_exit(&ctx);
     test_forget_error=-1;assert(book_progress_forget("/sdcard/books/a.txt")!=ESP_OK);book_store_notify_changed();
     on_enter(&ctx);assert(!pending_find("/sdcard/books/a.txt"));test_save_error=0;
     calls=test_save_calls;retry_progress();assert(test_save_calls==calls);test_forget_error=0;
@@ -1242,10 +1346,10 @@ int main(void) {
     assert(s_view==READING&&!s_scan_pending&&s_reader_return_home);
     test_nav_target=-1;s_text="body";
     assert(on_key_long(&ctx,UI_KEY_2)==APP_REDRAW_FULL&&test_nav_target==-1&&s_view==READING);
-    ctx.acc=&ctx;s_shake_sensor_on=test_sensor_powered=test_sensor_sleep_fail=true;
-    s_shake_touch_ms=123;s_shake_gate.ready=true;
-    book_on_exit(&ctx);assert(!s_reader_return_home&&s_shake_sensor_on&&s_shake_cfg_pending&&!s_shake_gate.ready&&!s_shake_touch_ms);
-    test_sensor_sleep_fail=false;book_on_exit(&ctx);assert(!s_shake_sensor_on&&!test_sensor_powered);
+    ctx.acc=&ctx;s_motion.sensor_on=test_sensor_powered=test_sensor_sleep_fail=true;
+    s_motion.touch_ms=123;s_motion.gate.ready=true;
+    book_on_exit(&ctx);assert(!s_reader_return_home&&s_motion.sensor_on&&s_motion.cfg_pending&&!s_motion.gate.ready&&!s_motion.touch_ms);
+    test_sensor_sleep_fail=false;book_on_exit(&ctx);assert(!s_motion.sensor_on&&!test_sensor_powered);
     ctx.acc=NULL;
     s_view=READING;test_nav_target=-1;s_text="body";
     assert(on_key_long(&ctx,UI_KEY_2)==APP_REDRAW_FULL&&test_nav_target==-1&&s_view==READING);
@@ -1289,7 +1393,7 @@ int main(void) {
     // 目录统一切系统字形；返回正文与长按返回都恢复阅读字形。
     // TOC switches to the system face; both return paths restore the reader face.
     const int font_reflows_before=test_reflows;
-    s_text="body";strcpy(s_font_path,"reader.ttf");s_font_layout_key=test_reader_layout_key;
+    s_text="body";s_font_layout=(reader_font_layout_t){.path="reader.ttf",.key=test_reader_layout_key};
     set_reader_view(TOC);assert(test_system_face&&!test_draw_locked);
     assert(on_key(&ctx,UI_KEY_2)==APP_REDRAW_PAGE&&s_view==READING&&!test_system_face&&test_reflows==font_reflows_before);
     set_reader_view(TOC);
@@ -1324,6 +1428,19 @@ int main(void) {
     s_reader_return_home=false;
     s_view=READING;assert(reader_key_action(&ctx,APP_READER_KEY_NONE)==APP_REDRAW_NONE);
     assert(reader_key_action(&ctx,APP_READER_KEY_REFRESH)==APP_REDRAW_FULL);
+    // 蓝牙翻页、词典优先级及横屏提示拦截通过真实页面入口验证。
+    // Exercise turns, selection precedence and landscape gating through the actual BLE page entry.
+    test_turn_direction=0;
+    assert(app_book_remote_action(&ctx,APP_READER_KEY_PREV)==APP_REDRAW_NONE&&test_turn_direction==-1);
+    s_dictionary_selection.active=true;test_turn_direction=0;
+    assert(app_book_remote_action(&ctx,APP_READER_KEY_NEXT)==APP_REDRAW_PAGE&&!test_turn_direction&&!s_dictionary_selection.active);
+    assert(app_book_remote_action(&ctx,APP_READER_KEY_REFRESH)==APP_REDRAW_FULL);
+    s_landscape_notice_open=true;
+    assert(app_book_remote_action(&ctx,APP_READER_KEY_REFRESH)==APP_REDRAW_NONE);
+    assert(app_book_remote_action(&ctx,APP_READER_KEY_NEXT)==APP_REDRAW_NONE&&!test_turn_direction);
+    const int before_ble_light=test_frontlight_applies;
+    assert(app_book_remote_action(&ctx,APP_READER_KEY_FRONTLIGHT)==APP_REDRAW_NONE&&test_frontlight_applies==before_ble_light+1);
+    s_landscape_notice_open=false;
     // 触摸开关沿真实三键短按、长按和双击入口分发，恢复逻辑由专项回归覆盖。
     // Route touch toggles through real short/hold/double callbacks; dedicated tests cover recovery.
     s_reader_panel=READER_PANEL_NONE;
@@ -1353,12 +1470,14 @@ int main(void) {
     show_open_error();
     assert(on_key(&ctx,UI_KEY_2)==APP_REDRAW_PAGE&&!open_error_input_owned(&ctx));
     test_idle_progress();
+    test_jump_progress();
     test_close_progress();
+    test_native_checkpoint();
     puts("book_ui_host_test: PASS");
 }
 '''
 from reader_session_test_state import position_state
-unit = position_state(page=0, file_size=1000) + unit
+unit = position_state(page=0, file_size=1000, native_checkpoint=True) + checkpoint_types() + unit
 with tempfile.TemporaryDirectory() as tmp:
     c = Path(tmp) / "test.c"
     exe = Path(tmp) / "test"

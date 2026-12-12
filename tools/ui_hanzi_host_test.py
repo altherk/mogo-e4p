@@ -3,6 +3,8 @@
 # 中文：验证实际汉字补充解码、字形覆盖与栈界限。/ English: Test actual Han supplement decoding, coverage and bounded stack use.
 import os,re,struct,subprocess,tempfile,zlib
 from pathlib import Path
+from builtin_font_host_test import HOST_MINIZ, asset as make_asset
+from pack_builtin_font import pack
 ROOT=Path(__file__).resolve().parents[1]
 asset=(ROOT/'main/assets/ui-hanzi.bin').read_bytes()
 magic,count,px,block=struct.unpack_from('<4sIII',asset)
@@ -26,23 +28,14 @@ extern int fail_block;
 static inline void *heap_caps_malloc(size_t n,int c){(void)c;return fail||(fail_block&&n==32*77)?NULL:malloc(n);}
 static inline void *heap_caps_calloc(size_t n,size_t s,int c){(void)c;return fail?NULL:calloc(n,s);}
 ''')
- (work/'miniz.h').write_text('''#pragma once
-#include <stddef.h>
-#include <zlib.h>
-typedef struct {int state;} tinfl_decompressor;
-typedef int tinfl_status;
-#define TINFL_STATUS_DONE 0
-#define TINFL_FLAG_PARSE_ZLIB_HEADER 1
-#define TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF 4
-#define tinfl_init(s) ((s)->state=0)
-static inline tinfl_status tinfl_decompress(tinfl_decompressor *s,const unsigned char *in,size_t *n,unsigned char *base,unsigned char *out,size_t *m,int flags){(void)s;(void)base;(void)flags;uLongf size=*m;int result=uncompress(out,&size,in,*n);*m=size;return result==Z_OK?0:-1;}
-''')
- assets='#include <stdint.h>\n'
- for filename,symbol in [('builtin.ttf','_binary_builtin_ttf'),('ui-hanzi.bin','_binary_ui_hanzi_bin')]:
-  source=Path(os.environ['UI_FONT_TEST_FONT']) if filename=='builtin.ttf' and os.environ.get('UI_FONT_TEST_FONT') else ROOT/'main/assets'/filename
-  payload=source.read_bytes();var=filename.replace('.','_').replace('-','_')
-  assets+=f'const uint8_t {var}[] asm("{symbol}_start")={{'+','.join(map(str,payload))+'};\n'
-  assets+=f'asm(".globl {symbol}_end\\n.set {symbol}_end, {symbol}_start + {len(payload)}");\n'
+ (work/'miniz.h').write_text(HOST_MINIZ)
+ assets='#include <stdint.h>\n#include <stdatomic.h>\natomic_uint test_inflates;\n'
+ raw_font=os.environ.get('UI_FONT_TEST_FONT')
+ if raw_font:
+  assets+=make_asset('_binary_builtin_ttf',Path(raw_font).read_bytes())
+ else:
+  assets+=make_asset('_binary_builtin_font_btf',pack((ROOT/'main/assets/builtin.ttf').read_bytes()))
+ assets+=make_asset('_binary_ui_hanzi_bin',asset)
  (work/'assets.c').write_text(assets)
  unit='''#include "ui_hanzi.h"
 #include "ui_font.h"
@@ -112,6 +105,7 @@ int main(void){
 }
 '''.replace('TEST_CP',str(chars[0])).replace('CPS',','.join(map(str,chars)))
  (work/'test.c').write_text(unit)
- subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-Wno-unused-function','-fsanitize=address,undefined','-I'+str(work),'-I'+str(ROOT/'main/font'),'-I'+str(ROOT/'tools/ui_gesture_stubs'),str(work/'test.c'),str(work/'assets.c'),str(ROOT/'main/font/ui_font.c'),str(ROOT/'main/font/ui_hanzi.c'),'-lz','-o',str(work/'test')],check=True)
+ packed=[] if raw_font else ['-DMOGO_PACKED_BUILTIN_TTF=1',str(ROOT/'main/font/builtin_font_pack.c')]
+ subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-Wno-unused-function','-fsanitize=address,undefined','-I'+str(work),'-I'+str(ROOT/'main/font'),'-I'+str(ROOT/'tools/ui_gesture_stubs'),str(work/'test.c'),str(work/'assets.c'),str(ROOT/'main/font/ui_font.c'),str(ROOT/'main/font/ui_hanzi.c'),*packed,'-lz','-o',str(work/'test')],check=True)
  subprocess.run([str(work/'test')],check=True)
 print(f'Compressed blocks: PASS ({count} glyphs, {len(asset)} bytes; bounded decoding)')

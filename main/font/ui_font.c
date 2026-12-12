@@ -19,6 +19,15 @@
 #include "esp_heap_caps.h"
 
 #include "stb_glyph_raster.h"
+#if MOGO_PACKED_BUILTIN_TTF
+#include "builtin_font_pack.h"
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#endif
+#ifndef EXT_RAM_BSS_ATTR
+#define EXT_RAM_BSS_ATTR
+#endif
+#endif
 
 #define UI_GLYPH_SLOTS 256
 #define UI_GLYPH_LIMIT (512u * 1024u)
@@ -32,7 +41,13 @@ typedef struct {
     bool used;
 } ui_glyph_t;
 
+#if MOGO_PACKED_BUILTIN_TTF
+// 原字体只有简单字形；UI 单任务借用一个临时字形，不复制整表或调整真实字形 ID。
+// The built-in face has only simple outlines; the UI task stages one, without copying glyf or changing the real glyph ID.
+static EXT_RAM_BSS_ATTR uint8_t s_outline[8 + BUILTIN_FONT_OUTLINE_MAX];
+#else
 extern const uint8_t builtin_ttf_start[] asm("_binary_builtin_ttf_start");
+#endif
 static stbtt_fontinfo s_font;
 static bool s_ready, s_attempted;
 // 字形缓存放 PSRAM。每次取字形都会读一遍，但渲染本来就逐行读 PSRAM 里的
@@ -73,8 +88,13 @@ size_t ui_font_cache_clear(void) {
 static bool ready(void) {
     if (s_attempted) return s_ready;
     s_attempted = true;
-    int offset = stbtt_GetFontOffsetForIndex(builtin_ttf_start, 0);
-    s_ready = offset >= 0 && stbtt_InitFont(&s_font, builtin_ttf_start, offset);
+#if MOGO_PACKED_BUILTIN_TTF
+    const uint8_t *font = builtin_font_prefix(NULL);
+#else
+    const uint8_t *font = builtin_ttf_start;
+#endif
+    int offset = font ? stbtt_GetFontOffsetForIndex(font, 0) : -1;
+    s_ready = offset >= 0 && stbtt_InitFont(&s_font, font, offset);
     for (int i = 0; i < 256; ++i)
         s_cover[i] = (uint8_t)lroundf(255.f * powf((float)i / 255.f, 0.4f));
     return s_ready;
@@ -126,6 +146,48 @@ int ui_font_ascender_px(int px) {
     stbtt_GetFontVMetrics(&s_font, &asc, &desc, &gap);
     return (int)lroundf(asc * scale_for(px));
 }
+#if MOGO_PACKED_BUILTIN_TTF
+static int16_t outline_i16(const uint8_t *p) { return (int16_t)((uint16_t)p[0]<<8 | p[1]); }
+static uint32_t outline_u32(const uint8_t *p) {
+    return (uint32_t)p[0]<<24 | (uint32_t)p[1]<<16 | (uint32_t)p[2]<<8 | p[3];
+}
+#endif
+
+static void outline_box(int gid,float scale,int *x0,int *y0,int *x1,int *y1) {
+#if MOGO_PACKED_BUILTIN_TTF
+    const uint8_t *box=builtin_font_box(gid);
+    if (!box) { *x0=*y0=*x1=*y1=0; return; }
+    // 与 stb 的零偏移取整相同；测量时不用解压笔画。/ Match stb rounding at zero shift without inflating outlines during measurement.
+    *x0=(int)floorf(outline_i16(box)*scale);
+    *y0=(int)floorf(-outline_i16(box+6)*scale);
+    *x1=(int)ceilf(outline_i16(box+4)*scale);
+    *y1=(int)ceilf(-outline_i16(box+2)*scale);
+#else
+    stbtt_GetGlyphBitmapBox(&s_font,gid,scale,scale,x0,y0,x1,y1);
+#endif
+}
+
+static stb_glyph_result_t outline_bitmap(int gid,float scale,int x,int y,int w,int h,uint8_t *bitmap) {
+#if MOGO_PACKED_BUILTIN_TTF
+    if (gid<0 || gid>=s_font.numGlyphs || s_font.indexToLocFormat!=1) return STB_GLYPH_NO_OUTLINE;
+    const uint8_t *loca=s_font.data+s_font.loca+(size_t)gid*4;
+    const uint32_t from=outline_u32(loca), to=outline_u32(loca+4);
+    if (from>=to || to-from>BUILTIN_FONT_OUTLINE_MAX || from>UINT32_MAX-(uint32_t)s_font.glyf ||
+        !builtin_font_read(BUILTIN_FONT_UI,(uint32_t)s_font.glyf+from,s_outline+8,to-from)) return STB_GLYPH_NO_OUTLINE;
+    // 两个长 loca 项 [0,长度] 加原样轮廓；光栅化仅借局部 GID=0，度量仍读原字体。/ Two long loca entries [0,length] plus the original outline; only rasterization uses local GID 0.
+    s_outline[6]=(uint8_t)((to-from)>>8);
+    s_outline[7]=(uint8_t)(to-from);
+    stbtt_fontinfo glyph_face=s_font;
+    glyph_face.data=s_outline;
+    glyph_face.numGlyphs=1;
+    glyph_face.loca=0;
+    glyph_face.glyf=8;
+    return stb_glyph_make_bitmap(&glyph_face,0,scale,x,y,w,h,bitmap);
+#else
+    return stb_glyph_make_bitmap(&s_font,gid,scale,x,y,w,h,bitmap);
+#endif
+}
+
 void ui_font_measure_line_px(int px, const char *text, int *above, int *below) {
     int top = 0, bottom = 0;
     if (text && ready()) {
@@ -133,11 +195,12 @@ void ui_font_measure_line_px(int px, const char *text, int *above, int *below) {
         while (*text) {
             int x0, y0, x1, y1;
             uint32_t cp = next_cp(&text); uint8_t extra[UI_HANZI_RECORD];
-            if (!stbtt_FindGlyphIndex(&s_font, (int)cp) && ui_hanzi_get(cp, extra)) {
+            const int gid=stbtt_FindGlyphIndex(&s_font,(int)cp);
+            if (!gid && ui_hanzi_get(cp, extra)) {
                 y0 = (int)floorf((int8_t)extra[1] * (float)clamp_px(px) / UI_HANZI_BASE_PX);
                 y1 = y0 + (extra[3] * clamp_px(px) + UI_HANZI_BASE_PX - 1) / UI_HANZI_BASE_PX;
                 x0 = 0; x1 = 1;
-            } else stbtt_GetCodepointBitmapBox(&s_font, (int)cp, scale, scale, &x0, &y0, &x1, &y1);
+            } else outline_box(gid,scale,&x0,&y0,&x1,&y1);
             if (x1 <= x0 || y1 <= y0) continue;
             if (-y0 > top) top = -y0;
             if (y1 > bottom) bottom = y1;
@@ -203,7 +266,7 @@ static ui_glyph_t *glyph(uint32_t cp, int px, float scale) {
         y1 = y0 + (extra[3] * px + UI_HANZI_BASE_PX - 1) / UI_HANZI_BASE_PX;
         advance = supplement_advance(extra, px);
     } else {
-        stbtt_GetGlyphBitmapBox(&s_font, gid, scale, scale, &x0, &y0, &x1, &y1);
+        outline_box(gid,scale,&x0,&y0,&x1,&y1);
         advance = outline_advance(gid, scale);
     }
     ui_glyph_t fresh = {.cp = cp, .px = px, .used = true,
@@ -224,8 +287,7 @@ static ui_glyph_t *glyph(uint32_t cp, int px, float scale) {
             for (int y = 0; y < fresh.height; ++y) for (int x = 0; x < fresh.width; ++x) {
                 fresh.bitmap[y * fresh.width + x] = ui_hanzi_coverage(extra, fresh.width, fresh.height, x, y);
             }
-        } else if (stb_glyph_make_bitmap(&s_font, gid, scale, x0, y0, fresh.width, fresh.height,
-                                         fresh.bitmap) != STB_GLYPH_OK) {
+        } else if (outline_bitmap(gid,scale,x0,y0,fresh.width,fresh.height,fresh.bitmap)!=STB_GLYPH_OK) {
             free(fresh.bitmap);
             return NULL;
         }

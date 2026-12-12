@@ -127,6 +127,8 @@ enum { W = 400, H = 360 };
 static uint8_t fb[W * H], ref_fb[W * H], expected_tail[W * H];
 
 int epd_rotated_display_width(void) { return W; }
+int epd_rotated_display_height(void) { return H; }
+
 void epd_draw_pixel(int x, int y, uint8_t color, uint8_t *pixels) {
     if (x < 0 || x >= W || y < 0 || y >= H) return;
     pixels[y * W + x] = color;
@@ -302,8 +304,9 @@ static void test_persistent_error_advance_vertical_and_prefetch(const char *font
     EpdRect rect = {10, 10, 300, 300};
     book_layout_set_reading_line(1);
     book_layout_set_reading_line_follow_text(true);
-    assert(book_layout_build(page_text, strlen(page_text), rect, px));
-    assert(book_layout_page_count() == 1);
+    size_t page = SIZE_MAX;
+    assert(book_layout_build_plain(page_text, strlen(page_text), rect, px, 0, false, &page));
+    assert(page == 0 && book_layout_page_count() == 1 && book_layout_page_ready(page));
     static uint8_t clean_page_fb[W * H];
     memset(clean_page_fb, 0xff, sizeof(clean_page_fb));
     book_layout_draw_page(clean_page_fb, 0, rect, px);
@@ -368,12 +371,19 @@ static void test_persistent_error_advance_vertical_and_prefetch(const char *font
 
     assert(s_open_calls == opens_before && ttf_font_needs_reload());
 
-    // 预绘切片在缺字行返回 -1 并置 cursor.failed。
-    // Prefetch slice fails with -1 and sets cursor.failed on the row with a missing glyph.
+    // 原生预绘按指令而非按行让出；首次缺字必须使整帧失败，且不在绘制内重开字体。
+    // Native prefetch yields by paint-command budget, not by row; a missing glyph must cancel the frame without reopening the font.
     book_layout_draw_cursor_t cursor = {0};
+    const uint32_t page_generation = book_layout_generation();
+    const uint32_t page_failures = ttf_font_draw_failures();
     memset(fb, 0xff, sizeof(fb));
-    assert(book_layout_draw_slice(fb, 0, rect, px, &cursor) == 0 && !cursor.failed);
-    assert(book_layout_draw_slice(fb, 0, rect, px, &cursor) == -1 && cursor.failed);
+    int failed = 0;
+    for (unsigned steps = 0; failed == 0 && steps < 16; ++steps) {
+        failed = book_layout_draw_slice(fb, page, rect, px, &cursor);
+        assert((failed == -1) == cursor.failed);
+    }
+    assert(failed == -1 && cursor.failed && ttf_font_draw_failures() == page_failures + 1);
+    assert(s_open_calls == opens_before && book_layout_generation() == page_generation);
 
     // 恢复只在所有者边界发生；恢复后的第一位绘制调用者是预绘切片。
     // Recovery runs only at the owner boundary; the first renderer afterward is the prefetch slice.
@@ -388,7 +398,7 @@ static void test_persistent_error_advance_vertical_and_prefetch(const char *font
         done = book_layout_draw_slice(fb, 0, rect, px, &clean_cursor);
         assert(done >= 0 && ++steps < 16);
     } while (done == 0);
-    assert(done == 1 && !clean_cursor.failed);
+    assert(done == 1 && !clean_cursor.failed && book_layout_generation() == page_generation);
     assert(s_open_calls == opens_before_slice_recovery);
     assert(memcmp(fb, clean_page_fb, sizeof(fb)) == 0);
 
@@ -414,6 +424,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ttf-read-recovery-") as path:
         work = Path(path)
         write_shims(work)
+        (work / "esp_err.h").write_bytes((ROOT / "tools/book_epub_stubs/esp_err.h").read_bytes())
         with (work / "esp_heap_caps.h").open("a") as f:
             f.write("void *heap_caps_realloc(void *,size_t,int);\n")
         (work / "esp_timer.h").write_text("#pragma once\n#include <stdint.h>\nint64_t esp_timer_get_time(void);\n")
@@ -453,6 +464,7 @@ def main():
             "-Wno-unused-function", "-Wno-unused-variable",
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
             "-ffunction-sections", "-fdata-sections",
+            "-DREADER_NATIVE_TEXT_HOST",
         ]
         flags += [f"-I{p}" for p in (
             work, main_dir,
@@ -489,7 +501,14 @@ def main():
                 *objs,
                 main_dir / "font/ttf_glyph_cache.c",
                 main_dir / "book/book_layout.c",
+                main_dir / "book/reader_native_draw.c",
                 main_dir / "book/book_hyphen_en.c",
+                ROOT / "tools/book_epub_stubs/reader_arena_mm.c",
+                *(main_dir / "reader_engine" / f"re_{name}.c" for name in (
+                    "arena", "chapter", "css", "css_lex", "css_match", "css_selector", "css_values",
+                    "doc", "dom", "footnote", "html", "html_entity", "layout_h", "layout_v", "line_edge",
+                    "paint", "position_map", "utf8_scalar", "xpointer", "xpointer_wire",
+                )),
             ))) + [gc, "-lm", "-o", str(exe)],
             check=True,
         )

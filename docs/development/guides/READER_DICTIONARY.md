@@ -91,7 +91,7 @@ Version 1 has a 64-byte little-endian header and 20-byte `<IIHHIHH>` index rows.
 
 ```sh
 python3 tools/run_reader_baseline.py dictionary book controls input prefetch present session chapter turn reflow loop media font_faces
-python3 tools/book_layout_draw_host_test.py
+python3 tools/run_reader_baseline.py reader_native_gallery
 python3 tools/check_architecture.py
 ```
 

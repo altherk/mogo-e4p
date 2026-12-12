@@ -4,6 +4,7 @@
 """生成正常/损坏 ZIP 并运行解析器。/ Generate valid/malformed ZIPs and exercise the parser."""
 import io
 import os
+import random
 from pathlib import Path
 import struct
 import subprocess
@@ -34,14 +35,28 @@ def empty_stored_size_quirk(data, name):
     return data
 
 
+
+def add_zip64_end(data, sentinels=True):
+    """补入 ZIP64 结束记录和定位器。/ Insert a ZIP64 end record and locator."""
+    end = data.rindex(b"PK\x05\x06")
+    count, size, start = struct.unpack_from("<HII", data, end + 10)
+    assert start + size == end
+    classic = bytearray(data[end:])
+    if sentinels:
+        struct.pack_into("<HHII", classic, 8, 0xffff, 0xffff, 0xffffffff, 0xffffffff)
+    return (data[:end] + struct.pack("<IQHHIIQQQQ", 0x06064b50, 44, 45, 45, 0, 0,
+                                    count, count, size, start)
+            + struct.pack("<IIQI", 0x07064b50, 0, end, 1) + classic)
+
 def main():
     with tempfile.TemporaryDirectory(prefix="zip-reader-") as temp:
         work = Path(temp)
         exe = work / "test"
         subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-g",
                         "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
-                        "-I" + str(ROOT / "tools/zip_host_stubs"), "-I" + str(ROOT / "main/book"),
-                        str(ROOT / "tools/zip_reader_host_test.c"), str(ROOT / "main/book/zip_reader.c"),
+                        "-I" + str(ROOT / "tools/zip_host_stubs"), "-I" + str(ROOT / "main"),
+                        str(ROOT / "tools/zip_reader_host_test.c"), str(ROOT / "main/reader_engine/re_zip_archive.c"),
+                        str(ROOT / "main/reader_engine/re_zip.c"),
                         "-lz", "-o", str(exe)], check=True)
         cases = 0
 
@@ -109,6 +124,79 @@ def main():
         for offset, fmt, value in ((0, "<I", 0), (8, "<H", 0), (26, "<H", 500),
                                    (28, "<H", 65535), (14, "<I", 0), (30, "<B", 33)):
             run("reject-extract", changed(offset, fmt, value))
+        # EPUB 仅放宽局部头数值；签名、名字、flags、method 和载荷仍要匹配。
+        # EPUB relaxes local numeric metadata only; signature, name, flags, method and payload still match.
+        for method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            original = archive(payload, method)
+            for values in ((0, 0, 0), (1, 2, 3)):
+                local = bytearray(original)
+                struct.pack_into("<III", local, 14, *values)
+                run("reject-extract", local)
+                run("epub-read", local, expected=payload)
+                central = local.index(b"PK\x01\x02")
+                struct.pack_into("<I", local, central + 16, 42)
+                run("epub-reject-extract", local)
+        for offset, fmt, value in ((0, "<I", 0), (6, "<H", 1), (8, "<H", 0),
+                                   (26, "<H", 500), (28, "<H", 65535), (30, "<B", 33)):
+            run("epub-reject-extract", changed(offset, fmt, value))
+
+        for sentinels in (True, False):
+            full64 = add_zip64_end(good, sentinels=sentinels)
+            run("reject-open", full64)
+            run("epub-read", full64, expected=payload)
+        full64 = add_zip64_end(good)
+        for offset, fmt, value in ((eocd + 4, "<Q", 43), (eocd + 16, "<I", 1),
+                                   (eocd + 24, "<Q", 2), (eocd + 32, "<Q", 1 << 32),
+                                   (eocd + 40, "<Q", 1 << 32), (eocd + 48, "<Q", 1 << 32),
+                                   (eocd + 56 + 8, "<Q", 1 << 32), (eocd + 56 + 16, "<I", 2),
+                                   (eocd + 76 + 16, "<I", 1)):
+            invalid = bytearray(full64)
+            struct.pack_into(fmt, invalid, offset, value)
+            run("epub-reject-open", invalid)
+
+        # Python 的 force_zip64 会生成只有本地头使用 ZIP64 的合法小文件。
+        # Python's force_zip64 produces a legal small archive with ZIP64 only in the local header.
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            with z.open("entry.txt", "w", force_zip64=True) as stream:
+                stream.write(payload)
+        local64 = buffer.getvalue()
+        run("reject-extract", local64)
+        run("epub-read", local64, expected=payload)
+        invalid = bytearray(local64)
+        struct.pack_into("<H", invalid, 30 + len("entry.txt"), 0)
+        run("epub-reject-extract", invalid)
+
+        # 单项中央目录的哨兵成员可以独立出现，按规范顺序解码。
+        # Central-directory entry sentinels can occur independently and are decoded in spec order.
+        with zipfile.ZipFile(io.BytesIO(local64)) as z:
+            info = z.getinfo("entry.txt")
+            central = z.start_dir
+        classic = local64.rindex(b"PK\x05\x06")
+        slots = ((24, "<I", "<Q", info.file_size), (20, "<I", "<Q", info.compress_size),
+                 (42, "<I", "<Q", info.header_offset), (34, "<H", "<I", 0))
+        for mask in range(1, 16):
+            record = bytearray(local64[central:classic])
+            extension = b""
+            for bit, (offset, short, wide, value) in enumerate(slots):
+                if mask & (1 << bit):
+                    struct.pack_into(short, record, offset, 0xffff if short == "<H" else 0xffffffff)
+                    extension += struct.pack(wide, value)
+            struct.pack_into("<H", record, 30, len(extension) + 4)
+            record.extend(struct.pack("<HH", 1, len(extension)) + extension)
+            trailer = bytearray(local64[classic:])
+            struct.pack_into("<I", trailer, 12, len(record))
+            archive64 = local64[:central] + record + trailer
+            run("epub-read", archive64, expected=payload)
+        run("epub-read", add_zip64_end(archive64), expected=payload)
+        extra = central + 46 + len("entry.txt")
+        for offset, fmt, value in ((extra, "<H", 0), (extra + 2, "<H", 27),
+                                   (extra + 4, "<Q", 1 << 32), (extra + 20, "<Q", 1 << 32),
+                                   (extra + 28, "<I", 1)):
+            invalid = bytearray(archive64)
+            struct.pack_into(fmt, invalid, offset, value)
+            run("epub-reject-open", invalid)
+
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w") as z:
             z.writestr("dir/", b"")
@@ -167,6 +255,7 @@ def main():
             info.extra = struct.pack("<HHQQ", 1, 16, 0, 0)
             z.writestr(info, b"")
         run("reject-open", buffer.getvalue())
+        run("epub-reject-open", buffer.getvalue())
         buffer = io.BytesIO()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
@@ -178,6 +267,28 @@ def main():
         with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as z:
             z.writestr("正文/第一章.xhtml", payload)
         run("read", buffer.getvalue(), name="正文/第一章.xhtml", expected=payload)
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as z:
+            z.writestr(r"OPS\text\.\part%20%E6%AD%A3%E6%96%87.xhtml", b"aliases")
+            z.writestr("OPS/tmp/../plain", b"normalized")
+            z.writestr("OPS/PLAIN", b"upper")
+            z.writestr("OPS/COLLIDE/./leaf", b"ambiguous one")
+            z.writestr("OPS/COLLIDE/tmp/../leaf", b"ambiguous two")
+            z.writestr("OPS/TMP2/../../%2e%2e/escape", b"escape")
+            z.writestr("OPS/./%2500leaf", b"literal percent")
+            z.writestr("OPS/ignored-dir/", b"")
+        data = buffer.getvalue()
+        run("epub-compat-read", data, name="OPS/text/part 正文.xhtml", expected=b"aliases")
+        run("epub-compat-read", data, name="ops/TEXT/part 正文.XHTML", expected=b"aliases")
+        run("compat-miss", data, name="OPS/text/part 正文.xhtml")
+        run("epub-compat-read", data, name="OPS/plain", expected=b"normalized")
+        run("epub-compat-read", data, name="OPS/PLAIN", expected=b"upper")
+        run("epub-compat-miss", data, name="ops/plain")
+        run("epub-compat-miss", data, name="OPS/COLLIDE/leaf")
+        run("epub-compat-miss", data, name="escape")
+        run("epub-compat-read", data, name="OPS/%00leaf", expected=b"literal percent")
+        run("epub-compat-miss", data, name="OPS/ignored-dir")
+
         epub = archive(payload, zipfile.ZIP_STORED, epub=True)
         with zipfile.ZipFile(io.BytesIO(epub)) as z:
             epub_cd = z.start_dir
@@ -264,6 +375,24 @@ def main():
                 for i in range(count): z.writestr(f"entry{i}.txt", b"")
                 end = buffer.tell()
             run("recover-empty" if count == 8191 else "recover-reject-open", buffer.getvalue()[:end])
+        # 横跨输入与字典窗口；只在最终 CRC 通过后方可采用回调数据。
+        # Cross input and dictionary windows; callback data commits only once the final CRC passes.
+        rnd = random.Random(1729).randbytes(118_093)
+        for data, method in ((rnd * 3, zipfile.ZIP_DEFLATED), (rnd, zipfile.ZIP_STORED),
+                             (b"", zipfile.ZIP_STORED), (b"", zipfile.ZIP_DEFLATED),
+                             (b"x" * (9 * 1024 * 1024 + 7), zipfile.ZIP_DEFLATED)):
+            stream_zip = archive(data, method)
+            run("stream-read", stream_zip, expected=data)
+            if data:
+                run("stream-cancel", stream_zip)
+        for data, method in ((rnd, zipfile.ZIP_DEFLATED), (rnd, zipfile.ZIP_STORED)):
+            stream_zip = bytearray(archive(data, method, epub=True))
+            with zipfile.ZipFile(io.BytesIO(stream_zip)) as z:
+                cd = z.start_dir + 46 + len("mimetype")
+            struct.pack_into("<I", stream_zip, cd + 16, 0)
+            run("epub-stream-crc", stream_zip)
+            struct.pack_into("<I", stream_zip, cd + 24, 1)
+            run("epub-stream-reject" if method == zipfile.ZIP_DEFLATED else "epub-reject-open", stream_zip)
         print(f"ZIP parser: {cases} normal, limit and malformed cases passed (host zlib inflate adapter)")
 
 

@@ -40,17 +40,16 @@ bool reader_reflow_layout(const reader_reflow_t *reflow, int next_px,
     // 正文带变动后，题头预留和悬挂标点余量跟随当前边距重算。
     // After the body band changes, recompute heading reservation and hanging slack from current margins.
     book_layout_set_right_slack(reflow->margins[READER_REFLOW_RIGHT]);
-    reflow->refresh_lead();
-    bool ok = reflow->build();
-    if (ok) reflow->position->page = book_layout_page_for_offset(offset);
+    size_t page;
+    bool ok = reflow->build(offset, &page);
+    if (ok) reflow->position->page = page;
     else {
         *reflow->px = old_px;
         memcpy(reflow->margins, old_margins, sizeof(old_margins));
         *reflow->line_spacing = old_line;
         book_layout_set_spacing(old_line, old_paragraph);
         book_layout_set_right_slack(reflow->margins[READER_REFLOW_RIGHT]);
-        reflow->refresh_lead();
-        (void)reflow->build();
+        (void)reflow->build(offset, NULL);
     }
     reflow->end();
     if (!ok) return false;
@@ -72,11 +71,12 @@ bool reader_reflow_typography(const reader_reflow_t *reflow, int tracking_index)
     size_t offset = book_layout_page_start_offset(reflow->position->page);
     reflow->begin();
     book_layout_set_typography(tracking_index + APP_BOOK_TRACK_MIN);
-    bool ok = reflow->build();
-    if (ok) reflow->position->page = book_layout_page_for_offset(offset);
+    size_t page;
+    bool ok = reflow->build(offset, &page);
+    if (ok) reflow->position->page = page;
     else {
         book_layout_set_typography(old_index + APP_BOOK_TRACK_MIN);
-        (void)reflow->build();
+        (void)reflow->build(offset, NULL);
     }
     reflow->end();
     if (!ok) return false;
@@ -95,12 +95,13 @@ bool reader_reflow_indent(const reader_reflow_t *reflow, int em, int adjustment)
     reflow->begin();
     book_layout_set_first_line_indent((unsigned)em);
     book_layout_set_first_line_indent_adjust(adjustment);
-    bool ok = reflow->build();
-    if (ok) reflow->position->page = book_layout_page_for_offset(offset);
+    size_t page;
+    bool ok = reflow->build(offset, &page);
+    if (ok) reflow->position->page = page;
     else {
         book_layout_set_first_line_indent(old_em);
         book_layout_set_first_line_indent_adjust(old_adjustment);
-        (void)reflow->build();
+        (void)reflow->build(offset, NULL);
     }
     reflow->end();
     if (!ok) return false;
@@ -125,17 +126,34 @@ bool reader_reflow_option_locked(const reader_reflow_t *reflow, int kind, bool p
     if (kind < 0 || kind > 3) return false;
     if (kind == 3) book_layout_set_book_styles(!previous);
     else reader_reflow_set_option(kind, !previous);
-    // 模式改变正文区域或题头轴向，先重算题头再构建布局。
-    // A mode changes the body area or heading axis, so refresh the heading before building.
-    reflow->refresh_lead();
-    bool ok = reflow->build();
+    size_t page;
+    bool ok = reflow->build(offset, &page);
     if (ok && kind == 3) ok = app_settings_set_book_styles(!previous);
-    if (ok) reflow->position->page = book_layout_page_for_offset(offset);
+    if (ok) reflow->position->page = page;
     else {
         if (kind == 3) book_layout_set_book_styles(previous);
         else reader_reflow_set_option(kind, previous);
-        reflow->refresh_lead();
-        (void)reflow->build();
+        (void)reflow->build(offset, NULL);
     }
     return ok;
+}
+
+
+reader_reflow_trial_result_t reader_reflow_trial_locked(reader_position_t *position,size_t offset,bool needs_layout,
+                                                         const reader_reflow_trial_ops_t *ops) {
+    ops->stage(ops->ctx,true);
+    size_t page=position->page;
+    bool ready=true;
+    if (needs_layout) {
+        ready=ops->build(offset,&page);
+    }
+    if (ready && ops->persist(ops->ctx)) {
+        position->page=page;
+        return READER_REFLOW_TRIAL_APPLIED;
+    }
+    ops->stage(ops->ctx,false);
+    if (needs_layout) {
+        if (!ops->build(offset,NULL)) return READER_REFLOW_TRIAL_LOST;
+    }
+    return READER_REFLOW_TRIAL_RESTORED;
 }

@@ -7,6 +7,25 @@
 #include <string.h>
 #include "book_hyphen_en_data.inc"
 
+static inline uint16_t first_child(uint16_t node) {
+    unsigned group = node >> 4, inner = node & 15u;
+    unsigned block = s_child_group[group];
+    unsigned delta = block & 0x8000u ? s_child_wide[(block & 0x7fffu) + inner] :
+        (s_child_narrow[block + (inner >> 1)] >> ((inner & 1u) * 4u)) & 15u;
+    return s_child_base[group] + delta;
+}
+
+static uint16_t uncommon_weight(uint16_t node) {
+    unsigned lo = 0, hi = sizeof(s_value_rare) / sizeof(s_value_rare[0]);
+    while (lo < hi) {
+        unsigned mid = (lo + hi) / 2;
+        if (node < s_value_rare[mid].node) hi = mid;
+        else if (node > s_value_rare[mid].node) lo = mid + 1;
+        else return s_value_rare[mid].offset;
+    }
+    return 0;
+}
+
 uint64_t book_hyphen_en_breaks(const char *word, size_t len) {
     if (len < 5 || len > BOOK_HYPHEN_EN_MAX) return 0;
     char padded[BOOK_HYPHEN_EN_MAX + 2] = {'.'};
@@ -31,12 +50,14 @@ uint64_t book_hyphen_en_breaks(const char *word, size_t len) {
     for (size_t start = 0; start < len + 2; ++start) {
         uint16_t node = 0;
         for (size_t i = start; i < len + 2; ++i) {
-            uint16_t end = s_child[node + 1];
-            uint16_t edge = s_child[node];
+            uint16_t end = first_child(node + 1);
+            uint16_t edge = first_child(node);
             while (edge < end && s_label[edge] < padded[i]) ++edge;
             if (edge == end || s_label[edge] != padded[i]) break;
             node = edge;
-            const uint8_t *weights = s_weight + s_value[node];
+            unsigned code = s_value_code[node];
+            if (!code) continue;
+            const uint8_t *weights = s_weight + (code == 255 ? uncommon_weight(node) : s_value_common[code]);
             for (size_t j = 0; j < *weights; ++j) {
                 if (weights[j + 1] > quality[start + j]) quality[start + j] = weights[j + 1];
             }

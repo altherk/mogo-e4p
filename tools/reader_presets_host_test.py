@@ -7,6 +7,7 @@ English: Host regression for TF fault recovery, settings and layout rollback, Ni
 import os
 import re
 from pathlib import Path
+from reader_font_reflow_test_code import FONT_REFLOW, layout_declaration
 import subprocess
 import tempfile
 
@@ -408,8 +409,10 @@ extern void test_default_nvs(void);
 extern void test_nvs(void);
 extern void test_apply_presets(void);
 extern void test_card_retry(bool expect_loaded);
+extern void test_presets_panel(void);
 
 static bool fail_read, fail_publish;
+void test_presets_fail_publish(bool fail) { fail_publish = fail; }
 FILE *preset_test_fopen(const char *path, const char *mode) {
     if (fail_read && !strcmp(path, READER_PRESETS_PATH) && !strcmp(mode, "rb")) {
         errno = EIO;
@@ -543,6 +546,7 @@ int main(void) {
     assert(reader_preset_store_save(&store) != ESP_OK);
     fail_read = false;
     test_card_retry(true);
+    test_presets_panel();
 
     // 微调字号后自动失配（不可变快照语义）。
     app_settings_set_book_px(46);
@@ -717,33 +721,31 @@ APP_STUB_C = r'''
 #include <sys/stat.h>
 #include "settings.h"
 #include "reader_presets.h"
-#include "ui_reader_presets.h"
+#include "main/apps/reader_presets_panel.h"
+#include "board_sd.h"
+#include "ui_keyboard.h"
 #include "ui_locale.h"
 #include "ttf_font.h"
 
 // 只替换硬件、字体、排版引擎边界。/ Replace only hardware, font and layout-engine boundaries.
-typedef struct { int leaf; } app_ctx_t;
-typedef enum { APP_REDRAW_NONE, APP_REDRAW_PAGE } app_redraw_t;
 enum { SHELF, READING, READER_PANEL_NONE, READER_PANEL_TYPOGRAPHY_PRESETS, BOOK_KIND_EPUB };
-typedef struct { bool present, mounted; } board_sd_info_t;
 static struct {
     struct { size_t chapter, page; } position;
     struct { char chapter_title[48]; } book;
+    bool sliced;
 } s_reader_session;
 static size_t s_selected_toc, s_jump_page, s_jump_offset;
-static uint64_t s_font_layout_key;
+FONT_LAYOUT_DECLARATIONS
+static reader_font_layout_t s_font_layout;
 static const char *s_text = "body";
-static char s_font_path[TTF_FONT_PATH_MAX], s_message[96], s_preset_notice[96];
+static char s_message[96];
 static char actual_font[TTF_FONT_PATH_MAX] = TTF_FONT_BUILTIN;
 static int s_view = READING, s_reader_panel = READER_PANEL_TYPOGRAPHY_PRESETS;
-static bool s_presets_loaded, s_presets_card_mounted, s_book_fonts_applied;
-static reader_preset_store_t s_presets_store;
-static int s_preset_pressed_more = -1, s_preset_modal_slot = -1;
-static ui_preset_modal_t s_preset_modal;
+static bool s_book_fonts_applied, s_fonts_reload_pending, source_fonts;
 static bool s_reader_chrome_fp_valid, s_reader_footer_pending, s_reader_image_refresh_pending;
 static bool s_reader_footer_strong, s_water_turn_pending, s_reader_turn_pending;
 static bool s_reader_text_frame, s_reader_stable_frame;
-static bool is_night, is_epub, fail_commit;
+static bool is_night, is_epub, fail_commit, uncertain_commit, refuse_bg;
 static unsigned failures, reflows, reloads, commits, saves, backgrounds_prepared, test_language;
 static uint8_t saved_px;
 const char *test_translate(const char *literal, unsigned language);
@@ -751,8 +753,22 @@ const char *test_translate(const char *literal, unsigned language);
 #define ui_tr(literal) test_translate((literal), test_language)
 
 static void copy_text(char *out, size_t cap, const char *in) { snprintf(out, cap, "%s", in); }
-static void board_sd_get_info(board_sd_info_t *sd) { *sd = (board_sd_info_t){true, true}; }
-static bool usb_storage_active(void) { return false; }
+static bool card_mounted = true, keyboard_composing;
+static ui_text_edit_t *keyboard_edit;
+esp_err_t board_sd_get_info(board_sd_info_t *sd) {
+    *sd = (board_sd_info_t){.present=card_mounted, .mounted=card_mounted};
+    return ESP_OK;
+}
+bool usb_storage_active(void) { return false; }
+void ui_keyboard_begin(ui_text_edit_t *edit, bool ascii) { assert(!ascii); keyboard_edit = edit; }
+void ui_keyboard_end(void) { keyboard_edit = NULL; keyboard_composing = false; }
+bool ui_keyboard_pending(void) { return keyboard_composing; }
+ui_keyboard_result_t ui_keyboard_tap(int x, int y, int top, int64_t now_ms) {
+    (void)x; (void)y; (void)top; (void)now_ms; return UI_KEYBOARD_NONE;
+}
+bool ui_text_input_tap(ui_text_edit_t *e, EpdRect r, int px, bool masked, const char *suffix, int x, int y) {
+    (void)e; (void)r; (void)px; (void)masked; (void)suffix; (void)x; (void)y; return false;
+}
 bool ttf_font_path_is_builtin(const char *p) { return !p || !*p || !strcmp(p, TTF_FONT_BUILTIN); }
 bool ttf_font_ready(void) { return true; }
 const char *ttf_font_path(void) { return actual_font; }
@@ -760,14 +776,15 @@ esp_err_t ttf_font_open(const char *p) { copy_text(actual_font, sizeof(actual_fo
 uint64_t ttf_font_layout_key(void) { return 10; }
 static bool reader_night_active(void) { return is_night; }
 static int book_kind(void) { return is_epub ? BOOK_KIND_EPUB : 0; }
-static const char *reader_background_path(void) { return is_night ? "" : app_settings_book_background_path(); }
 bool app_settings_book_background_path_valid(const char *path) { return *path != 0; }
-static bool ui_reader_background_prepare(const char *path) { assert(*path); ++backgrounds_prepared; return true; }
-static void ui_reader_background_release(void) {}
+bool ui_reader_background_prepare(const char *path) { assert(*path); ++backgrounds_prepared; return !refuse_bg; }
+void ui_reader_background_release(void) {}
+static void book_set_embedded_fonts(bool enabled) { source_fonts=enabled; }
+static void dictionary_cancel(void) {}
+static void reader_reflow_begin(void) {}
 static void lock_draw(void) {}
 static void unlock_draw(void) {}
 static void invalidate_prep(void) {}
-static void refresh_chapter_lead(void) {}
 static void prepare_inline_image(void) {}
 static void release_page_images(void) {}
 static void reader_excerpt_reposition(void) {}
@@ -775,7 +792,12 @@ static void free_book(void) { s_text = NULL; }
 static size_t book_layout_page_start_offset(size_t page) { return page == 2 ? 100 : 125; }
 static size_t book_layout_page_for_offset(size_t anchor) { assert(anchor == 145); return 4; }
 static bool try_build(void) { if (!failures) return true; --failures; return false; }
-static bool reader_reflow_build(void) { ++reflows; return try_build(); }
+static bool reader_reflow_build(size_t offset,size_t *page) {
+    ++reflows;
+    if (!try_build()) return false;
+    if (page) *page=book_layout_page_for_offset(offset);
+    return true;
+}
 static bool load_chapter_at_impl(app_ctx_t *ctx, size_t chapter, size_t offset, bool last,
                                  const char *anchor, size_t source_offset, bool keep_session) {
     (void)ctx;
@@ -783,13 +805,17 @@ static bool load_chapter_at_impl(app_ctx_t *ctx, size_t chapter, size_t offset, 
     ++reloads;
     if (!try_build()) return false;
     s_selected_toc = SIZE_MAX;
+    s_reader_session.position.page = 4;
     strcpy(s_reader_session.book.chapter_title, "generic heading");
     s_jump_offset = SIZE_MAX;
     return true;
 }
+static bool load_chapter(app_ctx_t *ctx, size_t chapter, size_t offset, bool last) {
+    return load_chapter_at_impl(ctx,chapter,offset,last,NULL,SIZE_MAX,true);
+}
 static void reader_preset_preview_layout(const reader_preset_t *p) {
     reader_preset_preview_settings(p);
-    s_book_fonts_applied = p->book_fonts != 0;
+    s_book_fonts_applied = source_fonts = p->book_fonts != 0;
 }
 static size_t reader_page_offset(size_t page);
 static void save_progress(void) {
@@ -800,6 +826,7 @@ static void save_progress(void) {
 static reader_preset_commit_result_t observe_commit(const reader_preset_t *target, bool night) {
     assert(s_jump_page == 4 && s_jump_offset == 145 && night == is_night);
     ++commits;
+    if (uncertain_commit) { failures=1; return READER_PRESET_COMMIT_UNCERTAIN; }
     return fail_commit ? READER_PRESET_COMMIT_FAILED : reader_preset_commit_settings(target, night);
 }
 #define reader_preset_commit_settings observe_commit
@@ -818,15 +845,69 @@ void test_card_retry(bool expect_loaded) {
     assert(ui_reader_presets_hit_test(&view, 150, 500).kind == UI_PRESET_HIT_NONE);
 }
 
+extern void test_presets_fail_publish(bool fail);
+
+void test_presets_panel(void) {
+    const reader_preset_store_t original = s_presets_store;
+    const EpdRect card = ui_reader_presets_card_rect(0), more = ui_reader_presets_more_rect(0);
+    ui_gesture_event_t ev = {.type=UI_GESTURE_PRESS, .x0=more.x + 7, .y0=more.y + 10};
+    reader_presets_input_t input = reader_presets_gesture(&ev);
+    assert(input.event == READER_PRESET_PANEL_FEEDBACK && input.slot == 0 && input.pressed);
+    uint8_t fb[16] = {0};
+    assert(reader_presets_paint_feedback(fb, input.slot, true).width == more.width);
+    assert(reader_presets_take_refresh() == READER_PRESET_PANEL_FEEDBACK);
+    ev.type = UI_GESTURE_MOVE;
+    assert(reader_presets_gesture(&ev).event == READER_PRESET_PANEL_IDLE);
+    ev.type = UI_GESTURE_CANCEL;
+    input = reader_presets_gesture(&ev);
+    assert(input.event == READER_PRESET_PANEL_FEEDBACK && input.slot == 0 && !input.pressed);
+    assert(reader_presets_build_view().pressed_more_slot == -1);
+    ev = (ui_gesture_event_t){.type=UI_GESTURE_LONG_PRESS, .x0=card.x + 100, .y0=card.y + 60};
+    assert(reader_presets_gesture(&ev).event == READER_PRESET_PANEL_PARTIAL);
+    assert(reader_presets_tap(342, 832) == READER_PRESET_PANEL_PARTIAL);
+    assert(reader_presets_build_view().modal == UI_PRESET_MODAL_CONFIRM_DELETE);
+    assert(reader_presets_back() && reader_presets_build_view().modal == UI_PRESET_MODAL_ACTIONS);
+    assert(reader_presets_back() && reader_presets_build_view().modal == UI_PRESET_MODAL_NONE);
+    assert(!reader_presets_back());
+    assert(reader_presets_tap(card.x + 150, card.y + 60) == READER_PRESET_PANEL_IDLE);
+    assert(reader_presets_take_apply() == 0 && reader_presets_take_apply() == -1);
+    assert(reader_presets_tap(more.x + 7, more.y + 10) == READER_PRESET_PANEL_PARTIAL);
+    assert(reader_presets_tap(342, 746) == READER_PRESET_PANEL_ENTER_EDITOR);
+    reader_presets_rename_begin_keyboard();
+    assert(keyboard_edit);
+    strcpy(keyboard_edit->text, "新样式");
+    keyboard_composing = true;
+    assert(reader_presets_rename_tap(560, 60, 0) == READER_PRESET_PANEL_RENAME_REDRAW && keyboard_edit);
+    keyboard_composing = false;
+    test_presets_fail_publish(true);
+    assert(reader_presets_rename_tap(560, 60, 0) == READER_PRESET_PANEL_RENAME_REDRAW && keyboard_edit);
+    reader_preset_t candidate;
+    assert(reader_presets_get(0, &candidate) && !strcmp(candidate.name, original.slots[0].name));
+    test_presets_fail_publish(false);
+    assert(reader_presets_rename_tap(560, 60, 0) == READER_PRESET_PANEL_RENAME_SAVED && !keyboard_edit);
+    assert(reader_presets_get(0, &candidate) && !strcmp(candidate.name, "新样式"));
+    assert(reader_preset_store_save(&original) == ESP_OK);
+    card_mounted = false;
+    reader_presets_refresh_from_card();
+    assert(!reader_presets_build_view().store && !reader_presets_get(0, &candidate));
+    card_mounted = true;
+    reader_presets_refresh_from_card();
+    assert(reader_presets_get(0, &candidate) && !strcmp(candidate.name, original.slots[0].name));
+}
+
 static void reset_app(const reader_preset_t *previous, bool epub) {
     reader_preset_preview_layout(previous);
+    s_reader_session.sliced = s_fonts_reload_pending = false;
     s_reader_session.position.chapter = 3;
     s_reader_session.position.page = s_jump_page = 2;
     s_jump_offset = 145;
     s_selected_toc = 11;
     strcpy(s_reader_session.book.chapter_title, "nested heading");
     is_epub = epub;
-    is_night = fail_commit = false;
+    s_text = "body";
+    s_view = READING;
+    s_reader_panel = READER_PANEL_TYPOGRAPHY_PRESETS;
+    is_night = fail_commit = uncertain_commit = refuse_bg = false;
     failures = reflows = reloads = commits = saves = backgrounds_prepared = 0;
 }
 
@@ -879,12 +960,50 @@ void test_apply_presets(void) {
     assert(s_selected_toc == 11 && !strcmp(s_reader_session.book.chapter_title, "nested heading"));
     assert(reader_preset_matches_current(&target) && backgrounds_prepared == 0);
 
+    // 后续切片的字体预设与回滚均用片内定位。/ A later slice uses its local anchor for both font-preset trial and rollback.
+    reset_app(&previous, true);
+    s_reader_session.sliced = true;
+    fail_commit = true;
+    assert(apply_reader_preset_now(&ctx, 0) == APP_REDRAW_PAGE);
+    assert(reloads == 0 && reflows == 2 && commits == 1 && saves == 1 && s_jump_offset == 145 && source_fonts);
+    reset_app(&previous, true);
+    s_reader_session.sliced = true;
+    assert(apply_reader_preset_now(&ctx, 0) == APP_REDRAW_PAGE);
+    assert(reloads == 0 && reflows == 1 && commits == 1 && saves == 2 && s_jump_offset == 145 && !source_fonts);
+
+    // 延迟开关失败不带走书位，也不谎报已应用。/ Refusing a deferred toggle preserves the reading location and the applied face state.
+    reset_app(&previous, true);
+    s_reader_session.sliced = true;
+    failures = 1;
+    s_fonts_reload_pending = true;
+    app_settings_set_book_fonts(false);
+    reader_apply_book_fonts(&ctx);
+    assert(!s_fonts_reload_pending && source_fonts && s_book_fonts_applied && app_settings_book_fonts());
+    assert(reloads == 0 && reflows == 1 && s_reader_session.position.page == 2 && s_jump_offset == 145);
+    s_fonts_reload_pending = true;
+    reader_apply_book_fonts(&ctx);
+    assert(!s_fonts_reload_pending && reflows == 1);
+    s_fonts_reload_pending = true;
+    app_settings_set_book_fonts(false);
+    reader_apply_book_fonts(&ctx);
+    assert(!s_fonts_reload_pending && !source_fonts && !s_book_fonts_applied && !app_settings_book_fonts());
+    assert(reloads == 0 && reflows == 2 && s_reader_session.position.page == 4 && s_jump_offset == 145);
+
     // 缺失的外部字体只回退应用值。/ A missing external font changes only the applied value.
     strcpy(s_presets_store.slots[0].font_path, "/not-present/preset-face.ttf");
     reset_app(&previous, false);
     assert(apply_reader_preset_now(&ctx, 0) == APP_REDRAW_PAGE && commits == 1 && saves == 2);
     assert(!app_settings_font_path()[0] && !strcmp(actual_font, TTF_FONT_BUILTIN));
     assert(!strcmp(s_presets_store.slots[0].font_path, "/not-present/preset-face.ttf"));
+    s_presets_store.slots[0] = target;
+
+    // 背景预备失败仅回退应用值，不改卡上槽位。/ Background preparation failure only drops the applied value.
+    strcpy(s_presets_store.slots[0].background_path, APP_BOOK_BACKGROUND_BUILTIN_GRID);
+    reset_app(&previous, false);
+    refuse_bg = true;
+    assert(apply_reader_preset_now(&ctx, 0) == APP_REDRAW_PAGE && commits == 1 && saves == 2);
+    assert(backgrounds_prepared == 1 && !app_settings_book_background_path()[0]);
+    assert(!strcmp(s_presets_store.slots[0].background_path, APP_BOOK_BACKGROUND_BUILTIN_GRID));
     s_presets_store.slots[0] = target;
 
     // 夜间只应用不受锁定的字段。/ Night mode applies only unlocked fields.
@@ -895,6 +1014,14 @@ void test_apply_presets(void) {
     assert(app_settings_book_antialias() == previous.antialias && !app_settings_reader_hide_images());
     assert(!strcmp(app_settings_book_background_path(), previous.background_path) && backgrounds_prepared == 0);
     assert(s_presets_store.slots[0].hide_images && !s_presets_store.slots[0].background_path[0]);
+
+    // 保存状态不确定且旧章不能恢复时退出，不提交候选页的进度。
+    // If saving is uncertain and chapter restoration fails, close without checkpointing the candidate.
+    reset_app(&previous, true);
+    uncertain_commit = true;
+    assert(apply_reader_preset_now(&ctx, 0) == APP_REDRAW_PAGE);
+    assert(s_view == SHELF && !s_text && ctx.leaf == 0 && commits == 1 && reloads == 2 && saves == 1);
+    assert(reader_preset_matches_current(&previous));
 
     // 新旧两次排版皆失败时回书架，不留损坏页表。/ If both layouts fail, leave the reader rather than a broken table.
     reset_app(&previous, false);
@@ -908,10 +1035,12 @@ void test_apply_presets(void) {
 
 def app_fixture():
     book = ROOT / "main/apps/app_book.c"
-    names = ("reader_page_offset", "reader_presets_refresh_from_card", "reader_presets_build_view",
-             "preset_regular_file_exists", "reader_preset_open_font", "reader_preset_rebuild",
-             "reader_preset_finish_layout", "reader_preset_restore", "apply_reader_preset_now")
-    return "\n".join((APP_STUB_C, *(function(name, book) for name in names), APP_TEST_C))
+    names = ("reader_page_offset", "reader_preset_rebuild", "reader_preset_finish_layout",
+             "reader_preset_has_body", "apply_reader_preset_now", "reader_apply_book_fonts")
+    return "\n".join((APP_STUB_C.replace("FONT_LAYOUT_DECLARATIONS", layout_declaration(existing_path_cap=True)),
+                      function("reader_font_layout_capture", FONT_REFLOW), '#include "main/apps/reader_presets_panel.c"',
+                      '#include "main/apps/reader_preset_apply.c"',
+                      '#define ESP_PLATFORM 1', *(function(name, book) for name in names), '#undef ESP_PLATFORM', APP_TEST_C))
 
 
 def main():
@@ -938,6 +1067,9 @@ def main():
             f'-DREADER_PRESETS_PATH="{sd_file.as_posix()}"',
             "-I", str(work),
             "-I", str(ROOT / "main/settings"),
+            "-I", str(ROOT / "main"),
+            "-I", str(ROOT / "main/services"),
+            "-I", str(ROOT / "components/board_support/include"),
             "-I", str(ROOT),
             "-I", str(ROOT / "main/ui"),
             "-I", str(ROOT / "main/app"),
@@ -950,6 +1082,7 @@ def main():
             str(work / "presets_io.c"),
             str(work / "app_fixture.c"),
             str(ROOT / "main/ui/ui_reader_presets.c"),
+            str(ROOT / "main/ui/ui_text_edit.c"),
             "-o", str(work / "test"),
         ]
         subprocess.run(cmd, check=True)

@@ -87,12 +87,12 @@ static EpdRect body_rect_for_tracking(int tracking){
 static EpdRect body_rect(void){return body_rect_for_tracking(s_book_tracking);}
 static size_t book_layout_page_start_offset(size_t page){return page*100;}
 static size_t book_layout_page_for_offset(size_t off){return off/100;}
+static size_t book_layout_page_count(void){return 100;}
 static void lock_draw(void){}
 static void unlock_draw(void){}
 static void invalidate_prep(void){++invalidations;}
-static void refresh_chapter_lead(void){}
 static void book_layout_set_typography(int pixels){typography=pixels;}
-static bool book_layout_build_blocks(const char *text,size_t length,const void *blocks,size_t count,EpdRect rect,int px){
+static bool test_build_chapter(const char *text,size_t length,const void *blocks,size_t count,EpdRect rect,int px){
  assert(text==s_text&&length==s_text_len&&blocks==s_blocks&&count==s_block_count);
  assert(rect.width==636&&px==s_px);++builds;return !fail_layout;
 }
@@ -150,7 +150,8 @@ for name in ('apply_reader_typography', 'slider_index', 'reader_slider_rect', 'r
              'reader_slider_map', 'reader_slider_begin', 'reader_slider_move', 'reader_slider_value',
              'reader_slider_refresh_rect', 'draw_pill_slider', 'draw_reader_size_slider', 'draw_reader_slider',
              'reader_slider_commit', 'reader_slider_present'):
-    unit += function(name, reader) + '\n'
+    typography = ('reader_slider_rect', 'draw_pill_slider', 'draw_reader_size_slider')
+    unit += function(name, reader.with_name('reader_typography_ui.c') if name in typography else reader) + '\n'
 unit += re.search(r'^enum \{ READER_SLIDER_SLOP_PX .*', reader.read_text(), re.M)[0] + '\n'
 for name in ('reader_slider_visible', 'reader_slider_feedback', 'reader_slider_tick', 'reader_slider_gesture'):
     unit += function(name, reader) + '\n'

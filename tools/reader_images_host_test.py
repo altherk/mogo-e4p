@@ -7,13 +7,16 @@ SPDX-License-Identifier: Apache-2.0
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
+from reader_font_reflow_test_code import FONT_REFLOW, layout_declaration
 
 root = Path(__file__).resolve().parents[1]
 source = (root / 'main/apps/app_book.c').read_text()
+art_source = (root / 'main/book/reader_art.c').read_text()
 
-def function(name):
-    match = re.search(r'^static [^\n]+\b' + name + r'\([^;{}]*\)\s*\{', source, re.M)
+def function(name, source=source):
+    match = re.search(r'^(?:static )?[^\n]+\b' + name + r'\([^;{}]*\)\s*\{', source, re.M)
     assert match, name
     cleaned = re.sub(r'/\*.*?\*/|//[^\n]*', lambda m: ' ' * len(m[0]), source, flags=re.S)
     at, depth, quote, escaped = match.end(), 1, None, False
@@ -38,6 +41,7 @@ unit = r'''
 #include <string.h>
 #include "html_text.h"
 #include "reader_session.h"
+#include "reader_art.h"
 #include "reader_session_layout.h"
 #include "reader_chapter.h"
 #include "book_source.h"
@@ -64,15 +68,13 @@ static void display_request_full_refresh(void){++full_requests;}
 // load_chapter_at 按题头带高算预留；测试只关心图片路径，取值与固件一致即可。
 // load_chapter_at reserves the heading band height; the test only exercises image paths, so the
 // value just has to match the firmware.
-#define READER_HEADING_BAND_HEIGHT 294
 #define TAG "test"
 static void test_log(const char *tag,const char *format,...){(void)tag;(void)format;}
 #define ESP_LOGW(...) test_log(__VA_ARGS__)
 #define ESP_LOGI(...) test_log(__VA_ARGS__)
 #define ESP_FAIL -1
 enum {READING,SHELF};
-typedef struct {uint8_t *gray;int width,height;bool comic;} reader_image_t;
-static reader_image_t *s_page_images;
+static reader_art_bitmap_t *s_page_images;
 static int s_page_image_count;
 static size_t s_page_images_for=SIZE_MAX;
 static uint32_t s_page_images_generation;
@@ -100,6 +102,8 @@ static int pixel_min_x=1<<30,pixel_max_x=-1,pixel_min_y=1<<30,pixel_max_y=-1;
 static struct {int image,y,width,height;} slots[40];
 static int slot_count;
 static int whole_image=-1;
+static const char *native_art_path;
+static const char *book_layout_native_image_path(size_t page,unsigned slot){return page==s_page&&!slot?native_art_path:NULL;}
 typedef struct {size_t chapter;char **images;size_t count;} reader_dims_ctx_t;
 static reader_dims_ctx_t s_reader_dims_ctx;
 static bool (*dims_fn)(void*,int,int*,int*);
@@ -122,9 +126,8 @@ static size_t heap_caps_get_free_size(int caps){(void)caps;return free_block;}
 static unsigned uxTaskGetStackHighWaterMark(void *task){(void)task;return 4096;}
 // 竖排题头：本套用例只覆盖排版侧，几何一律留零。
 // Vertical heading: this suite only covers the layout side, so the geometry stays zero.
-typedef struct {int width,title_px,title_x,label_px,label_x,text_height;} reader_heading_t;
-static reader_heading_t reader_heading_metrics(const char *title,const char *label,EpdRect area){
- (void)title;(void)label;(void)area;return (reader_heading_t){0};
+static unsigned reader_view_heading_width(const char *title,const char *label,EpdRect area){
+ (void)title;(void)label;(void)area;return 0;
 }
 static bool app_settings_book_vertical(void){return false;}
 static uint32_t book_layout_generation(void){return generation;}
@@ -150,7 +153,8 @@ static void *heap_caps_malloc(size_t n,int c){
 static void *heap_caps_calloc(size_t n,size_t size,int c){(void)c;return fail_alloc()?NULL:calloc(n,size);}
 static void invalidate_prep(void){++invalidations;}
 static void copy_text(char *out,size_t size,const char *in){snprintf(out,size,"%s",in);}
-static void fit_text(char *out,int px,int max){(void)px;if(max<40)out[0]=0;}
+static int ui_text_effective_px(int px){return px;}
+static int ui_text_fixed_width_px(int px,const char *text){(void)px;return (int)strlen(text)*2;}
 static const char *esp_err_to_name(int err){(void)err;return "error";}
 static void vTaskDelay(unsigned ticks){(void)ticks;}
 esp_err_t book_chapter_image(size_t chapter,const char *path,uint8_t **out,size_t *size,bool *png){
@@ -174,7 +178,8 @@ static bool image_comic_grayscale(const uint8_t *data,size_t len,bool png,unsign
 esp_err_t book_chapter_image_dimensions(size_t chapter,const char *src,unsigned *w,unsigned *h){
  assert(src);++header_reads;measured_chapter=chapter;*w=60;*h=20;return ESP_OK;
 }
-static uint8_t ui_image_dither_gray(uint8_t g,int x,int y){(void)x;(void)y;assert(g==128);return g;}
+static int gray_probe=-1;
+static uint8_t ui_image_dither_gray(uint8_t g,int x,int y){(void)x;(void)y;assert(g==(gray_probe<0?128:gray_probe++));return 128;}
 static void epd_draw_pixel(int x,int y,uint8_t gray,uint8_t *fb){
  (void)fb;
  assert(x>=image_band.x&&x<image_band.x+image_band.width&&gray==128);++pixels;
@@ -195,26 +200,15 @@ static void ui_text_vc(uint8_t *fb,int x,int y,int px,const char *text,int align
 }
 static void dictionary_cancel(void){}
 static char *s_text;
-static blk_t *s_blocks;
 static html_run_t *s_runs;
 static size_t s_run_count;
 void book_layout_set_runs(const html_run_t *runs,size_t count){(void)runs;(void)count;}
-// 内链/锚点表由解析器分配，本套用例只验证插图路径，桩保持为空表。
-// Links and anchors are parser-owned; this suite only exercises the image paths, so the stubs
-// stay empty.
-static html_link_t *s_links;
-static size_t s_link_count;
-static html_anchor_t *s_anchors;
-static size_t s_anchor_count;
-static char *s_link_strings;
 void book_layout_set_links(const html_link_t *links,size_t count){(void)links;(void)count;}
-static size_t s_text_len,s_block_count,s_selected_toc=2,s_jump_offset,s_jump_page;
-static size_t s_chapter_lead_start,s_chapter_lead_skip;
-static unsigned s_chapter_lead_height,s_chapter_lead_row_height;
-static unsigned s_chapter_lead_width;
+static size_t s_text_len,s_selected_toc=2,s_jump_offset,s_jump_page;
 static int s_px=10,s_view=READING;
-static char s_message[128],s_chapter_heading_title[128],s_chapter_heading_label[32],s_chapter_toc_title[128],s_font_path[128];
-static uint64_t s_font_layout_key;
+static char s_message[128],s_chapter_heading_title[128],s_chapter_heading_label[32];
+FONT_LAYOUT_DECLARATIONS
+static reader_font_layout_t s_font_layout;
 static int load_error,reflow_failures,reflows;
 static void lock_draw(void){assert(!locked);locked=true;}
 static void unlock_draw(void){assert(locked);locked=false;}
@@ -222,41 +216,36 @@ book_kind_t book_kind(void){return BOOK_KIND_EPUB;}
 static const char *ttf_font_path(void){return "font";}
 static uint64_t ttf_font_layout_key(void){return 1;}
 esp_err_t book_chapter_title(size_t chapter,char *out,size_t cap){snprintf(out,cap,"chapter%zu",chapter);return ESP_OK;}
-bool html_text_note_is_marker(const char *text,size_t len){(void)text;(void)len;return false;}
 void html_text_free(html_text_t *text){
- free(text->utf8);free(text->blocks);free(text->runs);for(size_t i=0;i<text->image_count;++i)free(text->images[i]);free(text->images);memset(text,0,sizeof(*text));
+ free(text->utf8);free(text->slice_blocks);free(text->runs);for(size_t i=0;i<text->image_count;++i)free(text->images[i]);free(text->images);memset(text,0,sizeof(*text));
 }
-esp_err_t book_chapter_load_blocks_target(size_t chapter,const char *anchor,size_t source,size_t *off,html_text_t *out){
+esp_err_t book_chapter_load_flow_target(size_t chapter,const char *anchor,size_t source,size_t *off,html_text_t *out){
  (void)chapter;(void)anchor;(void)source;assert(!locked);if(load_error)return ESP_FAIL;*off=4;
- out->utf8=strdup("new\nIMG");out->len=7;out->blocks=calloc(2,sizeof(blk_t));out->count=2;
- out->blocks[0]=(blk_t){.offset=0,.len=3,.image=-1};out->blocks[1]=(blk_t){.offset=4,.len=3,.image=0};
+ out->utf8=strdup("new\nIMG");out->len=7;out->slice_blocks=calloc(2,sizeof(html_slice_block_t));out->count=2;
+ out->slice_blocks[0]=(html_slice_block_t){0,3};out->slice_blocks[1]=(html_slice_block_t){4,7|HTML_SLICE_IMAGE};
  out->images=calloc(1,sizeof(char*));out->images[0]=strdup("0");out->image_count=1;return ESP_OK;
 }
-static void book_layout_set_chapter_lead_after(size_t start,size_t skip,unsigned height){(void)start;(void)skip;(void)height;}
-static void book_layout_set_chapter_lead_width(unsigned px){(void)px;}
-static void apply_chapter_lead(const char *title,const char *label,size_t start,size_t skip,unsigned height){
- (void)height;
- (void)title;(void)label;s_chapter_lead_start=start;s_chapter_lead_skip=skip;s_chapter_lead_height=0;s_chapter_lead_width=0;
- book_layout_set_chapter_lead_after(start,skip,0);
-}
-bool book_layout_build_blocks(const char *text,size_t len,const blk_t *blocks,size_t count,EpdRect r,int px){
- (void)text;(void)len;(void)blocks;(void)count;(void)r;(void)px;assert(locked);++reflows;++generation;
+bool book_layout_build_doc(const struct re_doc *doc, uint16_t fragment, const html_text_t *chapter, EpdRect r, int px) {
+ assert(!doc && fragment==0 && chapter);(void)r;(void)px;assert(locked);++reflows;++generation;
  if(dims_fn){int w=0,h=0;assert(dims_fn(dims_ctx,0,&w,&h)&&w==60&&h==20);}
  if(reflow_failures){--reflow_failures;return false;}return true;
 }
-static size_t book_layout_page_count(void){return 2;}
-static size_t book_layout_page_for_offset(size_t off){return off>=4?1:0;}
+size_t book_layout_page_count(void){return 2;}
+size_t book_layout_page_for_offset(size_t off){return off>=4?1:0;}
 static bool images_visible=true,book_styles=true;
 static void book_layout_set_images_visible(bool visible){assert(locked);images_visible=visible;}
 static bool book_layout_images_visible(void){return images_visible;}
 static bool book_layout_book_styles(void){return book_styles;}
-static void refresh_chapter_lead(void){assert(locked);}
 static size_t reader_page_offset(size_t page){return page ? 5 : 0;}
-static bool reader_reflow_build(void){
+static bool reader_reflow_build(size_t offset,size_t *page){
  assert(locked);++reflows;++generation;
- if(reflow_failures){--reflow_failures;return false;}return true;
+ if(reflow_failures){--reflow_failures;return false;}
+ if(page)*page=book_layout_page_for_offset(offset);
+ return true;
 }
 static unsigned skips,excerpt_repositions;
+static bool fail_page_prepare;
+static bool reader_prepare_page(size_t page){assert(!locked&&page==s_page);return !fail_page_prepare;}
 static bool suppress_antialias,monochrome_guides;
 static void app_font_suppress_reading_antialias(bool suppress){assert(locked);suppress_antialias=suppress;}
 static void book_layout_set_reading_line_monochrome(bool enabled){assert(locked);monochrome_guides=enabled;}
@@ -272,10 +261,42 @@ static void free_book(void){
  book_layout_set_image_dims(NULL,NULL);s_reader_dims_ctx=(reader_dims_ctx_t){0};
 }
 '''
-unit += '\n' + source[source.index('typedef struct {\n    size_t start, skip;'):source.index('static void chapter_restore_images')]
-for name in ('reader_night_active', 'reader_night_portrait', 'reader_night_switch_visible', 'reader_images_hidden', 'reader_background_path', 'inline_ink_gray', 'reader_image_slots', 'reader_image_slot', 'reader_image_dims', 'alloc_page_bitmap', 'release_page_images', 'prepare_inline_image', 'draw_reader_images', 'reader_bind_chapter', 'chapter_restore_images', 'chapter_restore_lead', 'load_chapter_at_impl', 'load_chapter_at', 'reader_probe_inline_dimensions', 'reader_night_set', 'reader_night_toggle'):
-    unit += '\n' + function(name)
+undo_start = source.index('typedef struct {\n    reader_dims_ctx_t dims;')
+undo_end = source.index('} chapter_layout_undo_t;', undo_start) + len('} chapter_layout_undo_t;')
+unit += '\n' + source[undo_start:undo_end] + '\n'
+unit += '#include "book_policy.h"\n'
+unit += '#include "reader_controller.h"\n'
+unit = unit.replace("FONT_LAYOUT_DECLARATIONS", layout_declaration())
+unit += "\n" + function("reader_font_layout_capture", FONT_REFLOW.read_text())
+unit += '\n' + function('reader_view_illustration', (root / 'main/apps/reader_view.c').read_text())
+for name in ('reader_image_slots', 'reader_art_slot', 'reader_art_matches', 'reader_art_bitmap',
+             'alloc_page_bitmap', 'reader_art_release', 'reader_art_prepare'):
+    unit += '\n' + function(name, art_source)
+for name in ('reader_night_active', 'reader_night_portrait', 'reader_night_switch_visible', 'reader_images_hidden', 'reader_background_path', 'reader_image_dims', 'release_page_images', 'prepare_inline_image', 'reader_bind_chapter', 'chapter_begin_layout', 'chapter_restore_images', 'chapter_begin_flat', 'chapter_end_flat', 'reader_load_chapter', 'load_chapter_at_impl', 'load_chapter_at', 'reader_night_set', 'reader_night_toggle'):
+    body = function(name)
+    if name == 'reader_night_set':
+        # 编译物化守卫，不为其余宿主替身打开 ESP 分支。/ Compile the landing guard without enabling ESP branches in other host fakes.
+        assert body.count('#ifdef ESP_PLATFORM') == body.count('#endif') == 1
+        body = body.replace('#ifdef ESP_PLATFORM', '').replace('#endif', '')
+    unit += '\n' + body
 unit += r'''
+static bool native_paint,cached_slot;
+static unsigned native_cache_reads;
+#include "reader_engine/re_img_cache.h"
+static bool book_layout_native_images(size_t page){assert(page==s_page||page==s_page+1);return native_paint;}
+static bool reader_art_cached(size_t chapter,size_t page,unsigned slot,re_img_view_t *out){
+ (void)out;assert(chapter==s_chapter&&page==s_page&&slot<(unsigned)slot_count);
+ ++native_cache_reads;return cached_slot&&slot==0;
+}
+#define ESP_PLATFORM 1
+'''
+unit += '\n' + function('reader_art_native_pixels', art_source)
+unit += '\n' + function('reader_view_images', (root / 'main/apps/reader_view.c').read_text()) + '\n#undef ESP_PLATFORM\n'
+unit += r'''
+static void draw_reader_images(uint8_t *fb,size_t page,EpdRect body){
+    reader_view_images(fb,page,body,s_page,s_chapter,reader_area().y+s_margin[MARGIN_TOP],
+                       reader_images_hidden(),app_settings_book_background_path()[0]!=0);
+}
 static void setup_images(int count){
  release_page_images();for(size_t i=0;i<s_image_count;++i)free(s_images[i]);free(s_images);
  s_images=calloc((size_t)count,sizeof(char*));s_image_count=(size_t)count;slot_count=count;
@@ -285,6 +306,10 @@ static void setup_images(int count){
 int main(void){
  assert(reader_session_open(&s_reader_session,"image.epub")==ESP_OK);
  uint8_t fb=0;
+ uint8_t levels[256];for(size_t i=0;i<sizeof(levels);++i)levels[i]=(uint8_t)i;
+ const EpdRect old_band=image_band;image_band.width=256;gray_probe=0;
+ reader_view_illustration(&fb,(EpdRect){image_band.x,reader_area_rect.y,256,1},(EpdRect){0},0,false,levels,256,1,false);
+ assert(gray_probe==256&&pixels==256);gray_probe=-1;image_band=old_band;
  // Text-to-text within one layout keeps prefetch; image pages and reflows still invalidate it.
  setup_images(0);prepare_inline_image();unsigned prior_invalidations=invalidations;
  ++s_page;prepare_inline_image();assert(invalidations==prior_invalidations);
@@ -303,6 +328,16 @@ int main(void){
  // Non-comic layout also probes image headers first without full image extraction.
  cw=ch=0;
  assert(reader_image_dims(&comic_dims,0,&cw,&ch)&&cw==60&&ch==20&&header_reads==2&&reads==before);
+ // 原生漫画没有旧图片表，绘制仍走漫画增强与整页灰阶而非 4bpp/LRU。
+ // A native comic has no flat image table but still uses comic enhancement and full-page grayscale, not 4bpp or the LRU.
+ marked_comic=true;setup_images(0);slot_count=1;slots[0].image=-1;slots[0].y=0;slots[0].width=20;slots[0].height=10;
+ native_art_path="6.png";
+ prepare_inline_image();prepare_inline_image();
+ assert(reads==1&&reading_image==6&&enhancements==2&&comic_decodes==2&&s_page_images[0].comic);
+ uint16_t native_w=0,native_h=0;
+ assert(!reader_art_native_pixels(s_chapter,s_page,0,&native_w,&native_h)&&!native_cache_reads);
+ draw_reader_images(&fb,s_page,body);assert(packed_blits==2&&!native_cache_reads);
+ native_art_path=NULL;marked_comic=false;
  setup_images(12);prepare_inline_image();assert(reads==12&&decodes==12&&s_page_image_count==12);
  draw_reader_images(&fb,s_page,body);assert(pixels==12*20*6&&!notices);
 
@@ -329,6 +364,14 @@ int main(void){
  setup_images(3);for(int i=0;i<3;++i){slots[i].width=100;slots[i].height=40;slots[i].y=i*50;}
  read_failure=0;decode_failure=1;prepare_inline_image();draw_reader_images(&fb,s_page,body);
  assert(reads==3&&decodes==2&&notices==2&&pixels==60*20);
+ // 原生路径只用外框补真正缺失的槽；位图或缓存已有像素时不重复绘制。
+ // Native body paint owns present pixels; the compositor only labels genuinely missing slots.
+ native_paint=true;cached_slot=true;pixels=notices=0;
+ draw_reader_images(&fb,s_page,body);
+ assert(reads==3&&decodes==2&&!pixels&&notices==1&&native_cache_reads==2);
+ draw_reader_images(&fb,s_page+1,body);
+ assert(native_cache_reads==2);
+ native_paint=cached_slot=false;
  // 数组及位图分配失败都安全释放，下一次布局代次可恢复。
  // Array and bitmap allocation failures release safely and recover on a new layout generation.
  setup_images(1);slots[0].width=100;slots[0].height=200;
@@ -343,10 +386,10 @@ int main(void){
  alloc_fail_after=-1;++generation;prepare_inline_image();assert(s_page_images[0].gray);
  // 新章节加载/重排失败保留原章、图名、页码、目录选择及题头。
  // Failed chapter load/layout preserves the old chapter, images, page, selection and header.
- s_text=strdup("old\nIMG");s_text_len=7;s_blocks=calloc(2,sizeof(blk_t));s_block_count=2;
- s_blocks[0]=(blk_t){.offset=0,.len=3,.image=-1};s_blocks[1]=(blk_t){.offset=4,.len=3,.image=0};
- s_chapter=3;s_page=1;s_selected_toc=2;s_chapter_lead_skip=2;s_chapter_lead_height=12;
- html_text_t initial={.utf8=s_text,.len=s_text_len,.blocks=s_blocks,.count=s_block_count,.runs=s_runs,.run_count=s_run_count,.images=s_images,.image_count=s_image_count};
+ s_text=strdup("old\nIMG");s_text_len=7;html_slice_block_t *blocks=calloc(2,sizeof(*blocks));assert(blocks);
+ blocks[0]=(html_slice_block_t){0,3};blocks[1]=(html_slice_block_t){4,7|HTML_SLICE_IMAGE};
+ s_chapter=3;s_page=1;s_selected_toc=2;
+ html_text_t initial={.utf8=s_text,.len=s_text_len,.slice_blocks=blocks,.count=2,.runs=s_runs,.run_count=s_run_count,.images=s_images,.image_count=s_image_count};
  reader_session_adopt_chapter(&s_reader_session,&initial);reader_bind_chapter();
  strcpy(s_chapter_heading_title,"old title");char *old_text=s_text;char **old_images=s_images;app_ctx_t ctx={0};
  s_reader_dims_ctx=(reader_dims_ctx_t){s_chapter,s_images,s_image_count};book_layout_set_image_dims(reader_image_dims,&s_reader_dims_ctx);
@@ -354,11 +397,11 @@ int main(void){
  assert(s_text==old_text&&s_images==old_images&&s_chapter==3&&s_page==1&&s_selected_toc==2&&!locked);
  load_error=0;reflow_failures=1;assert(!load_chapter_at(&ctx,4,0,false,NULL,SIZE_MAX));
  assert(reflows==2&&s_text==old_text&&s_images==old_images&&s_chapter==3&&s_page==1&&s_selected_toc==2&&!locked);
- assert(s_chapter_lead_skip==2&&s_chapter_lead_height==12&&!strcmp(s_chapter_heading_title,"old title"));
+ assert(!strcmp(s_chapter_heading_title,"old title"));
  assert(measured_chapter==3&&s_reader_dims_ctx.images==old_images);
  assert(load_chapter_at(&ctx,4,0,false,NULL,SIZE_MAX));
  assert(s_chapter==4&&!strcmp(s_text,"new\nIMG")&&s_page==0&&s_selected_toc==SIZE_MAX&&!locked);
- assert(measured_chapter==4&&s_reader_dims_ctx.images==s_images);
+ assert(measured_chapter==4&&s_reader_dims_ctx.images==s_images&&!strcmp(s_chapter_heading_title,"chapter4"));
  // 同章目录锚点和源偏移保留目录选择；末页加载仍落在最后一页。
  // Same-chapter anchors/source offsets retain TOC selection; last-page loads still select the last page.
  s_selected_toc=42;
@@ -452,6 +495,10 @@ int main(void){
  hidden=true;images_visible=false;
  assert(reader_night_set(&ctx_mode,true)&&reader_images_hidden()&&suppress_antialias&&monochrome_guides);
  assert(reader_night_set(&ctx_mode,false)&&reader_images_hidden()&&!suppress_antialias&&!monochrome_guides&&reflows==layout_before+4);
+ // 未准备的夜间落点不能留到绘制；关书且不应用失败的模式切换。
+ // Never publish an unprepared night landing; close the document without applying the failed mode switch.
+ hidden=false;images_visible=true;fail_page_prepare=true;s_view=READING;ctx_mode.leaf=3;
+ assert(!reader_night_set(&ctx_mode,true)&&s_view==SHELF&&!night&&!s_text&&!s_page_images&&ctx_mode.leaf==0);
  free_book();
  puts("PASS: night suppresses antialiasing and background, hides images with anchor preservation, and restores after rollback or exit");
 
@@ -461,8 +508,11 @@ int main(void){
 with tempfile.TemporaryDirectory() as folder:
     c, binary = Path(folder) / 'test.c', Path(folder) / 'test'
     c.write_text(unit)
+    gc = '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections'
     subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
-                    '-fsanitize=address,undefined', '-I'+str(root/'main/book'), '-I'+str(root/'main/display'),
+                    '-fsanitize=address,undefined', '-ffunction-sections', '-fdata-sections', gc,
+                    '-I'+str(root/'main'), '-I'+str(root/'main/apps'), '-I'+str(root/'main/book'), '-I'+str(root/'main/display'),
                     '-I'+str(root/'tools/book_layout_stubs'),
-                    '-I'+str(root/'tools/book_source_host_stubs'), str(root/'main/book/reader_session.c'), str(root/'main/book/reader_chapter.c'), str(c), '-o', str(binary)], check=True)
+                    '-I'+str(root/'tools/book_source_host_stubs'), str(root/'main/book/reader_session.c'), str(root/'main/book/reader_chapter.c'),
+                    str(root/'main/book/reader_turn.c'), str(root/'main/apps/reader_controller.c'), str(c), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

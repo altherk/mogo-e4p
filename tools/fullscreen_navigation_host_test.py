@@ -22,11 +22,17 @@ static book_view_t s_view;
 static reader_panel_t s_reader_panel, s_bookmark_parent;
 static int s_reader_slider;
 static bool s_open_error[1], s_shelf_categories, s_shelf_selecting, s_clear_confirm, s_batch_confirm;
-static bool s_toc_jump_open,s_toc_jump_drag,s_text,s_tap_picker,s_bookmark_delete_confirm,s_bookmark_delete_error;
-static bool s_bookmark_edit,s_highlight_list_edit,s_reader_tools_toggle,s_landscape_notice_open,landscape_confirmed;
+static bool s_toc_jump_open,s_toc_jump_drag,s_text,s_bookmark_delete_confirm,s_bookmark_delete_error;
+static bool s_bookmark_edit,s_reader_tools_toggle,s_landscape_notice_open,landscape_confirmed;
 static struct {bool active;} s_dictionary_selection;
 static void cancel_auto_resume(void){} static void reader_indent_hold_cancel(void){}
 static void invalidate_prep(void){} static void clear_selection(void){} static void bookmark_selection_clear(void){}
+static unsigned bookmark_refreshes;static bool bookmark_refreshed_titles;
+typedef int reader_session_t;
+static reader_session_t s_reader_session;
+static void bookmark_sheet_refresh(const reader_session_t *session,bool titles){
+ assert(session==&s_reader_session);++bookmark_refreshes;bookmark_refreshed_titles=titles;
+}
 static unsigned bg_sheet_closed;
 static void ui_reader_bg_sheet_close(void){++bg_sheet_closed;}
 typedef enum { UI_PRESET_MODAL_NONE, UI_PRESET_MODAL_ACTIONS, UI_PRESET_MODAL_CONFIRM_REPLACE, UI_PRESET_MODAL_CONFIRM_DELETE } ui_preset_modal_t;
@@ -45,6 +51,13 @@ static app_redraw_t dictionary_dismiss(void){s_dictionary_selection.active=false
 static app_redraw_t reader_landscape_notice_dismiss(app_ctx_t *ctx,bool confirm){(void)ctx;s_landscape_notice_open=false;landscape_confirmed=confirm;return APP_REDRAW_PAGE;}
 static app_redraw_t shelf_back_level(app_ctx_t *ctx){(void)ctx;assert(false);return APP_REDRAW_NONE;}
 '''
+unit += function('reader_bookmarks_back', BOOK.with_name('reader_bookmarks_panel.c')) + '\n'
+unit += function('reader_presets_back', BOOK.with_name('reader_presets_panel.c')) + '\n'
+# 与面板路由一起运行真实的选择器关闭动作。/ Exercise the real picker dismissal through the page route.
+unit += 'static struct { bool picker; } s_grid;\n'
+unit += function('reader_controls_grid_back', BOOK.with_name('reader_controls_settings.c')) + '\n'
+unit += 'static struct { bool editing; } s_list;\n'
+unit += function('reader_annotations_list_back', BOOK.with_name('reader_annotations.c')) + '\n'
 for name in ('toggle_reader_tools_panel', 'book_edge_back'):
     unit += function(name, BOOK) + '\n'
 unit += '''
@@ -60,13 +73,18 @@ int main(void) {
     assert(s_reader_tools_toggle && expect_back(&ctx,true)==APP_REDRAW_NONE && ctx.target==0);
     ctx.target=-1;s_landscape_notice_open=true;landscape_confirmed=true;
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && !s_landscape_notice_open && !landscape_confirmed && ctx.target==-1);
-    ctx.target=-1;s_reader_panel=READER_PANEL_TAP_GRID;s_tap_picker=true;
-    assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && !s_tap_picker && s_reader_panel==READER_PANEL_TAP_GRID);
+    ctx.target=-1;s_reader_panel=READER_PANEL_TAP_GRID;s_grid.picker=true;
+    assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && !s_grid.picker && s_reader_panel==READER_PANEL_TAP_GRID);
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_TURN_SETTINGS);
     s_reader_panel=READER_PANEL_BOOKMARKS;s_bookmark_parent=READER_PANEL_STATS;s_bookmark_edit=s_bookmark_delete_confirm=true;
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && !s_bookmark_delete_confirm && s_bookmark_edit);
+    assert(bookmark_refreshes==1 && !bookmark_refreshed_titles);
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && !s_bookmark_edit && s_reader_panel==READER_PANEL_BOOKMARKS);
-    assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_STATS);
+    assert(bookmark_refreshes==2 && bookmark_refreshed_titles);
+    assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_STATS && bookmark_refreshes==2);
+    s_reader_panel=READER_PANEL_HIGHLIGHTS;s_list.editing=true;
+    assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && !s_list.editing && s_reader_panel==READER_PANEL_HIGHLIGHTS);
+    assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_MORE);
     s_reader_panel=READER_PANEL_BACKGROUND;bg_sheet_closed=0;
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_MORE && bg_sheet_closed==1);
     s_reader_panel=READER_PANEL_TYPOGRAPHY_PRESETS;s_preset_modal=UI_PRESET_MODAL_CONFIRM_DELETE;s_preset_modal_slot=2;presets_reset_calls=0;

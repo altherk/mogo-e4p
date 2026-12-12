@@ -5,15 +5,22 @@
  * English: Record-based DRM-free KF8 (AZW3) reader supporting pure/hybrid books, PalmDOC and
  *          HUFF/CDIC, FDST/SKEL/FRAG/NCX indices, cross-chapter CSS caching, SVG unpacking
  *          and disposable SD caches.
+ * 冻结：目录保留 INDX 的先序层级与可用分组，不改变已装配正文的偏移。原因：目录展示与续读坐标必须分开。
+ * Frozen: Preserve INDX preorder and navigable groups without changing assembled body offsets; TOC presentation is separate from resume coordinates.
+ * 冻结：旧整章上限不扩缓冲；仅此前无法载入的超长组装章走流式切片，保留原先可读章的所有分段与字节。
+ * Frozen: Do not grow the old flat buffer. Stream formerly unreadable oversized chapters in slices without changing any previously readable segmentation or bytes.
  */
 #include "../ui/ui_locale.h"
 #include "book_kf8.h"
 #include "book_kf8_indx.h"
+#include "book_palm_ncx.h"
+#include "book_palm_toc.h"
 #include "book_kf8_markup.h"
 #include "book_mobi_markup.h"
 #include "book_index_cache.h"
 #include "../image/image_decode.h"
 #include "../diagnostics/reader_memory.h"
+#include "../reader_engine/re_toc.h"
 #include "mobi_codec.h"
 #include "esp_heap_caps.h"
 #include <ctype.h>
@@ -37,16 +44,19 @@
 #define KF8_FRAG_MAX 65536u
 #define KF8_SPLIT_THRESHOLD (512u * 1024u)
 #define KF8_SPLIT_TARGET (128u * 1024u)
-#define KF8_CHAPTER_HARD_MAX (1024u * 1024u)
 #define KF8_FALLBACK_SEG_TARGET (96u * 1024u)
 #define KF8_FALLBACK_SEG_MAX (256u * 1024u)
 #define KF8_CSS_CACHE_MAX (64u * 1024u)
 #define KF8_TITLE_CAP 160u
-#define KF8_CACHE_VERSION 1u
+#define KF8_CACHE_VERSION 3u
+#define KF8_META_CACHE_VERSION 1u
+#define KF8_TOC_PROBE_CHAPTERS 12u
+#define KF8_TOC_CHAPTER_BYTES (256u * 1024u)
+#define KF8_TOC_PROBE_TOTAL (512u * 1024u)
+#define KF8_TOC_ANCHORS 1024u
 #define KF8_PATH_CAP 512u
 #define KF8_TEXT_BLOCK_MIN 4096u
 #define KF8_HUFF_CDIC_REC_MAX 64u
-#define KF8_NCX_DEPTH_MAX 32u
 
 typedef struct { uint32_t offset, raw, len; } kf8_record_t;
 typedef struct { uint32_t start, end; } kf8_flow_t;
@@ -60,7 +70,8 @@ typedef struct {
     uint32_t byte_offset;
 } kf8_chapter_t;
 typedef struct {
-    uint16_t chapter;
+    uint16_t chapter; ///< UINT16_MAX 为无正文坐标的组 / UINT16_MAX for a group without a destination
+    uint8_t level; ///< 深度，自零起 / Zero-based depth
     uint32_t source_offset;
     const char *title;
 } kf8_nav_t;
@@ -102,25 +113,11 @@ static uint16_t be16(const uint8_t *p) { return (uint16_t)((uint16_t)p[0] << 8 |
 static uint32_t be32(const uint8_t *p) {
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
-static uint32_t hash_bytes(uint32_t hash, const void *data, size_t size) {
-    const uint8_t *p = data;
-    for (size_t i = 0; i < size; ++i) hash = (hash ^ p[i]) * 16777619u;
-    return hash;
-}
 static void *allocate(size_t size) { return heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
 
 static esp_err_t read_at(book_kf8_t *b, uint32_t offset, void *out, size_t size) {
     if (offset > b->size || size > b->size - offset) return ESP_ERR_INVALID_SIZE;
     return fseek(b->file, (long)offset, SEEK_SET) == 0 && fread(out, 1, size, b->file) == size ? ESP_OK : ESP_FAIL;
-}
-
-static esp_err_t copy_str(const char *s, char *out, size_t cap) {
-    if (!out || !cap) return ESP_ERR_INVALID_ARG;
-    out[0] = 0;
-    size_t len = strlen(s);
-    if (len >= cap) return ESP_ERR_INVALID_SIZE;
-    memcpy(out, s, len + 1u);
-    return ESP_OK;
 }
 
 static bool grow(void **array, size_t *capacity, size_t count, size_t item_size, size_t limit) {
@@ -192,19 +189,6 @@ static esp_err_t read_record_alloc(void *ctx, uint32_t rec_index, uint8_t **out_
     return ESP_OK;
 }
 
-static esp_err_t metadata_text(const uint8_t *s, size_t len, uint32_t enc, char *out, size_t cap) {
-    char *utf8 = NULL;
-    size_t bytes = 0;
-    esp_err_t err = book_mobi_decode((const char *)s, len, enc, &utf8, &bytes);
-    if (err != ESP_OK) return err;
-    size_t n = bytes < cap - 1u ? bytes : cap - 1u;
-    while (n && n < bytes && ((uint8_t)utf8[n] & 0xc0u) == 0x80u) --n;
-    memcpy(out, utf8, n);
-    out[n] = 0;
-    free(utf8);
-    return ESP_OK;
-}
-
 /* ---- 头部与混合分支解析 / Header and hybrid branch parsing ---- */
 
 typedef struct {
@@ -238,10 +222,10 @@ static esp_err_t parse_exth(const uint8_t *head, size_t head_len, uint32_t mobi_
         if (type == 100u && !info->author[0] && vlen) {
             /* 中文：保留首条非空作者，避免多作者合集被末尾别名覆盖。
              * English: Keep the first non-empty author so anthology aliases do not overwrite it. */
-            esp_err_t err = metadata_text(val, vlen, enc, info->author, sizeof(info->author));
+            esp_err_t err = book_palm_metadata_text(val, vlen, enc, info->author, sizeof(info->author));
             if (err != ESP_OK) return err;
         } else if (type == 503u && vlen) {
-            esp_err_t err = metadata_text(val, vlen, enc, info->title, sizeof(info->title));
+            esp_err_t err = book_palm_metadata_text(val, vlen, enc, info->title, sizeof(info->title));
             if (err != ESP_OK) return err;
         } else if (type == 201u && vlen == 4u) {
             info->cover_off = be32(val);
@@ -297,7 +281,7 @@ static esp_err_t headers(const char *path, book_kf8_t **out) {
     if (!table || !b->record) { err = ESP_ERR_NO_MEM; goto fail; }
     memset(b->record, 0, ((size_t)b->records + 1u) * sizeof(*b->record));
     if ((err = read_at(b, 78u, table, (size_t)b->records * 8u)) != ESP_OK) goto fail;
-    b->fingerprint = hash_bytes(hash_bytes(2166136261u, pdb, sizeof(pdb)), table, (size_t)b->records * 8u);
+    b->fingerprint = re_legacy_hash(re_legacy_hash(2166136261u, pdb, sizeof(pdb)), table, (size_t)b->records * 8u);
 
     uint32_t previous = 78u + b->records * 8u - 1u;
     for (uint32_t i = 0; i < b->records; ++i) {
@@ -313,7 +297,7 @@ static esp_err_t headers(const char *path, book_kf8_t **out) {
     size_t len0 = 0;
     if ((err = read_record_alloc(b, 0, &head0, &len0)) != ESP_OK) goto fail;
     if (len0 < 132u) { err = ESP_ERR_INVALID_SIZE; goto fail; }
-    b->fingerprint = hash_bytes(b->fingerprint, head0, len0);
+    b->fingerprint = re_legacy_hash(b->fingerprint, head0, len0);
 
     err = ESP_ERR_NOT_SUPPORTED;
     if (memcmp(head0 + 16, "MOBI", 4) != 0 || be16(head0 + 12) != 0u) goto fail;
@@ -357,7 +341,7 @@ static esp_err_t headers(const char *path, book_kf8_t **out) {
         size_t len8 = 0;
         if ((err = read_record_alloc(b, b->kf8_base, &head8, &len8)) != ESP_OK) goto fail;
         if (len8 < 264u) { err = ESP_ERR_INVALID_SIZE; goto fail; }
-        b->fingerprint = hash_bytes(b->fingerprint, head8, len8);
+        b->fingerprint = re_legacy_hash(b->fingerprint, head8, len8);
         err = ESP_ERR_NOT_SUPPORTED;
         if (memcmp(head8 + 16, "MOBI", 4) != 0 || be16(head8 + 12) != 0u) goto fail;
         mobi_len8 = be32(head8 + 20);
@@ -434,13 +418,13 @@ static esp_err_t headers(const char *path, book_kf8_t **out) {
     uint32_t name_off = be32(kf8 + 84), name_len = be32(kf8 + 88);
     if (name_len) {
         if (name_off > kf8_len || name_len > kf8_len - name_off) { err = ESP_ERR_INVALID_SIZE; goto fail; }
-        if ((err = metadata_text(kf8 + name_off, name_len, b->encoding,
+        if ((err = book_palm_metadata_text(kf8 + name_off, name_len, b->encoding,
                                  b->metadata.title, sizeof(b->metadata.title))) != ESP_OK) goto fail;
     }
-    if (active_exth->title[0]) copy_str(active_exth->title, b->metadata.title, sizeof(b->metadata.title));
-    else if (exth0->title[0] && !b->metadata.title[0]) copy_str(exth0->title, b->metadata.title, sizeof(b->metadata.title));
-    if (active_exth->author[0]) copy_str(active_exth->author, b->metadata.author, sizeof(b->metadata.author));
-    else if (exth0->author[0]) copy_str(exth0->author, b->metadata.author, sizeof(b->metadata.author));
+    if (active_exth->title[0]) book_palm_copy_title(active_exth->title, b->metadata.title, sizeof(b->metadata.title));
+    else if (exth0->title[0] && !b->metadata.title[0]) book_palm_copy_title(exth0->title, b->metadata.title, sizeof(b->metadata.title));
+    if (active_exth->author[0]) book_palm_copy_title(active_exth->author, b->metadata.author, sizeof(b->metadata.author));
+    else if (exth0->author[0]) book_palm_copy_title(exth0->author, b->metadata.author, sizeof(b->metadata.author));
 
     uint32_t cover_off = active_exth->cover_off;
     if (cover_off == UINT32_MAX) cover_off = exth0->cover_off;
@@ -542,15 +526,34 @@ static esp_err_t decode_text_record(book_kf8_t *b, uint32_t text_idx,
     return ESP_OK;
 }
 
-/* 中文：对文本记录表二分查找覆盖 [begin, end) 的区间，仅解压命中记录。
- * English: Binary-search text records covering [begin, end) and decode only intersecting records. */
-static esp_err_t read_raw_range(book_kf8_t *b, uint32_t begin, uint32_t end, char *out) {
-    if (begin > end || end > b->total_text) return ESP_ERR_INVALID_SIZE;
-    if (begin == end) return ESP_OK;
+typedef struct {
+    book_kf8_t *book;
+    uint8_t *compressed, *raw;
+    uint32_t loaded;
+    size_t length;
+} kf8_range_reader_t;
+
+static esp_err_t range_reader_init(kf8_range_reader_t *r, book_kf8_t *b) {
+    *r = (kf8_range_reader_t){.book = b};
     if (b->compression == 17480u && !b->huff) {
         esp_err_t err = load_huff(b);
         if (err != ESP_OK) return err;
     }
+    r->compressed = allocate(KF8_RECORD_BYTES);
+    r->raw = allocate(KF8_RECORD_BYTES);
+    return r->compressed && r->raw ? ESP_OK : ESP_ERR_NO_MEM;
+}
+static void range_reader_close(kf8_range_reader_t *r) {
+    free(r->compressed); free(r->raw);
+}
+
+// 二分查找覆盖记录，重复访问同一记录时复用已解压内容。
+// Binary-search intersecting records and reuse the last decoded record on repeated access.
+static esp_err_t stream_raw_range(kf8_range_reader_t *reader, uint32_t begin, uint32_t end,
+                                  re_doc_sink_fn sink, void *ctx) {
+    book_kf8_t *b = reader->book;
+    if (begin > end || end > b->total_text) return ESP_ERR_INVALID_SIZE;
+    if (begin == end) return ESP_OK;
     uint32_t lo = 1u, hi = b->text_records + 1u;
     while (lo < hi) {
         uint32_t mid = lo + (hi - lo) / 2u;
@@ -558,32 +561,33 @@ static esp_err_t read_raw_range(book_kf8_t *b, uint32_t begin, uint32_t end, cha
         if (r->raw + r->len <= begin) lo = mid + 1u;
         else hi = mid;
     }
-    uint8_t *compressed = allocate(KF8_RECORD_BYTES);
-    uint8_t *raw = allocate(KF8_RECORD_BYTES);
-    if (!compressed || !raw) {
-        free(compressed);
-        free(raw);
-        return ESP_ERR_NO_MEM;
-    }
     size_t written = 0;
-    esp_err_t err = ESP_OK;
     for (uint32_t i = lo; i <= b->text_records; ++i) {
         const kf8_record_t *r = &b->record[b->kf8_base + i];
         if (r->raw >= end) break;
         if (r->raw + r->len <= begin) continue;
-        size_t n = 0;
-        if ((err = decode_text_record(b, i, compressed, raw, &n)) != ESP_OK) goto done;
-        if (n < r->len) { err = ESP_ERR_INVALID_SIZE; goto done; }
+        if (i != reader->loaded) {
+            esp_err_t err = decode_text_record(b, i, reader->compressed, reader->raw, &reader->length);
+            if (err != ESP_OK) return err;
+            reader->loaded = i;
+        }
+        if (reader->length < r->len) return ESP_ERR_INVALID_SIZE;
         uint32_t from = r->raw < begin ? begin - r->raw : 0u;
         uint32_t to = r->raw + r->len > end ? end - r->raw : r->len;
-        memcpy(out + written, raw + from, to - from);
+        esp_err_t err = sink(ctx, reader->raw + from, to - from);
+        if (err != ESP_OK) return err;
         written += to - from;
     }
-    if (written != end - begin) err = ESP_ERR_INVALID_SIZE;
+    return written == end - begin ? ESP_OK : ESP_ERR_INVALID_SIZE;
+}
 
-done:
-    free(compressed);
-    free(raw);
+static esp_err_t read_raw_range(book_kf8_t *b, uint32_t begin, uint32_t end, char *out) {
+    if (begin > end || end > b->total_text) return ESP_ERR_INVALID_SIZE;
+    if (begin == end) return ESP_OK;
+    kf8_range_reader_t reader;
+    esp_err_t err = range_reader_init(&reader, b);
+    if (err == ESP_OK) err = stream_raw_range(&reader, begin, end, book_palm_copy_span, &out);
+    range_reader_close(&reader);
     return err;
 }
 
@@ -741,7 +745,7 @@ static bool frag_ends_safe_block(book_kf8_t *b, uint32_t raw_off, uint32_t len) 
 
 static esp_err_t push_chapter(book_kf8_t *b, uint32_t skel_pos, uint32_t skel_len,
                               uint32_t frag_first, uint32_t frag_count, uint32_t assembled_len) {
-    if (!assembled_len || assembled_len > KF8_CHAPTER_HARD_MAX) return ESP_ERR_INVALID_SIZE;
+    if (!assembled_len || assembled_len > KF8_TEXT_MAX) return ESP_ERR_INVALID_SIZE;
     if (b->total_bytes > UINT32_MAX - assembled_len) return ESP_ERR_INVALID_SIZE;
     if (!grow((void **)&b->chapters, &b->chapter_cap, b->chapter_count, sizeof(*b->chapters), KF8_CHAPTER_MAX)) {
         return b->chapter_count >= KF8_CHAPTER_MAX ? ESP_ERR_INVALID_SIZE : ESP_ERR_NO_MEM;
@@ -817,7 +821,9 @@ static esp_err_t build_spine_from_skel(book_kf8_t *b) {
 
         /* 中文：常规骨架保持 1 SKEL = 1 章节；超 512 KiB 的巨型单骨架仅在安全闭标签 FRAG 边界再切分。
          * English: Keep 1 SKEL = 1 chapter normally; split oversized (>512 KiB) skeletons only at safe block-closing FRAG bounds. */
-        if (total_len <= KF8_SPLIT_THRESHOLD || sk->frag_count <= 1u) {
+        // 超出旧上限的单个骨架不能反复复制；首次新增支持时让原生切片保持其单一章身份。
+        // Avoid repeating a skeleton that by itself exceeds the legacy cap; let native slices retain one fragment identity.
+        if (total_len <= KF8_SPLIT_THRESHOLD || sk->frag_count <= 1u || sk->len > BOOK_KF8_FLAT_CHAPTER_LIMIT) {
             err = push_chapter(b, sk->pos, sk->len, (uint32_t)fc, sk->frag_count, total_len);
             if (err != ESP_OK) goto done;
         } else {
@@ -930,69 +936,9 @@ done:
 
 /* ---- NCX 树形先序目录构建 / NCX DFS pre-order TOC ---- */
 
-typedef struct {
-    uint32_t pos;
-    uint32_t fid;
-    uint32_t foff;
-    uint32_t parent;
-    uint32_t first_child;
-    uint32_t last_child;
-    bool has_fid;
-    char *title;
-} raw_ncx_t;
-
-typedef struct {
-    book_kf8_t *book;
-    raw_ncx_t *items;
-    size_t count, cap;
-} ncx_collect_t;
-
-static esp_err_t on_ncx_entry(void *ctx, uint32_t index, const kf8_indx_entry_t *entry, const kf8_cncx_t *cncx) {
-    (void)index;
-    ncx_collect_t *c = ctx;
-    if (!grow((void **)&c->items, &c->cap, c->count, sizeof(*c->items), KF8_NAV_MAX)) {
-        return c->count >= KF8_NAV_MAX ? ESP_ERR_INVALID_SIZE : ESP_ERR_NO_MEM;
-    }
-    raw_ncx_t item = {
-        .pos = UINT32_MAX,
-        .parent = UINT32_MAX,
-        .first_child = UINT32_MAX,
-        .last_child = UINT32_MAX,
-    };
-    const kf8_indx_tag_t *t1 = book_kf8_indx_tag(entry, 1u);
-    const kf8_indx_tag_t *t3 = book_kf8_indx_tag(entry, 3u);
-    const kf8_indx_tag_t *t6 = book_kf8_indx_tag(entry, 6u);
-    const kf8_indx_tag_t *t21 = book_kf8_indx_tag(entry, 21u);
-    const kf8_indx_tag_t *t22 = book_kf8_indx_tag(entry, 22u);
-    const kf8_indx_tag_t *t23 = book_kf8_indx_tag(entry, 23u);
-    if (t1 && t1->count >= 1u) item.pos = t1->values[0];
-    if (t6 && t6->count >= 2u) { item.has_fid = true; item.fid = t6->values[0]; item.foff = t6->values[1]; }
-    if (t21 && t21->count >= 1u) item.parent = t21->values[0];
-    if (t22 && t22->count >= 1u) item.first_child = t22->values[0];
-    if (t23 && t23->count >= 1u) item.last_child = t23->values[0];
-    if (t3 && t3->count >= 1u && cncx) {
-        char *decoded = NULL;
-        size_t dlen = 0;
-        if (book_kf8_cncx_decode(cncx, t3->values[0], c->book->encoding, &decoded, &dlen) == ESP_OK && decoded) {
-            html_text_t plain = {0};
-            if (html_to_blocks(decoded, dlen, &plain) == ESP_OK && plain.utf8 && plain.len) {
-                while (plain.len && isspace((unsigned char)plain.utf8[plain.len - 1u])) plain.utf8[--plain.len] = 0;
-                if (plain.len) {
-                    item.title = plain.utf8;
-                    plain.utf8 = NULL;
-                }
-            }
-            html_text_free(&plain);
-            free(decoded);
-        }
-    }
-    c->items[c->count++] = item;
-    return ESP_OK;
-}
-
-static bool resolve_ncx_target(const book_kf8_t *b, const raw_ncx_t *item,
+static bool resolve_ncx_target(const book_kf8_t *b, const book_palm_ncx_target_t *item,
                                uint16_t *out_chap, uint32_t *out_off) {
-    if (item->has_fid && b->frag_count && item->fid < b->frag_count) {
+    if (item->fid < b->frag_count) {
         /* 中文：二分定位包含 fid 的章节，并换算为组装 HTML 内偏移。
          * English: Binary-search the chapter owning fid and compute its assembled HTML offset. */
         size_t lo = 0, hi = b->chapter_count;
@@ -1007,7 +953,7 @@ static bool resolve_ncx_target(const book_kf8_t *b, const raw_ncx_t *item,
             if (item->fid >= ch->frag_first && item->fid < ch->frag_first + ch->frag_count) {
                 uint32_t off = b->frags[item->fid].skel_ins;
                 for (uint32_t f = ch->frag_first; f < item->fid; ++f) off += b->frags[f].len;
-                uint32_t clamped = item->foff <= b->frags[item->fid].len ? item->foff : b->frags[item->fid].len;
+                uint32_t clamped = item->offset <= b->frags[item->fid].len ? item->offset : b->frags[item->fid].len;
                 off += clamped;
                 if (off >= ch->assembled_len) off = ch->assembled_len - 1u;
                 *out_chap = (uint16_t)lo;
@@ -1016,7 +962,7 @@ static bool resolve_ncx_target(const book_kf8_t *b, const raw_ncx_t *item,
             }
         }
     }
-    if (item->pos != UINT32_MAX && b->chapter_count) {
+    if (b->chapter_count && b->flow_count && item->pos < b->flows[0].end) {
         size_t lo = 0, hi = b->chapter_count;
         while (lo < hi) {
             size_t mid = lo + (hi - lo) / 2u;
@@ -1036,74 +982,268 @@ static bool resolve_ncx_target(const book_kf8_t *b, const raw_ncx_t *item,
     return false;
 }
 
-static esp_err_t emit_ncx_node(book_kf8_t *b, const raw_ncx_t *item) {
-    if (!item->title || !item->title[0]) return ESP_OK;
-    uint16_t chap = 0;
-    uint32_t off = 0;
-    if (!resolve_ncx_target(b, item, &chap, &off)) return ESP_OK;
-    if (!grow((void **)&b->navigation, &b->nav_cap, b->nav_count, sizeof(*b->navigation), KF8_NAV_MAX)) {
-        return b->nav_count >= KF8_NAV_MAX ? ESP_ERR_INVALID_SIZE : ESP_ERR_NO_MEM;
-    }
-    const char *interned = text_intern(b, item->title, strlen(item->title));
-    if (!interned) return ESP_ERR_NO_MEM;
+static bool kf8_decimal_position(const char *s,uint32_t *fid,uint32_t *off) {
+    const char *sep=strchr(s,':');
+    return sep && book_mobi_number(s,(size_t)(sep-s),fid) && book_mobi_number(sep+1,strlen(sep+1),off);
+}
+bool book_kf8_link_target(const book_kf8_t *b,const char *uri,size_t *fragment,uint32_t *offset) {
+    uint32_t fid,within;
+    if (!b || !uri || !fragment || !offset) return false;
+    const bool decimal=!strncmp(uri,"kf8-pos:",8);
+    if (!(decimal?kf8_decimal_position(uri+8,&fid,&within):book_kf8_parse_pos_uri(uri,strlen(uri),&fid,&within)) ||
+        fid>=b->frag_count || within>=b->frags[fid].len) return false;
+    book_palm_ncx_target_t target={.fid=fid,.offset=within,.pos=UINT32_MAX};
+    uint16_t chapter;
+    if (!resolve_ncx_target(b,&target,&chapter,offset)) return false;
+    *fragment=chapter;
+    return true;
+}
+
+static esp_err_t add_navigation(book_kf8_t *b, uint16_t chap, uint32_t off, uint8_t level,
+                                  const char *name, size_t len) {
+    if (b->nav_count >= KF8_NAV_MAX) return ESP_OK;
+    if (!grow((void **)&b->navigation, &b->nav_cap, b->nav_count, sizeof(*b->navigation), KF8_NAV_MAX))
+        return ESP_ERR_NO_MEM;
+    const char *title = text_intern(b, name, len);
+    if (!title) return ESP_ERR_NO_MEM;
     b->navigation[b->nav_count++] = (kf8_nav_t){
-        .chapter = chap,
-        .source_offset = off,
-        .title = interned,
+        .chapter = chap, .level = level, .source_offset = off, .title = title,
     };
     return ESP_OK;
 }
 
+static esp_err_t emit_ncx_node(void *ctx, const book_palm_ncx_target_t *item, uint8_t level) {
+    book_kf8_t *b = ctx;
+    uint16_t chap = UINT16_MAX;
+    uint32_t off = UINT32_MAX;
+    (void)resolve_ncx_target(b, item, &chap, &off);
+    return add_navigation(b, chap, off, level, item->title, strlen(item->title));
+}
+
+static void prune_empty_groups(book_kf8_t *b) {
+    uint8_t next_level = 0;
+    for (size_t i = b->nav_count; i; --i) {
+        kf8_nav_t *item = &b->navigation[i - 1];
+        if (item->chapter == UINT16_MAX && next_level <= item->level) item->title = NULL;
+        else next_level = item->level;
+    }
+    size_t write = 0;
+    for (size_t i = 0; i < b->nav_count; ++i)
+        if (b->navigation[i].title) b->navigation[write++] = b->navigation[i];
+    b->nav_count = write;
+    if (!write) { free(b->navigation); b->navigation = NULL; b->nav_cap = 0; }
+}
+
 static esp_err_t build_ncx(book_kf8_t *b) {
     if (b->ncx_rec == UINT32_MAX) return ESP_OK;
-    ncx_collect_t ncx = {.book = b};
-    esp_err_t err = book_kf8_indx_parse(b->ncx_rec, b->records, true, read_record_alloc, b,
-                                        on_ncx_entry, &ncx, NULL);
-    if (err != ESP_OK || !ncx.count) goto done;
+    esp_err_t err = book_palm_ncx_walk(b->ncx_rec, b->records, b->encoding, KF8_NAV_MAX,
+                                      read_record_alloc, b, emit_ncx_node, b);
+    if (err == ESP_OK) prune_empty_groups(b);
+    else if (!b->nav_count && err != ESP_ERR_NO_MEM) return ESP_OK;
+    return err;
+}
 
-    /* 中文：KF8 NCX 按层序（BFS）存放，必须沿 parent/first_child/last_child 先序遍历还原阅读目录顺序。
-     * English: KF8 NCX stores levels in BFS order; traverse DFS pre-order via child ranges to restore reading order. */
-    uint8_t *visited = allocate((ncx.count + 7u) / 8u);
-    if (!visited) { err = ESP_ERR_NO_MEM; goto done; }
-    memset(visited, 0, (ncx.count + 7u) / 8u);
-
-    typedef struct { uint32_t next, last; } dfs_frame_t;
-    dfs_frame_t stack[KF8_NCX_DEPTH_MAX];
-
-    for (size_t pass = 0; pass < 2u && err == ESP_OK; ++pass) {
-        for (size_t i = 0; i < ncx.count && err == ESP_OK; ++i) {
-            if (visited[i >> 3] & (1u << (i & 7u))) continue;
-            if (pass == 0u && ncx.items[i].parent < ncx.count) continue;
-            visited[i >> 3] |= (uint8_t)(1u << (i & 7u));
-            err = emit_ncx_node(b, &ncx.items[i]);
-            if (err != ESP_OK) break;
-            size_t sp = 0;
-            if (ncx.items[i].first_child < ncx.count && ncx.items[i].last_child < ncx.count &&
-                ncx.items[i].first_child <= ncx.items[i].last_child) {
-                stack[sp++] = (dfs_frame_t){ncx.items[i].first_child, ncx.items[i].last_child};
-            }
-            while (sp && err == ESP_OK) {
-                dfs_frame_t *top = &stack[sp - 1u];
-                if (top->next > top->last) { --sp; continue; }
-                uint32_t cur = top->next++;
-                if (cur >= ncx.count || (visited[cur >> 3] & (1u << (cur & 7u)))) continue;
-                visited[cur >> 3] |= (uint8_t)(1u << (cur & 7u));
-                err = emit_ncx_node(b, &ncx.items[cur]);
-                if (err != ESP_OK) break;
-                if (sp < KF8_NCX_DEPTH_MAX && ncx.items[cur].first_child < ncx.count &&
-                    ncx.items[cur].last_child < ncx.count &&
-                    ncx.items[cur].first_child <= ncx.items[cur].last_child) {
-                    stack[sp++] = (dfs_frame_t){ncx.items[cur].first_child, ncx.items[cur].last_child};
-                }
-            }
+// 按组装顺序流式读取，目录扫描也可用同一入口读前缀。
+// Stream in assembly order; TOC discovery can use the same path for prefixes.
+static esp_err_t stream_skeleton(kf8_range_reader_t *reader, const kf8_chapter_t *ch, size_t limit,
+                                 re_doc_sink_fn sink, void *ctx) {
+    book_kf8_t *b = reader->book;
+    uint32_t cursor = 0;
+    size_t used = 0;
+    if (limit > ch->assembled_len) return ESP_ERR_INVALID_SIZE;
+    for (uint32_t j = 0; j <= ch->frag_count && used < limit; ++j) {
+        const kf8_frag_t *f = j < ch->frag_count ? &b->frags[ch->frag_first + j] : NULL;
+        uint32_t edge = f ? f->skel_ins : ch->skel_len;
+        if (edge < cursor || edge > ch->skel_len) return ESP_ERR_INVALID_SIZE;
+        size_t gap = edge - cursor;
+        if (gap > limit - used) gap = limit - used;
+        if (gap) {
+            esp_err_t err = stream_raw_range(reader, ch->skel_pos + cursor, ch->skel_pos + cursor + (uint32_t)gap, sink, ctx);
+            if (err != ESP_OK) return err;
+            used += gap;
+        }
+        cursor = edge;
+        if (!f) break;
+        size_t len = f->len < limit - used ? f->len : limit - used;
+        if (len) {
+            esp_err_t err = stream_raw_range(reader, f->raw_off, f->raw_off + (uint32_t)len, sink, ctx);
+            if (err != ESP_OK) return err;
+            used += len;
         }
     }
-    free(visited);
+    return used == limit ? ESP_OK : ESP_ERR_INVALID_SIZE;
+}
 
-done:
-    for (size_t i = 0; i < ncx.count; ++i) free(ncx.items[i].title);
-    free(ncx.items);
+static esp_err_t stream_chapter(book_kf8_t *b, const kf8_chapter_t *ch, size_t limit, re_doc_sink_fn sink, void *ctx) {
+    kf8_range_reader_t reader;
+    esp_err_t err = range_reader_init(&reader, b);
+    if (err == ESP_OK) err = stream_skeleton(&reader, ch, limit, sink, ctx);
+    range_reader_close(&reader);
     return err;
+}
+
+typedef struct { book_kf8_t *book; const kf8_chapter_t *chapter; } kf8_replay_t;
+
+static esp_err_t replay_kf8(void *ctx,re_doc_sink_fn sink,void *sink_ctx) {
+    const kf8_replay_t *r=ctx;
+    return stream_chapter(r->book,r->chapter,r->chapter->assembled_len,sink,sink_ctx);
+}
+
+re_fragment_kind_t book_kf8_fragment_kind(const book_kf8_t *b) {
+    return b->encoding == 1252 ? RE_FRAGMENT_HTML_CP1252 : RE_FRAGMENT_HTML_UTF8;
+}
+
+esp_err_t book_kf8_stream(book_kf8_t *b, size_t i, re_doc_sink_fn sink, void *ctx) {
+    if (!b || i >= b->chapter_count || !sink) return ESP_ERR_INVALID_ARG;
+    const kf8_chapter_t *ch = &b->chapters[i];
+    return stream_chapter(b, ch, ch->assembled_len, sink, ctx);
+}
+
+typedef struct { const char *key; uint32_t off; uint16_t len; } toc_anchor_t;
+typedef struct {
+    book_kf8_t *book;
+    toc_anchor_t *anchors;
+    uint16_t chapter;
+} html_toc_t;
+
+static toc_anchor_t *anchor_slot(html_toc_t *toc, const char *key, size_t len) {
+    size_t slot = re_legacy_hash(2166136261u, key, len) & (KF8_TOC_ANCHORS - 1);
+    for (size_t n = 0; n < KF8_TOC_ANCHORS; ++n, slot = (slot + 1u) & (KF8_TOC_ANCHORS - 1)) {
+        toc_anchor_t *cur = &toc->anchors[slot];
+        if (!cur->key || (len == cur->len && !memcmp(key, cur->key, len))) return cur;
+    }
+    return NULL;
+}
+static bool kf8_toc_target(void *ctx, const mobi_token_t *token, book_palm_toc_target_t *target) {
+    html_toc_t *toc = ctx;
+    const char *v; size_t n;
+    if (!book_mobi_attr(token, "href", &v, &n) || !n) return false;
+    uint32_t fid, offset;
+    if (book_kf8_parse_pos_uri(v, n, &fid, &offset)) {
+        if (fid >= toc->book->frag_count || offset >= toc->book->frags[fid].len) return false;
+        book_palm_ncx_target_t pos = {.fid = fid, .offset = offset, .pos = UINT32_MAX};
+        uint16_t chapter; uint32_t off;
+        if (!resolve_ncx_target(toc->book, &pos, &chapter, &off)) return false;
+        *target = (book_palm_toc_target_t){.section = chapter, .byte = off};
+        return true;
+    }
+    if (v[0] == '#' && n > 1) {
+        toc_anchor_t *slot = anchor_slot(toc, v + 1, n - 1);
+        if (!slot || !slot->key || slot->off == UINT32_MAX) return false;
+        *target = (book_palm_toc_target_t){.section = toc->chapter, .byte = slot->off};
+        return true;
+    }
+    return false;
+}
+static esp_err_t emit_html_title(void *ctx, book_palm_toc_target_t dest, uint8_t level,
+                                 const char *title, size_t len, bool *published) {
+    html_toc_t *toc = ctx;
+    char *utf8 = NULL; size_t bytes;
+    esp_err_t err = book_mobi_decode(title, len, toc->book->encoding, &utf8, &bytes);
+    if (err != ESP_OK) return err == ESP_ERR_NO_MEM ? err : ESP_OK;
+    err = book_palm_toc_label(&utf8, &bytes);
+    if (err == ESP_OK) {
+        size_t n = bytes < KF8_TITLE_CAP ? bytes : KF8_TITLE_CAP - 1;
+        while (n && n < bytes && ((uint8_t)utf8[n] & 0xc0) == 0x80) --n;
+        while (n && isspace((unsigned char)utf8[n - 1])) --n;
+        if (n) {
+            size_t before = toc->book->nav_count;
+            err = add_navigation(toc->book, (uint16_t)dest.section, dest.section == UINT32_MAX ? UINT32_MAX : dest.byte,
+                                 level, utf8, n);
+            *published = toc->book->nav_count > before;
+        }
+    }
+    free(utf8);
+    return err == ESP_ERR_NO_MEM ? err : ESP_OK;
+}
+
+static size_t token_at(const char *html, size_t len, size_t at, mobi_token_t *token) {
+    size_t n = book_mobi_token(html + at, len - at, false, token);
+    return n && n <= MOBI_TAG_MAX ? n : 0;
+}
+static esp_err_t scan_html_toc(book_kf8_t *b, uint16_t chapter, size_t limit, size_t guide) {
+    char *html = allocate(limit);
+    if (!html) return ESP_ERR_NO_MEM;
+    char *cursor = html;
+    esp_err_t err = stream_chapter(b, &b->chapters[chapter], limit, book_palm_copy_span, &cursor);
+    if (err != ESP_OK) { free(html); return err; }
+    size_t start = SIZE_MAX, end = limit;
+    for (size_t i = 0, n; i < limit; i += n) {
+        mobi_token_t token;
+        if (!(n = token_at(html, limit, i, &token))) break;
+        if (book_palm_toc_marker(&token)) { start = i + n; break; }
+    }
+    if (start == SIZE_MAX) {
+        if (guide >= limit) { free(html); return ESP_OK; }
+        start = guide;
+    }
+    html_toc_t toc = {.book = b, .chapter = chapter};
+    toc.anchors = allocate(KF8_TOC_ANCHORS * sizeof(*toc.anchors));
+    if (!toc.anchors) { free(html); return ESP_ERR_NO_MEM; }
+    memset(toc.anchors, 0, KF8_TOC_ANCHORS * sizeof(*toc.anchors));
+    size_t indexed = 0;
+    for (size_t i = 0, n; i < limit && indexed < KF8_TOC_ANCHORS * 3 / 4; i += n) {
+        mobi_token_t token;
+        if (!(n = token_at(html, limit, i, &token))) break;
+        if (!token.tag || token.closing) continue;
+        const char *key; size_t len;
+        if ((!book_mobi_attr(&token, "id", &key, &len) && !book_mobi_attr(&token, "name", &key, &len)) || !len || len > 255) continue;
+        toc_anchor_t *slot = anchor_slot(&toc, key, len);
+        if (slot) {
+            if (slot->key) slot->off = UINT32_MAX;
+            else { *slot = (toc_anchor_t){.key = key, .off = (uint32_t)i, .len = (uint16_t)len}; ++indexed; }
+        }
+    }
+    book_palm_toc_t tree = {0};
+    for (size_t i = start, n; i < end && err == ESP_OK; i += n) {
+        mobi_token_t token;
+        if (!(n = token_at(html, end, i, &token))) break;
+        if (token.tag && ((token.closing && (!strcmp(token.name, "nav") || !strcmp(token.name, "body"))) ||
+             (tree.any && !tree.lists && !strcmp(token.name, "mbp:pagebreak")))) break;
+        err = book_palm_toc_consume(&tree, &token, kf8_toc_target, emit_html_title, &toc);
+    }
+    free(toc.anchors); free(html);
+    if (err == ESP_OK) prune_empty_groups(b);
+    return err;
+}
+
+static esp_err_t guide_toc_entry(void *ctx, uint32_t index, const kf8_indx_entry_t *entry,
+                                   const kf8_cncx_t *cncx) {
+    (void)index; (void)cncx;
+    uint32_t *fid = ctx;
+    if (*fid != UINT32_MAX || entry->name_len != 3 || strncasecmp(entry->name, "toc", 3)) return ESP_OK;
+    const kf8_indx_tag_t *tag = book_kf8_indx_tag(entry, 6);
+    if (!tag || !tag->count) tag = book_kf8_indx_tag(entry, 3);
+    if (tag && tag->count) *fid = tag->values[0];
+    return ESP_OK;
+}
+static esp_err_t build_html_toc(book_kf8_t *b) {
+    uint16_t guide_ch = UINT16_MAX;
+    if (b->oth_rec != UINT32_MAX) {
+        uint32_t fid = UINT32_MAX, guide_pos;
+        esp_err_t err = book_kf8_indx_parse(b->oth_rec, b->records, false, read_record_alloc, b,
+                                            guide_toc_entry, &fid, NULL);
+        if (err == ESP_ERR_NO_MEM) return err;
+        book_palm_ncx_target_t pos = {.fid = fid, .pos = UINT32_MAX};
+        if (err == ESP_OK && resolve_ncx_target(b, &pos, &guide_ch, &guide_pos)) {
+            size_t limit = b->chapters[guide_ch].assembled_len;
+            if (limit > KF8_TOC_CHAPTER_BYTES) limit = KF8_TOC_CHAPTER_BYTES;
+            err = scan_html_toc(b, guide_ch, limit, guide_pos);
+            if (err == ESP_ERR_NO_MEM || b->nav_count) return err;
+        }
+    }
+    size_t scanned = 0;
+    for (uint16_t chapter = 0; chapter < b->chapter_count && chapter < KF8_TOC_PROBE_CHAPTERS; ++chapter) {
+        if (chapter == guide_ch) continue;
+        size_t limit = b->chapters[chapter].assembled_len, room = KF8_TOC_PROBE_TOTAL - scanned;
+        if (limit > KF8_TOC_CHAPTER_BYTES) limit = KF8_TOC_CHAPTER_BYTES;
+        if (limit > room) limit = room;
+        if (!limit) break;
+        esp_err_t err = scan_html_toc(b, chapter, limit, SIZE_MAX);
+        if (err == ESP_ERR_NO_MEM || b->nav_count) return err;
+        scanned += limit;
+    }
+    return ESP_OK;
 }
 
 static esp_err_t build_index(book_kf8_t *b) {
@@ -1150,6 +1290,7 @@ static esp_err_t build_index(book_kf8_t *b) {
     }
     if (err != ESP_OK) goto done;
     err = build_ncx(b);
+    if (err == ESP_OK && !b->nav_count) err = build_html_toc(b);
 
 done:
     free(compressed);
@@ -1174,19 +1315,22 @@ typedef struct {
     uint16_t chapter;
     uint16_t title_len;
     uint32_t source_offset;
+    uint8_t level;
+    uint8_t reserved[3];
 } kf8_nav_disk_t;
 
 static uint32_t index_checksum(const book_kf8_t *b) {
-    uint32_t h = hash_bytes(2166136261u, b->record + b->kf8_base + 1u,
+    uint32_t h = re_legacy_hash(2166136261u, b->record + b->kf8_base + 1u,
                             (size_t)b->text_records * sizeof(*b->record));
-    h = hash_bytes(h, b->flows, b->flow_count * sizeof(*b->flows));
-    if (b->frag_count) h = hash_bytes(h, b->frags, b->frag_count * sizeof(*b->frags));
-    h = hash_bytes(h, b->chapters, b->chapter_count * sizeof(*b->chapters));
+    h = re_legacy_hash(h, b->flows, b->flow_count * sizeof(*b->flows));
+    if (b->frag_count) h = re_legacy_hash(h, b->frags, b->frag_count * sizeof(*b->frags));
+    h = re_legacy_hash(h, b->chapters, b->chapter_count * sizeof(*b->chapters));
     for (size_t i = 0; i < b->nav_count; ++i) {
         uint16_t tlen = (uint16_t)strlen(b->navigation[i].title);
-        kf8_nav_disk_t d = {b->navigation[i].chapter, tlen, b->navigation[i].source_offset};
-        h = hash_bytes(h, &d, sizeof(d));
-        if (tlen) h = hash_bytes(h, b->navigation[i].title, tlen);
+        kf8_nav_disk_t d = { .chapter = b->navigation[i].chapter, .title_len = tlen,
+            .source_offset = b->navigation[i].source_offset, .level = b->navigation[i].level };
+        h = re_legacy_hash(h, &d, sizeof(d));
+        if (tlen) h = re_legacy_hash(h, b->navigation[i].title, tlen);
     }
     return h;
 }
@@ -1222,11 +1366,13 @@ static bool cache_read(book_kf8_t *b, const char *path, const book_index_cache_h
         kf8_nav_disk_t d;
         char tbuf[KF8_TITLE_CAP];
         ok = fread(&d, sizeof(d), 1, file) == 1 &&
-             d.chapter < c.chapters && d.title_len < KF8_TITLE_CAP &&
-             (!d.title_len || fread(tbuf, 1, d.title_len, file) == d.title_len);
+             (d.chapter < c.chapters || d.chapter == UINT16_MAX) &&
+             d.level < RE_TOC_LEVELS && (i ? d.level <= b->navigation[i - 1].level + 1u : !d.level) &&
+             !d.reserved[0] && !d.reserved[1] && !d.reserved[2] &&
+             d.title_len && d.title_len < KF8_TITLE_CAP && fread(tbuf, 1, d.title_len, file) == d.title_len;
         if (ok) {
             tbuf[d.title_len] = 0;
-            ok = book_mobi_utf8(tbuf, d.title_len);
+            ok = !memchr(tbuf, 0, d.title_len) && book_mobi_utf8(tbuf, d.title_len);
         }
         if (ok) {
             const char *interned = text_intern(b, tbuf, d.title_len);
@@ -1234,6 +1380,7 @@ static bool cache_read(book_kf8_t *b, const char *path, const book_index_cache_h
             if (ok) {
                 b->navigation[i] = (kf8_nav_t){
                     .chapter = d.chapter,
+                    .level = d.level,
                     .source_offset = d.source_offset,
                     .title = interned,
                 };
@@ -1273,7 +1420,7 @@ static bool cache_read(book_kf8_t *b, const char *path, const book_index_cache_h
         const kf8_chapter_t *ch = &b->chapters[i];
         if (ch->skel_pos > flow0_end || ch->skel_len > flow0_end - ch->skel_pos ||
             ch->frag_first > c.frags || ch->frag_count > c.frags - ch->frag_first ||
-            !ch->assembled_len || ch->assembled_len > KF8_CHAPTER_HARD_MAX ||
+            !ch->assembled_len || ch->assembled_len > KF8_TEXT_MAX ||
             ch->byte_offset != running_bytes || ch->assembled_len > UINT32_MAX - running_bytes) {
             ok = false;
         } else {
@@ -1282,7 +1429,7 @@ static bool cache_read(book_kf8_t *b, const char *path, const book_index_cache_h
             for (uint32_t j = 0; j < ch->frag_count; ++j) {
                 const kf8_frag_t *f = &b->frags[ch->frag_first + j];
                 if (f->skel_ins < prev_ins || f->skel_ins > ch->skel_len ||
-                    f->len > KF8_CHAPTER_HARD_MAX - expected_len) {
+                    expected_len > KF8_TEXT_MAX || f->len > KF8_TEXT_MAX - expected_len) {
                     ok = false;
                     break;
                 }
@@ -1295,7 +1442,10 @@ static bool cache_read(book_kf8_t *b, const char *path, const book_index_cache_h
     }
     if (ok) ok = running_bytes == c.total_bytes;
     for (uint32_t i = 0; ok && i < c.navs; ++i) {
-        if (b->navigation[i].source_offset >= b->chapters[b->navigation[i].chapter].assembled_len) ok = false;
+        const kf8_nav_t *item = &b->navigation[i];
+        if (item->chapter == UINT16_MAX)
+            ok = item->source_offset == UINT32_MAX && i + 1 < c.navs && b->navigation[i + 1].level > item->level;
+        else ok = item->source_offset < b->chapters[item->chapter].assembled_len;
     }
     if (ok) {
         memcpy(b->record + b->kf8_base + 1u, recs, (size_t)c.text_records * sizeof(*recs));
@@ -1342,7 +1492,8 @@ static void cache_write(const book_kf8_t *b, const char *path, const book_index_
         fwrite(b->chapters, sizeof(*b->chapters), b->chapter_count, f) == b->chapter_count;
     for (size_t i = 0; ok && i < b->nav_count; ++i) {
         uint16_t tlen = (uint16_t)strlen(b->navigation[i].title);
-        kf8_nav_disk_t d = {b->navigation[i].chapter, tlen, b->navigation[i].source_offset};
+        kf8_nav_disk_t d = { .chapter = b->navigation[i].chapter, .title_len = tlen,
+            .source_offset = b->navigation[i].source_offset, .level = b->navigation[i].level };
         ok = fwrite(&d, sizeof(d), 1, f) == 1 &&
              (!tlen || fwrite(b->navigation[i].title, 1, tlen, f) == tlen);
     }
@@ -1352,10 +1503,10 @@ static void cache_write(const book_kf8_t *b, const char *path, const book_index_
 static void metadata_write(const book_kf8_t *b) {
     char path[KF8_PATH_CAP], temp[KF8_PATH_CAP];
     book_index_cache_header_t key;
-    if (!book_index_cache_prepare(b->path, "azw3-meta", KF8_CACHE_VERSION, path, sizeof(path), &key)) return;
+    if (!book_index_cache_prepare(b->path, "azw3-meta", KF8_META_CACHE_VERSION, path, sizeof(path), &key)) return;
     FILE *f = book_index_cache_open_write(path, &key, temp, sizeof(temp));
     if (!f) return;
-    uint32_t checksum = hash_bytes(2166136261u, &b->metadata, sizeof(b->metadata));
+    uint32_t checksum = re_legacy_hash(2166136261u, &b->metadata, sizeof(b->metadata));
     bool ok = fwrite(&b->metadata, sizeof(b->metadata), 1, f) == 1 &&
               fwrite(&checksum, sizeof(checksum), 1, f) == 1;
     book_index_cache_finish_write(f, temp, path, ok);
@@ -1363,12 +1514,11 @@ static void metadata_write(const book_kf8_t *b) {
 
 /* ---- 跨章 CSS 缓存 / Cross-chapter CSS cache ---- */
 
-static char *chapter_css(book_kf8_t *b, const char *html, size_t len, size_t *css_len, bool *borrowed) {
-    *css_len = 0;
-    *borrowed = false;
-    uint16_t links[KF8_CSS_FLOW_MAX];
-    bool overflow = false;
-    size_t count = book_kf8_css_flows(html, len, links, KF8_CSS_FLOW_MAX, &overflow);
+static const char *chapter_css(void *ctx,const uint16_t *links,size_t count,bool overflow,
+                               size_t *css_len,bool *borrowed) {
+    book_kf8_t *b=ctx;
+    *css_len=0;
+    *borrowed=false;
     if (!count) return NULL;
     if (!overflow && b->css_cache && b->css_cache_flow_count == count &&
         !memcmp(b->css_cache_flows, links, count * sizeof(links[0]))) {
@@ -1476,164 +1626,86 @@ size_t book_kf8_navigation_count(const book_kf8_t *b) {
 }
 size_t book_kf8_navigation_chapter(const book_kf8_t *b, size_t pos) {
     if (!b || pos >= book_kf8_navigation_count(b)) return SIZE_MAX;
-    return b->nav_count ? b->navigation[pos].chapter : pos;
+    if (!b->nav_count) return pos;
+    size_t chapter = b->navigation[pos].chapter;
+    return chapter == UINT16_MAX ? SIZE_MAX : chapter;
+}
+uint8_t book_kf8_navigation_level(const book_kf8_t *b, size_t pos) {
+    return b && pos < b->nav_count ? b->navigation[pos].level : 0;
 }
 size_t book_kf8_navigation_source_offset(const book_kf8_t *b, size_t pos) {
-    if (!b || pos >= book_kf8_navigation_count(b)) return SIZE_MAX;
+    if (book_kf8_navigation_chapter(b, pos) == SIZE_MAX) return SIZE_MAX;
     return b->nav_count ? b->navigation[pos].source_offset : 0u;
 }
 esp_err_t book_kf8_navigation_title(const book_kf8_t *b, size_t pos, char *buf, size_t cap) {
     if (!b || pos >= book_kf8_navigation_count(b)) return ESP_ERR_INVALID_ARG;
-    return b->nav_count ? copy_str(b->navigation[pos].title, buf, cap) : book_kf8_chapter_title(b, pos, buf, cap);
+    return b->nav_count ? book_palm_copy_title(b->navigation[pos].title, buf, cap) : book_kf8_chapter_title(b, pos, buf, cap);
 }
 esp_err_t book_kf8_chapter_title(const book_kf8_t *b, size_t i, char *buf, size_t cap) {
     if (!b || i >= b->chapter_count) return ESP_ERR_INVALID_ARG;
     for (size_t n = 0; n < b->nav_count; ++n) {
-        if (b->navigation[n].chapter == i) return copy_str(b->navigation[n].title, buf, cap);
+        if (b->navigation[n].chapter == i) return book_palm_copy_title(b->navigation[n].title, buf, cap);
     }
     char name[64];
     snprintf(name, sizeof(name), ui_tr("第%u节"), (unsigned)i + 1u);
-    return copy_str(name, buf, cap);
+    return book_palm_copy_title(name, buf, cap);
 }
 esp_err_t book_kf8_chapter_name(const book_kf8_t *b, size_t i, char *buf, size_t cap) {
     if (!b || i >= b->chapter_count) return ESP_ERR_INVALID_ARG;
     char name[48];
     snprintf(name, sizeof(name), "kf8-%u.html", (unsigned)i);
-    return copy_str(name, buf, cap);
+    return book_palm_copy_title(name, buf, cap);
 }
 uint32_t book_kf8_total_bytes(const book_kf8_t *b) { return b ? b->total_bytes : 0; }
 uint32_t book_kf8_chapter_byte_offset(const book_kf8_t *b, size_t i) {
     return b && i < b->chapter_count ? b->chapters[i].byte_offset : 0;
 }
 
-esp_err_t book_kf8_load_target(book_kf8_t *b, size_t i, const char *anchor, size_t source_offset,
-                               size_t *text_offset, html_text_t *out) {
+esp_err_t book_kf8_load_projection(book_kf8_t *b, size_t i, const char *anchor, size_t source_offset,
+                               size_t *text_offset, html_text_t *out,html_body_output_t output) {
     if (!out) return ESP_ERR_INVALID_ARG;
     memset(out, 0, sizeof(*out));
     if (text_offset) *text_offset = 0;
     if (!b || i >= b->chapter_count) return ESP_ERR_INVALID_ARG;
 
     const kf8_chapter_t *ch = &b->chapters[i];
-    if (!ch->assembled_len || ch->assembled_len > KF8_CHAPTER_HARD_MAX) return ESP_ERR_INVALID_SIZE;
+    if (!ch->assembled_len || ch->assembled_len > BOOK_KF8_FLAT_CHAPTER_LIMIT) return ESP_ERR_INVALID_SIZE;
 
-    char *html = allocate(ch->assembled_len);
-    char *skel = ch->frag_count ? allocate(ch->skel_len ? ch->skel_len : 1u) : NULL;
     kf8_chapter_frag_t *cfrags = ch->frag_count ? allocate((size_t)ch->frag_count * sizeof(*cfrags)) : NULL;
-    esp_err_t err = ESP_ERR_NO_MEM;
-    if (!html || (ch->frag_count && (!skel || !cfrags))) goto done;
+    if (ch->frag_count && !cfrags) return ESP_ERR_NO_MEM;
 
-    if (!ch->frag_count) {
-        if ((err = read_raw_range(b, ch->skel_pos, ch->skel_pos + ch->skel_len, html)) != ESP_OK) goto done;
-    } else {
-        if ((err = read_raw_range(b, ch->skel_pos, ch->skel_pos + ch->skel_len, skel)) != ESP_OK) goto done;
-        size_t out_pos = 0;
-        uint32_t skel_cursor = 0;
-        for (uint32_t j = 0; j < ch->frag_count; ++j) {
-            const kf8_frag_t *f = &b->frags[ch->frag_first + j];
-            if (f->skel_ins > skel_cursor) {
-                size_t gap = f->skel_ins - skel_cursor;
-                memcpy(html + out_pos, skel + skel_cursor, gap);
-                out_pos += gap;
-                skel_cursor = f->skel_ins;
-            }
-            cfrags[j] = (kf8_chapter_frag_t){
-                .frag_id = ch->frag_first + j,
-                .assembled_off = (uint32_t)out_pos,
-                .len = f->len,
-            };
-            if (f->len) {
-                if ((err = read_raw_range(b, f->raw_off, f->raw_off + f->len, html + out_pos)) != ESP_OK) goto done;
-                out_pos += f->len;
-            }
-        }
-        if (ch->skel_len > skel_cursor) {
-            size_t tail = ch->skel_len - skel_cursor;
-            memcpy(html + out_pos, skel + skel_cursor, tail);
-            out_pos += tail;
-        }
-        if (out_pos != ch->assembled_len) { err = ESP_ERR_INVALID_SIZE; goto done; }
+    // kindle:pos 的相对偏移保持原来的组装字节语义。 / Relative kindle:pos offsets keep the original assembled byte semantics.
+    uint32_t inserted = 0;
+    for (uint32_t j = 0; j < ch->frag_count; ++j) {
+        const kf8_frag_t *f = &b->frags[ch->frag_first + j];
+        cfrags[j] = (kf8_chapter_frag_t){
+            .frag_id = ch->frag_first + j, .assembled_off = f->skel_ins + inserted, .len = f->len,
+        };
+        inserted += f->len;
     }
-    free(skel);
-    skel = NULL;
 
-    size_t css_len = 0;
-    bool css_borrowed = false;
-    char *css = chapter_css(b, html, ch->assembled_len, &css_len, &css_borrowed);
-
-    err = book_kf8_markup(html, ch->assembled_len, b->encoding, b->first_image, b->records, b->boundary,
-                          cfrags, ch->frag_count, read_flow_cb, b, css, css_len,
-                          anchor, source_offset, text_offset, out);
-    if (!css_borrowed) free(css);
+    kf8_replay_t replay={b,ch};
+    const book_palm_art_t art={b->first_image,b->records,b->boundary,true};
+    const esp_err_t err=book_kf8_project(replay_kf8,&replay,ch->assembled_len,b->encoding,art,cfrags,ch->frag_count,
+        read_flow_cb,b,chapter_css,anchor,source_offset,text_offset,out,output);
 
     if (err == ESP_OK) {
         for (size_t n = 0; n < b->nav_count; ++n) {
             if (b->navigation[n].chapter != i) continue;
-            size_t title_len = strlen(b->navigation[n].title);
-            for (size_t j = 0; j < out->count; ++j) {
-                blk_t *block = &out->blocks[j];
-                size_t from = block->offset, blen = block->len;
-                while (blen && isspace((unsigned char)out->utf8[from])) { ++from; --blen; }
-                while (blen && isspace((unsigned char)out->utf8[from + blen - 1u])) --blen;
-                if (block->image < 0 && !block->linked && !block->auxiliary && blen == title_len &&
-                    !memcmp(out->utf8 + from, b->navigation[n].title, blen)) {
-                    block->heading = true;
-                    block->heading_level = 1;
-                    block->chapter_start = true;
-                    break;
-                }
-            }
+            book_palm_mark_heading(out,b->navigation[n].title);
         }
     }
 
-done:
-    free(html);
-    free(skel);
     free(cfrags);
     return err;
 }
 
-/* ---- 跨章脚注按需解析 / On-demand cross-chapter footnote resolution ---- */
-
-#define KF8_NOTE_LOOKBACK 512u
-#define KF8_NOTE_WINDOW 8192u
-#define KF8_NOTE_NEXT_MAX 4096u
-#define KF8_NOTE_CHAPTER_MAX (256u * 1024u)
-#define KF8_NOTE_PSRAM_RESERVE (512u * 1024u)
-
-static size_t trim_slice_head(const char *s, size_t local_off) {
-    for (size_t i = 0; i < local_off; ++i) {
-        if (s[i] == '<') return i;
-        if (s[i] == '>') return i + 1u;
-    }
-    return local_off;
+esp_err_t book_kf8_load_target(book_kf8_t *b, size_t i, const char *anchor, size_t source_offset,
+                               size_t *text_offset, html_text_t *out) {
+    return book_kf8_load_projection(b,i,anchor,source_offset,text_offset,out,HTML_BODY_FLOW);
 }
 
-static size_t trim_slice_tail(const char *s, size_t len, size_t min_len, uint32_t encoding) {
-    if (encoding == 65001u && len > min_len) {
-        size_t back = 0;
-        while (len - back > min_len && back < 4u && ((uint8_t)s[len - 1u - back] & 0xc0u) == 0x80u) {
-            ++back;
-        }
-        if (len - back > min_len) {
-            uint8_t lead = (uint8_t)s[len - 1u - back];
-            size_t need = (lead & 0x80u) == 0u ? 1u :
-                          (lead & 0xe0u) == 0xc0u ? 2u :
-                          (lead & 0xf0u) == 0xe0u ? 3u :
-                          (lead & 0xf8u) == 0xf0u ? 4u : 1u;
-            if (back + 1u < need) len -= (back + 1u);
-        }
-    }
-    for (size_t i = len; i > min_len; --i) {
-        if (s[i - 1u] == '>') break;
-        if (s[i - 1u] == '<') {
-            len = i - 1u;
-            break;
-        }
-    }
-    return len;
-}
-
-static bool parse_part_chapter(const char *path, size_t *chapter_out) {
+bool book_kf8_compat_part(const char *path, size_t *chapter_out) {
     if (!path || !*path || strstr(path, "..") || strchr(path, ':')) return false;
     const char *base = strrchr(path, '/');
     base = base ? base + 1 : path;
@@ -1650,157 +1722,20 @@ static bool parse_part_chapter(const char *path, size_t *chapter_out) {
     return true;
 }
 
-static esp_err_t resolve_pos_note(book_kf8_t *b, uint32_t fid, uint32_t foff, char *out, size_t cap) {
-    if (fid >= b->frag_count || foff >= b->frags[fid].len) return ESP_ERR_NOT_FOUND;
-    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < KF8_NOTE_PSRAM_RESERVE) return ESP_ERR_NO_MEM;
-
-    const kf8_frag_t *f = &b->frags[fid];
-    uint32_t start = foff > KF8_NOTE_LOOKBACK ? foff - KF8_NOTE_LOOKBACK : 0u;
-    uint32_t avail = f->len - foff;
-    uint32_t take = avail > KF8_NOTE_WINDOW ? KF8_NOTE_WINDOW : avail;
-    uint32_t end = foff + take;
-    uint32_t extra = 0u;
-    bool next_truncated = false;
-    if (avail < 1024u && fid + 1u < b->frag_count) {
-        for (size_t c = 0; c < b->chapter_count; ++c) {
-            const kf8_chapter_t *ch = &b->chapters[c];
-            if (fid >= ch->frag_first && fid + 1u < ch->frag_first + ch->frag_count) {
-                uint32_t nlen = b->frags[fid + 1u].len;
-                extra = nlen > KF8_NOTE_NEXT_MAX ? KF8_NOTE_NEXT_MAX : nlen;
-                next_truncated = extra < nlen;
-                break;
-            }
-        }
-    }
-    size_t slice_len = (size_t)(end - start) + (size_t)extra;
-    char *slice = allocate(slice_len);
-    if (!slice) return ESP_ERR_NO_MEM;
-    esp_err_t err = read_raw_range(b, f->raw_off + start, f->raw_off + end, slice);
-    if (err == ESP_OK && extra) {
-        err = read_raw_range(b, b->frags[fid + 1u].raw_off,
-                             b->frags[fid + 1u].raw_off + extra, slice + (end - start));
-    }
-    if (err != ESP_OK) {
-        free(slice);
-        return err;
-    }
-
-    size_t local_off = (size_t)(foff - start);
-    size_t head_trim = start ? trim_slice_head(slice, local_off) : 0u;
-    const char *sub = slice + head_trim;
-    size_t sub_len = slice_len - head_trim;
-    size_t sub_off = local_off - head_trim;
-    if (end < f->len || next_truncated) {
-        sub_len = trim_slice_tail(sub, sub_len, sub_off + 1u, b->encoding);
-    }
-
-    html_text_t tmp = {0};
-    size_t text_offset = SIZE_MAX;
-    err = book_kf8_markup(sub, sub_len, b->encoding, b->first_image, b->records, b->boundary,
-                          NULL, 0, NULL, NULL, NULL, 0, NULL, sub_off, &text_offset, &tmp);
-    free(slice);
-    if (err != ESP_OK) return err;
-    bool ok = text_offset < tmp.len &&
-              html_text_extract_note(tmp.utf8, tmp.len, tmp.blocks, tmp.count, text_offset, out, cap);
-    html_text_free(&tmp);
-    return ok ? ESP_OK : ESP_ERR_NOT_FOUND;
-}
-
-static esp_err_t resolve_chapter_anchor_note(book_kf8_t *b, size_t target_ch,
-                                             const char *frag, size_t frag_len, char *out, size_t cap) {
-    if (target_ch >= b->chapter_count) return ESP_ERR_NOT_FOUND;
-    const kf8_chapter_t *ch = &b->chapters[target_ch];
-    if (!ch->assembled_len || ch->assembled_len > KF8_NOTE_CHAPTER_MAX) return ESP_ERR_INVALID_SIZE;
-    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < KF8_NOTE_PSRAM_RESERVE) return ESP_ERR_NO_MEM;
-
-    char *html = allocate(ch->assembled_len);
-    char *skel = ch->frag_count ? allocate(ch->skel_len ? ch->skel_len : 1u) : NULL;
-    esp_err_t err = ESP_ERR_NO_MEM;
-    if (!html || (ch->frag_count && !skel)) {
-        free(html);
-        free(skel);
-        return err;
-    }
-    if (!ch->frag_count) {
-        err = read_raw_range(b, ch->skel_pos, ch->skel_pos + ch->skel_len, html);
-    } else {
-        err = read_raw_range(b, ch->skel_pos, ch->skel_pos + ch->skel_len, skel);
-        size_t out_pos = 0;
-        uint32_t skel_cursor = 0;
-        for (uint32_t j = 0; err == ESP_OK && j < ch->frag_count; ++j) {
-            const kf8_frag_t *f = &b->frags[ch->frag_first + j];
-            if (f->skel_ins > skel_cursor) {
-                size_t gap = f->skel_ins - skel_cursor;
-                memcpy(html + out_pos, skel + skel_cursor, gap);
-                out_pos += gap;
-                skel_cursor = f->skel_ins;
-            }
-            if (f->len) {
-                err = read_raw_range(b, f->raw_off, f->raw_off + f->len, html + out_pos);
-                out_pos += f->len;
-            }
-        }
-        if (err == ESP_OK && ch->skel_len > skel_cursor) {
-            size_t tail = ch->skel_len - skel_cursor;
-            memcpy(html + out_pos, skel + skel_cursor, tail);
-            out_pos += tail;
-        }
-        if (err == ESP_OK && out_pos != ch->assembled_len) err = ESP_ERR_INVALID_SIZE;
-    }
-    free(skel);
-    if (err != ESP_OK) {
-        free(html);
-        return err;
-    }
-
-    html_text_t tmp = {0};
-    err = book_kf8_markup(html, ch->assembled_len, b->encoding, b->first_image, b->records, b->boundary,
-                          NULL, 0, NULL, NULL, NULL, 0, NULL, SIZE_MAX, NULL, &tmp);
-    free(html);
-    if (err != ESP_OK) return err;
-    size_t anchor_off = SIZE_MAX;
-    bool ok = html_text_find_anchor(&tmp, frag, frag_len, &anchor_off) &&
-              html_text_extract_note(tmp.utf8, tmp.len, tmp.blocks, tmp.count, anchor_off, out, cap);
-    html_text_free(&tmp);
-    return ok ? ESP_OK : ESP_ERR_NOT_FOUND;
-}
-
-esp_err_t book_kf8_resolve_note(book_kf8_t *b, size_t current_chapter,
-                                const char *href, size_t href_len, char *out, size_t cap) {
-    if (out && cap) out[0] = 0;
-    if (!b || !href || !href_len || !out || cap < 5u) return ESP_ERR_INVALID_ARG;
-    if (href_len > 8u && !memcmp(href, "kf8-pos:", 8)) {
-        const char *rest = href + 8;
-        size_t rest_len = href_len - 8u;
-        const char *colon = memchr(rest, ':', rest_len);
-        if (!colon || colon == rest || colon + 1 >= rest + rest_len) return ESP_ERR_INVALID_ARG;
-        uint32_t fid = 0, foff = 0;
-        if (!book_mobi_number(rest, (size_t)(colon - rest), &fid) ||
-            !book_mobi_number(colon + 1, (size_t)(rest + rest_len - (colon + 1)), &foff)) {
-            return ESP_ERR_INVALID_ARG;
-        }
-        return resolve_pos_note(b, fid, foff, out, cap);
-    }
-    const char *hash = memchr(href, '#', href_len);
-    if (!hash || hash == href || hash + 1 >= href + href_len) return ESP_ERR_NOT_FOUND;
-    char path[160], frag[128];
-    size_t path_len = 0, frag_len = 0;
-    if (!html_text_decode_uri(href, (size_t)(hash - href), path, sizeof(path), &path_len) ||
-        !html_text_decode_uri(hash + 1, href_len - (size_t)(hash + 1 - href), frag, sizeof(frag), &frag_len) ||
-        !path_len || !frag_len) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    size_t target_ch = 0;
-    if (!parse_part_chapter(path, &target_ch) || target_ch == current_chapter) return ESP_ERR_NOT_FOUND;
-    return resolve_chapter_anchor_note(b, target_ch, frag, frag_len, out, cap);
-}
-
 /* ---- 图片、封面与独立元数据 / Images, covers and independent metadata ---- */
 
 static bool image_record(const book_kf8_t *b, const char *src, uint32_t *index) {
-    return b && src && !strncmp(src, "kf8-", 4) &&
-           book_mobi_number(src + 4, strlen(src + 4), index) &&
-           *index >= b->first_image && *index < b->records && *index != b->boundary;
+    if (!b || !src) return false;
+    if (strncmp(src,"kf8-",4))
+        return book_kf8_resolve_embed_uri(src,strlen(src),b->first_image,b->records,b->boundary,index);
+    return book_mobi_number(src+4,strlen(src+4),index) &&
+        *index>=b->first_image && *index<b->records && *index!=b->boundary;
+}
+
+uint64_t book_kf8_asset_key(const book_kf8_t *b,const char *src) {
+    uint32_t index;
+    if (!image_record(b,src,&index)) return 0;
+    return (uint64_t)b->record[index].offset<<32 | b->record[index+1u].offset;
 }
 
 static bool detect_image_signature(const uint8_t *sig, size_t len, bool *is_png, bool *is_jpeg) {
@@ -1922,8 +1857,8 @@ esp_err_t book_kf8_metadata(const char *path, char *title, size_t title_cap,
     esp_err_t err = headers(path, &b);
     if (err != ESP_OK) return err;
     metadata_write(b);
-    err = copy_str(b->metadata.title, title, title_cap);
-    if (err == ESP_OK) err = copy_str(b->metadata.author, author, author_cap);
+    err = book_palm_copy_title(b->metadata.title, title, title_cap);
+    if (err == ESP_OK) err = book_palm_copy_title(b->metadata.author, author, author_cap);
     book_kf8_close(b);
     return err;
 }
@@ -1934,7 +1869,7 @@ esp_err_t book_kf8_metadata_cached(const char *source, char *title, size_t title
     title[0] = author[0] = 0;
     char path[KF8_PATH_CAP];
     book_index_cache_header_t key;
-    if (!book_index_cache_prepare(source, "azw3-meta", KF8_CACHE_VERSION, path, sizeof(path), &key)) {
+    if (!book_index_cache_prepare(source, "azw3-meta", KF8_META_CACHE_VERSION, path, sizeof(path), &key)) {
         return ESP_ERR_NOT_FOUND;
     }
     FILE *f = book_index_cache_open_read(path, &key);
@@ -1944,7 +1879,7 @@ esp_err_t book_kf8_metadata_cached(const char *source, char *title, size_t title
     bool ok = fread(&meta, sizeof(meta), 1, f) == 1 &&
               fread(&checksum, sizeof(checksum), 1, f) == 1 &&
               fgetc(f) == EOF &&
-              checksum == hash_bytes(2166136261u, &meta, sizeof(meta)) &&
+              checksum == re_legacy_hash(2166136261u, &meta, sizeof(meta)) &&
               memchr(meta.title, 0, sizeof(meta.title)) != NULL &&
               memchr(meta.author, 0, sizeof(meta.author)) != NULL;
     fclose(f);
@@ -1952,8 +1887,8 @@ esp_err_t book_kf8_metadata_cached(const char *source, char *title, size_t title
         !book_mobi_utf8(meta.author, strlen(meta.author))) {
         return ESP_ERR_INVALID_RESPONSE;
     }
-    esp_err_t err = copy_str(meta.title, title, title_cap);
-    return err == ESP_OK ? copy_str(meta.author, author, author_cap) : err;
+    esp_err_t err = book_palm_copy_title(meta.title, title, title_cap);
+    return err == ESP_OK ? book_palm_copy_title(meta.author, author, author_cap) : err;
 }
 
 #if CONFIG_READER_PERF && CONFIG_READER_MEMORY
@@ -1970,3 +1905,18 @@ void book_kf8_memory_stats(const book_kf8_t *b, reader_source_memory_stats_t *st
     stats->open_files += b->file != NULL;
 }
 #endif
+
+esp_err_t book_kf8_resource(book_kf8_t *b, size_t i, const char *href, size_t limit,
+                             re_doc_sink_fn sink, void *ctx) {
+    if (!b || i >= b->chapter_count || !href || !limit || !sink) return ESP_ERR_INVALID_ARG;
+    uint32_t flow;
+    if (!book_kf8_parse_flow_uri(href, strlen(href), &flow) || flow >= b->flow_count) return ESP_ERR_NOT_FOUND;
+    uint32_t start = b->flows[flow].start, end = b->flows[flow].end;
+    if (end < start || end - start > limit) return ESP_ERR_INVALID_SIZE;
+    if (end == start) return ESP_OK;
+    kf8_range_reader_t reader;
+    esp_err_t err = range_reader_init(&reader, b);
+    if (err == ESP_OK) err = stream_raw_range(&reader, start, end, sink, ctx);
+    range_reader_close(&reader);
+    return err;
+}

@@ -37,12 +37,7 @@ static inline uint32_t book_percent_to_bytes(uint32_t total, unsigned pct) {
 
 /// 将源字节范围 [start, end] 内的目标字节反算为章内 UTF-8 字节偏移（0..len）。
 /// Invert book_position_bytes: map a target source byte in [start, end] to a UTF-8 offset in [0, len].
-static inline size_t book_offset_from_bytes(uint32_t start, uint32_t end,
-                                            uint32_t target, size_t len) {
-    if (end <= start || !len || target <= start) return 0;
-    if (target >= end) return len;
-    return (size_t)((uint64_t)(target - start) * (uint64_t)len / (uint64_t)(end - start));
-}
+size_t book_offset_from_bytes(uint32_t start,uint32_t end,uint32_t target,size_t len);
 
 enum {
     /// 基线每帧 1/32 递推，50ms 采样下时间常数约 1.6s：慢倾斜跟得上，甩动半程拖不走。

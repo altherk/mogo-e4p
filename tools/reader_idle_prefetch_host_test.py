@@ -64,7 +64,9 @@ static atomic_llong fake_us;
 static int64_t esp_timer_get_time(void){return atomic_fetch_add(&fake_us,1000);}
 static pthread_mutex_t row_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t row_cond=PTHREAD_COND_INITIALIZER;
-static bool gate_rows;
+static bool gate_rows,fail_stage;
+static unsigned remaining_stage;
+static int book_layout_prefetch_step(size_t page){(void)page;if(fail_stage)return -1;if(!remaining_stage)return 1;--remaining_stage;return 0;}
 static unsigned row_entries,row_permits;
 static int book_layout_draw_slice(uint8_t *fb,size_t page,EpdRect area,int px,book_layout_draw_cursor_t *cursor){
  (void)area;assert(px==48&&(page==s_page+1||page==s_page));if(fail_draw)return -1;
@@ -157,6 +159,15 @@ int main(void){touch_t touch={0};app_ctx_t ctx={.touch=&touch};
  old=work;reader_prefetch_idle(&ctx);assert(work>old&&work<=old+8&&s_next_page==-1);
  ++generation;assert(!reader_prefetch_resume(s_prep_page));invalidate_prep();
  fail_task=true;assert(!kick_prep());fail_task=false;fail_draw=true;reader_prefetch_idle(&ctx);assert(s_prep_page==-1&&s_next_page==-1);fail_draw=false;
+ // 布局候选未封页时不清屏、不画正文，也不可发布预绘帧。
+ // While a layout candidate is incomplete, do not clear the frame, draw body text or publish a frame.
+ fail_task=true;assert(!kick_prep());fail_task=false;
+ memset(s_next_fb,0x5a,s_prep_bytes);old=work;remaining_stage=2;
+ assert(reader_prefetch_step()==0&&reader_prefetch_step()==0&&work==old&&s_next_fb[0]==0x5a);
+ assert(!reader_prefetch_resume(s_prep_page)&&!reader_prefetch_frame(s_prep_page));
+ assert(reader_prefetch_step()==0&&work==old+1&&s_next_fb[1]==0xff);
+ invalidate_prep();fail_task=true;assert(!kick_prep());fail_task=false;fail_stage=true;
+ assert(reader_prefetch_step()==-1&&s_prep_page==-1&&s_next_page==-1);fail_stage=false;
  invalidate_prep();images=true;assert(!kick_prep());
  night=true;assert(s_page>0&&s_page<499);
  size_t target=0;assert(reader_prefetch_target(&target)&&target==s_page+1);

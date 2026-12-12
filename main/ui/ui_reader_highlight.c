@@ -36,9 +36,9 @@ static void draw_clamped_rect(uint8_t *fb, int x0, int y0, int x1, int y1, int w
     if (x1 > x0 && y1 > y0) ui_fill_rect_fast((EpdRect){x0, y0, x1 - x0, y1 - y0}, gray, fb);
 }
 
-void ui_reader_highlight_draw_saved(uint8_t *fb, const book_highlights_t *highlights, uint16_t chapter,
+void ui_reader_highlight_draw_projected(uint8_t *fb, const book_highlights_t *highlights, uint16_t chapter,
                                     uint32_t skip_id, const book_layout_glyph_t *glyphs, size_t glyph_count,
-                                    bool vertical, bool reading_line_active) {
+                                    bool vertical, bool reading_line_active,ui_highlight_range_fn project) {
     if (!fb || !highlights || !highlights->count || !glyphs || !glyph_count) return;
     const int width = epd_rotated_display_width();
     const int height = epd_rotated_display_height();
@@ -50,11 +50,14 @@ void ui_reader_highlight_draw_saved(uint8_t *fb, const book_highlights_t *highli
         if (e->chapter != chapter) continue;
         if (skip_id && e->id == skip_id) continue;
 
+        uint32_t start=e->start_byte,end=e->end_byte;
+        if (project) project(e,&start,&end);
+        if (start>=end) continue;
         hl_span_t spans[64];
         size_t span_count = 0;
         for (size_t i = 0; i < glyph_count; ++i) {
             uint32_t gs = glyphs[i].start, ge = gs + glyphs[i].length;
-            if (ge <= e->start_byte || gs >= e->end_byte) continue;
+            if (ge<=start || gs>=end) continue;
             if (!vertical) {
                 int gx0 = glyphs[i].x, gx1 = glyphs[i].x + glyphs[i].width;
                 int base = glyphs[i].y + glyphs[i].height;
@@ -108,6 +111,12 @@ void ui_reader_highlight_draw_saved(uint8_t *fb, const book_highlights_t *highli
             }
         }
     }
+}
+
+void ui_reader_highlight_draw_saved(uint8_t *fb,const book_highlights_t *highlights,uint16_t chapter,
+                                    uint32_t skip_id,const book_layout_glyph_t *glyphs,size_t glyph_count,
+                                    bool vertical,bool reading_line_active) {
+    ui_reader_highlight_draw_projected(fb,highlights,chapter,skip_id,glyphs,glyph_count,vertical,reading_line_active,NULL);
 }
 
 /* ---- 悬浮操作框 / Floating action popup ---- */

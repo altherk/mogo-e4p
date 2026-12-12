@@ -19,6 +19,18 @@ typedef enum {
     READER_PERF_DISPLAY,
     READER_PERF_JOIN,
     READER_PERF_LOCK,
+    READER_PERF_CLOSE_SAVE,
+    READER_PERF_CLOSE_TICKET,
+    READER_PERF_CLOSE_JOURNAL,
+    READER_PERF_CLOSE_RELEASE,
+    READER_PERF_CLOSE_FONT,
+    READER_PERF_CLOSE_COVERS,
+    READER_PERF_SAVE_EXCERPT,
+    READER_PERF_SAVE_RECORD,
+    READER_PERF_SAVE_LAST,
+    READER_PERF_SAVE_FRESH,
+    READER_PERF_SAVE_REUSE,
+    READER_PERF_SAVE_PUBLISH,
     READER_PERF_STAGE_COUNT
 } reader_perf_stage_t;
 
@@ -33,6 +45,16 @@ typedef struct {
 void reader_perf_input_begin(void);
 /// UI 线程开始一次操作，未呈现的旧操作记为未完成。/ Begin on the UI thread; an unpresented prior operation is incomplete.
 void reader_perf_begin(const char *operation);
+/// 以下状态仅由 UI 线程更新。错误页不算操作成功。/ UI-only request state; drawing an error page is not success.
+void reader_perf_request(const char *operation);
+/// 确认目标已就绪，可按真实落点重分类，保留原起点。/ Commit the actual destination without resetting timing.
+void reader_perf_commit(const char *operation);
+/// 等待隐藏页扫描，保留跨轮次的开书样本。/ Keep an open sample across hidden-page scan iterations.
+void reader_perf_defer_open(void);
+/// 推屏或本轮结束；跳过仍在等待的开书样本。/ Finish at presentation or loop end unless an open is deferred.
+void reader_perf_frame_end(bool presented);
+/// 首页仅接手离开阅读页的关书样本。/ Home only completes a reader exit sample.
+bool reader_perf_home_close_active(void);
 /// 所有借用字体的任务交还后，由 UI 线程完成并输出一条样本。/ Finish and emit on the UI thread after all font borrowers have returned.
 void reader_perf_finish(bool presented);
 /// 获取可跨线程累计的阶段计时。/ Start a stage that may accumulate across tasks.

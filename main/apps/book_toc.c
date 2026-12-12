@@ -6,9 +6,12 @@
  * User fix: book/chapter names share the active system title path with native sizes, stable whole-line font selection and gray antialiasing, without enlarged bitmap supplements.
  * 用户2026-11-27修订：目录页与跳转弹窗改用纯白卡片，当前章节改为加粗黑框加右侧实心黑圆点（移除灰底与「当前」字样以减轻正文残影）；底栏升级为全书阅读进度百分比跳转入口，分页栏中间页码胶囊保留目录跳页入口。
  * User revision 2026-11-27: use pure-white cards throughout TOC and its jump modal, highlight the active chapter with a thicker black border and right-side solid black dot instead of a gray fill or text badge to reduce body-text ghosting, upgrade the footer bar to whole-book reading progress jump, and retain TOC-page jump on the center page pill.
+ * 冻结：折叠只改显示映射；点击缩进箭头不能跳正文，现行白底与选中态保持。原因：浏览结构不能移动阅读进度。
+ * Frozen: Collapse changes row projection only; tapping its arrow never moves reading position. Retain white cards and selection styling so structural browsing does not move progress.
  */
 #include "../ui/ui_locale.h"
 #include "book_toc.h"
+#include "../reader_engine/re_toc.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -21,6 +24,59 @@ enum { TOC_LEFT = 36, TOC_RIGHT = 648, TOC_ROW_TOP = 252,
 
 int book_toc_pages(size_t chapters) {
     return chapters ? (int)(1 + (chapters - 1) / BOOK_TOC_ROWS) : 1;
+}
+
+static re_toc_view_t toc_view;
+
+void book_toc_clear(void) {
+    re_toc_view_reset(&toc_view, 0);
+}
+
+int book_toc_prepare(size_t count, size_t current) {
+    if (toc_view.count != count) re_toc_view_reset(&toc_view, count);
+    re_toc_view_reveal(&toc_view, current, book_navigation_level);
+    size_t row = re_toc_view_row(&toc_view, current, book_navigation_level);
+    return row == SIZE_MAX ? 0 : (int)(row / BOOK_TOC_ROWS);
+}
+
+size_t book_toc_visible_count(size_t count) {
+    return toc_view.count == count ? toc_view.visible : count;
+}
+
+static size_t toc_page_entries(int page, size_t count, size_t out[BOOK_TOC_ROWS]) {
+    if (page < 0 || page >= book_toc_pages(book_toc_visible_count(count))) return 0;
+    size_t start = (size_t)page * BOOK_TOC_ROWS;
+    if (toc_view.count == count)
+        return re_toc_view_window(&toc_view, start, out, BOOK_TOC_ROWS, book_navigation_level);
+    size_t n = 0;
+    while (start < count && n < BOOK_TOC_ROWS) out[n++] = start++;
+    return n;
+}
+
+void book_toc_warm_page(int page, size_t count) {
+    size_t indices[BOOK_TOC_ROWS];
+    size_t n = toc_page_entries(page, count, indices);
+    char title[160];
+    for (size_t i = 0; i < n; ++i)
+        if (book_navigation_title_cached(indices[i], title, sizeof(title)) != ESP_OK)
+            (void)book_navigation_title(indices[i], title, sizeof(title));
+}
+
+int book_toc_toggle(int hit) {
+    if (hit > BOOK_TOC_TOGGLE_BASE) return -1;
+    size_t entry = (size_t)((int64_t)BOOK_TOC_TOGGLE_BASE - hit);
+    if (!re_toc_view_toggle(&toc_view, entry, book_navigation_level)) return -1;
+    size_t row = re_toc_view_row(&toc_view, entry, book_navigation_level);
+    return row == SIZE_MAX ? -1 : (int)(row / BOOK_TOC_ROWS);
+}
+
+static bool toc_parent(size_t count, size_t entry) {
+    return toc_view.count == count && re_toc_view_has_children(&toc_view, entry, book_navigation_level);
+}
+
+static int toc_indent(size_t entry) {
+    uint8_t level = book_navigation_level(entry);
+    return 24 * (level < 3 ? level : 3);
 }
 
 EpdRect book_toc_row_rect(int row) {
@@ -88,10 +144,15 @@ int book_toc_hit(uint16_t x, uint16_t y, int page, size_t chapters) {
         if (x >= 548 && x < 648) return BOOK_TOC_SKIP_NEXT;
     }
     if (x >= 36 && x < 648 && y >= 1100 && y < 1174) return BOOK_TOC_JUMP;
-    for (int row = 0; row < BOOK_TOC_ROWS; ++row) {
-        size_t index = (size_t)page * BOOK_TOC_ROWS + row;
-        if (index >= chapters) break;
-        if (ui_rect_hit(book_toc_row_rect(row), x, y)) return (int)index;
+    size_t indices[BOOK_TOC_ROWS];
+    size_t n = toc_page_entries(page, chapters, indices);
+    for (size_t row = 0; row < n; ++row) {
+        size_t index = indices[row];
+        EpdRect box = book_toc_row_rect((int)row);
+        if (!ui_rect_hit(box, x, y)) continue;
+        if (toc_parent(chapters, index) && (book_navigation_chapter(index) == SIZE_MAX ||
+                x < box.x + toc_indent(index) + 50)) return BOOK_TOC_TOGGLE_BASE - (int)index;
+        return (int)index;
     }
     return -1;
 }
@@ -139,6 +200,15 @@ static void toc_pill(uint8_t *fb, EpdRect rect, const char *text, int px, bool s
     ui_text_box(fb, ui_inset_rect(rect, 8), px, label, EPD_DRAW_ALIGN_CENTER, false);
 }
 
+static void toc_draw_disclosure(uint8_t *fb, int x, int y, bool closed) {
+    for (int i = 0; i < 7; ++i) {
+        int span = 13 - 2 * i;
+        EpdRect r = closed ? (EpdRect){x + i, y - span / 2, 1, span} :
+                             (EpdRect){x - span / 2, y + i - 3, span, 1};
+        ui_fill_rect_fast(r, UI_GRAY_BLACK, fb);
+    }
+}
+
 void book_toc_render(uint8_t *fb, const char *book_title, size_t chapters,
                      size_t current, int page, unsigned reading_percent,
                      const char *message) {
@@ -163,33 +233,41 @@ void book_toc_render(uint8_t *fb, const char *book_title, size_t chapters,
     } else if (!chapters) {
         ui_text_box(fb, (EpdRect){72, 408, 540, 72}, 25, "这本书没有可用目录", EPD_DRAW_ALIGN_CENTER, false);
     } else {
-        for (int row = 0; row < BOOK_TOC_ROWS; ++row) {
-            size_t index = (size_t)page * BOOK_TOC_ROWS + row;
-            if (index >= chapters) break;
+        size_t indices[BOOK_TOC_ROWS];
+        size_t n = toc_page_entries(page, chapters, indices);
+        for (size_t row = 0; row < n; ++row) {
+            size_t index = indices[row];
             size_t source_index = book_navigation_chapter(index);
-            if (source_index == SIZE_MAX) break;
-            EpdRect r = book_toc_row_rect(row);
+            EpdRect r = book_toc_row_rect((int)row);
+            int indent = toc_indent(index);
+            bool parent = toc_parent(chapters, index);
             bool selected = index == current;
             ui_fill_round_rect(fb, r, 20, UI_GRAY_WHITE);
             toc_border(fb, r, 20, selected);
             char number[16]; snprintf(number, sizeof(number), "%02u", (unsigned)index + 1);
-            ui_text_box(fb, (EpdRect){r.x + 14, r.y + 11, 58, 72}, 21, number, EPD_DRAW_ALIGN_LEFT, false);
+            if (parent) toc_draw_disclosure(fb, r.x + indent + 20, r.y + r.height / 2,
+                                            re_toc_view_closed(&toc_view, index));
+            ui_text_box(fb, (EpdRect){r.x + indent + (parent ? 48 : 14), r.y + 11, 49, 72},
+                        21, number, EPD_DRAW_ALIGN_LEFT, false);
             char raw[160] = "", label[160];
-            if (book_navigation_title(index, raw, sizeof(raw)) != ESP_OK || !raw[0])
+            if (book_navigation_title_cached(index, raw, sizeof(raw)) != ESP_OK || !raw[0])
                 snprintf(raw, sizeof(raw), ui_tr("第 %u 节"), (unsigned)index + 1);
-            char spine_default[32];
-            snprintf(spine_default, sizeof(spine_default), ui_tr("第 %u 节"), (unsigned)source_index + 1);
-            if (strcmp(raw, spine_default) == 0)
-                snprintf(raw, sizeof(raw), ui_tr("第 %u 节"), (unsigned)index + 1);
+            if (source_index != SIZE_MAX) {
+                char spine_default[32];
+                snprintf(spine_default, sizeof(spine_default), ui_tr("第 %u 节"), (unsigned)source_index + 1);
+                if (strcmp(raw, spine_default) == 0)
+                    snprintf(raw, sizeof(raw), ui_tr("第 %u 节"), (unsigned)index + 1);
+            }
             one_line(label, sizeof(label), raw);
             if (!label[0]) snprintf(label, sizeof(label), ui_tr("第 %u 节"), (unsigned)index + 1);
-            toc_title(fb, (EpdRect){r.x + 79, r.y + 9, selected ? 468 : 495, 76}, 30, label,
+            int inset = indent + (parent ? 105 : 79);
+            toc_title(fb, (EpdRect){r.x + inset, r.y + 9, (selected ? 547 : 574) - inset, 76}, 30, label,
                       UI_GRAY_WHITE);
             if (selected)
                 epd_fill_circle(r.x + r.width - 34, r.y + r.height / 2, 8, UI_GRAY_BLACK, fb);
         }
     }
-    const int pages = book_toc_pages(chapters);
+    const int pages = book_toc_pages(book_toc_visible_count(chapters));
     toc_pill(fb, (EpdRect){36, 1018, 100, 68}, "« 10页", 24, false);
     toc_pill(fb, (EpdRect){146, 1018, 112, 68}, "‹ 上页", 26, false);
     char position[32]; snprintf(position, sizeof(position), "%02d / %02d", page + 1, pages);

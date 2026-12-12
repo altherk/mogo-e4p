@@ -27,8 +27,7 @@ def function(name, path):
     return text[start.start():at]
 
 
-unit = re.search(r'^#define READER_HEADING_TITLE_BYTES[^\n]*',
-                 (ROOT / 'main/ui/ui_reader_heading.h').read_text(), re.M)[0] + '\n' + r'''
+unit = r'''
 #define READER_WIDTH 684
 #define READER_HEIGHT 1216
 #define READER_BAR_TOP 1096
@@ -63,10 +62,9 @@ static bool statusbar_on=true,s_reader_progress_bar=true;
 static int s_chrome_height[2]={80,57};
 static bool s_chrome_visible[2]={true,true};
 static int s_reader_panel=READER_PANEL_NONE,s_px=48;
-static char s_chapter_heading_title[128]="",s_chapter_heading_label[64]="",s_reader_notice[64]="";
+static char s_reader_notice[64]="";
 static const char s_landscape_turn_notice[] = "横屏阅读\n仅支持普通翻页";
 static bool s_landscape_notice_open, s_landscape_notice_mute;
-static int s_chapter_lead_height,s_chapter_lead_width;
 // 桩：只有正文与页眉/页脚/状态栏计数，别的页面函数都不参与。
 // Stubs: only the body and a chrome call count; no other page function takes part.
 static int chrome_calls;
@@ -79,24 +77,23 @@ static void ui_reader_notice_draw(uint8_t *fb,const char *message,unsigned scale
 static void ui_reader_notice_confirm_draw(uint8_t *fb,const char *message,const char *checkbox,const char *confirm,bool muted,unsigned scale){(void)fb;(void)message;(void)checkbox;(void)confirm;(void)muted;(void)scale;}
 static void ui_text_set_system_scale(bool on){(void)on;}
 static void ui_nav_status(uint8_t *fb){(void)fb;++chrome_calls;}
-static void draw_reader_header(uint8_t *fb){(void)fb;++chrome_calls;}
-static bool book_layout_page_has_chapter_lead(size_t page){return page==0;}
-static int book_layout_chapter_lead_y(size_t page){(void)page;return 0;}
-static void draw_vertical_heading(uint8_t *fb,EpdRect body){(void)fb;(void)body;++chrome_calls;}
-static void draw_vertical_heading_text(uint8_t *fb,EpdRect body,const char *title,const char *label){(void)title;(void)label;draw_vertical_heading(fb,body);}
 static bool book_layout_page_chapter_title(size_t page,char *title,size_t capacity){(void)page;if(capacity)title[0]=0;return false;}
 // 题头带与样式编号按固件取值；这个测试只关心正文是否被外框擦掉。
 // Band and style index match the firmware; this test only checks the body surviving the chrome.
 enum {APP_BOOK_TITLE_STYLE_PLAIN=3};
 #define APP_BOOK_TITLE_SIZE_DEFAULT 48
-static unsigned app_settings_book_title_style(void){return APP_BOOK_TITLE_STYLE_PLAIN;}
 static const char *reader_background_path(void){return "grid";}
-static unsigned app_settings_book_title_size(void){return APP_BOOK_TITLE_SIZE_DEFAULT;}
 // 题头带高按固件取值；draw_reader_outer 的实参要和真源码一致。
 // The band height matches the firmware; draw_reader_outer passes it straight from the real source.
-static EpdRect reader_heading_band(int top){return (EpdRect){36,top,612,294};}
-static void draw_reader_title_style(uint8_t *fb,EpdRect band,int style,int size,const char *label,const char *title){(void)fb;(void)band;(void)style;(void)size;(void)label;(void)title;++chrome_calls;}
-static void draw_reader_images(uint8_t *fb,size_t page,EpdRect body){(void)fb;(void)page;(void)body;}
+static const char *app_settings_book_background_path(void){return reader_background_path();}
+static bool reader_images_hidden(void){return false;}
+static void reader_view_images(uint8_t *fb,size_t page,EpdRect body,size_t current,size_t chapter,int top,bool hidden,bool bg){
+    (void)fb;(void)page;(void)body;(void)current;(void)chapter;(void)top;(void)hidden;(void)bg;
+}
+static unsigned adoptions;
+static size_t adopted_page;
+static void book_layout_adopt_page(size_t page){++adoptions;adopted_page=page;}
+static size_t fb_bytes(void){return (size_t)UI_LOCK_HEIGHT*UI_LOCK_WIDTH/2;}
 static size_t marked_page=SIZE_MAX;
 static bool bookmark_page_marked(size_t page){return page==marked_page;}
 static void draw_reader_panel(uint8_t *fb){(void)fb;++chrome_calls;}
@@ -143,8 +140,9 @@ static void reader_footer_chapter_name(char *out,size_t cap){snprintf(out,cap,"%
 static unsigned percent(size_t page){return (unsigned)page*10;}
 // 正文替身：把正文行带写成黑，代表排版已经画好的一页文字。
 // Body stand-in: blacken the body row band, standing for a page the layout already painted.
+static unsigned body_draws;
 static void book_layout_draw_page(uint8_t *fb,size_t page,EpdRect rect,int px){
-    (void)page;(void)px;
+    (void)page;(void)px;++body_draws;
     memset(fb+rect.y*row_bytes,0x00,(size_t)rect.height*row_bytes);
 }
 static int ink_bytes(const uint8_t *fb,size_t from,size_t to){
@@ -175,26 +173,41 @@ static bool font_has_percent=true;
 static bool ttf_font_has_text(const char *text){return font_has_percent||!text||!strchr(text,'%');}
 static bool ui_font_has_text(const char *text){(void)text;return true;}
 static void ui_text_fixed_vc(uint8_t *fb,int x,int cy,int px,const char *text,enum EpdFontFlags align,bool inv){(void)fb;(void)x;(void)cy;(void)text;(void)align;(void)inv;++chrome_calls;++footer_builtin_draws;footer_px=px;}
+static void reader_chrome_draw_header(uint8_t *fb,const reader_chrome_data_t *data,int y){(void)fb;(void)data;(void)y;++chrome_calls;}
 static void reader_chrome_data(reader_chrome_data_t *data){*data=(reader_chrome_data_t){.title="图书",.chapter="第2章【灵葫芦】",.page=2,.page_count=47,.percent=20,.clock="12:00",.battery=85,.date="11-07"};}
 static int64_t s_dictionary_notice_until;
 typedef struct {int unused;} book_layout_glyph_t;
-static struct {bool active;char query[8];} s_dictionary_selection;
-static struct {bool open;} s_dictionary_view;
-static struct {char query[8];} s_dictionary_result;
-static struct {size_t count;} s_highlights;
-static bool s_highlights_loaded;
+typedef struct {bool active;char query[16];} reader_selection_t;
+static struct {struct {size_t chapter,page;} position;} s_reader_session;
+typedef struct {bool open;} ui_reader_dictionary_t;
+typedef struct {char query[8];} book_dictionary_result_t;
+typedef struct {unsigned marker;} re_xpointer_t;
+typedef struct {uint32_t id;uint16_t chapter;size_t start_byte;char chapter_title[96];char *quote,*note;bool has_position;re_xpointer_t start_position;} book_highlight_entry_t;
+typedef struct {size_t count;book_highlight_entry_t *entries;} book_highlights_t;
+typedef void (*ui_highlight_range_fn)(void);
+typedef struct {int mode;} ui_reader_highlight_menu_t;
+static reader_selection_t s_dictionary_selection;
+static ui_reader_dictionary_t s_dictionary_view;
+static book_dictionary_result_t s_dictionary_result;
+static struct {book_highlights_t records;bool loaded,editing;int page;} s_list;
+#define s_highlights (s_list.records)
+#define s_highlights_loaded (s_list.loaded)
+#define s_highlight_list_page (s_list.page)
+#define s_highlight_list_edit (s_list.editing)
+static const book_highlights_t *reader_annotations_view(void){return s_list.loaded?&s_list.records:NULL;}
 static uint32_t s_highlight_active_id;
 enum {UI_HL_MENU_NONE = 0};
-static struct {int mode;} s_highlight_menu;
+static ui_reader_highlight_menu_t s_highlight_menu;
 static bool book_layout_vertical(void){return false;}
 static unsigned app_settings_book_reading_line(void){return 0;}
 static const book_layout_glyph_t *book_layout_glyphs(size_t page,size_t *count){(void)page;*count=0;return NULL;}
-static void ui_reader_dictionary_notice(uint8_t *fb){(void)fb;}
-#define ui_reader_dictionary_selection(...) ((void)glyphs,(void)count)
-#define ui_reader_dictionary_selection_ex(...) ((void)glyphs,(void)count)
-#define ui_reader_dictionary_draw(...) ((void)s_dictionary_view,(void)s_dictionary_result)
-#define ui_reader_highlight_draw_saved(...) ((void)hl_glyphs,(void)skip_id)
-#define ui_reader_highlight_menu_draw(...) ((void)0)
+static unsigned overlay_trace;
+#define record_overlay(digit) (overlay_trace=overlay_trace*10+(digit))
+static void ui_reader_dictionary_notice(uint8_t *fb){(void)fb;record_overlay(2);}
+#define ui_reader_dictionary_selection_ex(f,s,g,c,v) ((void)(f),(void)(s),(void)(g),(void)(c),(void)(v),record_overlay(3))
+#define ui_reader_dictionary_draw(f,d,r,q) ((void)(f),(void)(d),(void)(r),assert(!strcmp((q),"fallback")),record_overlay(4))
+#define ui_reader_highlight_draw_projected(f,m,ch,skip,g,n,v,l,p) ((void)(f),(void)(m),(void)(ch),(void)(g),(void)(n),(void)(v),(void)(l),(void)(p),assert((skip)==9),record_overlay(1))
+#define ui_reader_highlight_menu_draw(f,m) ((void)(f),(void)(m),record_overlay(5))
 '''
 for name in ('chrome_copy', 'cut_last_utf8', 'slot_text', 'chrome_face_ready', 'chrome_face_width',
              'chrome_face_draw', 'chrome_face_vc', 'slot_measure', 'slot_trim', 'layout_slots', 'slot_place',
@@ -206,11 +219,80 @@ for name in ('clamp_radius', 'ui_fill_round_rect_raw', 'ui_fill_round_rect'):
     unit += function(name, KIT) + '\n'
 for name in ('reader_footer_height', 'reader_area', 'body_rect_for_tracking', 'body_rect', 'progress_rect'):
     unit += function(name, BOOK) + '\n'
-unit += function('draw_reader_bookmark_mark', BOOK) + '\n'
-unit += function('draw_reader_composite', BOOK) + '\n'
-unit += function('draw_reader_outer', BOOK) + '\n'
-unit += function('draw_reader', BOOK) + '\n'
+for name in ('reader_view_bookmark','reader_view_footer','reader_view_saved_marks','reader_view_selection'):
+    unit += function(name, ROOT / 'main/apps/reader_view.c') + '\n'
+unit += re.search(r'typedef struct \{[^}]+\} reader_view_page_t;',
+                  (ROOT / 'main/apps/reader_view.h').read_text())[0] + '\n'
+unit += r"""
+static bool test_night;
+#define MOGO_READER_NIGHT_27 1
+static bool reader_night_active(void){return test_night;}
+static void reader_night_invert(uint8_t *fb,EpdRect bounds){
+    assert(bounds.x==0&&bounds.y==0&&bounds.width==UI_LOCK_WIDTH&&bounds.height==UI_LOCK_HEIGHT);
+    for(size_t i=0;i<(size_t)row_bytes*UI_LOCK_HEIGHT;++i)fb[i]^=0xff;
+}
+"""
+view = ROOT / 'main/apps/reader_view.c'
+view_h = (ROOT / 'main/apps/reader_view.h').read_text()
+unit += '\n'.join(line for line in view_h.splitlines() if re.match(r'^#define READER_(?:STATS|HIGHLIGHT)',line)) + '\n'
+unit += re.search(r'typedef struct \{[^}]+\} reader_view_stats_t;',view_h)[0] + '\n'
 unit += r'''
+#define UI_GRAY_WHITE 255
+static int ui_text_effective_px(int px){return px;}
+static void ui_draw_control_frame(uint8_t *fb,EpdRect r,int radius,uint8_t gray){
+    (void)radius;ui_fill_rect_fast((EpdRect){r.x,r.y,r.width,1},gray,fb);
+}
+static void epd_draw_line(int x,int y,int x2,int y2,uint8_t gray,uint8_t *fb){
+    (void)x2;(void)y2;ui_fill_rect_fast((EpdRect){x,y,1,1},gray,fb);
+}
+static void fit_panel_text(char *text,int px,int width){(void)text;(void)px;(void)width;}
+'''
+for name in ('reader_panel_text_vc','reader_panel_text'):
+    unit += function(name, ROOT / 'main/apps/reader_typography_ui.c') + '\n'
+for name in ('reader_view_stats','reader_view_stats_recent','reader_view_highlights_pages',
+             'reader_view_highlight_row','reader_view_highlights'):
+    unit += function(name, view) + '\n'
+unit += r'''
+typedef struct {int64_t now_ms;} app_ctx_t;
+typedef int app_redraw_t;
+enum { APP_REDRAW_NONE, APP_REDRAW_PAGE, READER_PANEL_MORE, READER_PANEL_HIGHLIGHTS, READER_PANEL_STATS_RECENT };
+#define ESP_OK 0
+typedef int esp_err_t;
+static int64_t s_reader_notice_until;
+static unsigned deletes;
+static bool fail_delete_save;
+static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
+static bool book_highlights_delete(book_highlights_t *marks,uint32_t id){
+    assert(marks->count==6&&id==marks->entries[5].id);--marks->count;++deletes;return true;
+}
+static int book_highlight_store_save(const book_highlights_t *marks){assert(marks->count==5);return fail_delete_save?-1:ESP_OK;}
+static size_t book_chapter_count(void){return 2;}
+static bool load_chapter(app_ctx_t *ctx,size_t ch,size_t offset,bool last){(void)ctx;(void)ch;(void)offset;(void)last;return false;}
+static void reader_excerpt_reposition(void){}
+static void save_progress(void){}
+static void invalidate_prep(void){}
+'''
+annot = ROOT / 'main/apps/reader_annotations.c'
+annot_h = annot.with_suffix('.h').read_text()
+unit += annot_h[annot_h.index('typedef enum {'):annot_h.index('typedef enum {\n    READER_ANNOTATION_NOTE_MISS')]
+unit += function('reader_annotations_list_tap',annot) + '\n'
+actions = function('reader_panel_action',BOOK)
+start = actions.index('    if (s_reader_panel == READER_PANEL_HIGHLIGHTS) {')
+end = actions.index('    if (s_reader_panel == READER_PANEL_STATS_RECENT)',start)
+unit += 'static app_redraw_t highlights_action(app_ctx_t *ctx,uint16_t x,uint16_t y){\n' + actions[start:end] + 'return APP_REDRAW_NONE;\n}\n'
+for name in ('reader_view_header','reader_view_composite','reader_view_render'):
+    unit += function(name, view) + '\n'
+unit += function('draw_reader_frame', BOOK) + '\n'
+unit += r'''
+static void draw_reader(uint8_t *fb,size_t page){draw_reader_frame(fb,page,NULL);}
+static void draw_reader_outer(uint8_t *fb,size_t page){
+    uint8_t *prepared=malloc(fb_bytes());assert(prepared);
+    memcpy(prepared,fb,fb_bytes());memset(fb,0x38,fb_bytes());
+    const unsigned before=adoptions,draws=body_draws;
+    draw_reader_frame(fb,page,prepared);
+    assert(adoptions==before+1&&adopted_page==page&&body_draws==draws);
+    free(prepared);
+}
 static uint8_t *white_frame(void){
     uint8_t *fb=malloc((size_t)UI_LOCK_WIDTH*UI_LOCK_HEIGHT/2);
     assert(fb);
@@ -219,6 +301,17 @@ static uint8_t *white_frame(void){
 }
 int main(void){
     uint8_t *fb;
+    fb=white_frame();s_highlights.count=1;s_highlights_loaded=true;s_highlight_active_id=9;
+    s_dictionary_selection=(reader_selection_t){.active=true,.query="fallback"};
+    s_dictionary_notice_until=10;s_dictionary_view.open=true;
+    draw_reader_outer(fb,1);assert(overlay_trace==1234);
+    overlay_trace=0;s_highlight_menu.mode=1;
+    draw_reader_outer(fb,1);assert(overlay_trace==1235);
+    overlay_trace=0;test_night=true;
+    draw_reader_outer(fb,1);assert(overlay_trace==1235 && fb[100]==0);
+    test_night=false;
+    s_highlights_loaded=s_dictionary_selection.active=s_dictionary_view.open=false;
+    s_dictionary_notice_until=0;s_highlight_menu.mode=0;free(fb);
     // 一：窗口化整页重绘。正文先画、外框后画，正文必须留在帧缓冲里。
     // One: windowed full page repaint. The body is painted first and the chrome after it;
     // the body text must stay in the frame.
@@ -352,6 +445,19 @@ int main(void){
         }
     }
     puts("PASS: ordinary and prefetched draws preserve 9px white gaps for every bar/status/progress combination");
+    // 真正两路合成的帧必须逐字节一致，不只是正文带都非白。/ Both frame paths must match byte-for-byte, not merely preserve non-white text rows.
+    for(int status=0;status<2;++status)for(int visible=0;visible<4;++visible)for(int night=0;night<2;++night){
+        statusbar_on=status;s_chrome_visible[0]=(visible&1)!=0;s_chrome_visible[1]=(visible&2)!=0;
+        test_night=night;
+        uint8_t *direct=white_frame(),*cached=white_frame();
+        unsigned previous=adoptions;
+        draw_reader(direct,3);assert(adoptions==previous);
+        book_layout_draw_page(cached,3,body_rect(),s_px);draw_reader_outer(cached,3);
+        assert(!memcmp(direct,cached,fb_bytes()));
+        free(direct);free(cached);
+    }
+    test_night=false;
+    puts("PASS: one compositor produces identical direct/prefetched pixels and only adopts the prefetched hit maps");
     // The indicator is exact black with no backing box; mark only the requested page, never paint over body text.
     marked_page=3;
     for(int margin=0;margin<=24;margin+=24)for(int prefetched=0;prefetched<2;++prefetched){
@@ -376,13 +482,45 @@ int main(void){
             } else assert(pixel==before);
         }
         memset(fb,255,(size_t)UI_LOCK_HEIGHT*row_bytes);
-        draw_reader_bookmark_mark(fb,3,body);
+        reader_view_bookmark(fb,body,area.y,READER_WIDTH);
         assert(((fb[(size_t)y*row_bytes+x/2]>>((x%2)*4))&15)==0);
         int center=x+w/2;
         assert(((fb[(size_t)(y+h-1)*row_bytes+center/2]>>((center%2)*4))&15)==15);
         free(plain);free(fb);
     }
     puts("PASS: pure black bookmark has a notched tail, stays out of the body, and follows the requested page on direct and prefetched paints");
+    // 只读画任意列表页；删除末页最后一条，在点击路径夹回上一页。
+    // Painting any requested sheet page is read-only; the delete event clamps an emptied last page.
+    book_highlight_entry_t entries[6]={0};
+    entries[5]=(book_highlight_entry_t){.id=6,.quote="line\nbreak",.chapter_title="Title"};
+    s_highlights=(book_highlights_t){.count=6,.entries=entries};
+    s_highlights_loaded=s_highlight_list_edit=true;s_highlight_list_page=1;
+    s_reader_panel=READER_PANEL_HIGHLIGHTS;
+    fb=white_frame();uint8_t *same=white_frame();
+    reader_view_highlights(fb,true,&s_highlights,99,true,fit_panel_text);
+    reader_view_highlights(same,true,&s_highlights,1,true,fit_panel_text);
+    assert(s_highlight_list_page==1&&s_highlights.count==6&&!memcmp(fb,same,(size_t)row_bytes*UI_LOCK_HEIGHT));
+    EpdRect entry=reader_view_highlight_row(0);app_ctx_t app={0};
+    assert(highlights_action(&app,entry.x+entry.width-30,entry.y+22)==APP_REDRAW_PAGE);
+    assert(s_highlight_list_page==0&&s_highlights.count==5&&s_highlight_list_edit&&deletes==1);
+    s_highlights.count=6;s_highlight_list_page=1;fail_delete_save=true;app.now_ms=12;
+    assert(highlights_action(&app,entry.x+entry.width-30,entry.y+22)==APP_REDRAW_PAGE);
+    assert(s_highlight_list_page==0&&s_highlights.count==5&&deletes==2&&s_reader_notice_until==2212);
+    s_highlight_list_edit=false;
+    entries[0]=(book_highlight_entry_t){.chapter=1,.start_byte=42,.start_position={173},.has_position=true};
+    reader_annotations_target_t landing;
+    assert(reader_annotations_list_tap(entry.x+1,entry.y+1,&landing)==READER_ANNOTATIONS_LAND);
+    entries[0].start_position.marker=99;
+    assert(landing.chapter==1&&landing.byte==42&&landing.has_position&&landing.position.marker==173);
+    memset(fb,0xff,(size_t)row_bytes*UI_LOCK_HEIGHT);
+    const reader_view_stats_t stats={.percent=37,.elapsed_ms=72000,.turns=15,.bookmarks=2,.page=16,.pages=47};
+    reader_view_stats(fb,&stats);
+    assert(ink_bytes(fb,(size_t)READER_STATS_SHEET_TOP*row_bytes,(size_t)UI_LOCK_HEIGHT*row_bytes)>0);
+    uint32_t days[30]={0};days[0]=1000;days[29]=10;
+    reader_view_stats_recent(same,days);reader_view_stats_recent(same,NULL);
+    assert(days[0]==1000&&days[29]==10&&stats.percent==37);
+    free(same);free(fb);
+    puts("PASS: read-only statistics/highlight sheets; deleting the final row clamps the event-owned page");
     return 0;
 }
 '''

@@ -34,7 +34,89 @@ static char *read_all(const char *path) {
     return buf;
 }
 
+static uint32_t slice_base;
+static bool to_local(const book_highlight_entry_t *entry,uint32_t *from,uint32_t *to) {
+    if (!entry->has_position || entry->start_position.text_off_hint<slice_base ||
+        entry->end_position.text_off_hint>slice_base+16) return false;
+    *from=entry->start_position.text_off_hint-slice_base;
+    *to=entry->end_position.text_off_hint-slice_base;
+    return true;
+}
+static bool to_position(uint16_t ch,uint32_t from,uint32_t to,re_xpointer_t *a,re_xpointer_t *b) {
+    if (to>12) return false;
+    *a=(re_xpointer_t){.fragment=ch,.path_len=1,.path={1},.offset=from,.text_off_hint=slice_base+from};
+    *b=(re_xpointer_t){.fragment=ch,.path_len=1,.path={1},.offset=to,.text_off_hint=slice_base+to};
+    return true;
+}
+static void projected_test(void) {
+    const book_highlight_projection_t project={to_local,to_position};
+    const char *book=HIGHLIGHT_PATH_PREFIX "books/large.epub";
+    book_highlights_t marks={0};
+    book_highlights_init(&marks,book,5000000,"Large");
+    static const char text[]="0123456789ABCDEF";
+    uint32_t first=0,last=0,merged=0;
+    slice_base=2;
+    assert(book_highlights_change_projected(&marks,0,1,1,7,1,"title",text,16,&project,&first)==ESP_OK);
+    slice_base=1000;
+    assert(book_highlights_change_projected(&marks,0,1,1,7,2,"title",text,16,&project,&last)==ESP_OK);
+    assert(first!=last && marks.count==2);
+    assert(book_highlights_set_note(&marks,last,"last note")==ESP_OK);
+    assert(book_highlights_change_projected(&marks,last,1,2,14,0,NULL,text,16,&project,&merged)==ESP_ERR_NOT_FOUND);
+    assert(marks.count==2 && marks.entries[1].start_byte==1001);
+    assert(book_highlights_change_projected(&marks,0,1,5,9,2,"title",text,16,&project,&merged)==ESP_OK);
+    assert(marks.count==2 && marks.entries[0].id==first && marks.entries[1].id==merged);
+    assert(marks.entries[1].start_byte==1001 && marks.entries[1].end_byte==1009);
+    assert(!strcmp(marks.entries[1].quote,"12345678") && !strcmp(marks.entries[1].note,"last note"));
+    assert(book_highlight_store_save(&marks)==ESP_OK);
+    book_highlights_free(&marks);
+    assert(book_highlight_store_load(book,5000000,&marks)==ESP_OK && marks.count==2);
+    assert(marks.entries[0].has_position && marks.entries[1].start_position.text_off_hint==1001);
+    book_highlights_free(&marks);
+    assert(book_highlight_store_remove(book)==ESP_OK);
+}
+
+typedef struct {
+    const char *text;
+    uint32_t begin,end;
+    char *borrowed;
+    bool deny;
+} quote_window_t;
+static const char *read_quote_window(const void *opaque,uint16_t chapter,uint32_t start,uint32_t end,size_t bytes) {
+    quote_window_t *ctx=(quote_window_t *)opaque;
+    assert(chapter==3 && start==ctx->begin && end==ctx->end && bytes<=end-start);
+    if (ctx->deny) return NULL;
+    assert(!ctx->borrowed);
+    ctx->borrowed=malloc(bytes); assert(ctx->borrowed);
+    memcpy(ctx->borrowed,ctx->text+start,bytes);
+    return ctx->borrowed;
+}
+static void bounded_quote_test(void) {
+    enum { CAP=BOOK_HIGHLIGHT_QUOTE_MAX, LEN=CAP+28 };
+    char text[LEN];
+    memset(text,'x',sizeof(text));
+    memcpy(text+10+CAP-1,"雪",3);
+    book_highlights_t bounded={0},flat={0};
+    uint32_t id,flat_id;
+    assert(book_highlights_upsert(&bounded,3,10,27,1,"title",text,LEN,"note",&id)==ESP_OK);
+    assert(book_highlights_upsert(&flat,3,10,27,1,"title",text,LEN,"note",&flat_id)==ESP_OK);
+    quote_window_t ctx={.text=text,.begin=10,.end=LEN};
+    assert(book_highlights_change_window(&bounded,0,3,20,LEN,2,"new",read_quote_window,&ctx,&id)==ESP_OK);
+    assert(book_highlights_upsert(&flat,3,20,LEN,2,"new",text,LEN,NULL,&flat_id)==ESP_OK);
+    assert(bounded.count==1 && flat.count==1 && bounded.entries[0].start_byte==10 && bounded.entries[0].end_byte==LEN);
+    assert(strlen(bounded.entries[0].quote)==CAP-1 && !strcmp(bounded.entries[0].quote,flat.entries[0].quote));
+    assert(!strcmp(bounded.entries[0].note,"note"));
+    free(ctx.borrowed); ctx.borrowed=NULL;
+    ctx.begin=25; ctx.deny=true;
+    uint32_t untouched=17;
+    assert(book_highlights_change_window(&bounded,id,3,25,LEN,0,NULL,read_quote_window,&ctx,&untouched)==ESP_ERR_NOT_FOUND);
+    assert(bounded.count==1 && bounded.entries[0].id==id && bounded.entries[0].start_byte==10 && untouched==17);
+    assert(!strcmp(bounded.entries[0].quote,flat.entries[0].quote) && !strcmp(bounded.entries[0].note,"note"));
+    book_highlights_free(&bounded); book_highlights_free(&flat);
+}
+
 int main(void) {
+    projected_test();
+    bounded_quote_test();
     const char *chapter_text = "给岁月以文明，而不是给文明以岁月。物理学从来就没有存在过，将来也不会存在。";
     const size_t ch_len = strlen(chapter_text);
     const char *book_a = HIGHLIGHT_PATH_PREFIX "books/科幻/三体.epub";
@@ -77,13 +159,50 @@ int main(void) {
     assert(reloaded.count == 2 && !strcmp(reloaded.entries[0].note, "全书最震撼的一句话。"));
     assert(reloaded.entries[1].note == NULL);
     assert(book_highlight_store_load(book_a, 99999, &reloaded) == ESP_ERR_INVALID_SIZE);
+    assert(!reloaded.entries[0].has_position && !reloaded.entries[1].has_position);
+
+    // 升级仅改内部索引，1 条结构范围和 1 条旧范围共存；TXT 的用户内容不受影响。
+    // Upgrade only the index; one structured and one legacy range coexist, without rewriting user TXT contents.
+    FILE *user=fopen(txt_path,"ab"); assert(user);
+    const char *keep="\n-- user additions --\n";
+    assert(fputs(keep,user)>=0 && !fclose(user));
+    reloaded.entries[0].has_position=true;
+    reloaded.entries[0].start_position=(re_xpointer_t){.fragment=2,.path_len=1,.path={1},.offset=3,.text_off_hint=8};
+    reloaded.entries[0].end_position=(re_xpointer_t){.fragment=3,.path_len=1,.path={2},.offset=4,.text_off_hint=77};
+    assert(re_xpointer_pack_hybrid(&reloaded.entries[0].start_position,0));
+    assert(book_highlight_store_save_positions(&reloaded)==ESP_ERR_INVALID_ARG);
+    re_xpointer_t wrong_spine=reloaded.entries[0].end_position;
+    assert(re_xpointer_pack_hybrid(&wrong_spine,0));
+    reloaded.entries[0].end_position.fragment=2;
+    assert(re_xpointer_pack_hybrid(&reloaded.entries[0].end_position,0));
+    re_xpointer_t paired=reloaded.entries[0].end_position;
+    reloaded.entries[0].end_position=wrong_spine;
+    assert(book_highlight_store_save_positions(&reloaded)==ESP_ERR_INVALID_ARG);
+    reloaded.entries[0].end_position=paired;
+    assert(book_highlight_store_save_positions(&reloaded)==ESP_OK);
+    txt=read_all(txt_path);assert(txt&&strstr(txt,keep));free(txt);
+    book_highlights_t restored={0};
+    assert(book_highlight_store_load(book_a,12345,&restored)==ESP_OK && restored.count==2);
+    assert(restored.entries[0].has_position && restored.entries[0].start_byte==0 &&
+           restored.entries[0].end_byte==e1 && restored.entries[0].end_position.text_off_hint==77 &&
+           (restored.entries[0].start_position.flags & restored.entries[0].end_position.flags & RE_XP_KF8_SPINE) &&
+           re_xpointer_same_origin(&restored.entries[0].start_position,&restored.entries[0].end_position) &&
+           !restored.entries[1].has_position && !strcmp(restored.entries[0].quote,reloaded.entries[0].quote) &&
+           !strcmp(restored.entries[0].note,reloaded.entries[0].note));
+    book_highlights_free(&restored);
+    reloaded.entries[0].end_position.fragment=1;
+    assert(book_highlight_store_save_positions(&reloaded)==ESP_ERR_INVALID_ARG);
+    reloaded.entries[0].end_position.fragment=0;
+    assert(book_highlight_store_load(book_a,12345,&restored)==ESP_OK && restored.entries[0].has_position);
+    book_highlights_free(&restored);
+
 
     // 3) 重叠划线自动合并，并保留两边的注释。
     assert(book_highlights_set_note(&reloaded, id2, "第二条注释") == ESP_OK);
     uint32_t merged_id = 0;
     assert(book_highlights_upsert(&reloaded, 0, 3, (uint32_t)(s2 + 9), 1733376100, "第一章",
                                   chapter_text, ch_len, "补充想法", &merged_id) == ESP_OK);
-    assert(reloaded.count == 1);
+    assert(reloaded.count == 1 && !reloaded.entries[0].has_position);
     assert(reloaded.entries[0].start_byte == 0 && reloaded.entries[0].end_byte == ch_len);
     assert(strstr(reloaded.entries[0].note, "全书最震撼的一句话。") &&
            strstr(reloaded.entries[0].note, "第二条注释") &&
@@ -276,6 +395,7 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build") as folder:
             "-I" + str(ROOT / "tools/book_source_host_stubs"),
             str(work / "store_test.c"),
             str(ROOT / "main/book/book_highlight_store.c"),
+            str(ROOT / "main/reader_engine/re_xpointer_wire.c"),
             "-o", str(work / "store_test"),
         ],
         check=True,
@@ -322,6 +442,7 @@ int epd_rotated_display_height(void);
             str(ROOT / "main/ui/ui_reader_highlight.c"),
             str(ROOT / "main/ui/ui_text_edit.c"),
             str(ROOT / "main/book/book_highlight_store.c"),
+            str(ROOT / "main/reader_engine/re_xpointer_wire.c"),
             "-o", str(work / "ui_test"),
         ],
         check=True,

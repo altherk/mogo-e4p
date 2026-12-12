@@ -65,13 +65,15 @@ mm_failure_t mm_check_capacity(mm_pool_t pool, size_t minimum_free, size_t large
     return result;
 }
 
-void *mm_alloc(mm_owner_t owner, mm_pool_t pool, size_t bytes, size_t alignment, size_t reserve_bytes) {
+static void *alloc_span(mm_owner_t owner, mm_pool_t pool, size_t preferred, size_t minimum,
+                        size_t alignment, size_t reserve_bytes, size_t *actual) {
     if (owner < 0 || owner >= MM_OWNER_UNTRACKED || pool < 0 || pool >= MM_POOL_COUNT ||
-        !bytes || (alignment && (alignment < sizeof(void *) || (alignment & (alignment - 1)))) ||
-        bytes > SIZE_MAX - reserve_bytes || bytes > SIZE_MAX - alignment) {
+        !minimum || minimum > preferred || (alignment && (alignment < sizeof(void *) || (alignment & (alignment - 1)))) ||
+        preferred > SIZE_MAX - reserve_bytes || preferred > SIZE_MAX - alignment) {
         failure(MM_FAIL_INVALID); return NULL;
     }
     int slot = -1;
+    size_t bytes = preferred;
     // 分配器在临界区外运行；用代次确认采样后没有别的 broker 分配提交，避免旧 free 覆盖新预留。
     // Run the allocator outside the critical section; validate the epoch so stale free samples cannot override new reservations.
     for (unsigned attempt = 0; attempt < 32; ++attempt) {
@@ -82,12 +84,14 @@ void *mm_alloc(mm_owner_t owner, mm_pool_t pool, size_t bytes, size_t alignment,
         const size_t largest = heap_caps_get_largest_free_block(pool_caps(pool));
         portENTER_CRITICAL(&s_lock);
         if (epoch != s_allocation_epoch) { portEXIT_CRITICAL(&s_lock); continue; }
-        if (available < bytes + reserve_bytes || available - bytes - reserve_bytes < s_pending[pool]) {
+        if (available < preferred + reserve_bytes || available - preferred - reserve_bytes < s_pending[pool]) {
             portEXIT_CRITICAL(&s_lock); failure(MM_FAIL_CAPACITY); return NULL;
         }
-        if (largest < bytes + alignment) {
+        if (largest < minimum + alignment) {
             portEXIT_CRITICAL(&s_lock); failure(MM_FAIL_FRAGMENTED); return NULL;
         }
+        // 仅连续块不足时缩小；总空闲仍按首选块保留。/ Shrink only for fragmentation, preserving preferred-size total headroom.
+        bytes = largest < preferred + alignment ? largest - alignment : preferred;
         for (int i = 0; i < MM_TRACKED_ALLOCS; ++i) {
             if (!s_allocations[i].bytes) { slot = i; break; }
         }
@@ -110,7 +114,17 @@ void *mm_alloc(mm_owner_t owner, mm_pool_t pool, size_t bytes, size_t alignment,
     ++s_allocation_epoch;
     portEXIT_CRITICAL(&s_lock);
     if (!ptr) failure(MM_FAIL_ALLOCATOR);
+    else if (actual) *actual = bytes;
     return ptr;
+}
+
+void *mm_alloc(mm_owner_t owner, mm_pool_t pool, size_t bytes, size_t alignment, size_t reserve_bytes) {
+    return alloc_span(owner, pool, bytes, bytes, alignment, reserve_bytes, NULL);
+}
+
+void *mm_alloc_reader_block(size_t preferred, size_t minimum, size_t alignment, size_t reserve_bytes, size_t *actual) {
+    if (!actual) { failure(MM_FAIL_INVALID); return NULL; }
+    return alloc_span(MM_OWNER_READER, MM_POOL_PSRAM, preferred, minimum, alignment, reserve_bytes, actual);
 }
 
 bool mm_free(void *ptr) {

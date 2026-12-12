@@ -18,6 +18,8 @@ static inline void* heap_caps_malloc(size_t n, int caps) {
 static inline void* heap_caps_realloc(void* p, size_t n, int caps) {
     (void)caps;
     if (html_test_fail_after == 0) return NULL;
+    // 小于 -1 时仅拒绝该大小的扩容，保留其他正文分配。/ Values below -1 fail only reallocations of that size.
+    if (html_test_fail_after < -1 && n == (size_t)-(long long)html_test_fail_after) return NULL;
     if (html_test_fail_after > 0) html_test_fail_after--;
     return realloc(p, n);
 }

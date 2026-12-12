@@ -12,6 +12,15 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <sys/stat.h>
+// 只给进度存储注入换名故障，夹具的文件操作仍调用宿主文件系统。
+// Inject publication failures only in the store; fixture setup still uses the real filesystem.
+#undef rename
+extern int rename(const char *, const char *);
+static unsigned renames, fail_at;
+int progress_test_rename(const char *from, const char *to) {
+    if (++renames == fail_at) return -1;
+    return rename(from, to);
+}
 static int mount_error;
 esp_err_t book_store_prepare_data(void){return mount_error;}
 bool epd_flash_begin(void){return true;}
@@ -190,9 +199,53 @@ int main(void){
         listed=0;assert(book_progress_list(record_list_visit,NULL)==ESP_OK);
         assert(listed==1&&listed_px==px&&!strcmp(listed_paths[0],sd));
     }
+    // 固定大小的连续检查点轮换两个物理文件；损坏的临时副本不得参与读或恢复。
+    // Consecutive fixed-size checkpoints alternate two files. Corrupt scratch bytes never participate in reads or recovery.
+    char live_file[40]; strcpy(live_file,tmp); strcpy(strrchr(live_file,'.'),".dat");
+    char alternate[40]; strcpy(alternate,tmp); strcpy(strrchr(alternate,'.'),".bak");
+    const char *scratch = "progress/00.tmp";
+    struct stat a,b,after;
+    assert(!stat(live_file,&a) && !stat(scratch,&b) && a.st_ino!=b.st_ino && a.st_size==b.st_size);
+    FILE *junk=fopen(scratch,"r+b"); assert(junk && fputc('!',junk)!=EOF && !fclose(junk));
+    assert(book_progress_load(sd,p.file_size,&q) && q.px==90);
+    assert(!book_progress_save(sd,&p) && access(live_file,F_OK)!=0 && !stat(alternate,&after) && after.st_ino==b.st_ino);
+    assert(!stat(scratch,&after) && after.st_ino==a.st_ino);
+    assert(book_progress_load(sd,p.file_size,&q) && q.last_open_s==sequence);
+    // 只有 bak 时损坏的临时文件无效，下一次提交重新建立 dat。
+    // With only bak live, a torn scratch is ignored; publishing the next update restores dat.
+    assert(!truncate(scratch,1) && book_progress_load(sd,p.file_size,&q) && q.last_open_s==sequence);
+    assert(!book_progress_save(sd,&p) && !access(live_file,F_OK) && access(alternate,F_OK)!=0);
+    assert(book_progress_load(sd,p.file_size,&q) && q.last_open_s==sequence);
+    // 两次改名中间重启：dat 始终优先，旧 bak 不阻碍下一次更新。
+    // Between renames dat always wins, and stale bak cannot block the next update.
+    assert(!rename(scratch,alternate));
+    assert(book_progress_load(sd,p.file_size,&q) && q.last_open_s==sequence);
+    assert(!book_progress_save(sd,&p) && !access(alternate,F_OK) && access(live_file,F_OK)!=0);
+    assert(book_progress_load(sd,p.file_size,&q) && q.last_open_s==sequence);
+    // 两条发布方向逐步注入故障。dat 已就位后回收失败不反报失败，其他中断不替换旧位置。
+    // Fail each rename in both directions. Once dat wins, failed cleanup cannot undo success.
+    uint32_t confirmed=sequence;
+    renames=0;fail_at=1;
+    assert(book_progress_save(sd,&p)==ESP_FAIL && renames==1);
+    assert(book_progress_load(sd,p.file_size,&q)&&q.last_open_s==confirmed);
+    renames=0;fail_at=2;
+    assert(book_progress_save(sd,&p)==ESP_OK && renames==2);
+    assert(book_progress_load(sd,p.file_size,&q)&&q.last_open_s==sequence);
+    confirmed=sequence;
+    for(unsigned fault=1;fault<=2;++fault){
+        renames=0;fail_at=fault;
+        assert(book_progress_save(sd,&p)==ESP_FAIL && renames==fault);
+        assert(book_progress_load(sd,p.file_size,&q)&&q.last_open_s==confirmed);
+    }
+    renames=0;fail_at=0;
+    for(unsigned replacement=1;replacement<=4;++replacement){
+        assert(!book_progress_save(sd,&p)&&renames==2*replacement);
+        assert(book_progress_load(sd,p.file_size,&q)&&q.last_open_s==sequence);
+    }
+    puts("PASS: two renames per equal-size update, fault recovery in both publication directions");
     // 双份窗口：先拒绝写 FAT，再拒绝清旧键；重试不得重复枚举或改变 v1 的排序。
     // Fail the FAT write and then legacy cleanup; retries must not double-list or resequence v1.
-    to_legacy(sd); latest->data[3]=1; size_t moved;
+    to_legacy(sd); assert(access(scratch,F_OK)!=0); latest->data[3]=1; size_t moved;
     mount_error=ESP_FAIL; assert(book_progress_migrate(2,&moved)!=ESP_OK && latest->len && !moved);
     assert(book_progress_load(sd,p.file_size,&q) && !q.last_open_s); mount_error=0;
     assert(!mkdir(tmp,0700) && book_progress_migrate(2,&moved)!=ESP_OK && latest->len && !rmdir(tmp));
@@ -225,6 +278,46 @@ int main(void){
     for (unsigned i=0;i<600;++i) { char path[60]; snprintf(path,sizeof(path),"/sdcard/books/%u.epub",i); assert(!book_progress_save(path,&p)); }
     listed=0; assert(!book_progress_list(record_list_visit,NULL) && listed==601);
     for (unsigned i=0;i<8;++i) assert(!records[i].len);
+    // 仅有可信结构坐标时写 RPB3；旧前缀、路径与最近排序仍可单独读取。
+    // Write RPB3 only with a valid structural coordinate; retain the old prefix, owner and recency.
+    book_progress_t structural=p;
+    structural.has_position=true;
+    structural.position=(re_xpointer_t){.fragment=p.chapter,.flags=RE_XP_ELEMENT,
+                                       .path_len=2,.path={1,37},.text_off_hint=p.byte_off};
+    uint32_t prior_sequence=sequence;
+    assert(!book_progress_import(sd,&structural)&&sequence==prior_sequence);
+    assert(book_progress_load(sd,p.file_size,&q)&&q.has_position&&q.byte_off==p.byte_off&&q.last_open_s>0);
+    assert(!memcmp(&q.position,&structural.position,sizeof(q.position)));
+    assert(!book_progress_import(sd,&p)&&book_progress_load(sd,p.file_size,&q)&&q.has_position);
+    structural.position.fragment--;
+    assert(book_progress_save(sd,&structural)==ESP_ERR_INVALID_ARG&&sequence==prior_sequence);
+    structural.position.fragment++;
+    structural.position.text_off_hint=17299;
+    assert(book_progress_save(sd,&structural)==ESP_OK&&book_progress_load(sd,p.file_size,&q)&&q.byte_off==p.byte_off);
+    const char *longer="/sdcard/books/目录/renamed-with-a-longer-owner.epub";
+    assert(!book_progress_move_path(sd,longer)&&!book_progress_sync_read(longer,p.file_size,&q));
+    assert(q.has_position&&q.byte_off==p.byte_off&&!memcmp(&q.position,&structural.position,sizeof(q.position)));
+    assert(!book_progress_move_path(longer,sd));
+    uint8_t payload[PROGRESS_CAP];size_t payload_size=0;char sd_key[11];progress_key(sd,sd_key);
+    assert(!progress_store_get(sd,payload,&payload_size)&&payload[3]==3);
+    assert(progress_record_valid(sd_key,payload,payload_size));
+    assert(!progress_record_valid(sd_key,payload,payload_size-1));
+    payload[payload_size-1]=1;assert(!progress_record_valid(sd_key,payload,payload_size));
+    payload[payload_size-1]=0;payload[8]^=1;assert(!progress_record_valid(sd_key,payload,payload_size));
+    payload[8]^=1;
+    structural.position.fragment++;
+    assert(re_xpointer_pack_hybrid(&structural.position,p.chapter));
+    assert(!book_progress_save(sd,&structural) && !progress_store_get(sd,payload,&payload_size) && progress_record_valid(sd_key,payload,payload_size));
+    re_xpointer_t physical;
+    assert(book_progress_load(sd,p.file_size,&q) && q.byte_off==p.byte_off && q.chapter==p.chapter &&
+        re_xpointer_unpack_hybrid(&q.position,p.chapter,(uint16_t)(p.chapter+1),&physical));
+    structural.position.text_off_hint=RE_XP_NO_HINT;
+    assert(!book_progress_save(flash,&structural)&&book_progress_load(flash,p.file_size,&q)&&q.has_position&&q.byte_off==p.byte_off);
+    assert(!progress_stage_begin()&&!progress_stage_put(payload,payload_size));
+    assert(!progress_stage_finish()&&book_progress_load(sd,p.file_size,&q)&&q.has_position&&q.byte_off==p.byte_off);
+    assert(re_xpointer_unpack_hybrid(&q.position,p.chapter,(uint16_t)(p.chapter+1),&physical));
+    assert(!book_progress_load(flash,p.file_size,&q));
+    puts("book progress: RPB3 v2 upgrade, independent legacy and structural hints, payload validation, rename and restore passed");
     // 恢复切换的两个目录名之间断电：旧目录仍是读源，重试暂存不能清掉它。
     // Power loss between root renames: read the previous generation and retain it while restaging.
     assert(!progress_stage_begin() && !rename("progress","prg-old"));

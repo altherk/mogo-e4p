@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 from home_cover_cache_host_test import function
+from builtin_font_host_test import HOST_MINIZ, asset
+from pack_builtin_font import pack
 
 ROOT = Path(__file__).resolve().parents[1]
 font = (ROOT / 'main/assets/builtin.ttf').read_bytes()
@@ -90,9 +92,13 @@ void heap_caps_free(void *p);
 size_t heap_caps_get_allocated_size(void *p);
 size_t heap_caps_get_largest_free_block(int caps);
 ''')
-    assets = '#include <stdint.h>\nconst uint8_t data[] asm("_binary_builtin_ttf_start")={'
-    assets += ','.join(map(str, font)) + '};\n'
-    assets += f'asm(".globl _binary_builtin_ttf_end\\n.set _binary_builtin_ttf_end, _binary_builtin_ttf_start + {len(font)}");\n'
+    packed_builtin = not os.environ.get('TTF_HOST_RAW_BUILTIN')
+    assets = '#include <stdint.h>\n'
+    if packed_builtin:
+        (work / 'miniz.h').write_text(HOST_MINIZ)
+        assets += '#include <stdatomic.h>\natomic_uint test_inflates;\n' + asset('_binary_builtin_font_btf', pack(font))
+    else:
+        assets += asset('_binary_builtin_ttf', font)
     (work / 'assets.c').write_text(assets)
     unit = r'''
 #include "ttf_font.h"
@@ -105,6 +111,10 @@ size_t heap_caps_get_largest_free_block(int caps);
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#if MOGO_PACKED_BUILTIN_TTF
+#include <stdatomic.h>
+extern atomic_uint test_inflates;
+#endif
 typedef union {max_align_t align;size_t bytes;} allocation_t;
 static size_t live,peak,largest_free_block;
 static unsigned opens,active_fd,max_fd,painted,ui_scale=100;
@@ -152,6 +162,21 @@ void epd_draw_pixel(int x,int y,uint8_t c,uint8_t *fb){assert(x>=0&&x<400&&y>=0&
 static uint8_t *owned_font_copy(const char *path,size_t *bytes){
  FILE *file=fopen(path,"rb");assert(file);assert(!fseek(file,0,SEEK_END));long size=ftell(file);assert(size>0);rewind(file);
  uint8_t *data=heap_caps_malloc((size_t)size,3);assert(fread(data,1,(size_t)size,file)==(size_t)size&&!fclose(file));*bytes=(size_t)size;return data;
+}
+static void check_italic(void){
+ uint8_t regular[sizeof(pixels)];
+ memset(pixels,15,sizeof(pixels));painted=0;
+ ttf_draw_text_px(pixels,48,100,48,"Theme hg",EPD_DRAW_ALIGN_LEFT,0,15);
+ assert(painted>0);unsigned normal_ink=painted;size_t cached_live=live;
+ memcpy(regular,pixels,sizeof(pixels));memset(pixels,15,sizeof(pixels));painted=0;
+ ttf_draw_text_px_italic(pixels,48,100,48,"Theme hg",0,15);
+ assert(painted==normal_ink && memcmp(pixels,regular,sizeof(pixels)) && live==cached_live);
+ for(int y=0;y<200;++y){
+  int shift=(100-y)*217/1024;
+  for(int x=0;x<400;++x)if(regular[y*400+x]!=15){
+   assert(x+shift>=0 && x+shift<400 && pixels[y*400+x+shift]==regular[y*400+x]);
+  }
+ }
 }
 static void check_vertical_rotated_column(void){
  // 紧行距下边列须保留超宽字形的全部墨迹，推进量保持不变。
@@ -207,7 +232,52 @@ static void check_weak_antialias(void){
  assert(ttf_text_width_px(px,sample)==width);ttf_set_antialias(true);
  puts("PASS: horizontal/vertical Weak AA shares the 50% black threshold with Off, retains grays and preserves advances");
 }
+static void check_packed_builtin(const char *file){
+ const char *sample="字体 Aa 12",*column="字体A。";
+ const int sizes[]={18,28,35};
+ uint8_t raw_raster[3][2][sizeof(pixels)];uint64_t key=0;
+ int widths[3],heights[3],above[3],below[3];
+ record_coverage=true;
+ assert(ttf_font_open_stream(file)==ESP_OK&&!ttf_font_is_builtin()&&active_fd==1);
+ key=ttf_font_layout_key();assert(key);
+ for(unsigned i=0;i<3;++i){
+  widths[i]=ttf_text_width_px(sizes[i],sample);
+  ttf_measure_line_px(sizes[i],sample,&above[i],&below[i]);
+  heights[i]=ttf_vertical_text_height_px(sizes[i],column,0);
+  for(int vert=0;vert<2;++vert){
+   memset(pixels,15,sizeof(pixels));painted=0;
+   if(vert)ttf_draw_text_px_vertical(pixels,140,10,sizes[i],column,0,0,15);
+   else ttf_draw_text_px(pixels,20,94,sizes[i],sample,EPD_DRAW_ALIGN_LEFT,0,15);
+   assert(painted>0);memcpy(raw_raster[i][vert],pixels,sizeof(pixels));
+  }
+ }
+ ttf_font_unload();largest_free_block=8u*1024u*1024u;
+ assert(ttf_font_open_builtin()==ESP_OK&&ttf_font_is_builtin()&&!active_fd&&ttf_font_layout_key()==key);
+#if MOGO_PACKED_BUILTIN_TTF
+ assert(live<384u*1024u); // 内置轮廓不得整表常驻。/ Never retain the full built-in outline table.
+ const unsigned before=atomic_load(&test_inflates);
+#endif
+ for(unsigned i=0;i<3;++i){
+  int top,bottom;ttf_measure_line_px(sizes[i],sample,&top,&bottom);
+  assert(top==above[i]&&bottom==below[i]);
+ }
+#if MOGO_PACKED_BUILTIN_TTF
+ assert(atomic_load(&test_inflates)==before);
+#endif
+ for(unsigned i=0;i<3;++i){
+  assert(ttf_text_width_px(sizes[i],sample)==widths[i]&&ttf_vertical_text_height_px(sizes[i],column,0)==heights[i]);
+  for(int vert=0;vert<2;++vert){
+   memset(pixels,15,sizeof(pixels));painted=0;
+   if(vert)ttf_draw_text_px_vertical(pixels,140,10,sizes[i],column,0,0,15);
+   else ttf_draw_text_px(pixels,20,94,sizes[i],sample,EPD_DRAW_ALIGN_LEFT,0,15);
+   assert(painted>0&&!memcmp(raw_raster[i][vert],pixels,sizeof(pixels)));
+  }
+ }
+ ttf_font_unload();check_font_memory();
+ puts("PASS: real builtin reader vs original file: layout key, advances, inflate-free bounds, horizontal and vertical raster, no whole glyf map");
+}
 int main(int argc,char **argv){
+ if(argc==3 && !strcmp(argv[1],"--check-packed-builtin")) {check_packed_builtin(argv[2]);return 0;}
  if(argc==3 && !strcmp(argv[1],"--check-pack")) {
   assert(ttf_font_open(argv[2])==ESP_OK && !ttf_font_is_builtin() && !strcmp(ttf_font_path(),argv[2]));
   const char *sample="新晰黑繁體Aa";assert(ttf_font_has_text(sample));record_coverage=true;
@@ -239,7 +309,7 @@ int main(int argc,char **argv){
    for(unsigned n=0;n<15;++n)ui_text_title_vc(pixels,200,80,px,title,text,EPD_DRAW_ALIGN_CENTER);
    assert(live==warm&&opens==initial_opens&&active_fd==1&&!strcmp(ttf_font_path(),argv[face+1]));
   }
-  if(!face){check_vertical_rotated_column();check_weak_antialias();}
+  if(!face){check_vertical_rotated_column();check_italic();check_weak_antialias();}
   // 设置字体名称复用实际活动字库；AA开关恢复，字号适配而不换字库。
   // The settings name reuses the real face, restores AA and fits UI sizes without opening another font.
   for(ui_scale=100;ui_scale<=200;ui_scale+=50){
@@ -434,7 +504,7 @@ int main(int argc,char **argv){
  puts("PASS: actual imported system/reader TTF at 32/40/48px, direct raster identity, five stroke levels with native normal identity and fixed advances, single file/face, cache eviction/rebuild pixel identity and no duplicate font load");
 }
 '''
-    helper='static void copy_text(char *to,size_t cap,const char *from){snprintf(to,cap,"%s",from);}'+'\n'+function('draw_reading_font_name',ROOT/'main/apps/app_book.c')+'\n'
+    helper='static void copy_text(char *to,size_t cap,const char *from){snprintf(to,cap,"%s",from);}'+'\n'+function('draw_reading_font_name',ROOT/'main/apps/reader_typography_ui.c')+'\n'
     for name in ('one_line','toc_title'):
         helper += function(name,ROOT/'main/apps/book_toc.c')+'\n'
     unit=unit.replace('int main(int argc,char **argv){',helper+'int main(int argc,char **argv){')
@@ -443,14 +513,20 @@ int main(int argc,char **argv){
              '-Wno-unused-variable', '-fsanitize=address,undefined', '-ffunction-sections', '-fdata-sections',
              '-I' + str(work), '-I' + str(ROOT / 'main/font'), '-I' + str(ROOT / 'main/ui'),
              '-I' + str(ROOT / 'main'), "-I" + str(ROOT / "main/boot"), "-I" + str(ROOT / "main/diagnostics"), "-I" + str(ROOT / "main/display"), "-I" + str(ROOT / "main/settings"), '-I' + str(ROOT / 'tools/ui_gesture_stubs')]
+    pack_sources = []
+    if packed_builtin:
+        flags.append('-DMOGO_PACKED_BUILTIN_TTF=1')
+        pack_sources = [str(ROOT / 'main/font/builtin_font_pack.c'), '-lz']
     subprocess.run(flags + ['-Dopen=title_test_open', '-Dclose=title_test_close', '-c',
                             str(ROOT / 'main/font/ttf_font.c'), '-o', str(work / 'ttf.o')], check=True)
     subprocess.run(flags + ['-Dclose=title_test_close', '-c',
                             str(ROOT / 'main/font/ttf_font_source.c'), '-o', str(work / 'source.o')], check=True)
     gc = '-Wl,-dead_strip' if os.uname().sysname == 'Darwin' else '-Wl,--gc-sections'
     subprocess.run(flags + [str(work / 'test.c'), str(work / 'assets.c'), str(work / 'ttf.o'), str(work / 'source.o'), str(ROOT / 'main/font/ttf_block_cache.c'), str(ROOT / 'main/font/ttf_glyph_cache.c'),
-                            str(ROOT / 'main/ui/ui_kit.c'), '-lm', gc, '-o', str(work / 'test')], check=True)
+                            str(ROOT / 'main/ui/ui_kit.c'), *pack_sources, '-lm', gc, '-o', str(work / 'test')], check=True)
     subprocess.run([str(work / 'test'), str(work / 'system.ttf'), str(work / 'reader.ttf')], check=True)
+    if packed_builtin:
+        subprocess.run([str(work / 'test'), '--check-packed-builtin', str(work / 'system.ttf')], check=True)
     subprocess.run([str(work / 'test'), '--check-blank-percent', str(work / 'blank_pct.ttf')], check=True)
     for pack in filter(None, os.environ.get('MOGO_TEST_FONT_PACKS', '').split(os.pathsep)):
         subprocess.run([str(work / 'test'), '--check-pack', pack], check=True)

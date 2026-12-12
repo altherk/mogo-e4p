@@ -70,19 +70,20 @@ int main(void) {
     // 恰好达到预算不淘汰；超出一字节只淘汰最旧碰撞项，保留其他槽。
     // Exactly meeting the budget does not evict; exceeding it by one byte drops only the oldest collision entry, retaining other slots.
     size_t exact = TTF_CACHE_LIMIT - budget.bytes;
-    assert(ttf_glyph_cache_reserve(&a, &budget, exact)); assert(check(&a) == 4);
-    assert(ttf_glyph_cache_reserve(&a, &budget, exact + 1)); assert(check(&a) == 3);
+    assert(ttf_glyph_cache_reserve(&a, &budget, exact, TTF_CACHE_LIMIT)); assert(check(&a) == 4);
+    assert(ttf_glyph_cache_reserve(&a, &budget, exact + 1, TTF_STREAM_CACHE_LIMIT)); assert(check(&a) == 4);
+    assert(ttf_glyph_cache_reserve(&a, &budget, exact + 1, TTF_CACHE_LIMIT)); assert(check(&a) == 3);
     assert(!ttf_glyph_cache_lookup(&a, 0x4f00, 59, 300, 0));
     assert(check(&b) == 1 && b.head == other && released == 2);
     // 当前槽清空仍超预算时只报告，由调用方依原策略清其他就绪槽。
     // Report a remaining over-budget condition after draining this slot; the caller retains its policy for clearing other ready slots.
-    assert(!ttf_glyph_cache_reserve(&a, &budget, TTF_CACHE_LIMIT));
+    assert(!ttf_glyph_cache_reserve(&a, &budget, TTF_CACHE_LIMIT, TTF_CACHE_LIMIT));
     assert(check(&a) == 0 && check(&b) == 1 && budget.bytes == b.bytes);
     assert(ttf_glyph_cache_reset(&b, &budget) == 1);
     assert(!budget.bytes && !live && !check(&b));
     assert(ttf_glyph_cache_reset(&a, &budget) == 0);
-    assert(ttf_glyph_cache_reserve(&a, &budget, TTF_CACHE_LIMIT));
-    assert(!ttf_glyph_cache_reserve(&a, &budget, TTF_CACHE_LIMIT + 1));
+    assert(ttf_glyph_cache_reserve(&a, &budget, TTF_CACHE_LIMIT, TTF_CACHE_LIMIT));
+    assert(!ttf_glyph_cache_reserve(&a, &budget, TTF_CACHE_LIMIT + 1, TTF_CACHE_LIMIT));
     // 单项、头尾命中与重复重置都不得遗失条目或重复归还位图。
     // Single-entry, head/tail hits and repeated resets must not lose entries or double-free bitmaps.
     for (unsigned i = 0; i < 300; ++i) {

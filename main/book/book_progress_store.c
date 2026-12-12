@@ -1,4 +1,5 @@
 // 每桶独立校验、写临时副本后发布；纯读取不修复、不创建目录。/ Sealed buckets with checked temporary publication; reads never repair or create files.
+#include "../diagnostics/reader_perf.h"
 #include "book_progress_store.h"
 #include <errno.h>
 #include <pthread.h>
@@ -30,16 +31,31 @@ void progress_key(const char* path, char key[11]) {
 static unsigned bucket(const char* path) {
     return digest(path, strlen(path)) % BUCKETS;
 }
-static size_t row_len(const uint8_t* row) {
-    return PROGRESS_HEADER + row[22] + ((size_t)row[23] << 8);
+static size_t owner_bytes(const uint8_t *data) {
+    return data[22] | ((size_t)data[23] << 8);
+}
+static size_t row_len(const uint8_t *row) {
+    return PROGRESS_HEADER + owner_bytes(row) + (row[3] == 3 ? RE_XP_WIRE_BYTES : 0);
+}
+bool progress_record_position(const uint8_t *data, size_t len, re_xpointer_t *out) {
+    if (!data || !out || len < PROGRESS_HEADER || data[3] != 3 || row_len(data) != len) return false;
+    re_xpointer_t xp;
+    if (!re_xpointer_decode(data + len - RE_XP_WIRE_BYTES, RE_XP_WIRE_BYTES, &xp) ||
+        xp.fragment != (uint16_t)(data[8] | ((unsigned)data[9] << 8))) return false;
+    // 原字节与 DOM 提示使用不同的空白及占位规则。/ Legacy bytes and the DOM hint use different whitespace and placeholder rules.
+    *out = xp;
+    return true;
 }
 bool progress_record_valid(const char* key, const uint8_t* data, size_t len) {
     if (!key || !data || len <= PROGRESS_HEADER + 1 || len > PROGRESS_CAP ||
-        memcmp(data, "RPB", 3) || (data[3] != 1 && data[3] != 2) ||
-        (data[3] == 1 && len > PROGRESS_HEADER + 160) || row_len(data) != len)
+        memcmp(data, "RPB", 3) || data[3] < 1 || data[3] > 3 || row_len(data) != len)
         return false;
+    size_t n = owner_bytes(data);
+    if (n < 2 || n > BOOK_STORE_PATH_MAX || (data[3] == 1 && n > 160)) return false;
     const char* owner = (const char*)data + PROGRESS_HEADER;
-    if (strnlen(owner, len - PROGRESS_HEADER) != len - PROGRESS_HEADER - 1) return false;
+    if (strnlen(owner, n) != n - 1) return false;
+    re_xpointer_t pos;
+    if (data[3] == 3 && !progress_record_position(data, len, &pos)) return false;
     char expected[11];
     progress_key(owner, expected);
     return !strcmp(expected, key);
@@ -92,7 +108,7 @@ static esp_err_t read_file(const char* file, unsigned id, block_t* b) {
                 const uint8_t* r = b->data + i;
                 if (b->len - i < PROGRESS_HEADER || row_len(r) > b->len - i ||
                     row_len(r) > PROGRESS_CAP || row_len(r) <= PROGRESS_HEADER ||
-                    r[row_len(r) - 1]) {
+                    (owner_bytes(r) < 2 || r[PROGRESS_HEADER + owner_bytes(r) - 1])) {
                     e = ESP_ERR_INVALID_STATE;
                     break;
                 }
@@ -201,37 +217,67 @@ static esp_err_t update(
     filename_t file, bak, tmp;
     name(file, root, id, "dat");
     name(bak, root, id, "bak");
-    name(tmp, root, id, "tmp");
-    if (had && rollback && rename(bak, file)) {
+    // 已有小桶等长改写共用一个临时文件；读者从不读取 tmp，整桶仍须同步并回读验证。
+    // Reuse one scratch file for equal-size small updates. Readers ignore tmp; still sync and verify every byte.
+    const bool recycle = !insert_only && prior && len == prior && total + 8 <= 4096;
+    name(tmp, root, recycle ? 0 : id, "tmp");
+    if (!insert_only && !recycle) (void)discard(LIVE "/00.tmp");
+    // 仅常规路径需要先还原 dat；轮换时 bak 可能是唯一有效副本，不能提前清理。
+    // Only the standard path normalizes to dat. During rotation bak can be the sole committed file.
+    if (!recycle && had && rollback && rename(bak, file)) {
         e = ESP_FAIL;
         goto done;
     }
-    if ((e = discard(bak)) != ESP_OK) goto done;
+    if (!(recycle && rollback) && (e = discard(bak)) != ESP_OK) goto done;
     if (!total) {
         e = discard(file);
         goto done;
     }
-    uint32_t h = digest(b.data, total);
-    uint8_t head[8] = { 'P', 'R', 'G', '1', h, h >> 8, h >> 16, h >> 24 };
-    FILE* f = fopen(tmp, "wb");
-    if (!f) {
-        e = ESP_FAIL;
-        goto done;
+    {
+        uint32_t h = digest(b.data, total);
+        uint8_t head[8] = { 'P', 'R', 'G', '1', h, h >> 8, h >> 16, h >> 24 };
+        struct stat st;
+        const bool reuse = recycle && !stat(tmp, &st) && S_ISREG(st.st_mode) && st.st_size == (off_t)(total + 8);
+#if CONFIG_READER_PERF && !CONFIG_READER_MEMORY
+        READER_PERF_SCOPE(reuse ? READER_PERF_SAVE_REUSE : READER_PERF_SAVE_FRESH);
+#endif
+        FILE* f = fopen(tmp, reuse ? "r+b" : "wb");
+        if (!f) {
+            e = ESP_FAIL;
+            goto done;
+        }
+        bool ok = fwrite(head, 1, 8, f) == 8 && fwrite(b.data, 1, total, f) == total && !fflush(f) &&
+                  !fsync(fileno(f));
+        if (fclose(f) || !ok) {
+            e = ESP_FAIL;
+            goto done;
+        }
+        block_t check = { 0 };
+        e = read_file(tmp, id, &check);
+        if (e == ESP_OK && (check.len != total || memcmp(check.data, b.data, total)))
+            e = ESP_ERR_INVALID_STATE;
+        free(check.data);
+        if (e != ESP_OK) goto done;
+        {
+#if CONFIG_READER_PERF && !CONFIG_READER_MEMORY
+            READER_PERF_SCOPE(READER_PERF_SAVE_PUBLISH);
+#endif
+            if (recycle) {
+                // dat 优先，缺失时才取 bak。先放入已校验的副本，再让旧文件退出；中间两者同在时 dat 仍有效。
+                // Readers prefer dat. Install the checked copy before retiring the old one; with both names present dat wins.
+                if (rename(tmp, rollback ? file : bak)) e = ESP_FAIL;
+                else if (rollback) {
+                    // 新 dat 已生效，回收旧 bak 失败不应重试已提交的写入。
+                    // The new dat is already committed; a failed scratch rotation must not replay the save.
+                    if (rename(bak, tmp)) (void)discard(bak);
+                } else if (rename(file, tmp)) e = ESP_FAIL;
+            } else {
+                if (had && rename(file, bak)) e = ESP_FAIL;
+                if (e == ESP_OK && rename(tmp, file)) e = ESP_FAIL;
+                if (e == ESP_OK && had) (void)discard(bak);
+            }
+        }
     }
-    bool ok = fwrite(head, 1, 8, f) == 8 && fwrite(b.data, 1, total, f) == total && !fflush(f) &&
-              !fsync(fileno(f));
-    if (fclose(f) || !ok) {
-        e = ESP_FAIL;
-        goto done;
-    }
-    block_t check = { 0 };
-    e = read_file(tmp, id, &check);
-    if (e == ESP_OK && (check.len != total || memcmp(check.data, b.data, total)))
-        e = ESP_ERR_INVALID_STATE;
-    free(check.data);
-    if (e == ESP_OK && had && rename(file, bak)) e = ESP_FAIL;
-    if (e == ESP_OK && rename(tmp, file)) e = ESP_FAIL;
-    if (e == ESP_OK && had) (void)discard(bak);
 done:
     free(b.data);
     return e;

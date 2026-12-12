@@ -18,8 +18,8 @@ bool reader_prefetch_try_lock(void);
 void reader_prefetch_unlock(void);
 /// UI 确认允许预绘后启动目标页；true 必须与同次同步推屏后的 end 配对。
 /// Start a UI-approved target; true must pair with end after that synchronous presentation.
-/// 布局、字体、几何和章节在 end 返回前不可替换；不预绘插图由页面决定。
-/// Keep layout, fonts, geometry and chapter alive until end returns; the page excludes illustrations.
+/// 布局、字体、几何、章节和准备好的图片在 end 返回前不可替换。
+/// Keep layout, fonts, geometry, chapter and any prepared art alive until end returns.
 /// 帧容量在 discard/release 前保持不变，来自 S31 的固定帧尺寸。
 /// Keep frame capacity unchanged until discard/release, using the fixed S31 frame dimensions.
 bool reader_prefetch_start(size_t page, EpdRect body, int px, size_t frame_bytes);

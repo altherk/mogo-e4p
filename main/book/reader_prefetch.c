@@ -51,7 +51,12 @@ void reader_prefetch_invalidate(void) {
 }
 static int reader_prefetch_step(void) {
     if (!s_next_fb || s_prep_page < 0) return -1;
-    if (!s_prep_cursor.generation) memset(s_next_fb, 0xff, s_prep_bytes);
+    if (!s_prep_cursor.generation) {
+        const int ready=book_layout_prefetch_step((size_t)s_prep_page);
+        if (ready<0) reader_prefetch_invalidate();
+        if (ready<=0) return ready;
+        memset(s_next_fb,0xff,s_prep_bytes);
+    }
     int result = book_layout_draw_slice(s_next_fb, (size_t)s_prep_page,
                                         s_prep_body, s_prep_px, &s_prep_cursor);
     if (result < 0) reader_prefetch_invalidate();

@@ -2,8 +2,8 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：从字体引擎提取字形位图缓存；字体槽持有缓存，所有槽共用原有预算。
- * English: Glyph bitmap caching extracted from the font engine; slots own caches and share the original budget.
+ * 中文：从字体引擎提取字形位图缓存；字体槽持有缓存，所有槽共用字体层指定的预算。
+ * English: Glyph bitmap caching extracted from the font engine; slots own caches and share the budget set by the font layer.
  */
 #pragma once
 #include <stdbool.h>
@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #define TTF_CACHE_LIMIT (320 * 1024)
+#define TTF_STREAM_CACHE_LIMIT (1024 * 1024)
 #define TTF_CACHE_BUCKETS 256
 
 typedef struct glyph_entry {
@@ -48,7 +49,7 @@ glyph_entry_t *ttf_glyph_cache_lookup(ttf_glyph_cache_t *cache, uint32_t codepoi
 /// 按原有顺序淘汰当前槽；仍超额时返回 false，由字体层按原规则清其他已就绪槽。
 /// Evict this slot in the original order; false asks the font layer to clear other ready slots under its existing policy.
 bool ttf_glyph_cache_reserve(ttf_glyph_cache_t *cache, ttf_glyph_budget_t *budget,
-                             size_t extra);
+                             size_t extra, size_t limit);
 /// 接管已零初始化的条目和位图；分配与光栅化仍由字体层完成，不改变插入顺序。
 /// Own a zero-initialized entry and bitmap; allocation and rasterization remain in the font layer with unchanged insertion order.
 void ttf_glyph_cache_insert(ttf_glyph_cache_t *cache, ttf_glyph_budget_t *budget,

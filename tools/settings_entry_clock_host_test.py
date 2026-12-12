@@ -108,10 +108,12 @@ unit+='static void frame_ack(int err,app_redraw_t redraw,bool tools_band,bool st
 # Actual prefetched-page path; freshness is checked after copying, before any push.
 unit+=r'''
 static uint8_t *s_page_images;
+#define reader_art_has_buffers() (s_page_images != NULL)
 static const uint8_t *reader_prefetch_frame(size_t page){assert(page==2);return next_fb;}
 static bool reader_prefetch_resume(size_t page){(void)page;return false;}
-static void book_layout_adopt_page(size_t page){assert(locked&&page==2);}
-static void draw_reader_outer(uint8_t *frame,size_t page){assert(locked&&frame==fb&&page==2);}
+static void draw_reader_frame(uint8_t *frame,size_t page,const uint8_t *prepared){
+ assert(locked&&frame==fb&&page==2&&prepared==next_fb);memcpy(frame,prepared,sizeof(fb));
+}
 static int s_mode;
 static int64_t esp_timer_get_time(void){return 1000;}
 static bool ui_reader_background_prepare(const char *p){(void)p;return true;}
@@ -119,8 +121,6 @@ static void prepare_inline_image(void){}
 static bool reader_images_hidden(void){return false;}
 static int book_layout_page_image_count(int p){(void)p;return 0;}
 #define reader_image_slots book_layout_page_image_count
-static size_t fb_bytes(void){return sizeof(fb);}
-static void draw_reader(uint8_t *f,int p){(void)f;(void)p;assert(false);}
 static EpdRect reader_area(void){return (EpdRect){0,expected_band(),684,1216-expected_band()};}
 '''
 unit+=function('paint_reading',book)+'\n'

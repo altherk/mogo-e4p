@@ -1,0 +1,284 @@
+/*
+ * SPDX-FileCopyrightText: 2026 mindreset
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * 中文：阅读排版抽屉的控件几何与绘制，不写设置、不打开文件或触发推屏。
+ * English: Paint and hit geometry for typography; never save settings, open files or present frames.
+ */
+#include "reader_typography_ui.h"
+#include "book/book_font_size.h"
+#include "font/ttf_font.h"
+#include "ui/ui_locale.h"
+#include "ui/ui_reader_settings.h"
+#include <stdio.h>
+#include <string.h>
+
+#define BOOK_PX_MIN BOOK_READER_PX_MIN
+#define BOOK_PX_MAX BOOK_READER_PX_MAX
+
+void reader_panel_text_vc(uint8_t *fb,int x,int cy,int px,const char *text,
+                                  enum EpdFontFlags align,bool inverted) {
+    int width=align==EPD_DRAW_ALIGN_LEFT?642-x:align==EPD_DRAW_ALIGN_RIGHT?x-42:
+              2*(x<342?x-42:642-x);
+    int left=align==EPD_DRAW_ALIGN_LEFT?x:align==EPD_DRAW_ALIGN_RIGHT?x-width:x-width/2;
+    ui_text_box(fb,(EpdRect){left,cy-22,width,44},px,text,align,inverted);
+}
+
+void reader_panel_text(uint8_t *fb,int x,int y,int px,const char *text,
+                               enum EpdFontFlags align,bool inverted) {
+    int height=ui_text_effective_px(px);if(height>44)height=44;
+    reader_panel_text_vc(fb,x,y+height/2,px,text,align,inverted);
+}
+
+void draw_pill_slider(uint8_t* fb, EpdRect r, const char* left, const char* right,
+                             const char* value, int index, int count, int left_px, int right_px) {
+    // 静止和拖动都只生成黑白像素，避免切换波形时重刷滑杆。/ Use binary pixels at rest and in motion to avoid a waveform settle.
+    ui_draw_control_frame(fb, r, r.height / 2, UI_GRAY_BLACK);
+    int cy = r.y + r.height / 2;
+    ui_text_box_bw(fb,(EpdRect){r.x+12,cy-26,40,52},left_px,left,EPD_DRAW_ALIGN_CENTER,false);
+    ui_text_box_bw(fb,(EpdRect){r.x+r.width-52,cy-26,40,52},right_px,right,EPD_DRAW_ALIGN_CENTER,false);
+    int span = r.width - 128;
+    int cx = r.x + 64 + (count > 1 ? span * index / (count - 1) : 0);
+    EpdRect track = {r.x + 59, cy - 3, r.width - 118, 6};
+    ui_draw_round_rect(fb, track, 3, UI_GRAY_BLACK);
+    track.width = cx - track.x;
+    if (track.width > 0) ui_fill_round_rect(fb, track, 3, UI_GRAY_BLACK);
+    epd_fill_circle(cx, cy, 37, UI_GRAY_WHITE, fb);
+    epd_draw_circle(cx, cy, 37, UI_GRAY_BLACK, fb);
+    ui_text_box_bw(fb,(EpdRect){cx-31,cy-28,62,56},22,value,EPD_DRAW_ALIGN_CENTER,false);
+}
+
+static int reader_ui_extra(int maximum) {
+    int scale = app_settings_system_font_size();
+    if (scale < 100) scale = 100;
+    if (scale > 200) scale = 200;
+    return (scale-100)*maximum/100;
+}
+
+int reader_font_top(void) { return 388-reader_ui_extra(182); }
+
+EpdRect reader_font_card(int index) {
+    if (index < 0 || index >= 7) return (EpdRect){0, 0, 0, 0};
+    return (EpdRect){36, 616-reader_ui_extra(182)+index*(84+reader_ui_extra(26)),
+                     612, 76+reader_ui_extra(26)};
+}
+
+EpdRect reader_slider_rect(int slider) {
+    // 字号滑杆位于排版整行列表上方，绘制与拖动共用位置。/ The size rail sits above the typography list; paint and drag share its position.
+    // 1..4 是四向边距的 2×2 块，5/6 是行距与段距，7 是字间距。
+    // Rails 1..4 form the 2x2 margin block, 5/6 are line and paragraph spacing, 7 is tracking.
+    if (slider == 0) return (EpdRect){36,508-reader_ui_extra(182),612,76};
+    if (slider == 1) return (EpdRect){36, 540, 294, 76};
+    if (slider == 2) return (EpdRect){354, 540, 294, 76};
+    if (slider == 3) return (EpdRect){36, 636, 294, 76};
+    if (slider == 4) return (EpdRect){354, 636, 294, 76};
+    if (slider == 5) return (EpdRect){36, 732, 294, 76};
+    if (slider == 6) return (EpdRect){354, 732, 294, 76};
+    return (EpdRect){36, 828, 612, 76};
+}
+
+void draw_reader_size_slider(uint8_t *fb, int px) {
+    char label[16];
+    snprintf(label, sizeof(label), "%d", px);
+    draw_pill_slider(fb, reader_slider_rect(0), "A", "A", label,
+                     px - BOOK_PX_MIN, BOOK_PX_MAX - BOOK_PX_MIN + 1, 20, 31);
+}
+
+// 字体名称复用已加载的阅读字库，不替换成内建界面字形。/ Preview the loaded reader face without substituting the built-in UI face.
+static void draw_reading_font_name(uint8_t *fb,EpdRect box,const char *name) {
+    char shown[TTF_FONT_NAME_MAX];
+    const char *localized=ui_tr(name);
+    size_t len=strlen(localized);
+    if (len>=sizeof(shown)) {
+        len=sizeof(shown)-1;
+        while (len && ((unsigned char)localized[len]&0xc0)==0x80) --len;
+    }
+    memcpy(shown,localized,len);
+    shown[len]=0;
+    int prior_slot=ttf_font_select(TTF_FONT_SLOT_SYSTEM);
+    bool prior_aa=ttf_get_antialias();ttf_set_antialias(true);
+    int px=ui_text_effective_px(27),above=0,below=0;
+    while(px>1){
+        ttf_measure_line_px(px,shown,&above,&below);
+        if(above+below+2<=box.height)break;
+        --px;
+    }
+    while(*shown && ttf_text_width_px(px,shown)>box.width){
+        size_t n=strlen(shown)-1;
+        while(n && ((unsigned char)shown[n]&0xc0)==0x80)--n;
+        shown[n]=0;
+    }
+    ttf_measure_line_px(px,shown,&above,&below);
+    ttf_draw_text_px(fb,box.x,box.y+box.height/2+(above-below)/2,px,shown,
+                     EPD_DRAW_ALIGN_LEFT,UI_INK_BLACK,UI_INK_WHITE);
+    ttf_set_antialias(prior_aa);ttf_font_select(prior_slot);
+}
+
+void draw_font_pair(uint8_t *fb, EpdRect card, const char *title, const char *value, ui_icon_t icon) {
+    ui_text_box(fb, (EpdRect){card.x+20, card.y+8, 244, card.height-16}, 27, title, EPD_DRAW_ALIGN_LEFT, false);
+    EpdRect value_box = {card.x+278, card.y+8, card.width-332, card.height-16};
+    if (!strcmp(title, "阅读字体")) draw_reading_font_name(fb, value_box, value);
+    else ui_text_box(fb, value_box, 24, value, EPD_DRAW_ALIGN_RIGHT, false);
+    ui_draw_icon(fb, card.x+card.width-20, card.y+card.height/2, 26,
+                 icon, 0x38);
+    ui_hairline(fb, card.y+card.height-1, card.x+20, card.width-40, 0xa0);
+}
+
+void reader_weight_value(char *out,size_t size,int steps){
+    if(!steps){snprintf(out,size,ui_tr("标准"));return;}
+    unsigned amount=steps<0?-steps:steps,whole=amount/16,fraction=(amount%16)*625;
+    snprintf(out,size,"%c%u.%04u",steps<0?'-':'+',whole,fraction);
+    size_t n=strlen(out);while(n&&out[n-1]=='0')out[--n]=0;if(n&&out[n-1]=='.')out[--n]=0;
+}
+
+EpdRect reader_weight_rect(int index) { return (EpdRect){index?542:56,909,86,86}; }
+
+int reader_weight_step(int x,int y) {
+    if(ui_rect_hit(reader_weight_rect(0),x,y))return -1;
+    if(ui_rect_hit(reader_weight_rect(1),x,y))return 1;
+    return 0;
+}
+
+void reader_typography_paint(uint8_t *fb,const reader_typography_t *values) {
+    draw_reader_size_slider(fb, values->px);
+    draw_font_pair(fb, s_font_card, "阅读字体", values->face, UI_ICON_CHEVRON_RIGHT);
+    char weight_value[20];reader_weight_value(weight_value,sizeof(weight_value),values->weight);
+    draw_font_pair(fb, s_weight_card, "字重", weight_value, UI_ICON_CHEVRON_RIGHT);
+    draw_font_pair(fb, s_title_style_card, "标题样式", values->heading, UI_ICON_CHEVRON_RIGHT);
+    draw_font_pair(fb, s_layout_card, "行距与边距", "段距 · 缩进", UI_ICON_CHEVRON_RIGHT);
+    const EpdRect row = s_bookfont_card;
+    ui_text_box(fb, (EpdRect){row.x+20, row.y+8, row.width-130, row.height-16}, 27, "书内字体", EPD_DRAW_ALIGN_LEFT, false);
+    ui_reader_settings_switch(fb, (EpdRect){row.x+row.width-90, row.y+row.height/2-19, 69, 39}, values->embedded);
+    ui_hairline(fb, row.y+row.height-1, row.x+20, row.width-40, 0xa0);
+    const bool night_locked = values->night_locked;
+    const app_book_antialias_t aa = night_locked ? APP_BOOK_AA_OFF : values->antialias;
+    draw_font_pair(fb, s_antialias_card, "抗锯齿",
+                   aa == APP_BOOK_AA_WEAK ? "弱" : aa == APP_BOOK_AA_OFF ? "关闭" : "标准",
+                   night_locked ? UI_ICON_LOCK : UI_ICON_ROTATE_CW);
+    static const char *const rule_names[] = {"无", "虚线", "点线", "实线"};
+    draw_font_pair(fb, s_rule_card, "阅读线", rule_names[values->rule], UI_ICON_CHEVRON_RIGHT);
+}
+
+void reader_typography_weight_paint(uint8_t *fb,int weight) {
+    reader_panel_text_vc(fb, 342, 730, 22, "调整阅读文字粗细", EPD_DRAW_ALIGN_CENTER, false);
+    int prior_slot=ttf_font_select(TTF_FONT_SLOT_SYSTEM);
+    int prior_weight=ttf_get_stroke_adjust_fine();
+    ttf_set_stroke_adjust_fine(weight);
+    ttf_draw_text_px(fb, 342, 833, 48, ui_tr("阅读文字 Aa 123"), EPD_DRAW_ALIGN_CENTER, 0, 15);
+    ttf_set_stroke_adjust_fine(prior_weight);
+    ui_fill_round_rect(fb,(EpdRect){36,895,612,114},57,0xe0);
+    ui_draw_control_frame(fb,(EpdRect){36,895,612,114},57,0x30);
+    for(int i=0;i<2;++i){EpdRect control=reader_weight_rect(i);epd_fill_circle(control.x+43,952,43,UI_GRAY_WHITE,fb);ui_draw_control_frame(fb,control,43,0x30);}
+    ui_fill_rect_fast((EpdRect){87,951,24,3},weight<=-APP_BOOK_WEIGHT_FINE_MAX?UI_GRAY_LIGHT:UI_GRAY_BLACK,fb);
+    ui_fill_rect_fast((EpdRect){573,951,24,3},weight>=APP_BOOK_WEIGHT_FINE_MAX?UI_GRAY_LIGHT:UI_GRAY_BLACK,fb);
+    ui_fill_rect_fast((EpdRect){584,941,3,24},weight>=APP_BOOK_WEIGHT_FINE_MAX?UI_GRAY_LIGHT:UI_GRAY_BLACK,fb);
+    char value[20];reader_weight_value(value,sizeof(value),weight);
+    reader_panel_text_vc(fb,342,936,44,value,EPD_DRAW_ALIGN_CENTER,false);
+    reader_panel_text_vc(fb,342,975,20,"像素 · 每次 1/16",EPD_DRAW_ALIGN_CENTER,false);
+    reader_panel_text_vc(fb, 342, 1030, 20, "标准保留字体原始笔画", EPD_DRAW_ALIGN_CENTER, false);
+    reader_panel_text_vc(fb, 342, 1070, 20, "同时适用于导入字体和书内字体", EPD_DRAW_ALIGN_CENTER, false);
+    ttf_font_select(prior_slot);
+}
+
+const EpdRect s_rule_follow = {36, 924, 612, 112};
+const EpdRect s_rule_offset_up = {36, 1092, 190, 88};
+const EpdRect s_rule_offset_reset = {246, 1092, 192, 88};
+const EpdRect s_rule_offset_down = {458, 1092, 190, 88};
+
+EpdRect rule_style_rect(int index) {
+    return (EpdRect){36 + index * 156, 788, 144, 120};
+}
+
+void reader_typography_rule_paint(uint8_t *fb,int selected,bool follow,int line_offset) {
+    reader_panel_text(fb, 42, 741, 21, "选择样式", EPD_DRAW_ALIGN_LEFT, false);
+    static const char *const names[] = {"无", "虚线", "点线", "实线"};
+    for (int i = 0; i < 4; ++i) {
+        EpdRect card = rule_style_rect(i);
+        bool active = selected == i;
+        ui_fill_round_rect(fb, card, 20, UI_GRAY_WHITE);
+        ui_draw_control_frame(fb, card, 20, UI_GRAY_BLACK);
+        if (active) {
+            ui_draw_control_frame(fb, (EpdRect){card.x+2, card.y+2, card.width-4, card.height-4}, 18, UI_GRAY_BLACK);
+            epd_fill_circle(card.x+card.width-20, card.y+36, 11, UI_GRAY_BLACK, fb);
+            ui_draw_icon(fb, card.x+card.width-20, card.y+36, 18, UI_ICON_CHECK, UI_GRAY_WHITE);
+        }
+        ui_text_box(fb, (EpdRect){card.x+8, card.y+10, card.width-48, 54}, 24, names[i], EPD_DRAW_ALIGN_CENTER, false);
+        if (i) {
+            int start = card.x + 25, end = card.x + card.width - 25;
+            int span = i == 1 ? 12 : i == 2 ? 3 : end - start;
+            int step = i == 1 ? 20 : i == 2 ? 13 : end - start;
+            for (int x = start; x < end; x += step)
+                ui_fill_rect_fast((EpdRect){x, card.y + 83, x + span <= end ? span : end - x, 2}, UI_GRAY_BLACK, fb);
+        } else ui_text_box(fb, (EpdRect){card.x+8, card.y+64, card.width-16, 46}, 17, "不显示", EPD_DRAW_ALIGN_CENTER, false);
+    }
+    ui_text_box(fb, (EpdRect){s_rule_follow.x+20, s_rule_follow.y+6, 480, 46}, 27, "跟随正文", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){s_rule_follow.x+20, s_rule_follow.y+58, 480, 44}, 19,
+                follow ? "仅显示在文字下方" : "沿正文区域铺满整行", EPD_DRAW_ALIGN_LEFT, false);
+    ui_reader_settings_switch(fb, (EpdRect){558, s_rule_follow.y+36, 69, 39}, follow);
+    ui_hairline(fb, s_rule_follow.y+s_rule_follow.height-1, 56, 572, 0xa0);
+    char offset[36];
+    snprintf(offset, sizeof(offset), ui_tr("上下位置  %+d"), line_offset);
+    ui_text_box(fb, (EpdRect){42, 1042, 600, 42}, 21, selected ? offset : "选择样式后可调整位置", EPD_DRAW_ALIGN_LEFT, false);
+    const EpdRect controls[] = {s_rule_offset_up, s_rule_offset_reset, s_rule_offset_down};
+    const char *const labels[] = {"上移 2px", "恢复居中", "下移 2px"};
+    for (int i = 0; i < 3; ++i) {
+        ui_fill_round_rect(fb, controls[i], 20, selected ? 0xe0 : 0xf0);
+        ui_draw_control_frame(fb, controls[i], 20, selected ? 0x60 : 0xa0);
+        ui_text_box(fb, (EpdRect){controls[i].x+8, controls[i].y+8, controls[i].width-16, controls[i].height-16},
+                    22, labels[i], EPD_DRAW_ALIGN_CENTER, false);
+    }
+}
+
+EpdRect indent_choice_rect(int index) { return (EpdRect){214 + index * 108, 952, 100, 80}; }
+
+EpdRect indent_adjust_rect(int index) {
+    const EpdRect controls[] = {{214,1064,100,96}, {322,1064,208,96}, {538,1064,100,96}};
+    return controls[index];
+}
+
+int indent_adjust_hit(int x, int y) {
+    for(int i=0;i<3;++i){
+        EpdRect r=indent_adjust_rect(i);
+        r.x-=4;r.width+=8;r.y-=6;r.height+=16;
+        if(ui_rect_hit(r,x,y))return i;
+    }
+    return -1;
+}
+
+void reader_typography_indent_nudge_paint(uint8_t *fb,int value,int pressed_control) {
+    char adjustment[28];snprintf(adjustment,sizeof(adjustment),ui_tr("%+d px · 复位"),value);
+    const char *labels[]={"−",adjustment,"+"};
+    for(int i=0;i<3;++i){
+        EpdRect control=indent_adjust_rect(i);
+        bool pressed=pressed_control==i;
+        ui_fill_round_rect(fb,control,16,pressed?UI_GRAY_BLACK:0xf0);
+        ui_draw_control_frame(fb,control,16,0x50);
+        ui_text_box(fb,(EpdRect){control.x+8,control.y+5,control.width-16,control.height-10},i==1?22:31,labels[i],EPD_DRAW_ALIGN_CENTER,pressed);
+    }
+}
+
+void reader_typography_indent_paint(uint8_t *fb,int indent) {
+    EpdRect indent_row=indent_choice_rect(0);
+    ui_text_box(fb,(EpdRect){42,indent_row.y,154,indent_row.height},24,"首行缩进",EPD_DRAW_ALIGN_LEFT,false);
+    static const char* indent_names[] = {"无", "1字", "2字", "3字"};
+    for (int i = 0; i < 4; ++i) {
+        EpdRect choice = indent_choice_rect(i);
+        bool selected = i == indent;
+        ui_fill_round_rect(fb, choice, 16, selected ? UI_GRAY_BLACK : 0xe4);
+        ui_draw_control_frame(fb, choice, 16, selected ? UI_GRAY_BLACK : 0x98);
+        ui_text_box(fb,(EpdRect){choice.x+8,choice.y+5,choice.width-16,choice.height-10},23,indent_names[i],EPD_DRAW_ALIGN_CENTER,selected);
+    }
+    // 标签、长按与局部刷新共用微调行的高度。/ The label, hold hits and local refresh share the nudge row height.
+    EpdRect adjust_row=indent_adjust_rect(0);
+    ui_text_box(fb,(EpdRect){42,adjust_row.y,154,adjust_row.height},24,"缩进微调",EPD_DRAW_ALIGN_LEFT,false);
+}
+
+int reader_font_picker_top(void) { return app_settings_system_font_size()>=150?270:584; }
+
+EpdRect reader_font_pick_rect(int slot) {
+    bool large=app_settings_system_font_size()>=150;
+    int columns=large?2:3;
+    return (EpdRect){36+(slot%columns)*(large?314:204),
+                     reader_font_picker_top()+(large?150:131)+(slot/columns)*146,
+                     large?298:180,126};
+}

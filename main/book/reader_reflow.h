@@ -26,8 +26,7 @@ typedef struct {
     int *line_spacing; ///< UI 当前行距 / Current UI line spacing
     void (*begin)(void); ///< 原顺序获取绘制锁并交还预绘 / Acquire draw lock and hand prefetch back in the original order
     void (*end)(void); ///< 按原顺序释放绘制锁 / Release the draw lock in the original order
-    void (*refresh_lead)(void); ///< 重新计算页面题头预留 / Recompute page heading reservation
-    bool (*build)(void); ///< 使用当前会话、参数和正文区域排版 / Build with the current session, parameters and body area
+    bool (*build)(size_t offset,size_t *page); ///< 排版并返回已准备页；page 可空 / Build and return the prepared page; page may be null
     void (*save)(void); ///< 成功并解锁后保存进度 / Save progress after success and unlock
 } reader_reflow_t;
 
@@ -51,3 +50,21 @@ bool reader_reflow_indent(const reader_reflow_t *reflow, int em, int adjustment)
 /// Write settings and reflow under the held lock; restore old settings/layout on failure. Caller unlocks, reports failure and handles images/progress on success.
 /// 书内样式先构建后保存，保存失败也恢复原布局。/ Book styles persist only after rebuilding and restore the layout on write failure too.
 bool reader_reflow_option_locked(const reader_reflow_t *reflow, int kind, bool previous, size_t offset);
+
+
+typedef enum {
+    READER_REFLOW_TRIAL_APPLIED, ///< 试排与设置均已提交 / Layout trial and setting both committed
+    READER_REFLOW_TRIAL_RESTORED, ///< 失败，旧设置与布局仍生效 / Failed; original settings and layout remain active
+    READER_REFLOW_TRIAL_LOST, ///< 原布局也无法重建 / Original layout could not be rebuilt either
+} reader_reflow_trial_result_t;
+
+typedef struct {
+    void *ctx; ///< 仅在同步事务期间借用 / Borrowed for the synchronous transaction
+    void (*stage)(void *ctx,bool next); ///< 应用候选几何或恢复原几何 / Stage candidate geometry or restore original geometry
+    bool (*persist)(void *ctx); ///< 试排成功后保存；失败不提交 / Persist only after validation; failure does not commit
+    bool (*build)(size_t offset,size_t *page); ///< 准备锚点页，允许丢弃页号 / Prepare the anchored page; output may be null
+} reader_reflow_trial_ops_t;
+
+/// 持锁试排几何：保留原位置直到布局和设置都成功，双失败交由调用方回退。/ Trial geometry under lock, committing the position only after layout and persistence succeed; caller handles double failure.
+reader_reflow_trial_result_t reader_reflow_trial_locked(reader_position_t *position,size_t offset,bool needs_layout,
+                                                         const reader_reflow_trial_ops_t *ops);

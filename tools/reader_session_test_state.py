@@ -6,11 +6,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def position_state(chapter=0, page=0, file_size=0):
+def position_state(chapter=0, page=0, file_size=0, native_checkpoint=False):
+    sliced = " bool sliced;" if native_checkpoint else ""
     return f'''
+#include <stdbool.h>
 #include "{ROOT / 'main/book/reader_position.h'}"
 #include "{ROOT / 'main/book/reader_book.h'}"
-static struct {{ reader_position_t position; reader_book_t book; }} s_reader_session = {{
+typedef struct {{ reader_position_t position; reader_book_t book;{sliced} }} reader_session_t;
+static reader_session_t s_reader_session = {{
     .position = {{.chapter = {chapter}, .page = {page}}},
     .book = {{.file_size = {file_size}}}
 }};
@@ -19,5 +22,5 @@ static struct {{ reader_position_t position; reader_book_t book; }} s_reader_ses
 #define s_path s_reader_session.book.path
 #define s_file_size s_reader_session.book.file_size
 #define reader_session_build_layout(session, chapter, rect, px) \\
-    book_layout_build_blocks(s_text, s_text_len, s_blocks, s_block_count, rect, px)
+    ((void)(session), test_build_chapter(s_text, s_text_len, s_blocks, s_block_count, rect, px))
 '''

@@ -47,7 +47,7 @@ typedef struct {
 struct book_epub;
 struct book_mobi;
 struct book_kf8;
-struct zip_reader;
+struct re_zip_archive;
 /// UI 串行书源访问并交还预绘后，覆盖当前书源的全部字段；不遍历封面任务的独立书源。
 /// Replace all current-source fields after serialized UI source access and prefetch handoff; exclude independent cover-job sources.
 void book_source_memory_stats(reader_source_memory_stats_t *stats);
@@ -56,7 +56,7 @@ void book_epub_memory_stats(const struct book_epub *book, reader_source_memory_s
 void book_mobi_memory_stats(const struct book_mobi *book, reader_source_memory_stats_t *stats);
 void book_kf8_memory_stats(const struct book_kf8 *book, reader_source_memory_stats_t *stats);
 /// 只在串行访问边界读取 ZIP；不读取文件或遍历 libc 内部。/ Read ZIP at serialized boundaries without file I/O or libc traversal.
-void zip_reader_memory_stats(const struct zip_reader *zip, reader_source_memory_stats_t *stats);
+void re_zip_archive_memory_stats(const struct re_zip_archive *zip, reader_source_memory_stats_t *stats);
 /// 与原资源记录独立输出，不改变原日志协议；调用方先结束操作计时。
 /// Emit separately from the original resource protocol after callers finish operation timing.
 void reader_perf_source_memory(const char *event, const reader_source_memory_stats_t *stats);

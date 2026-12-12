@@ -85,6 +85,28 @@ int main(void){
  monitor_owned=true;now=120;reader_perf_begin("external_monitor");
  now=130;reader_perf_finish(false);assert(stops==3&&monitor_owned);monitor_owned=false;
  assert(starts==4&&benches==4&&ends==4);
+ now=140;reader_perf_request("turn");now=170;reader_perf_commit("chapter_turn");
+ now=200;reader_perf_frame_end(true);
+ now=210;reader_perf_request("chapter_jump");
+ {READER_PERF_SCOPE(READER_PERF_CLOSE_SAVE);now+=1;}
+ {READER_PERF_SCOPE(READER_PERF_CLOSE_SAVE);
+  {READER_PERF_SCOPE(READER_PERF_SAVE_EXCERPT);now+=1;}
+  {READER_PERF_SCOPE(READER_PERF_SAVE_RECORD);now+=2;
+   {READER_PERF_SCOPE(READER_PERF_SAVE_REUSE);now+=1;{READER_PERF_SCOPE(READER_PERF_SAVE_PUBLISH);now+=3;}}}
+  {READER_PERF_SCOPE(READER_PERF_SAVE_LAST);now+=2;}}
+ reader_perf_frame_end(true);
+ now=230;reader_perf_request("chapter_toc");reader_perf_commit("chapter_toc");reader_perf_frame_end(false);
+ now=240;reader_perf_request("open");reader_perf_defer_open();reader_perf_frame_end(true);
+ now=250;reader_perf_frame_end(false);assert(ends==7&&monitor_owned);
+ now=280;reader_perf_commit("open");now=310;reader_perf_frame_end(true);
+ now=320;reader_perf_request("open");reader_perf_defer_open();reader_perf_finish(false);
+ now=330;reader_perf_begin("close_shelf");assert(!reader_perf_home_close_active());reader_perf_frame_end(true);
+ now=340;reader_perf_request("close_exit");assert(reader_perf_home_close_active());
+ {READER_PERF_SCOPE(READER_PERF_CLOSE_SAVE);now+=8;}
+ {READER_PERF_SCOPE(READER_PERF_CLOSE_JOURNAL);now+=11;}
+ now=370;display=reader_perf_scope_begin(READER_PERF_DISPLAY);now=410;reader_perf_scope_end(&display);
+ reader_perf_commit("close_home");reader_perf_finish(true);assert(!reader_perf_home_close_active());
+ reader_perf_frame_end(false);assert(starts==11&&ends==11&&stops==10&&!monitor_owned);
  puts("PASS: scopes, stale generations, negative stages, early return, incomplete operations and external heap monitor");
 }
 '''
@@ -105,7 +127,23 @@ def main():
         output = subprocess.check_output([str(binary)], text=True)
         rows = [dict(word.split("=", 1) for word in line.split()[1:])
                 for line in output.splitlines() if line.startswith("READER_PERF ")]
-        assert len(rows) == 4
+        assert len(rows) == 11
+        assert [(r["op"], r["complete"]) for r in rows[4:]] == [
+            ("chapter_turn", "1"), ("chapter_jump", "0"), ("chapter_toc", "0"),
+            ("open", "1"), ("open", "0"), ("close_shelf", "1"), ("close_home", "1")]
+        assert rows[4]["total_us"] == "60" and rows[7]["total_us"] == "70"
+        saves = [dict(pair.split("=") for pair in line.split()[1:])
+                 for line in output.splitlines() if line.startswith("READER_SAVE ")]
+        assert [r["id"] for r in saves] == [rows[5]["id"], rows[10]["id"]]
+        assert saves[0] == dict(v="1", id=rows[5]["id"], calls="2", writes="1", reuse="1", save_us="10",
+                                first_us="1", excerpt_us="1", record_us="6", bucket_us="4", last_us="2", publish_us="3")
+        assert saves[1]["publish_us"] == "0" and saves[1]["first_us"] == "8" and saves[1]["writes"] == saves[1]["reuse"] == "0"
+        close = [dict(pair.split("=") for pair in line.split()[1:])
+                 for line in output.splitlines() if line.startswith("READER_CLOSE ")]
+        assert [r["id"] for r in close] == [rows[9]["id"], rows[10]["id"]]
+        assert close[0]["save_us"] == "0" and close[1]["save_us"] == "8"
+        assert close[1]["journal_us"] == "11" and close[1]["font_us"] == "0"
+        assert rows[10]["software_us"] == "30" and rows[10]["display_us"] == "40"
         assert rows[0]["complete"] == "1" and rows[0]["total_us"] == "60"
         assert rows[0]["software_us"] == "30" and rows[0]["input_us"] == "10"
         assert rows[0]["action_us"] == "25" and rows[0]["parse_us"] == "5"

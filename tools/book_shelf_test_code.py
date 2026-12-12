@@ -278,7 +278,7 @@ static void test_shelf_services(void){
     book_shelf_batch_result_t batch=book_shelf_manage_batch(&management,s_shelf,&s_count,BOOK_SHELF_DELETE,shelf_hidden_save);
     assert(!batch.done && batch.failed==1 && s_count==1 && s_shelf[0].selected && test_delete_calls==deletes);
     assert(!strcmp(test_events,"Mm"));test_retry_oom=0;
-    assert(pending_reserve(path));strcpy(s_path,path);test_removed=true;test_delete_error=ESP_FAIL;test_events[0]=0;
+    assert(reader_progress_reserve(path));strcpy(s_path,path);test_removed=true;test_delete_error=ESP_FAIL;test_events[0]=0;
     result=book_shelf_manage_one(&management,&entry,true,&removed,test_manage_removed,NULL);
     assert(!result.reserve_failed && result.error==ESP_FAIL && removed && retries && retries->entry.removed);
     assert(!strcmp(test_events,"CMDPNRA") && test_delete_calls==deletes+1);

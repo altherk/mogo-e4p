@@ -38,6 +38,9 @@
 #include <time.h>
 
 #include "app.h"
+#ifdef ESP_PLATFORM
+#include "../diagnostics/reader_perf.h"
+#endif
 #include "app_content_open.h"
 #include "boot_state.h"
 #include "app_registry.h"
@@ -629,11 +632,25 @@ static bool present(app_ctx_t *ctx,app_redraw_t redraw) {
     }
     else render(ctx,ctx->fb);
     s_widget_dirty=0;
+#if CONFIG_READER_PERF
+    const bool closing = redraw != APP_REDRAW_AREA && reader_perf_home_close_active();
+    reader_perf_scope_t display_scope;
+    if (closing) display_scope = reader_perf_scope_begin(READER_PERF_DISPLAY);
+#endif
     enum EpdDrawError result;
     if(redraw==APP_REDRAW_AREA)result=display_refresh_area(ctx->hl, mini_painted&&s_mini_motion==MINI_SETTLE ? DISPLAY_REFRESH_CLEANUP : mini_painted&&mini_frame().motion ? DISPLAY_REFRESH_MOTION : s_press_pending ? DISPLAY_REFRESH_FEEDBACK : DISPLAY_REFRESH_DETAIL, s_area, DISPLAY_REFRESH_DEFAULT);
     else if(redraw==APP_REDRAW_FULL||s_home_force_full_once) {s_home_force_full_once=false;result=update_display_full(ctx->hl);}
     else result=update_display_fast_page(ctx->hl);
+#if CONFIG_READER_PERF
+    if (closing) reader_perf_scope_end(&display_scope);
+#endif
     guard_draw_result(ctx->hl,result);
+#if CONFIG_READER_PERF
+    if (closing) {
+        reader_perf_commit("close_home");
+        reader_perf_finish(result == EPD_DRAW_SUCCESS);
+    }
+#endif
     if(mini_painted&&result==EPD_DRAW_SUCCESS)mini_presented(ctx);
     if(redraw!=APP_REDRAW_AREA&&result==EPD_DRAW_SUCCESS)s_clock_minute=minute;
     if(redraw!=APP_REDRAW_AREA) {

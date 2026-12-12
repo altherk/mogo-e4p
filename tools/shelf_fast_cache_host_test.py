@@ -93,12 +93,11 @@ static void shelf_categories_recount(void){++recounts;}
 static bool s_recent_sort=true,added,last_valid=true,progress_valid=true;
 typedef struct {bool recent_sort;} shelf_query_t;
 static shelf_query_t shelf_query(void){return (shelf_query_t){.recent_sort=s_recent_sort};}
-static char s_latest_path[288];
+static void reader_progress_set_latest(const char *path){(void)path;}
 static book_progress_t test_progress={37,9,42};
 static bool shelf_backfill_read_books(bool* trunc){assert(!trunc);return added;}
 static bool book_progress_last_path(char* out,size_t cap){assert(cap>=10);strcpy(out,"/test.epub");return last_valid;}
 static bool book_progress_load(const char* path,uint32_t size,book_progress_t* p){assert(!strcmp(path,"/test.epub") && size==100);*p=test_progress;return progress_valid;}
-static void copy_text(char* dst,size_t cap,const char* src){assert(strlen(src)<cap);strcpy(dst,src);}
 static void sort_shelf(app_ctx_t* ctx){(void)ctx;++sorts;}
 '''
 unit += function('refresh_cached_progress', book) + '\n'

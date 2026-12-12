@@ -3659,5 +3659,13 @@ int main(void) {
         assert(!backup_background_valid(&bm, false));
     }
     test_compact_settings();
+    // 新原书档保留数值 4，不覆盖旧四档；显式设置可以备份还原。
+    // Follow-book uses its own value without replacing any legacy choice, and survives backup/restore.
+    assert(APP_BOOK_TITLE_STYLE_DEFAULT == APP_BOOK_TITLE_STYLE_ORIGINAL && APP_BOOK_TITLE_STYLE_PLAIN == 3);
+    app_settings_set_book_title_style(APP_BOOK_TITLE_STYLE_ORIGINAL);
+    assert(app_settings_backup_save() == ESP_OK);
+    app_settings_set_book_title_style(APP_BOOK_TITLE_STYLE_EMBLEM);
+    assert(app_settings_backup_restore() == ESP_OK);
+    assert(app_settings_book_title_style() == APP_BOOK_TITLE_STYLE_ORIGINAL);
     return 0;
 }

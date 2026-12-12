@@ -2,6 +2,7 @@
  * English: Validate the manager with an independent heap model whose counts are separate from the broker ledger.
  */
 #include "memory_manager.h"
+#include "../main/reader_engine/re_arena.h"
 #include "esp_heap_caps.h"
 #include <assert.h>
 #include <pthread.h>
@@ -113,6 +114,57 @@ static void *stale_sample_thread(void *arg) {
     }
     return NULL;
 }
+static void reader_arena_test(void) {
+    const size_t chunk = RE_ARENA_BLOCK_SMALL, budget = 3 * chunk;
+    re_arena_t arena;
+    re_arena_init(&arena, chunk, budget, RE_ARENA_READER_RESERVE);
+    assert(!re_arena_alloc(&arena, 0) && !re_arena_alloc(&arena, SIZE_MAX));
+    assert(!re_arena_calloc(&arena, SIZE_MAX, 2) && arena.committed == 0);
+    unsigned char *first = re_arena_alloc(&arena, 7);
+    assert(first && arena.committed == chunk && !((uintptr_t)first % _Alignof(max_align_t)));
+    first[6] = 0x5a;
+    unsigned char *large = re_arena_alloc(&arena, chunk + 512);
+    assert(large && arena.committed > 2 * chunk && arena.committed < budget);
+    unsigned char *small = re_arena_calloc(&arena, 16, 2);
+    assert(small && (uintptr_t)small > (uintptr_t)first &&
+           (uintptr_t)small - (uintptr_t)first < 64 && first[6] == 0x5a);
+    for (unsigned i = 0; i < 32; ++i) assert(!small[i]);
+    const size_t committed = arena.committed;
+    const unsigned before = attempts;
+    assert(!re_arena_alloc(&arena, budget) && arena.committed == committed && attempts == before);
+    mm_snapshot_t snap;
+    mm_get_snapshot(&snap);
+    assert(snap.owner[MM_OWNER_READER].psram_bytes == committed && !snap.owner[MM_OWNER_READER].internal_bytes);
+    assert(snap.pool[MM_POOL_PSRAM].used_bytes == committed && !snap.owner[MM_OWNER_UNTRACKED].psram_bytes);
+    re_arena_reset(&arena);
+    re_arena_reset(&arena);
+    assert(!arena.committed && !used[1] && !arena.current && !arena.blocks);
+
+    extra[1] = totals[1] - RE_ARENA_READER_RESERVE - chunk + 1;
+    assert(!re_arena_alloc(&arena, 8) && !arena.committed && attempts == before);
+    extra[1] = 0;
+    largest[1] = 20u * 1024u;
+    assert(!mm_alloc(MM_OWNER_READER, MM_POOL_PSRAM, chunk, _Alignof(max_align_t), RE_ARENA_READER_RESERVE));
+    assert(re_arena_alloc(&arena, 8) && attempts == before + 1);
+    assert(arena.committed == largest[1] - _Alignof(max_align_t));
+    mm_get_snapshot(&snap);
+    assert(snap.owner[MM_OWNER_READER].psram_bytes == arena.committed && !snap.owner[MM_OWNER_READER].internal_bytes);
+    const re_arena_mark_t mark = re_arena_mark(&arena);
+    assert(re_arena_alloc(&arena, 12u * 1024u) && attempts == before + 1);
+    assert(re_arena_alloc(&arena, 12u * 1024u) && attempts == before + 2);
+    re_arena_rewind(&arena, mark);
+    assert(arena.committed == largest[1] - _Alignof(max_align_t) && arena.committed == used[1]);
+    assert(!re_arena_alloc(&arena, 24u * 1024u) && attempts == before + 2);
+    re_arena_reset(&arena);
+    largest[1] = 0;
+    fail_allocator = true;
+    assert(!re_arena_alloc(&arena, 8) && !arena.committed && attempts == before + 3);
+    fail_allocator = false;
+    assert(re_arena_alloc(&arena, 8));
+    re_arena_reset(&arena);
+    assert(!used[1]);
+    puts("PASS: reader arena alignment, chunk reuse, oversized block, hard budget, PSRAM ownership, reserve, fragmentation, OOM and repeatable reset");
+}
 int main(void) {
     mm_snapshot_t snapshot; mm_clean_report_t report; uint32_t id;
     mm_init(); mm_set_clean_callback(clean);
@@ -185,6 +237,7 @@ int main(void) {
     for (unsigned i = 0; i < 4; ++i) assert(!pthread_join(threads[i], NULL));
     mm_get_snapshot(&snapshot);
     assert(!used[0] && !used[1] && !snapshot.allocation_failures);
+    reader_arena_test();
     puts("PASS: strict pools, alignment, reserve/fragmentation/allocator failures, bounded ledger, owner totals, duplicate/foreign frees, reentrant cleanup rejection, partial results, automatic cooldown, stale concurrent admission and concurrent allocations");
     return 0;
 }

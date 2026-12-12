@@ -332,17 +332,17 @@ void app_settings_set_book_vertical(bool on);
 /// and zero counts as unset and returns to the reference.
 uint8_t app_settings_book_title_size(void);
 void app_settings_set_book_title_size(uint8_t px);
-/// 章节题头样式；静页余白是历史渲染，默认沿用，老用户升级后画面不变。
-/// Chapter heading styles; plain is the historical rendering and stays the default, so upgrading
-/// changes nothing on screen.
+/// 旧四档编号不变；只有从未保存样式的设备默认跟随原书。新增原书模式避免折叠语义标题前后的内容。
+/// Preserve all four old values. The new default for unset preferences follows the book so semantic headings stay in flow.
 typedef enum {
     APP_BOOK_TITLE_STYLE_EMBLEM, ///< 中央章徽：胶囊编号居中悬于章名上方 / Centred emblem
     APP_BOOK_TITLE_STYLE_FRAME,  ///< 边框索引：细框加左侧粗边 / Framed index
     APP_BOOK_TITLE_STYLE_MARK,   ///< 左锋题签：左侧竖线加左对齐文字 / Left mark
     APP_BOOK_TITLE_STYLE_PLAIN,  ///< 静页余白：编号、章名、细线居中 / Plain quiet page
+    APP_BOOK_TITLE_STYLE_ORIGINAL, ///< 跟随原书标题 / Follow the book
     APP_BOOK_TITLE_STYLE_COUNT
 } app_book_title_style_t;
-#define APP_BOOK_TITLE_STYLE_DEFAULT APP_BOOK_TITLE_STYLE_PLAIN
+#define APP_BOOK_TITLE_STYLE_DEFAULT APP_BOOK_TITLE_STYLE_ORIGINAL
 /// 阅读页章节题头样式，越界值回落到默认。/ Reader chapter heading style; an out-of-range value falls back to the default.
 uint8_t app_settings_book_title_style(void);
 void app_settings_set_book_title_style(uint8_t style);

@@ -20,6 +20,9 @@
 #include "ttf_block_cache.h"
 #include "ttf_glyph_cache.h"
 #include "ttf_font_source.h"
+#if MOGO_PACKED_BUILTIN_TTF
+#include "builtin_font_pack.h"
+#endif
 
 #include <dirent.h>
 #include <errno.h>
@@ -90,17 +93,14 @@ typedef struct {
 } sfnt_table_t;
 
 /* ---- SD 分块 IO / SD block I/O ---- */
-// 字形/gvar 仍按需从文件取。FatFs 扇区是 4KB，但每个新字往往落在不同扇区，
-// 1-bit SD 上一次随机读就要好几毫秒。这里用 32 个 4KB 槽把最近扇区留在
-// PSRAM；画一行字之前按文件偏移把用到的块排序合并再读。glyf/gvar 若装得
-// 下，打开字体时顺读进 PSRAM，之后冷启动不再碰卡。
-// Glyphs/gvar are still fetched on demand. FatFs sectors are 4KB, but each
-// new glyph usually sits on a different sector; a random 1-bit SD read costs
-// several milliseconds. 32×4KB PSRAM slots keep recent sectors. Before a
-// line is drawn, needed blocks are sorted and merged. If glyf/gvar fit,
-// they are streamed into PSRAM at open so a cold start does not touch the card.
+// 装得下时，打开字体即顺读 glyf/gvar 到 PSRAM。其余默认用 32 个 4 KiB 槽，
+// 行内按偏移合并预读；已扩展字框的大字库用 exact_outline 按需读取静态轮廓。
+// Load glyf/gvar into PSRAM when they fit. Otherwise merge line reads into 32 × 4 KiB slots,
+// except for large streams where exact_outline selects on-demand static outline reads.
+#if !MOGO_PACKED_BUILTIN_TTF
 extern const uint8_t builtin_ttf_start[] asm("_binary_builtin_ttf_start");
 extern const uint8_t builtin_ttf_end[] asm("_binary_builtin_ttf_end");
+#endif
 typedef struct {
     uint8_t slice[TTF_GVAR_SLICE_MAX];
     int16_t x[TTF_MAX_PTS];
@@ -139,6 +139,12 @@ typedef struct {
     uint16_t advance; ///< 字形单位步进 / glyph-unit advanceWidth
     uint8_t has_box;  ///< 是否存在可见轮廓 / whether outline bbox exists
 } ttf_bbox_entry_t;
+
+// 流式排版复用原始字框，不持有像素或书籍；每组四路，冲突只影响命中率。
+// Stream layout reuses raw bounds, never pixels or book state. Four ways per set keep collisions local.
+#define TTF_BOX_SETS 1024u
+#define TTF_BOX_WAYS 4u
+typedef ttf_bbox_entry_t ttf_stream_boxes_t[TTF_BOX_SETS][TTF_BOX_WAYS];
 
 typedef struct {
     ttf_font_source_t f_source; ///< 字体字节与整表映射 / Font bytes and complete table maps
@@ -182,6 +188,7 @@ typedef struct {
     bool f_gvar_ready;
     ttf_glyph_cache_t f_glyphs;
     ttf_bbox_entry_t f_bbox[TTF_BBOX_CACHE_SIZE];
+    ttf_stream_boxes_t *f_stream_boxes;
     uint64_t f_layout_key; ///< 常驻表与目录的分页签名，不用于验证流式字节 / Layout signature of resident tables and directory, not stream identity
     int64_t f_retry_after_us; ///< 字体所有者的下次恢复尝试 / Owner's next recovery attempt
     uint32_t f_file_size; ///< 已打开句柄的字节长度 / Size of the open file
@@ -189,9 +196,21 @@ typedef struct {
     uint32_t f_failed_length; ///< 零表示没有待恢复的请求 / Zero means no pending recovery
     int f_load_io_errno; ///< 装载期间遇到的瞬时 I/O 错误 / Transient I/O error during loading
     bool f_used;           ///< 槽位已被占用 / the slot is in use
+    bool f_extra_glyphs; ///< 本槽准入额外位图预算 / Extra bitmap budget admitted for this slot
+    bool f_boxes_tried;  ///< 本轮已尝试扩容字框 / Attempted box expansion since the last trim
 } ttf_slot_t;
 
+static size_t stream_boxes_release(ttf_slot_t *s) {
+    s->f_extra_glyphs = false;
+    s->f_boxes_tried = false;
+    if (!s->f_stream_boxes) return 0;
+    heap_caps_free(s->f_stream_boxes);
+    s->f_stream_boxes = NULL;
+    return sizeof(ttf_stream_boxes_t);
+}
+
 static void bbox_cache_reset(ttf_slot_t* s) {
+    (void)stream_boxes_release(s);
     for (unsigned i = 0; i < TTF_BBOX_CACHE_SIZE; ++i) {
         s->f_bbox[i].gid = -1;
     }
@@ -327,13 +346,20 @@ static uint64_t layout_hash_add(uint64_t hash, const uint8_t *data, size_t len) 
     return hash;
 }
 
+// 仅对已扩展字框的大字库精读静态轮廓；变体数据仍按块预读。
+// Read static outlines exactly for large faces with expanded bounds. Variable deltas retain block I/O.
+static bool exact_outline(void) {
+    return s_cur->f_stream_boxes && file_glyf_len > TTF_MAP_MAX && (!gvar_ready || current_weight == wght_def);
+}
+
 static bool file_read_at(uint32_t offset, void *dst, size_t n) {
     if (n == 0 || io_from_map(offset, n, dst)) return true;
     // 装载时直接读；分块预读只服务已就绪的流式字形。/ Load directly; block prefetch serves only ready stream faces.
-    if (font_mem != NULL || !font_ready) return io_read_raw(offset, dst, n);
+    if (font_mem != NULL || s_cur->f_source.f_packed_builtin || !font_ready) return io_read_raw(offset, dst, n);
     if (font_fd < 0 || s_cur->f_failed_length || (uint64_t)offset + n > s_cur->f_file_size) return false;
     const ttf_block_source_t source = block_source();
-    if (ttf_block_cache_read(&s_cur->f_blocks, &source, offset, dst, n)) return true;
+    if (exact_outline() ? io_read_raw(offset, dst, n) :
+        ttf_block_cache_read(&s_cur->f_blocks, &source, offset, dst, n)) return true;
     // 元数据无法证明重开后未常驻的轮廓仍同源。保留旧度量和字形，交给所有者完整装载后再换槽。
     // Metadata cannot prove reopened stream data belongs to this face. Keep old metrics and glyphs until the owner commits a full load.
     s_cur->f_failed_offset = offset;
@@ -591,7 +617,7 @@ bool ttf_font_path_is_builtin(const char* path) {
 
 bool ttf_font_is_builtin(void) {
     const ttf_slot_t* sys = &s_slots[TTF_FONT_SLOT_SYSTEM];
-    return sys->f_ready && sys->f_source.f_mem != NULL;
+    return sys->f_ready && (sys->f_source.f_mem != NULL || sys->f_source.f_packed_builtin);
 }
 
 const char* ttf_font_display_name(void) {
@@ -1390,6 +1416,7 @@ static bool load_variation(const uint8_t* header, size_t header_len) {
 }
 
 // 把当前字形及其复合引用从 SD 填进工作字体的 glyf 窗口，并改写 loca。
+// Pack a glyph and its composite references into the working glyf window and patch loca.
 static bool pack_glyph_tree(int root_gid) {
     // CFF 字形由 stb 直接从 CFF 表取，没有 glyf 可打包。
     // CFF outlines come straight out of the CFF table, so there is no glyf run to pack.
@@ -1654,8 +1681,8 @@ static int clamp_px(int pixel_height) {
 }
 
 /* ---- 字形缓存 / Glyph cache ---- */
-// 所有字体槽继续共享320KiB，字形分配和其他槽清理策略仍由字体层负责。
-// All font slots still share 320 KiB; allocation and the policy for clearing other slots remain in the font layer.
+// 各槽共享基础预算；大字库在连续空间充裕时允许跨页复用更多位图，单字上限不变。
+// Slots share a base budget. Large streams may retain more bitmaps across pages without raising the per-glyph cap.
 static ttf_glyph_budget_t s_glyph_budget;
 
 static void cache_reset(void) {
@@ -1682,7 +1709,8 @@ static void cache_clear_all(void) {
 }
 
 static void cache_reserve(size_t extra) {
-    if (!ttf_glyph_cache_reserve(&s_cur->f_glyphs, &s_glyph_budget, extra)) cache_clear_all();
+    const size_t limit = s_slots[TTF_FONT_SLOT_SYSTEM].f_extra_glyphs ? TTF_STREAM_CACHE_LIMIT : TTF_CACHE_LIMIT;
+    if (!ttf_glyph_cache_reserve(&s_cur->f_glyphs, &s_glyph_budget, extra, limit)) cache_clear_all();
 }
 
 static glyph_entry_t* cache_lookup(uint32_t codepoint, int size) {
@@ -1907,15 +1935,16 @@ static inline void run_apply(size_t offset) {
     if (slot != (uint8_t)s_cur_index && ttf_font_slot_ready(slot)) ttf_font_select(slot);
 }
 
-static void warm_text_io(int pixel_height, const char* text, const char* end);
+static ttf_bbox_entry_t *bbox_slot(unsigned gid);
+static void warm_text_io(int pixel_height, const char* text, const char* end, bool measuring);
 
 // 按 run 分段预热分块 IO：不同字体的块缓存是分开的，混在一起 flush 会串槽。
 // Warm block IO per run: each face keeps its own block cache, and flushing them together
 // would mix slots.
-static void warm_runs(int pixel_height, const char* text) {
+static void warm_runs(int pixel_height, const char* text, bool measuring) {
     const char* end = text + strlen(text);
     if (s_draw_runs == NULL) {
-        warm_text_io(pixel_height, text, end);
+        warm_text_io(pixel_height, text, end, measuring);
         return;
     }
     for (size_t i = 0; i < s_draw_run_count; ++i) {
@@ -1924,15 +1953,15 @@ static void warm_runs(int pixel_height, const char* text) {
         if (from >= end || to <= from) continue;
         if (to > end) to = end;
         ttf_font_select(s_draw_runs[i].slot);
-        warm_text_io(pixel_height, from, to);
+        warm_text_io(pixel_height, from, to, measuring);
     }
 }
 
-static void warm_text_io(int pixel_height, const char* text, const char* end) {
+static void warm_text_io(int pixel_height, const char* text, const char* end, bool measuring) {
     // CFF 没有 glyf 分块可预读：`file_loca` 是空的，照旧走下去会取到空表。
     // There are no glyf blocks to prefetch for CFF: `file_loca` is empty and the walk below
     // would index a null table.
-    if (text == NULL || glyf_ram != NULL || cff_outline) return;
+    if (text == NULL || glyf_ram != NULL || cff_outline || exact_outline()) return;
     touch_n = 0;
     const char* cursor = text;
     uint32_t cps[TTF_GATHER_MAX];
@@ -1953,6 +1982,12 @@ static void warm_text_io(int pixel_height, const char* text, const char* end) {
         if (cache_lookup(cp, pixel_height) != NULL) continue;
         int gid = stbtt_FindGlyphIndex(&font_info, (int)cp);
         if (gid < 0 || gid >= num_glyphs) continue;
+        // 度量只收集缺失的字框，绘制仍须轮廓；不要为一处缺失重读整行。
+        // Measure only missing boxes; drawing still needs outlines. One miss must not warm the entire line.
+        if (measuring) {
+            const ttf_bbox_entry_t *box = bbox_slot((unsigned)gid);
+            if (box->gid == gid && box->weight == (gvar_ready ? current_weight : wght_def)) continue;
+        }
         io_touch(file_glyf_off + file_glyph_off(gid), file_glyph_len(gid));
         if (gvar_ready && current_weight != wght_def && gvar_glyph_off != NULL) {
             uint32_t a = gvar_glyph_off[gid];
@@ -2410,10 +2445,10 @@ void ttf_font_unload(void) {
     s_cur = &s_slots[keep];
 }
 
-// 把**所有**槽的字形位图和分块缓冲还给堆，字体本身保持装载。阅读页开书前调用：
+// 把**所有**槽的字形位图、扩展字框和分块缓冲还给堆，字体本身保持装载。阅读页开书前调用：
 // 系统字体的缓存是 PSRAM 里最容易腾的一块，而书内字体要的正是这块地方；字体不动，
 // 用到时按需重新缓存。
-// Hand every slot's glyph bitmaps and block buffers back to the heap while keeping the faces
+// Hand every slot's glyph bitmaps, extra boxes and block buffers back to the heap while keeping the faces
 // loaded. The reader calls this before opening a book: the system face's cache is the easiest
 // PSRAM to reclaim, and embedded faces need exactly that room. Faces stay put and re-cache on
 // demand.
@@ -2429,6 +2464,7 @@ size_t ttf_font_cache_clear_all(void) {
         packed_root = -1;
         packed_weight = -1;
         freed += ttf_block_cache_release(&s_cur->f_blocks);
+        freed += stream_boxes_release(s_cur);
     }
     if (s_stashed_valid) {
         ttf_glyph_budget_t stashed_budget = { .bytes = s_stashed_slot.f_glyphs.bytes };
@@ -2437,6 +2473,7 @@ size_t ttf_font_cache_clear_all(void) {
         s_stashed_slot.f_packed_root = -1;
         s_stashed_slot.f_packed_weight = -1;
         freed += ttf_block_cache_release(&s_stashed_slot.f_blocks);
+        freed += stream_boxes_release(&s_stashed_slot);
     }
     s_cur_index = keep;
     s_cur = &s_slots[keep];
@@ -2511,13 +2548,21 @@ static esp_err_t open_builtin_here(void) {
     unload_here();
     if (!ensure_work()) return ESP_ERR_NO_MEM;
 
+    font_fd = -1;
+    strlcpy(font_path, TTF_FONT_BUILTIN, sizeof(font_path));
+#if MOGO_PACKED_BUILTIN_TTF
+    s_cur->f_file_size = builtin_font_size();
+    if (!s_cur->f_file_size) return ESP_FAIL;
+    s_cur->f_source.f_packed_builtin = true;
+    ESP_LOGI(TAG, "using builtin (%u KB)", (unsigned)(s_cur->f_file_size / 1024));
+    return load_opened_font_opts(false, false);
+#else
     font_mem = builtin_ttf_start;
     font_mem_len = (uint32_t)(builtin_ttf_end - builtin_ttf_start);
     font_mem_owned = false;
-    font_fd = -1;
-    strlcpy(font_path, TTF_FONT_BUILTIN, sizeof(font_path));
     ESP_LOGI(TAG, "using builtin (%u KB)", (unsigned)(font_mem_len / 1024));
     return load_opened_font();
+#endif
 }
 
 static void log_open_diag_failure(void) {
@@ -2695,11 +2740,7 @@ esp_err_t ttf_font_push_stream(const char* path, bool* stashed) {
         } else {
             // 临时字体打开失败时清理半成品并完整恢复原 0 号槽。
             // Clean up any partial load and restore slot 0 intact on failure.
-            unload_here();
-            s_slots[TTF_FONT_SLOT_SYSTEM] = s_stashed_slot;
-            s_glyph_budget.bytes += s_slots[TTF_FONT_SLOT_SYSTEM].f_glyphs.bytes;
-            slot_init(&s_stashed_slot);
-            s_stashed_valid = false;
+            (void)ttf_font_pop_stashed();
         }
     } else {
         err = open_path_here_opts(path, false, true, true);
@@ -2741,25 +2782,42 @@ void ttf_measure_line(int size, const char* text, int* above, int* below) {
     ttf_measure_line_px(size_to_px(size), text, above, below);
 }
 
+// 只为逐字测量的流式文件尝试一次。清理前不反复申请，不挤占最后的连续工作区。
+// Try once per trim cycle for streamed scalar measurements, leaving contiguous working space.
+static void stream_boxes_prepare(void) {
+    if (s_cur->f_boxes_tried || s_cur->f_failed_length) return;
+    s_cur->f_boxes_tried = true;
+    const unsigned caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    const size_t largest = heap_caps_get_largest_free_block(caps);
+    if (largest < sizeof(ttf_stream_boxes_t) + TTF_MAP_RESERVE) return;
+    s_cur->f_stream_boxes = heap_caps_malloc(sizeof(ttf_stream_boxes_t), caps);
+    if (!s_cur->f_stream_boxes) return;
+    memset(s_cur->f_stream_boxes, 0xff, sizeof(ttf_stream_boxes_t));
+    s_cur->f_extra_glyphs = file_glyf_len > TTF_MAP_MAX && largest >= TTF_MAP_MAX;
+}
+
+static ttf_bbox_entry_t *bbox_slot(unsigned gid) {
+    if (!s_cur->f_stream_boxes) return &s_cur->f_bbox[gid & TTF_BBOX_CACHE_MASK];
+    ttf_bbox_entry_t *set = (*s_cur->f_stream_boxes)[gid % TTF_BOX_SETS];
+    for (unsigned i = 0; i < TTF_BOX_WAYS; ++i)
+        if (set[i].gid < 0 || (unsigned)set[i].gid == gid) return &set[i];
+    return &set[(gid / TTF_BOX_SETS) % TTF_BOX_WAYS];
+}
+
 // 只算行高的无光栅化包围盒度量：与 rasterize_glyph 共用同一份打包/重试/笔画扩展口径，
 // 并按槽缓存字形原始包围盒，避免二分适配字号和页面重绘时反复打包与读卡。
 // Raster-free vertical box measurement matching rasterize_glyph's pack, retry and stroke-pad math,
 // with a per-slot raw-bbox cache to avoid repeated outline packing and card reads during size fitting.
 static bool measure_glyph_vertical(uint32_t codepoint, int pixel_height, int* top_out, int* under_out) {
     if (!font_ready) return false;
-    const glyph_entry_t* cached = cache_lookup(codepoint, pixel_height);
-    if (cached != NULL) {
+    const glyph_entry_t *cached = cache_lookup(codepoint, pixel_height);
+    if (!cached && cff_outline) cached = get_glyph(codepoint, pixel_height);
+    if (cached) {
         *top_out = cached->top;
         *under_out = (int)cached->height - cached->top;
         return true;
     }
-    if (cff_outline) {
-        const glyph_entry_t* glyph = get_glyph(codepoint, pixel_height);
-        if (glyph == NULL) return false;
-        *top_out = glyph->top;
-        *under_out = (int)glyph->height - glyph->top;
-        return true;
-    }
+    if (cff_outline) return false;
     int gid = stbtt_FindGlyphIndex(&font_info, (int)codepoint);
     float scale = stbtt_ScaleForPixelHeight(&font_info, (float)pixel_height);
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
@@ -2767,34 +2825,34 @@ static bool measure_glyph_vertical(uint32_t codepoint, int pixel_height, int* to
     int advance = 0, lsb = 0;
     int advance_px = 0;
     const int16_t weight_key = (int16_t)(gvar_ready ? current_weight : wght_def);
-    ttf_bbox_entry_t *slot = gid >= 0 ? &s_cur->f_bbox[(unsigned)gid & TTF_BBOX_CACHE_MASK] : NULL;
-    if (slot != NULL && slot->gid == gid && slot->weight == weight_key) {
-        if (slot->has_box) {
-            x0 = (int)floorf((float)slot->x0 * scale);
-            y0 = (int)floorf((float)(-slot->y1) * scale);
-            x1 = (int)ceilf((float)slot->x1 * scale);
-            y1 = (int)ceilf((float)(-slot->y0) * scale);
-            width = x1 > x0 ? x1 - x0 : 0;
-            height = y1 > y0 ? y1 - y0 : 0;
-        }
-        advance_px = (int)lroundf((float)slot->advance * scale);
-    } else {
+    ttf_bbox_entry_t *slot = gid >= 0 ? bbox_slot((unsigned)gid) : NULL;
+    const bool hit = slot && slot->gid == gid && slot->weight == weight_key;
+    const bool static_header = !gvar_ready || current_weight == wght_def;
+    for (int attempt = 0; ; ++attempt) {
         int ix0 = 0, iy0 = 0, ix1 = 0, iy1 = 0;
         bool has_box = false;
-        const bool static_header = !gvar_ready || current_weight == wght_def;
-        for (int attempt = 0; attempt < 2; ++attempt) {
-            has_box = false;
-            ix0 = iy0 = ix1 = iy1 = 0;
-            x0 = y0 = x1 = y1 = 0;
+        x0 = y0 = x1 = y1 = 0;
+        if (hit) {
+            ix0 = slot->x0; iy0 = slot->y0; ix1 = slot->x1; iy1 = slot->y1;
+            has_box = slot->has_box;
+            advance = slot->advance;
+        } else {
             if (static_header && gid >= 0 && gid < num_glyphs) {
                 uint32_t glen = file_glyph_len(gid);
                 if (glen >= 10) {
                     uint8_t hdr[10];
-                    if (!file_read_at(file_glyf_off + file_glyph_off(gid), hdr, sizeof(hdr))) return false;
-                    ix0 = (int16_t)be16(hdr + 2);
-                    iy0 = (int16_t)be16(hdr + 4);
-                    ix1 = (int16_t)be16(hdr + 6);
-                    iy1 = (int16_t)be16(hdr + 8);
+                    const uint8_t *box = NULL;
+#if MOGO_PACKED_BUILTIN_TTF
+                    if (s_cur->f_source.f_packed_builtin) box = builtin_font_box(gid);
+#endif
+                    if (!box) {
+                        if (!file_read_at(file_glyf_off + file_glyph_off(gid), hdr, sizeof(hdr))) return false;
+                        box = hdr + 2;
+                    }
+                    ix0 = (int16_t)be16(box);
+                    iy0 = (int16_t)be16(box + 2);
+                    ix1 = (int16_t)be16(box + 4);
+                    iy1 = (int16_t)be16(box + 6);
                     has_box = true;
                 } else if (glen > 0) {
                     if (!pack_glyph_tree(gid)) return false;
@@ -2804,24 +2862,26 @@ static bool measure_glyph_vertical(uint32_t codepoint, int pixel_height, int* to
                 if (!pack_glyph_tree(gid)) return false;
                 has_box = stbtt_GetGlyphBox(&font_info, gid, &ix0, &iy0, &ix1, &iy1) != 0;
             }
-            if (has_box) {
-                x0 = (int)floorf((float)ix0 * scale);
-                y0 = (int)floorf((float)(-iy1) * scale);
-                x1 = (int)ceilf((float)ix1 * scale);
-                y1 = (int)ceilf((float)(-iy0) * scale);
-            }
-            width = x1 > x0 ? x1 - x0 : 0;
-            height = y1 > y0 ? y1 - y0 : 0;
             stbtt_GetGlyphHMetrics(&font_info, gid, &advance, &lsb);
-            advance_px = (int)lroundf(advance * scale);
-            if (width || height || advance_px || blank_glyph_cp(codepoint)) break;
-            if (attempt) break;
-            packed_root = -1;
-            packed_weight = -1;
-            io_reset();
         }
-        if (!width && !height && !advance_px && !blank_glyph_cp(codepoint)) return false;
-        if (slot != NULL && advance >= 0 && advance <= UINT16_MAX) {
+        // 冷读与缓存命中共用相同的像素取整；仅冷读异常空字形时重试一次。
+        // Round cold and cached bounds identically; retry unexpected empty glyphs only on a cold read.
+        if (has_box) {
+            x0 = (int)floorf((float)ix0 * scale);
+            y0 = (int)floorf((float)(-iy1) * scale);
+            x1 = (int)ceilf((float)ix1 * scale);
+            y1 = (int)ceilf((float)(-iy0) * scale);
+        }
+        width = x1 > x0 ? x1 - x0 : 0;
+        height = y1 > y0 ? y1 - y0 : 0;
+        advance_px = (int)lroundf(advance * scale);
+        if (!width && !height && !advance_px && !blank_glyph_cp(codepoint)) {
+            if (hit || attempt) return false;
+            packed_root = packed_weight = -1;
+            io_reset();
+            continue;
+        }
+        if (!hit && slot && advance >= 0 && advance <= UINT16_MAX) {
             slot->gid = gid;
             slot->weight = weight_key;
             slot->x0 = (int16_t)ix0;
@@ -2831,8 +2891,8 @@ static bool measure_glyph_vertical(uint32_t codepoint, int pixel_height, int* to
             slot->advance = (uint16_t)advance;
             slot->has_box = has_box ? 1u : 0u;
         }
+        break;
     }
-    if (!width && !height && !advance_px && !blank_glyph_cp(codepoint)) return false;
     if (width > 1024 || height > 1024 || (size_t)width * (size_t)height > TTF_CACHE_LIMIT / 2) return false;
     if ((size_t)width * (size_t)height > 0 && s_stroke_adjust != 0) {
         int pad = ((s_stroke_adjust < 0 ? -s_stroke_adjust : s_stroke_adjust) + 15) / 16;
@@ -2845,22 +2905,37 @@ static bool measure_glyph_vertical(uint32_t codepoint, int pixel_height, int* to
     return true;
 }
 
-static bool measure_needs_warm(int pixel_height, const char* text) {
-    if (glyf_ram != NULL || cff_outline) return false;
-    if (s_draw_runs != NULL) return true;
-    const int16_t weight_key = (int16_t)(gvar_ready ? current_weight : wght_def);
-    const char* cursor = text;
-    while (*cursor != '\0') {
-        uint32_t cp = decode_utf8(&cursor);
-        if (cache_lookup(cp, pixel_height) != NULL) continue;
-        int gid = stbtt_FindGlyphIndex(&font_info, (int)cp);
-        if (gid >= 0 && s_cur->f_bbox[(unsigned)gid & TTF_BBOX_CACHE_MASK].gid == gid &&
-            s_cur->f_bbox[(unsigned)gid & TTF_BBOX_CACHE_MASK].weight == weight_key) {
-            continue;
-        }
-        return true;
+bool ttf_warm_bounds_px(int pixel_height, const uint32_t *codepoints, size_t count) {
+    if (!font_ready || font_fd < 0 || !codepoints || count > TTF_PREFETCH_MAX || s_draw_runs ||
+        file_glyf_len <= TTF_MAP_MAX || s_cur->f_failed_length || touch_n ||
+        (gvar_ready && current_weight != wght_def)) return false;
+    stream_boxes_prepare();
+    if (!exact_outline()) return false;
+
+    // 精读不使用分块预取队列。借其空闲数组按 loca 顺序插入，每个字形只保留一个码点索引。
+    // Exact reads bypass block prefetch. Borrow its idle array, sorting one codepoint index per glyph in loca order.
+    uint32_t *pending = s_cur->f_blocks.f_touch_blocks;
+    unsigned n = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        int gid = stbtt_FindGlyphIndex(&font_info, (int)codepoints[i]);
+        if (gid <= 0 || gid >= num_glyphs || bbox_slot((unsigned)gid)->gid >= 0) continue;
+        unsigned j = n;
+        while (j && (pending[j - 1] >> 16) > (unsigned)gid) --j;
+        if (j && (pending[j - 1] >> 16) == (unsigned)gid) continue;
+        memmove(pending + j + 1, pending + j, (n - j) * sizeof(*pending));
+        pending[j] = ((unsigned)gid << 16) | i;
+        ++n;
     }
-    return false;
+    pixel_height = clamp_px(pixel_height);
+    for (unsigned i = 0; i < n; ++i) {
+        // 不为预读淘汰现有字框；沿用逐字测量的校验、取整和读错恢复。
+        // Never evict a box for speculation. Keep scalar validation, rounding and read recovery.
+        if (bbox_slot(pending[i] >> 16)->gid >= 0) continue;
+        int top, under;
+        measure_glyph_vertical(codepoints[pending[i] & 0xffffu], pixel_height, &top, &under);
+        if (s_cur->f_failed_length) return false;
+    }
+    return true;
 }
 
 void ttf_measure_line_px(
@@ -2870,9 +2945,12 @@ void ttf_measure_line_px(
     int max_below = 0;
     if (font_ready && text != NULL) {
         pixel_height = clamp_px(pixel_height);
-        if (measure_needs_warm(pixel_height, text)) {
-            warm_runs(pixel_height, text);
+        if (font_fd >= 0 && !s_draw_runs && *text && !glyf_ram && !cff_outline) {
+            const char *next = text;
+            (void)decode_utf8(&next);
+            if (!*next) stream_boxes_prepare();
         }
+        if (!glyf_ram && !cff_outline && (s_draw_runs || !exact_outline())) warm_runs(pixel_height, text, true);
         const char* cursor = text;
         while (*cursor != '\0') {
             run_apply((size_t)(cursor - text));
@@ -2955,14 +3033,14 @@ void ttf_draw_text(
     ttf_draw_text_px(framebuffer, x, y, size_to_px(size), text, align, fg, bg);
 }
 
-void ttf_draw_text_px_observed(
+static void draw_text_px_observed(
     uint8_t* framebuffer, int x, int y, int pixel_height, const char* text,
-    enum EpdFontFlags align, uint8_t fg, uint8_t bg, const ttf_glyph_observer_t *observer
+    enum EpdFontFlags align, uint8_t fg, uint8_t bg, const ttf_glyph_observer_t *observer, bool italic
 ) {
     if (!font_ready || framebuffer == NULL || text == NULL) return;
     ttf_cover_lut_init();
     pixel_height = clamp_px(pixel_height);
-    warm_runs(pixel_height, text);
+    warm_runs(pixel_height, text, false);
 
     int cursor_x = x;
     if (align & EPD_DRAW_ALIGN_CENTER) {
@@ -2989,11 +3067,14 @@ void ttf_draw_text_px_observed(
         if (glyph->bitmap != NULL) {
             for (int gy = 0; gy < glyph->height; gy++) {
                 int yy = y - glyph->top + gy;
+                // tan(12°) ≈ 0.2126；保留原有基线与推进，将笔画往右倾斜。
+                // tan(12°) ≈ 0.2126; shift rows while preserving the baseline and glyph advance.
+                int shear = italic ? ((y - yy) * 217) / 1024 : 0;
                 for (int gx = 0; gx < glyph->width; gx++) {
                     uint8_t alpha = glyph->bitmap[gy * glyph->width + gx];
                     if (alpha == 0) continue;
                     epd_draw_pixel(
-                        cursor_x + glyph->left + gx, yy, mix_ink(alpha, fg, bg) << 4, framebuffer
+                        cursor_x + glyph->left + gx + shear, yy, mix_ink(alpha, fg, bg) << 4, framebuffer
                     );
                 }
             }
@@ -3004,13 +3085,25 @@ void ttf_draw_text_px_observed(
     }
 }
 
+void ttf_draw_text_px_observed(uint8_t *fb, int x, int y, int px, const char *text,
+    enum EpdFontFlags align, uint8_t fg, uint8_t bg, const ttf_glyph_observer_t *observer) {
+    draw_text_px_observed(fb, x, y, px, text, align, fg, bg, observer, false);
+}
+void ttf_draw_text_px_italic(uint8_t *fb, int x, int baseline, int px, const char *text, uint8_t fg, uint8_t bg) {
+    ttf_draw_text_px_italic_observed(fb, x, baseline, px, text, fg, bg, NULL);
+}
+void ttf_draw_text_px_italic_observed(uint8_t *fb, int x, int baseline, int px, const char *text,
+    uint8_t fg, uint8_t bg, const ttf_glyph_observer_t *observer) {
+    draw_text_px_observed(fb, x, baseline, px, text, EPD_DRAW_ALIGN_LEFT, fg, bg, observer, true);
+}
+
 bool ttf_text_mask_px(uint8_t *mask, unsigned width, unsigned height, int x,
                       int baseline, int pixel_height, const char *text) {
     if (!font_ready || !mask || !text || !width || !height ||
         width > 684u || height > 180u) return false;
     pixel_height = clamp_px(pixel_height);
     ttf_cover_lut_init();
-    warm_runs(pixel_height, text);
+    warm_runs(pixel_height, text, false);
     const char *cursor = text;
     while (*cursor) {
         const glyph_entry_t *glyph = get_glyph(decode_utf8(&cursor), pixel_height);
@@ -3042,7 +3135,7 @@ void ttf_draw_text_px_spaced_observed(
     if (!font_ready || framebuffer == NULL || text == NULL) return;
     ttf_cover_lut_init();
     pixel_height = clamp_px(pixel_height);
-    warm_runs(pixel_height, text);
+    warm_runs(pixel_height, text, false);
     int cursor_x = x;
     const char* cursor = text;
     while (*cursor != '\0') {
@@ -3176,21 +3269,32 @@ static uint32_t vertical_form_cp(uint32_t cp) {
     }
 }
 
-// 竖排取形三级回退：竖排呈现形 -> 换过的横排字形转 90° -> 原字形转 90°。
-// 字体缺哪一级就退到下一级，引号不会因为缺字形整段消失。
-// Three-step fallback for a vertical glyph: the vertical form, then the substituted horizontal
-// glyph turned 90°, then the original turned 90°. A face missing a level falls through instead of
-// dropping the mark.
+// 竖排优先使用字体的呈现形；缺横排字形时保留可读的半角标点，而不是绘出缺字框。
+// Prefer the font's vertical form; fall back to readable ASCII punctuation rather than a missing-glyph box.
 static const glyph_entry_t* vertical_glyph_for(uint32_t cp, int pixel_height, uint32_t* out_cp,
                                                bool* out_rotate) {
     uint32_t base = vertical_substitute_cp(cp);
     uint32_t form = vertical_form_cp(base);
-    if (form != base) {
+    if (form != base && stbtt_FindGlyphIndex(&font_info, (int)form)) {
         const glyph_entry_t* glyph = get_glyph(form, pixel_height);
         if (glyph != NULL) { *out_cp = form; *out_rotate = false; return glyph; }
     }
-    const glyph_entry_t* glyph = base != cp ? get_glyph(base, pixel_height) : NULL;
+    const glyph_entry_t* glyph = base != cp && stbtt_FindGlyphIndex(&font_info, (int)base) ?
+        get_glyph(base, pixel_height) : NULL;
     if (glyph != NULL) { *out_cp = base; *out_rotate = vertical_rotated_cp(base); return glyph; }
+    if (form != base && !stbtt_FindGlyphIndex(&font_info, (int)cp)) {
+        switch (base) {
+            case 0x3008: case 0x300a: *out_cp = '<'; break;
+            case 0x3009: case 0x300b: *out_cp = '>'; break;
+            case 0xff08: *out_cp = '('; break;
+            case 0xff09: *out_cp = ')'; break;
+            case 0x300c: case 0x300e: case 0x3010: case 0x3014: case 0x3016:
+            case 0xff3b: case 0xff5b: case 0xff5f: *out_cp = '['; break;
+            default: *out_cp = ']'; break;
+        }
+        glyph = get_glyph(*out_cp, pixel_height);
+        if (glyph != NULL) { *out_rotate = true; return glyph; }
+    }
     glyph = get_glyph(cp, pixel_height);
     if (glyph != NULL) { *out_cp = cp; *out_rotate = vertical_rotated_cp(cp); }
     return glyph;
@@ -3240,7 +3344,7 @@ int ttf_draw_text_px_rotated(
     if (!font_ready || framebuffer == NULL || text == NULL) return 0;
     ttf_cover_lut_init();
     pixel_height = clamp_px(pixel_height);
-    warm_runs(pixel_height, text);
+    warm_runs(pixel_height, text, false);
     const int baseline = ttf_ascender_px(pixel_height);
     int cell = 0;
     const char* cursor = text;
@@ -3290,7 +3394,7 @@ int ttf_draw_text_px_vertical_observed(
     if (!font_ready || framebuffer == NULL || text == NULL) return 0;
     ttf_cover_lut_init();
     pixel_height = clamp_px(pixel_height);
-    warm_runs(pixel_height, text);
+    warm_runs(pixel_height, text, false);
     const int baseline = ttf_ascender_px(pixel_height);
     const int screen_width = epd_rotated_display_width();
     const int rotation_em = ttf_em_px(pixel_height);
@@ -3407,14 +3511,17 @@ static bool cjk_spacing_point(uint32_t cp) {
 int ttf_vertical_text_height_px(int pixel_height, const char* text, int tracking_px) {
     if (!font_ready || text == NULL) return 0;
     pixel_height = clamp_px(pixel_height);
-    int total = 0;
+    int total = 0, saved = ttf_font_selected();
     const char* cursor = text;
     while (*cursor != '\0') {
-        uint32_t cp = decode_utf8(&cursor);
-        const glyph_entry_t* glyph = get_glyph(cp, pixel_height);
+        run_apply((size_t)(cursor - text));
+        uint32_t cp = decode_utf8(&cursor), draw_cp = cp;
+        bool rotate = false;
+        const glyph_entry_t* glyph = vertical_glyph_for(cp, pixel_height, &draw_cp, &rotate);
         total += glyph != NULL ? glyph->advance_x : fallback_advance_px(cp, pixel_height);
         if (*cursor != '\0') total += tracking_px;
     }
+    ttf_font_select(saved);
     return total;
 }
 
@@ -3425,7 +3532,7 @@ void ttf_draw_text_px_fitted_observed(
     if (!font_ready || !framebuffer || !text || !*text) return;
     ttf_cover_lut_init();
     pixel_height = clamp_px(pixel_height);
-    warm_runs(pixel_height, text);
+    warm_runs(pixel_height, text, false);
     int glyph_count = 0, cjk_gaps = 0;
     const char* cursor = text;
     uint32_t previous = 0;
@@ -3490,7 +3597,7 @@ void ttf_draw_text_px_bw(
 ) {
     if (!font_ready || framebuffer == NULL || text == NULL) return;
     pixel_height = clamp_px(pixel_height);
-    warm_runs(pixel_height, text);
+    warm_runs(pixel_height, text, false);
 
     int cursor_x = x;
     if (align & EPD_DRAW_ALIGN_CENTER) {
@@ -3536,6 +3643,7 @@ static void visit_slot_allocations(const ttf_slot_t *slot,
     visit(context, slot->f_file_loca);
     visit(context, slot->f_gvar_glyph_off);
     if (!slot->f_data_borrowed) visit(context, slot->f_font_data);
+    visit(context, slot->f_stream_boxes);
     visit(context, slot->f_blocks.f_io_data);
     visit(context, slot->f_blocks.f_io_run_buf);
     for (const glyph_entry_t *entry = slot->f_glyphs.head; entry; entry = entry->lru_next) {
@@ -3565,7 +3673,8 @@ static void slot_memory_stats(const ttf_slot_t *slot, reader_memory_stats_t *sta
         reader_memory_owned(source->f_gvar_ram) + reader_memory_owned(slot->f_file_loca) +
         reader_memory_owned(slot->f_gvar_glyph_off);
     if (!slot->f_data_borrowed) stats->font_tables += reader_memory_owned(slot->f_font_data);
-    stats->font_blocks += reader_memory_owned(slot->f_blocks.f_io_data) +
+    stats->font_blocks += reader_memory_owned(slot->f_stream_boxes) +
+        reader_memory_owned(slot->f_blocks.f_io_data) +
         reader_memory_owned(slot->f_blocks.f_io_run_buf);
     for (const glyph_entry_t *entry = slot->f_glyphs.head; entry; entry = entry->lru_next)
         stats->font_glyphs += reader_memory_owned(entry) + reader_memory_owned(entry->bitmap);

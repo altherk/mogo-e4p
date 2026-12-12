@@ -17,10 +17,12 @@ typedef enum {
     BOOK_KIND_EPUB, ///< EPUB 容器 / EPUB container
     BOOK_KIND_MOBI, ///< MOBI6 容器 / MOBI6 container
     BOOK_KIND_AZW3, ///< AZW3 (KF8) 容器 / AZW3 (KF8) container
+    BOOK_KIND_PALMDOC, ///< PalmDOC 纯文本容器 / Plain-text PalmDOC container
 } book_kind_t;
 /// 打开并替换当前书源。/ Open and replace the current source.
 esp_err_t book_open(const char *path);
-/// 已知的单个必需 PSRAM 块下限；零表示需解析书源才能估算。/ Known mandatory PSRAM block; zero means the source must be parsed first.
+/// 探测 .txt 文件头以确定单个必需 PSRAM 块；零表示未知或不适用。
+/// Probe .txt headers for the mandatory contiguous PSRAM block; zero means unknown or not applicable.
 size_t book_open_min_psram_block(const char *path);
 /// 关闭书源并释放目录。/ Close the source and free its index.
 void book_close(void);
@@ -35,7 +37,10 @@ size_t book_chapter_count(void);
 /// 目录映射到原书源章节：EPUB 为 spine，MOBI 为固定分段，AZW3 为 KF8 骨架章节，TXT 为原有章节或 Part。
 /// Navigation maps to source chapters: EPUB spine entries, fixed MOBI segments, KF8 skeleton chapters, or original TXT chapters/parts.
 size_t book_navigation_count(void);
+/// 纯目录分组与越界请求均返回 SIZE_MAX。/ TOC groups and out-of-range requests return SIZE_MAX.
 size_t book_navigation_chapter(size_t position);
+/// 目录条目层级，自零起。/ Zero-based TOC entry level.
+uint8_t book_navigation_level(size_t position);
 esp_err_t book_navigation_title(size_t position, char *buf, size_t cap);
 /// 仅读取已在内存中的目录标题，不触发磁盘读取。/ Read an already-cached navigation title without disk I/O.
 esp_err_t book_navigation_title_cached(size_t position, char *buf, size_t cap);
@@ -53,21 +58,16 @@ esp_err_t book_chapter_title_cached(size_t i, char *buf, size_t cap);
 /// Copy the chapter's container file name without its directory; body links use it to tell
 /// whether a target lives in this chapter.
 esp_err_t book_chapter_source_name(size_t i, char *buf, size_t cap);
-/// 加载 NUL 结尾的 PSRAM UTF-8；调用方 free。/ Load NUL-terminated PSRAM UTF-8; caller frees it.
-esp_err_t book_chapter_load(size_t i, char **utf8, size_t *len);
-/// 保留 EPUB/MOBI/AZW3 标题/段落块；TXT 的 blocks 为 NULL，调用方 html_text_free。
-/// Preserve EPUB/MOBI/AZW3 heading/paragraph blocks; TXT has NULL blocks; caller uses html_text_free.
-esp_err_t book_chapter_load_blocks(size_t i, html_text_t *out);
-esp_err_t book_chapter_load_blocks_anchor(size_t i, const char *anchor,
-                                           size_t *anchor_offset, html_text_t *out);
-esp_err_t book_chapter_load_blocks_target(size_t i, const char *anchor,
+/// 查找当前已验证小型标记章的精确旧字节，不构造旧正文。/ Find the open small markup chapter's exact legacy byte without building the old body.
+/// 未指定目标时（NULL、SIZE_MAX）只计总长度。/ With no target (NULL, SIZE_MAX), count total bytes only.
+esp_err_t book_chapter_prose_landing(size_t fragment,const char *id,size_t source,size_t *landing);
+/// EPUB/MOBI/AZW3 输出正文流，TXT 仅输出文字；调用方 html_text_free。/ Markup returns a flow, TXT only bytes; the caller uses html_text_free.
+esp_err_t book_chapter_load_flow(size_t i, html_text_t *out);
+/// 直接读出切片校验所需的历史正文和紧凑边界，不创建兼容排版块。/ Load historical text and compact bounds for slice proof without compatibility layout blocks.
+esp_err_t book_chapter_load_slice_proof(size_t i,html_text_t *out);
+esp_err_t book_chapter_load_flow_target(size_t i, const char *anchor,
                                            size_t source_offset, size_t *text_offset,
                                            html_text_t *out);
-/// 按需解析跨章/跨分段脚注链接并提取单段纯文本到 out（NUL 结尾），不切换当前章节或改变进度。
-/// Resolve a cross-chapter/cross-segment footnote href into one plain-text paragraph in out
-/// without switching chapters or changing reading position.
-esp_err_t book_source_resolve_note(size_t current_chapter, const char *href, size_t href_len,
-                                   char *out, size_t cap);
 /// 读取当前 EPUB/MOBI/AZW3 章内图片。/ Read an image from the current EPUB/MOBI/AZW3 chapter.
 esp_err_t book_chapter_image(size_t chapter, const char *src, uint8_t **data, size_t *size, bool *png);
 /// TXT 为源文件字节；EPUB 为 spine 原始 HTML 未压缩累计字节，不是 ZIP 文件大小。
@@ -84,6 +84,9 @@ uint32_t book_chapter_byte_offset(size_t i);
 book_kind_t book_kind(void);
 
 /// 按书源能力启用章节题头，MOBI/AZW3 不伪装为 EPUB。/ Enable chapter headings by capability without disguising MOBI/AZW3 as EPUB.
-static inline bool book_has_chapter_headings(void) { return book_kind() != BOOK_KIND_TXT; }
+static inline bool book_has_chapter_headings(void) {
+    book_kind_t kind = book_kind();
+    return kind != BOOK_KIND_TXT && kind != BOOK_KIND_PALMDOC;
+}
 
 esp_err_t book_chapter_image_dimensions(size_t chapter, const char *src, unsigned *width, unsigned *height);

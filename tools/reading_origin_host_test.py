@@ -111,7 +111,8 @@ static int frontlight_apply(bool on,unsigned char brightness,unsigned char cct){
 }
 static bool app_screenshot_capture(app_ctx_t *ctx){(void)ctx;return true;}
 '''
-unit+='\n'.join(function(n,book) for n in ['reader_return','toggle_reader_tools_panel','reader_key_action','reader_key_label'])
+unit+='\n'.join(function(n,book) for n in ['reader_return','toggle_reader_tools_panel','reader_key_action'])
+unit+=function('reader_controls_key_label',root/'main/apps/reader_controls_ui.c')+'\n'
 unit+=r'''
 int main(void){app_ctx_t ctx={0};consume_s_reader_tap();
  // 只有 NONE↔TOOLS 是纯开关；从设置卡片切过来必须走整页差分。
@@ -151,15 +152,15 @@ int main(void){app_ctx_t ctx={0};consume_s_reader_tap();
   }
  }
  assert(layouts==13&&reading_slots==6);
- assert(!strcmp(reader_key_label(APP_READER_KEY_HOME),"返回主页"));
- assert(!strcmp(reader_key_label(APP_READER_KEY_BACK),"返回") && reader_key_action(&ctx,APP_READER_KEY_BACK)==APP_REDRAW_PAGE);
- assert(!strcmp(reader_key_label(APP_READER_KEY_PREV_CHAPTER),"上一章") && !strcmp(reader_key_label(APP_READER_KEY_NEXT_CHAPTER),"下一章"));
+ assert(!strcmp(reader_controls_key_label(APP_READER_KEY_HOME),"返回主页"));
+ assert(!strcmp(reader_controls_key_label(APP_READER_KEY_BACK),"返回") && reader_key_action(&ctx,APP_READER_KEY_BACK)==APP_REDRAW_PAGE);
+ assert(!strcmp(reader_controls_key_label(APP_READER_KEY_PREV_CHAPTER),"上一章") && !strcmp(reader_controls_key_label(APP_READER_KEY_NEXT_CHAPTER),"下一章"));
  s_view=READING;s_reader_panel=READER_PANEL_NONE;
  assert(reader_key_action(&ctx,APP_READER_KEY_PREV_CHAPTER)==APP_REDRAW_PAGE && jumped==-1);
  assert(reader_key_action(&ctx,APP_READER_KEY_NEXT_CHAPTER)==APP_REDRAW_PAGE && jumped==1);
  s_reader_panel=READER_PANEL_TOOLS;
  assert(reader_key_action(&ctx,APP_READER_KEY_PREV_CHAPTER)==APP_REDRAW_NONE && jumped==1);
- assert(!strcmp(reader_key_label(APP_READER_KEY_FRONTLIGHT),"前光开关"));
+ assert(!strcmp(reader_controls_key_label(APP_READER_KEY_FRONTLIGHT),"前光开关"));
  // 前光开关只驱动灯，不重画正文；再按一次关灯。
  // The frontlight toggle only drives the light and requests no redraw; a second press turns it off.
  s_fl_on=false;s_fl_applies=0;

@@ -53,3 +53,7 @@ const kf8_indx_tag_t *book_kf8_indx_tag(const kf8_indx_entry_t *entry, uint8_t t
 /// Read and decode a CNCX string to NUL-terminated PSRAM UTF-8; caller frees it.
 esp_err_t book_kf8_cncx_decode(const kf8_cncx_t *cncx, uint32_t offset, uint32_t encoding,
                                char **out, size_t *out_len);
+
+/// 与完整版本相同，但只转码有界前缀。/ As above, but decode only a bounded prefix.
+esp_err_t book_kf8_cncx_decode_prefix(const kf8_cncx_t *cncx, uint32_t offset, uint32_t encoding,
+                                      size_t max_source, char **out, size_t *out_len);

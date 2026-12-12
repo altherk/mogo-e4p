@@ -334,10 +334,50 @@ static void progress_and_utf8_cases(void) {
     wait_ok(kids[0]);
     wait_ok(kids[1]);
 }
+static void structural_pair(const char *a, const char *b, bool offer_a, bool offer_b) {
+    bool offers[2]={offer_a,offer_b};const char *dirs[2]={a,b};
+    int fd[2];assert(!socketpair(AF_UNIX,SOCK_STREAM,0,fd));pid_t kids[2];
+    for(unsigned i=0;i<2;++i){
+        kids[i]=fork();assert(kids[i]>=0);if(kids[i])continue;
+        close(fd[1-i]);assert(!chdir(dirs[i]));
+        rs_link_t link={.fd=fd[i],.offer_structural_positions=offers[i]};
+        assert(rs_exchange(&link,i==0,never,NULL)&&rs_exchange_finish(&link,i==0));
+        close(fd[i]);_exit(0);
+    }
+    close(fd[0]);close(fd[1]);wait_ok(kids[0]);wait_ok(kids[1]);
+}
+static void structural_cases(void) {
+    const char *left="books/source.mobi",*right="books/other.mobi";
+    setup("xp-host",left);setup("xp-joiner",right);
+    assert(!chdir("xp-host"));
+    book_progress_t xp={.file_size=3,.chapter=7,.byte_off=1801,.pct=77,.has_position=true,
+        .position={.fragment=18,.path_len=2,.path={1,2},.offset=1,.text_off_hint=1793}};
+    assert(re_xpointer_pack_hybrid(&xp.position,7));
+    assert(!book_progress_import(left,&xp)&&!chdir(".."));
+    structural_pair("xp-host","xp-joiner",true,false);
+    assert(!chdir("xp-joiner"));
+    book_progress_t got;
+    assert(!book_progress_sync_read(right,3,&got)&&!got.has_position&&got.byte_off==1801&&got.chapter==7&&!chdir(".."));
+    structural_pair("xp-host","xp-joiner",true,true);
+    assert(!chdir("xp-joiner"));
+    assert(!book_progress_sync_read(right,3,&got)&&got.has_position&&got.pct==77&&got.byte_off==1801&&
+           !memcmp(&got.position,&xp.position,sizeof(xp.position)));
+    re_xpointer_t actual;
+    assert(re_xpointer_unpack_hybrid(&got.position,7,18,&actual) && actual.fragment==18);
+    xp.chapter=8;
+    assert(re_xpointer_pack_hybrid(&actual,8)); xp.position=actual;
+    assert(!book_progress_import(right,&xp)&&!chdir(".."));
+    structural_pair("xp-host","xp-joiner",false,true);
+    assert(!chdir("xp-host"));
+    assert(!book_progress_sync_read(left,3,&got)&&!got.has_position&&got.chapter==8&&!chdir(".."));
+    puts("reading sync: structural capability both ways; mixed peers receive exactly the legacy hint");
+}
+
 int main(int argc, char** argv) {
     assert(argc == 2 && !chdir(argv[1]));
     signal(SIGPIPE, SIG_IGN);
     finish_cases();
+    structural_cases();
     progress_and_utf8_cases();
     reject_bad_finish(true);
     reject_bad_finish(false);

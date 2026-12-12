@@ -101,8 +101,10 @@ int main(int argc,char **argv){
     free(fb);ttf_font_unload();puts("PASS: four-way native notice/confirm copy/glyphs, 100..200% bounds, pure white paper and complete erase area");
 }
 '''
-    composite = host.function("draw_reader_composite", BOOK)
-    assert composite.index("ui_reader_notice_draw") > composite.index("ui_reader_dictionary_draw") > composite.index("draw_reader_panel")
+    composite = host.function("reader_view_composite", ROOT / "main/apps/reader_view.c")
+    overlays = host.function("reader_view_selection", ROOT / "main/apps/reader_view.c")
+    assert composite.index("ui_reader_notice_draw") > composite.index("reader_view_selection") > composite.index("v->panel(fb)")
+    assert overlays.index("ui_reader_dictionary_draw") > overlays.index("ui_reader_dictionary_selection_ex")
     assert "reader_notice_tick(ctx)" in host.function("on_tick", BOOK)
     return base
 

@@ -193,7 +193,7 @@ static esp_err_t read_stream(FILE *file, read_mode_t mode, restore_nvs_t *image)
         size_t prefix = 0;
         if (ns == CARD_NS || len > HISTORY_MAX_VALUE) {
             prefix = sizeof(header);
-            if (len < prefix || fread(&header, 1, prefix, file) != prefix || !reader_bookmarks_v3_valid(&header, len)) {
+            if (len < prefix || fread(&header, 1, prefix, file) != prefix || !reader_bookmarks_header_valid(&header, len)) {
                 result = ESP_ERR_INVALID_RESPONSE; break;
             }
         }
@@ -215,7 +215,7 @@ static esp_err_t read_stream(FILE *file, read_mode_t mode, restore_nvs_t *image)
         if (!value) { result = ESP_ERR_NO_MEM; break; }
         if (prefix) memcpy(value, &header, prefix);
         if (fread(value + prefix, 1, len - prefix, file) != len - prefix ||
-            (ns == CARD_NS ? strncmp(header.path, "/sdcard/", 8) != 0 : !valid_record(ns, type, key, value, len))) {
+            (ns == CARD_NS ? (strncmp(header.path, "/sdcard/", 8) != 0 || !reader_bookmarks_record_valid((const void *)value,len)) : !valid_record(ns, type, key, value, len))) {
             free(value); result = ESP_ERR_INVALID_RESPONSE; break;
         }
         hash = hash_bytes(hash_bytes(hash, head, head_len), value, len); ++count;

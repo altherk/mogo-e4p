@@ -17,16 +17,16 @@ python3 tools/test_book_epub.py
 
 flags=(-std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-omit-frame-pointer)
 includes=(-Itools/book_epub_stubs -Itools/zip_host_stubs -Itools/book_layout_stubs -Imain/book -Icomponents/mobi_codec/include)
-cc "${flags[@]}" -Itools/html_text_stubs -Imain/book tools/html_text_host_test.c main/book/html_text.c -o build/book-tests/epub-html
+cc "${flags[@]}" -Itools/html_text_stubs -Imain/book tools/html_text_host_test.c main/book/html_text.c main/reader_engine/re_css_lex.c main/reader_engine/re_css_match.c main/reader_engine/re_legacy_text.c main/reader_engine/re_utf8_scalar.c -o build/book-tests/epub-html
 build/book-tests/epub-html
 
 # 同时链接 TXT 与 EPUB，防止分派变更破坏旧书源。
 # Link TXT and EPUB together so dispatch changes retain the existing source behavior.
 cc "${flags[@]}" "${includes[@]}" tools/book_source_host_test.c tools/reader_session_no_layout_stubs.c \
-    main/book/reader_session.c main/book/book_source.c main/book/book_txt.c main/book/gbk.c \
-    main/book/book_mobi.c main/book/book_mobi_markup.c main/book/book_kf8.c main/book/book_kf8_indx.c main/book/book_kf8_markup.c \
+    main/book/reader_session.c main/book/book_source.c main/book/re_fmt_epub.c main/book/re_fmt_kf8.c main/book/re_fmt_mobi.c main/book/re_fmt_txt.c main/reader_engine/re_doc.c main/reader_engine/re_dom.c main/reader_engine/re_html.c main/reader_engine/re_html_entity.c main/book/book_txt.c main/book/book_txt_codec.c main/book/gbk.c \
+    main/book/book_mobi.c main/book/book_mobi_markup.c main/book/book_kf8.c main/book/book_kf8_indx.c main/book/book_palm_ncx.c main/book/book_palm_toc.c main/book/book_kf8_markup.c \
     components/mobi_codec/palm_doc.c components/mobi_codec/huff_cdic.c \
-    main/book/book_epub.c main/book/book_index_cache.c main/image/book_image_header.c main/book/zip_reader.c main/book/html_text.c \
+    main/book/book_epub.c main/reader_engine/re_arena.c main/reader_engine/re_font_obfuscation.c main/reader_engine/re_woff1.c tools/book_epub_stubs/reader_arena_mm.c main/book/book_index_cache.c main/image/book_image_header.c main/reader_engine/re_zip_archive.c main/reader_engine/re_zip.c main/book/html_text.c main/reader_engine/re_css_lex.c main/reader_engine/re_css_match.c main/reader_engine/re_legacy_text.c main/reader_engine/re_utf8_scalar.c \
     -lz -o build/book-tests/epub-source
 shopt -s nullglob
 fixtures=(build/book-fixtures/books/*.txt build/book-fixtures/books/*.epub)

@@ -35,7 +35,9 @@
 #endif
 
 #define HIGHLIGHT_MAGIC UINT32_C(0x4D474831) /* "MGH1" */
-#define HIGHLIGHT_VERSION UINT32_C(1)
+#define HIGHLIGHT_VERSION_LEGACY UINT32_C(1)
+#define HIGHLIGHT_VERSION_STRUCTURE UINT32_C(2)
+#define HIGHLIGHT_POSITION_BYTES (2u * RE_XP_WIRE_BYTES)
 #define HIGHLIGHT_MAX_FILE_BYTES (4u * 1024u * 1024u)
 
 /* ---- 内存与工具函数 / Memory and utility helpers ---- */
@@ -195,11 +197,25 @@ static char *merge_notes(const char *const *parts, size_t part_count) {
     return out;
 }
 
+static bool overlap(const book_highlight_entry_t *entry,uint16_t chapter,uint32_t start,uint32_t end,
+                    const book_highlight_projection_t *projection,uint32_t *a,uint32_t *b) {
+    if (entry->chapter!=chapter) return false;
+    *a=entry->start_byte; *b=entry->end_byte;
+    return (!projection || projection->read(entry,a,b)) && *a<end && start<*b;
+}
+
+typedef struct {
+    const char *text;
+    size_t len;
+    book_highlight_window_fn read;
+    const void *ctx;
+} highlight_source_t;
+
 static esp_err_t insert_merged(book_highlights_t *list, uint32_t preferred_id, uint16_t chapter,
                                uint32_t start_byte, uint32_t end_byte, int64_t created_at,
-                               const char *chapter_title, const char *chapter_text, size_t chapter_len,
-                               const char *extra_note, uint32_t *out_id) {
-    if (!list || !chapter_text || start_byte >= end_byte || end_byte > chapter_len)
+                               const char *chapter_title,const highlight_source_t *source,
+                               const char *extra_note,const book_highlight_projection_t *projection,uint32_t *out_id) {
+    if (!list || (!source->text && !source->read) || start_byte >= end_byte || end_byte > source->len)
         return ESP_ERR_INVALID_ARG;
 
     uint32_t merged_start = start_byte;
@@ -214,9 +230,10 @@ static esp_err_t insert_merged(book_highlights_t *list, uint32_t preferred_id, u
     size_t overlap_count = 0;
     for (size_t i = 0; i < list->count; ++i) {
         const book_highlight_entry_t *e = &list->entries[i];
-        if (e->chapter == chapter && e->start_byte < merged_end && merged_start < e->end_byte) {
-            if (e->start_byte < merged_start) merged_start = e->start_byte;
-            if (e->end_byte > merged_end) merged_end = e->end_byte;
+        uint32_t a,b;
+        if (overlap(e,chapter,merged_start,merged_end,projection,&a,&b)) {
+            if (a<merged_start) merged_start=a;
+            if (b>merged_end) merged_end=b;
             if (!merged_time && e->created_at) merged_time = e->created_at;
             if (!merged_ch_title[0] && e->chapter_title[0]) {
                 copy_utf8_bounded(merged_ch_title, sizeof(merged_ch_title),
@@ -225,7 +242,20 @@ static esp_err_t insert_merged(book_highlights_t *list, uint32_t preferred_id, u
             ++overlap_count;
         }
     }
-    if (merged_end > chapter_len || merged_start >= merged_end) return ESP_ERR_INVALID_ARG;
+    if (merged_end > source->len || merged_start >= merged_end) return ESP_ERR_INVALID_ARG;
+    book_highlight_entry_t anchored={.chapter=chapter,.start_byte=merged_start,.end_byte=merged_end};
+    if (projection) {
+        if (!projection->write(chapter,merged_start,merged_end,&anchored.start_position,&anchored.end_position) ||
+            anchored.start_position.fragment!=chapter || anchored.end_position.fragment!=chapter ||
+            !re_xpointer_valid(&anchored.start_position) || !re_xpointer_valid(&anchored.end_position) ||
+            anchored.end_position.text_off_hint==RE_XP_NO_HINT ||
+            anchored.start_position.text_off_hint>=anchored.end_position.text_off_hint) return ESP_ERR_NOT_FOUND;
+        anchored.has_position=true;
+        // 仅用于排序：旧固件无法打开此超限章节。实际显示、合并和跳转只使用结构区间。
+        // Sort keys only: legacy builds cannot open this oversized fragment; paint, merge and jumps use the XPointers.
+        anchored.start_byte=anchored.start_position.text_off_hint;
+        anchored.end_byte=anchored.end_position.text_off_hint;
+    }
 
     // 收集被合并条目的注释与新注释。/ Collect notes from overlapped entries plus any new note.
     const char **note_parts = NULL;
@@ -237,13 +267,23 @@ static esp_err_t insert_merged(book_highlights_t *list, uint32_t preferred_id, u
     }
     for (size_t i = 0; i < list->count; ++i) {
         const book_highlight_entry_t *e = &list->entries[i];
-        if (e->chapter == chapter && e->start_byte < merged_end && merged_start < e->end_byte) {
+        uint32_t a,b;
+        if (overlap(e,chapter,merged_start,merged_end,projection,&a,&b)) {
             if (e->note && e->note[0]) note_parts[note_part_n++] = e->note;
         }
     }
     if (extra_note && extra_note[0]) note_parts[note_part_n++] = extra_note;
 
-    char *new_quote = dup_utf8_bounded(chapter_text + merged_start, merged_end - merged_start, BOOK_HIGHLIGHT_QUOTE_MAX);
+    // 截断时保留一字节前瞻，UTF-8 位于边界处仍与读取整章一致。
+    // Keep one lookahead byte so clipping at a UTF-8 boundary agrees with reading the whole chapter.
+    size_t bytes=merged_end-merged_start;
+    const char *quote;
+    if (source->read) {
+        if (bytes>BOOK_HIGHLIGHT_QUOTE_MAX+1u) bytes=BOOK_HIGHLIGHT_QUOTE_MAX+1u;
+        quote=source->read(source->ctx,chapter,merged_start,merged_end,bytes);
+        if (!quote) { free(note_parts); return ESP_ERR_NOT_FOUND; }
+    } else quote=source->text+merged_start;
+    char *new_quote=dup_utf8_bounded(quote,bytes,BOOK_HIGHLIGHT_QUOTE_MAX);
     if (!new_quote) { free(note_parts); return ESP_ERR_NO_MEM; }
 
     char *new_note = NULL;
@@ -264,7 +304,8 @@ static esp_err_t insert_merged(book_highlights_t *list, uint32_t preferred_id, u
     size_t write = 0;
     for (size_t i = 0; i < list->count; ++i) {
         book_highlight_entry_t *e = &list->entries[i];
-        if (e->chapter == chapter && e->start_byte < merged_end && merged_start < e->end_byte) {
+        uint32_t a,b;
+        if (overlap(e,chapter,merged_start,merged_end,projection,&a,&b)) {
             free_entry(e);
         } else {
             if (write != i) list->entries[write] = *e;
@@ -277,7 +318,7 @@ static esp_err_t insert_merged(book_highlights_t *list, uint32_t preferred_id, u
     size_t pos = 0;
     while (pos < list->count) {
         const book_highlight_entry_t *e = &list->entries[pos];
-        if (e->chapter > chapter || (e->chapter == chapter && e->start_byte > merged_start)) break;
+        if (e->chapter > chapter || (e->chapter == chapter && e->start_byte > anchored.start_byte)) break;
         ++pos;
     }
     if (pos < list->count) {
@@ -290,11 +331,8 @@ static esp_err_t insert_merged(book_highlights_t *list, uint32_t preferred_id, u
     if (assigned_id >= list->next_id) list->next_id = assigned_id + 1;
 
     book_highlight_entry_t *dst = &list->entries[pos];
-    memset(dst, 0, sizeof(*dst));
+    *dst=anchored;
     dst->id = assigned_id;
-    dst->chapter = chapter;
-    dst->start_byte = merged_start;
-    dst->end_byte = merged_end;
     dst->created_at = merged_time;
     copy_utf8_bounded(dst->chapter_title, sizeof(dst->chapter_title), merged_ch_title, strlen(merged_ch_title));
     dst->quote = new_quote;
@@ -307,19 +345,21 @@ static esp_err_t insert_merged(book_highlights_t *list, uint32_t preferred_id, u
 esp_err_t book_highlights_upsert(book_highlights_t *list, uint16_t chapter, uint32_t start_byte, uint32_t end_byte,
                                  int64_t created_at, const char *chapter_title, const char *chapter_text,
                                  size_t chapter_len, const char *note, uint32_t *out_id) {
-    return insert_merged(list, 0, chapter, start_byte, end_byte, created_at,
-                         chapter_title, chapter_text, chapter_len, note, out_id);
+    const highlight_source_t source={.text=chapter_text,.len=chapter_len};
+    return insert_merged(list,0,chapter,start_byte,end_byte,created_at,chapter_title,&source,note,NULL,out_id);
 }
 
-esp_err_t book_highlights_update_range(book_highlights_t *list, uint32_t id, uint32_t new_start, uint32_t new_end,
-                                       const char *chapter_text, size_t chapter_len, uint32_t *out_id) {
-    if (!list || !id || !chapter_text || new_start >= new_end || new_end > chapter_len)
+static esp_err_t update_range(book_highlights_t *list,uint32_t id,uint32_t new_start,uint32_t new_end,
+    const highlight_source_t *source,const book_highlight_projection_t *projection,uint32_t *out_id) {
+    if (!list || !id || (!source->text && !source->read) || new_start >= new_end || new_end > source->len)
         return ESP_ERR_INVALID_ARG;
     size_t idx = list->count;
     for (size_t i = 0; i < list->count; ++i) {
         if (list->entries[i].id == id) { idx = i; break; }
     }
     if (idx == list->count) return ESP_ERR_NOT_FOUND;
+    uint32_t a,b;
+    if (projection && !projection->read(&list->entries[idx],&a,&b)) return ESP_ERR_NOT_FOUND;
 
     // 暂存原条目元数据，移出原范围后重新合并。/ Detach target entry, then re-insert with new range.
     book_highlight_entry_t saved = list->entries[idx];
@@ -328,7 +368,7 @@ esp_err_t book_highlights_update_range(book_highlights_t *list, uint32_t id, uin
     --list->count;
 
     esp_err_t err = insert_merged(list, saved.id, saved.chapter, new_start, new_end, saved.created_at,
-                                  saved.chapter_title, chapter_text, chapter_len, saved.note, out_id);
+                                  saved.chapter_title, source, saved.note, projection,out_id);
     if (err != ESP_OK) {
         // 失败时把原条目插回原位。/ Roll back on failure.
         memmove(&list->entries[idx + 1], &list->entries[idx],
@@ -339,6 +379,29 @@ esp_err_t book_highlights_update_range(book_highlights_t *list, uint32_t id, uin
     }
     free_entry(&saved);
     return ESP_OK;
+}
+
+esp_err_t book_highlights_update_range(book_highlights_t *list,uint32_t id,uint32_t from,uint32_t to,
+                                       const char *text,size_t len,uint32_t *out_id) {
+    const highlight_source_t source={.text=text,.len=len};
+    return update_range(list,id,from,to,&source,NULL,out_id);
+}
+
+esp_err_t book_highlights_change_projected(book_highlights_t *list,uint32_t id,uint16_t chapter,
+    uint32_t from,uint32_t to,int64_t created_at,const char *chapter_title,
+    const char *text,size_t len,const book_highlight_projection_t *projection,uint32_t *out_id) {
+    if (!projection || !projection->read || !projection->write) return ESP_ERR_INVALID_ARG;
+    const highlight_source_t source={.text=text,.len=len};
+    return id?update_range(list,id,from,to,&source,projection,out_id):
+        insert_merged(list,0,chapter,from,to,created_at,chapter_title,&source,NULL,projection,out_id);
+}
+
+esp_err_t book_highlights_change_window(book_highlights_t *list,uint32_t id,uint16_t chapter,
+    uint32_t from,uint32_t to,int64_t created_at,const char *chapter_title,book_highlight_window_fn read,
+    const void *ctx,uint32_t *out_id) {
+    const highlight_source_t source={.len=UINT32_MAX,.read=read,.ctx=ctx};
+    return id?update_range(list,id,from,to,&source,NULL,out_id):
+        insert_merged(list,0,chapter,from,to,created_at,chapter_title,&source,NULL,NULL,out_id);
 }
 
 esp_err_t book_highlights_set_note(book_highlights_t *list, uint32_t id, const char *note) {
@@ -501,67 +564,60 @@ static void resolve_export_name(book_highlights_t *list) {
     }
 }
 
+// 保留旧字符、注释和位置字段；新尾块仍受相同负载 CRC 校验。/ Preserve legacy strings and positions; cover the new trailer with the same payload CRC.
+static bool position_pair_valid(const book_highlight_entry_t *e) {
+    return e->start_position.fragment==e->chapter && re_xpointer_same_origin(&e->start_position,&e->end_position) &&
+        e->start_position.text_off_hint<e->end_position.text_off_hint && e->end_position.text_off_hint!=RE_XP_NO_HINT;
+}
+
+static bool payload_chunk(FILE *file,uint32_t *crc,const void *data,size_t len) {
+    if (!len) return true;
+    if (crc) *crc=crc32_update(*crc,data,len);
+    return !file || fwrite(data,1,len,file)==len;
+}
+
+static bool binary_payload(FILE *file,const book_highlights_t *list,bool structural,uint32_t *crc) {
+    size_t used=sizeof(highlight_file_header_t);
+    for (size_t i=0;i<list->count;++i) {
+        const book_highlight_entry_t *e=&list->entries[i];
+        size_t title=strnlen(e->chapter_title,sizeof(e->chapter_title));
+        size_t quote=e->quote?strnlen(e->quote,BOOK_HIGHLIGHT_QUOTE_MAX+1):0;
+        size_t note=e->note?strnlen(e->note,BOOK_HIGHLIGHT_NOTE_MAX+1):0;
+        if (title>=sizeof(e->chapter_title) || quote>BOOK_HIGHLIGHT_QUOTE_MAX || note>BOOK_HIGHLIGHT_NOTE_MAX ||
+            e->start_byte>=e->end_byte) return false;
+        highlight_disk_entry_t d={0};
+        d.id=e->id;d.chapter=e->chapter;d.chapter_title_len=(uint16_t)title;d.start_byte=e->start_byte;
+        d.end_byte=e->end_byte;d.created_at=e->created_at;d.quote_len=(uint32_t)quote;d.note_len=(uint32_t)note;
+        uint8_t tail[HIGHLIGHT_POSITION_BYTES]={0};
+        if (e->has_position && (!structural || !position_pair_valid(e) || !re_xpointer_encode(&e->start_position,tail) ||
+            !re_xpointer_encode(&e->end_position,tail+RE_XP_WIRE_BYTES))) return false;
+        size_t bytes=sizeof(d)+title+quote+note+(structural?sizeof(tail):0);
+        if (bytes>HIGHLIGHT_MAX_FILE_BYTES-used) return false;
+        used+=bytes;
+        if (!payload_chunk(file,crc,&d,sizeof(d)) || !payload_chunk(file,crc,e->chapter_title,title) ||
+            !payload_chunk(file,crc,e->quote,quote) || !payload_chunk(file,crc,e->note,note) ||
+            (structural && !payload_chunk(file,crc,tail,sizeof(tail)))) return false;
+    }
+    return true;
+}
+
 static esp_err_t write_binary_file(const char *filename, const book_highlights_t *list) {
-    // 计算负载 CRC32 并一次顺序写出。/ Compute payload CRC32 first, then stream header + entries.
-    uint32_t crc = 0;
-    for (size_t i = 0; i < list->count; ++i) {
-        const book_highlight_entry_t *e = &list->entries[i];
-        size_t ct_len = strlen(e->chapter_title);
-        size_t q_len = e->quote ? strlen(e->quote) : 0;
-        size_t n_len = e->note ? strlen(e->note) : 0;
-        highlight_disk_entry_t d = {
-            .id = e->id,
-            .chapter = e->chapter,
-            .chapter_title_len = (uint16_t)ct_len,
-            .start_byte = e->start_byte,
-            .end_byte = e->end_byte,
-            .created_at = e->created_at,
-            .quote_len = (uint32_t)q_len,
-            .note_len = (uint32_t)n_len,
-        };
-        crc = crc32_update(crc, &d, sizeof(d));
-        if (ct_len) crc = crc32_update(crc, e->chapter_title, ct_len);
-        if (q_len) crc = crc32_update(crc, e->quote, q_len);
-        if (n_len) crc = crc32_update(crc, e->note, n_len);
-    }
-
-    highlight_file_header_t hdr;
-    memset(&hdr, 0, sizeof(hdr));
-    hdr.magic = HIGHLIGHT_MAGIC;
-    hdr.version = HIGHLIGHT_VERSION;
-    hdr.file_size = list->file_size;
-    hdr.next_id = list->next_id;
-    hdr.count = (uint32_t)list->count;
-    hdr.payload_crc = crc;
-    copy_utf8_bounded(hdr.path, sizeof(hdr.path), list->path, strlen(list->path));
-    copy_utf8_bounded(hdr.book_title, sizeof(hdr.book_title), list->book_title, strlen(list->book_title));
-    copy_utf8_bounded(hdr.export_name, sizeof(hdr.export_name), list->export_name, strlen(list->export_name));
-
-    FILE *f = fopen(filename, "wb");
+    if (list->count>UINT32_MAX) return ESP_ERR_INVALID_SIZE;
+    bool structural=false;
+    for (size_t i=0;i<list->count && !structural;++i) structural=list->entries[i].has_position;
+    // 先验证完整负载并计算校验和，再写临时文件。/ Verify and seal the entire payload before writing the temporary file.
+    highlight_file_header_t hdr={0};
+    if (!binary_payload(NULL,list,structural,&hdr.payload_crc)) return ESP_ERR_INVALID_ARG;
+    hdr.magic=HIGHLIGHT_MAGIC;
+    hdr.version=structural?HIGHLIGHT_VERSION_STRUCTURE:HIGHLIGHT_VERSION_LEGACY;
+    hdr.file_size=list->file_size;hdr.next_id=list->next_id;hdr.count=(uint32_t)list->count;
+    copy_utf8_bounded(hdr.path,sizeof(hdr.path),list->path,strlen(list->path));
+    copy_utf8_bounded(hdr.book_title,sizeof(hdr.book_title),list->book_title,strlen(list->book_title));
+    copy_utf8_bounded(hdr.export_name,sizeof(hdr.export_name),list->export_name,strlen(list->export_name));
+    FILE *f=fopen(filename,"wb");
     if (!f) return ESP_FAIL;
-    bool ok = fwrite(&hdr, 1, sizeof(hdr), f) == sizeof(hdr);
-    for (size_t i = 0; ok && i < list->count; ++i) {
-        const book_highlight_entry_t *e = &list->entries[i];
-        size_t ct_len = strlen(e->chapter_title);
-        size_t q_len = e->quote ? strlen(e->quote) : 0;
-        size_t n_len = e->note ? strlen(e->note) : 0;
-        highlight_disk_entry_t d = {
-            .id = e->id,
-            .chapter = e->chapter,
-            .chapter_title_len = (uint16_t)ct_len,
-            .start_byte = e->start_byte,
-            .end_byte = e->end_byte,
-            .created_at = e->created_at,
-            .quote_len = (uint32_t)q_len,
-            .note_len = (uint32_t)n_len,
-        };
-        if (fwrite(&d, 1, sizeof(d), f) != sizeof(d)) ok = false;
-        if (ok && ct_len && fwrite(e->chapter_title, 1, ct_len, f) != ct_len) ok = false;
-        if (ok && q_len && fwrite(e->quote, 1, q_len, f) != q_len) ok = false;
-        if (ok && n_len && fwrite(e->note, 1, n_len, f) != n_len) ok = false;
-    }
-    if (ok && fflush(f) != 0) ok = false;
-    if (fclose(f) != 0) ok = false;
+    bool ok=fwrite(&hdr,1,sizeof(hdr),f)==sizeof(hdr) && binary_payload(f,list,structural,NULL) && fflush(f)==0;
+    if (fclose(f)) ok=false;
     if (!ok) { (void)remove(filename); return ESP_FAIL; }
     return ESP_OK;
 }
@@ -647,11 +703,12 @@ static esp_err_t read_binary_slot(const char *filename, const char *owner, bool 
     FILE *f = fopen(filename, "rb");
     if (!f) return ESP_FAIL;
 
-    highlight_file_header_t hdr;
+    highlight_file_header_t hdr={0};
     esp_err_t err = ESP_OK;
     if (fread(&hdr, 1, sizeof(hdr), f) != sizeof(hdr)) {
         err = ESP_FAIL;
-    } else if (hdr.magic != HIGHLIGHT_MAGIC || hdr.version != HIGHLIGHT_VERSION ||
+    } else if (hdr.magic != HIGHLIGHT_MAGIC ||
+               (hdr.version!=HIGHLIGHT_VERSION_LEGACY && hdr.version!=HIGHLIGHT_VERSION_STRUCTURE) ||
                !memchr(hdr.path, 0, sizeof(hdr.path)) || !card_path(hdr.path) ||
                !memchr(hdr.book_title, 0, sizeof(hdr.book_title)) ||
                !memchr(hdr.export_name, 0, sizeof(hdr.export_name)) ||
@@ -661,9 +718,12 @@ static esp_err_t read_binary_slot(const char *filename, const char *owner, bool 
         err = ESP_ERR_INVALID_SIZE;
     }
 
-    book_highlights_t loaded;
-    book_highlights_init(&loaded, hdr.path, hdr.file_size, hdr.book_title);
+    bool structural=hdr.version==HIGHLIGHT_VERSION_STRUCTURE;
+    if (err==ESP_OK && hdr.count>((size_t)st.st_size-sizeof(hdr))/(sizeof(highlight_disk_entry_t)+(structural?HIGHLIGHT_POSITION_BYTES:0)))
+        err=ESP_ERR_INVALID_STATE;
+    book_highlights_t loaded={0};
     if (err == ESP_OK) {
+        book_highlights_init(&loaded,hdr.path,hdr.file_size,hdr.book_title);
         copy_utf8_bounded(loaded.export_name, sizeof(loaded.export_name),
                           hdr.export_name, strlen(hdr.export_name));
         loaded.next_id = hdr.next_id ? hdr.next_id : 1;
@@ -713,6 +773,17 @@ static esp_err_t read_binary_slot(const char *filename, const char *owner, bool 
             e.note[d.note_len] = 0;
             crc = crc32_update(crc, e.note, d.note_len);
         }
+        if (structural) {
+            uint8_t tail[HIGHLIGHT_POSITION_BYTES],empty[HIGHLIGHT_POSITION_BYTES]={0};
+            if (fread(tail,1,sizeof(tail),f)!=sizeof(tail)) { free_entry(&e); err=ESP_ERR_INVALID_STATE; break; }
+            if (memcmp(tail,empty,sizeof(tail))) {
+                if (!re_xpointer_decode(tail,RE_XP_WIRE_BYTES,&e.start_position) ||
+                    !re_xpointer_decode(tail+RE_XP_WIRE_BYTES,RE_XP_WIRE_BYTES,&e.end_position) ||
+                    !position_pair_valid(&e)) { free_entry(&e); err=ESP_ERR_INVALID_STATE; break; }
+                e.has_position=true;
+            }
+            crc=crc32_update(crc,tail,sizeof(tail));
+        }
         if (e.id >= loaded.next_id) loaded.next_id = e.id + 1;
         loaded.entries[loaded.count++] = e;
     }
@@ -720,7 +791,7 @@ static esp_err_t read_binary_slot(const char *filename, const char *owner, bool 
     if (err == ESP_OK) {
         // 核对文件末尾与负载 CRC32。/ Verify exact EOF and payload CRC32.
         int extra = fgetc(f);
-        if (extra != EOF || crc != hdr.payload_crc) err = ESP_ERR_INVALID_STATE;
+        if (extra != EOF || ferror(f) || crc != hdr.payload_crc) err = ESP_ERR_INVALID_STATE;
     }
     (void)fclose(f);
 
@@ -746,6 +817,38 @@ esp_err_t book_highlight_store_load(const char *path, uint32_t file_size, book_h
     return err;
 }
 
+static esp_err_t save_binary_index(const book_highlights_t *list,bool require_existing) {
+    slot_path_t primary, bak, tmp;
+    if (!slot_path(list->path, "", primary) || !slot_path(list->path, ".bak", bak) ||
+        !slot_path(list->path, ".tmp", tmp)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    esp_err_t err=write_binary_file(tmp,list);
+    if (err!=ESP_OK) return err;
+
+    struct stat st;
+    bool had_primary = stat(primary, &st) == 0;
+    if (require_existing && !had_primary && stat(bak,&st)!=0) { (void)remove_if_present(tmp); return ESP_ERR_NOT_FOUND; }
+    if (had_primary) {
+        (void)remove_if_present(bak);
+        if (rename(primary, bak) != 0) { (void)remove_if_present(tmp); return ESP_FAIL; }
+    }
+    if (rename(tmp, primary) != 0) {
+        (void)remove_if_present(tmp);
+        if (had_primary) (void)rename(bak, primary);
+        return ESP_FAIL;
+    }
+    if (had_primary) (void)remove_if_present(bak);
+
+    return ESP_OK;
+}
+
+esp_err_t book_highlight_store_save_positions(const book_highlights_t *list) {
+    if (!list || !list->count || !card_path(list->path)) return ESP_ERR_INVALID_ARG;
+    return save_binary_index(list,true);
+}
+
 esp_err_t book_highlight_store_save(book_highlights_t *list) {
     if (!list || !card_path(list->path)) return ESP_ERR_INVALID_ARG;
     if (list->count == 0) {
@@ -764,26 +867,8 @@ esp_err_t book_highlight_store_save(book_highlights_t *list) {
     if (ensure_roots() != ESP_OK) return ESP_FAIL;
     resolve_export_name(list);
 
-    slot_path_t primary, bak, tmp;
-    if (!slot_path(list->path, "", primary) || !slot_path(list->path, ".bak", bak) ||
-        !slot_path(list->path, ".tmp", tmp)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    if (write_binary_file(tmp, list) != ESP_OK) return ESP_FAIL;
-
-    struct stat st;
-    bool had_primary = stat(primary, &st) == 0;
-    if (had_primary) {
-        (void)remove_if_present(bak);
-        if (rename(primary, bak) != 0) { (void)remove_if_present(tmp); return ESP_FAIL; }
-    }
-    if (rename(tmp, primary) != 0) {
-        (void)remove_if_present(tmp);
-        if (had_primary) (void)rename(bak, primary);
-        return ESP_FAIL;
-    }
-    if (had_primary) (void)remove_if_present(bak);
+    esp_err_t err=save_binary_index(list,false);
+    if (err!=ESP_OK) return err;
 
     // 同步导出对外可读 TXT 文件。/ Synchronize the human-readable TXT export.
     return write_txt_export(list);

@@ -52,6 +52,7 @@ bool rs_pair(rs_link_t* l, bool host) {
     ok = psa_key_derivation_output_key(&attrs, &kdf, &l->key) == PSA_SUCCESS;
     if (ok) {
         l->host = host;
+        l->offer_structural_positions = true;
         l->tx_seq = l->rx_seq = 1;
     }
 end:

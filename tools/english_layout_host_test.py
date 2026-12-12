@@ -77,8 +77,10 @@ static void reader_chapter_bar_title(char *dst,size_t cap){snprintf(dst,cap,"%s"
 static void check_line(int cy,bool uniform){group_y=cy;group_px=uniform?-1:0;group_n=last_right=0;}
 '''
     code += host.function('ui_text_value_box', native.KIT) + '\n'
+    for name in ('draw_reader_tool_icon','reader_controls_chapter_bar_title','reader_controls_chapter_bar_paint','reader_controls_toolbar_paint'):
+        code += host.function(name, host.CONTROLS) + '\n'
     for name in ('reader_tools_area', 'tool_rect', 'reader_chapter_bar_rect', 'reader_chapter_jump_rect',
-                 'draw_reader_tool_icon', 'draw_reader_chapter_bar_title', 'draw_reader_chapter_bar', 'draw_reader_toolbar',
+                 'draw_reader_chapter_bar', 'draw_reader_toolbar',
                  'shelf_header_action_rect', 'draw_shelf_header_button'):
         code += host.function(name, BOOK) + '\n'
     code += host.function('settings_pair', SETTINGS) + '\n'

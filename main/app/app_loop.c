@@ -1628,7 +1628,7 @@ void app_loop_run(const app_loop_config_t* config) {
         // 连续列表相位期间缩短等待；每次仍读触摸，并给其他任务让出一个调度周期。
         // Reduce waits during continuous list phases; poll touch each time and yield one scheduling tick.
 #if CONFIG_READER_PERF
-        reader_perf_finish(false);
+        reader_perf_frame_end(false);
 #endif
         vTaskDelay(pdMS_TO_TICKS(LOOP_TICK_MS));
     }

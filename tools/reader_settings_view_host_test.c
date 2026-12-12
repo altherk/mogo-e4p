@@ -138,9 +138,14 @@ int main(void) {
 #ifndef LEGACY
         }
 #endif
-    // 其他面板的开关仍经页面包装转接。/ Other sheets still reach switch painting through the page wrapper.
+    // 其他面板直接使用共享开关原语。/ Other sheets use the shared switch primitive directly.
+#ifdef LEGACY
     draw_reading_switch(framebuffer, (EpdRect){556, 660, 69, 39}, false);
     draw_reading_switch(framebuffer, (EpdRect){556, 660, 69, 39}, true);
+#else
+    ui_reader_settings_switch(framebuffer, (EpdRect){556, 660, 69, 39}, false);
+    ui_reader_settings_switch(framebuffer, (EpdRect){556, 660, 69, 39}, true);
+#endif
 #ifndef LEGACY
     const ui_reader_settings_values_t values = {150, 30, true, false, true, false, true, false, true, UI_READER_SETTINGS_PAGE, false, false};
     const ui_reader_settings_values_t before = values;

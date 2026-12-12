@@ -12,26 +12,111 @@
 #include "../diagnostics/reader_perf.h"
 #include "book_layout.h"
 #include "book_hyphen_en.h"
+#include "book_font_size.h"
+#include "../reader_engine/re_line_edge.h"
+#include "../reader_engine/re_utf8_scalar.h"
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "esp_heap_caps.h"
 #include "ttf_font.h"
+#include "reader_native_draw.h"
+#include "book_excerpt.h"
+#include "book_mobi_markup.h"
+#include "book_source_internal.h"
+#include "reader_engine/re_chapter.h"
+#include "reader_engine/re_footnote.h"
+#include "reader_engine/re_legacy_text.h"
+#include "reader_engine/re_html.h"
+#include "reader_engine/re_position_map.h"
+#include "services/memory_manager.h"
 
 #define PAGE_MAX 4096u
 #define PSRAM_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 
 static const char* s_text;
 static size_t s_len;
+// 仅供空章和单图静态页使用；原生页首归章节索引。/ Only for empty or single-art pages; native starts belong to the chapter index.
 static size_t* s_pages;
+static size_t s_empty_offset;
 static size_t s_count;
-static size_t s_capacity;
 static book_layout_draw_cursor_t *s_idle_draw;
-static char* s_line;
-static size_t s_line_capacity, s_line_source_bytes;
+static size_t s_line_source_bytes;
 static EpdRect s_rect;
 static int s_px;
 static unsigned s_line_percent = 150, s_paragraph_percent = 50;
+#define NATIVE_PARTS_MAX 4u
+#define NATIVE_IMAGE_PROBE_MAX 16u
+#define NATIVE_REMOTE_LINKS_MAX 8u
+#define HYBRID_PROBE_SPINE_MAX 64u
+#define HYBRID_PROBE_BYTES_MAX (512u*1024u)
+
+typedef struct {
+    uint32_t source;
+    uint16_t origin,physical,legacy;
+} native_remote_link_t;
+static native_remote_link_t s_native_remote_links[NATIVE_REMOTE_LINKS_MAX];
+static unsigned s_native_remote_count;
+
+typedef struct {
+    re_chapter_t chapter;
+    re_position_map_t map;
+    re_dom_window_t window;
+    size_t first;
+    uint16_t physical;
+} native_part_t;
+
+static native_part_t s_native[NATIVE_PARTS_MAX];
+static unsigned s_native_parts;
+static re_position_map_t s_slice_legacy;
+typedef struct { char *bytes; uint32_t begin,end; } slice_history_view_t;
+static slice_history_view_t s_history_view;
+static bool s_slice_identity;
+static uint16_t s_native_fragment;
+static const re_doc_t *s_native_doc;
+static re_chapter_view_t s_bounded_view;
+static re_arena_bank_t s_replay_bank;
+static bool s_replay_bank_enabled;
+
+void book_layout_enable_replay_bank(bool enabled) {
+    s_replay_bank_enabled=enabled;
+    if (!enabled) re_arena_bank_release(&s_replay_bank);
+}
+static size_t s_bounded_page;
+static bool s_bounded_compat_breaks;
+// 单章和分组共用页表；查页或旧正文偏移都选中各自拥有的 DOM。
+// Whole fragments and groups share the page table; page and legacy offsets select their owning DOM.
+static const native_part_t *native_part(size_t at,bool by_offset) {
+    unsigned n=s_native_parts;
+    while (n>1) {
+        const native_part_t *part=&s_native[--n];
+        if (at>=(by_offset?part->map.old_start:part->first)) return part;
+    }
+    return &s_native[0];
+}
+static const re_page_t *native_page(size_t page) {
+    if (s_bounded_view.page) return page==s_bounded_page?s_bounded_view.page:NULL;
+    const native_part_t *part=native_part(page,false);
+    return page<=UINT32_MAX?re_chapter_page(&part->chapter,(uint32_t)(page-part->first)):NULL;
+}
+static bool s_native_hybrid, s_native_flow_text;
+static uint8_t s_native_heading,s_native_heading_px;
+static const char *s_native_strings;
+static size_t s_native_strings_len;
+static reader_native_fonts_t s_native_fonts;
+static uint32_t s_native_faces[TTF_FONT_SLOTS];
+typedef struct {
+    const char *path;
+    uint32_t node,old,end,link,legacy_at;
+    int16_t legacy;
+    uint16_t link_index, width, height;
+} native_asset_t;
+static native_asset_t *s_native_assets;
+static size_t s_native_asset_count;
+static book_layout_image_pixels_fn s_native_pixels;
+static book_layout_image_source_dims_fn s_native_dims;
+static int16_t s_legacy_art_top_gap;
 static int s_tracking_px;
 static unsigned s_first_line_indent_em = 2;
 static int s_first_line_indent_adjust_px;
@@ -46,36 +131,28 @@ static bool s_book_styles = true;
 // Vertical setting: the same wrapping and kinsoku logic, with the advance running down and the
 // stack running leftward.
 static bool s_vertical;
-// 竖排题头页从右起预留的列宽，调用方按同一宽度绘制题头。
-// Columns reserved from the right of the vertical heading page for a vertical chapter heading; the
-// caller draws the heading into the same width.
-static unsigned s_chapter_lead_width;
-static size_t s_lead_start, s_lead_skip;
-static size_t s_lead_page = SIZE_MAX;
-static int s_lead_y;
-static unsigned s_lead_height;
-
-static const blk_t* s_blocks;
-static size_t s_block_count;
+static const html_slice_block_t *s_ranges;
+static const html_flow_change_t *s_changes;
+static size_t s_change_count;
+static size_t s_range_count;
 // 布局代次：重排或释放后自增，页内位图缓存靠它失效。/ Bumped on rebuild or free so page bitmap caches expire.
 static uint32_t s_generation;
 
-// 页内插图：图片序号、页内 y、显示宽高。平坦池按页顺序存放，每页用起点表切片，
-// 这样大多数没有插图的页只花两个下标。
-// Images placed on a page: index, y within the page, and display width/height. The pool is flat
-// and ordered by page, sliced by a per-page start table, so a page without images costs two
-// indices and nothing else.
+// 图元按页次序追加，记录内同时保存所属页和 DOM 节点；没有插图的页不占索引空间。
+// Art is appended in page order; each record names its page and DOM node. Pages without art cost nothing.
+#define IMAGE_PAGE_SHIFT 20u
+#define IMAGE_NODE_MASK ((1u << IMAGE_PAGE_SHIFT) - 1u)
+_Static_assert(PAGE_MAX <= (UINT32_MAX >> IMAGE_PAGE_SHIFT) + 1u,"packed image page index");
+_Static_assert(RE_CHAPTER_PAGE_LIMIT <= PAGE_MAX && RE_DOM_NODE_LIMIT <= IMAGE_NODE_MASK + 1u,"packed native image key");
 typedef struct {
-    int16_t image;
-    int16_t y;
-    int16_t width;
-    int16_t height;
+    int16_t image,y,width,height;
+    uint32_t page_and_node;
 } layout_image_t;
+_Static_assert(sizeof(layout_image_t)==12,"compact sparse image record");
 
 static layout_image_t* s_images;
 static size_t s_image_count;
 static size_t s_image_capacity;
-static uint32_t* s_page_img_start;
 
 static book_layout_image_dims_fn s_dims_fn;
 static void* s_dims_ctx;
@@ -87,38 +164,34 @@ static EpdRect s_image_rect;
 // 通栏宽度（整屏像素）。面板常量，重排不必跟着改；0 关闭。
 // Full-bleed width in panel pixels. A panel constant, so re-layouts need not update it; 0 disables.
 static int s_image_bleed_width;
-// 正文右缘之外的实际留白：悬挂标点只能越出这么多，不能拿左边距代替。
-// -1 表示调用方尚未发布右留白，沿用旧行为（以正文左边距为准），仅供未设置该值的宿主测试。
-// Actual slack beyond the body's right edge: hanging marks may cross only this far, never the
-// left inset standing in for it. -1 means the caller has not published it yet; the legacy
-// left-inset behavior applies, which only host tests that never set it still rely on.
-static int s_right_slack = -1;
-static int right_slack(void) { return s_right_slack >= 0 ? s_right_slack : s_rect.x; }
-
-// 块表是有序字节区间，二分查找当前行样式。/ Blocks are ordered byte ranges; binary-search the line style.
-static const blk_t* block_at(size_t off) {
-    if (!s_block_count) return NULL;
-    size_t lo = 0, hi = s_block_count;
-    while (lo + 1 < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        if (s_blocks[mid].offset <= off) lo = mid;
-        else hi = mid;
+// 段间换行归前段；样式和图片查询借用数组，不借用会移动的候选结构。
+// Separators belong to the preceding range. Borrow arrays, not the movable chapter candidate.
+static const html_slice_block_t *range_at(size_t off) {
+    if (!s_range_count) return NULL;
+    size_t lo=0,hi=s_range_count;
+    while (lo+1<hi) {
+        size_t mid=lo+(hi-lo)/2;
+        if (s_ranges[mid].start<=off) lo=mid;
+        else hi=mid;
     }
-    return &s_blocks[lo];
+    return &s_ranges[lo];
 }
 
-// 字体 run 表由调用方借用（和块表同一份 html_text），绘制时按段换字体。
-// The run table is borrowed from the caller's html_text, next to the block table, so drawing
-// can switch faces span by span.
+static int range_image(const html_slice_block_t *span) {
+    if (!span || !(span->end_flags&HTML_SLICE_IMAGE)) return -1;
+    const size_t index=(size_t)(span-s_ranges);
+    size_t lo=0,hi=s_change_count;
+    while (lo<hi) {
+        size_t mid=lo+(hi-lo)/2;
+        if (s_changes[mid].first<index) lo=mid+1;
+        else hi=mid;
+    }
+    return lo<s_change_count && s_changes[lo].first==index?(int)s_changes[lo].art-1:-1;
+}
+
+// 借用按章节绝对字节定位的字体区间。/ Borrow face intervals addressed by absolute chapter bytes.
 static const html_run_t* s_runs;
 static size_t s_run_count;
-
-// 一行最多切几段字体。屏上一行十几个字，段数只由内联标签决定。
-// How many face spans one line may carry: a line holds a dozen glyphs and spans only come
-// from inline tags.
-#define LINE_RUN_MAX 64u
-static ttf_run_t s_line_runs[LINE_RUN_MAX];
-static size_t s_line_run_count;
 
 typedef struct {
     book_layout_glyph_t *glyphs;
@@ -131,10 +204,6 @@ void book_layout_enable_selection(bool enabled) { s_glyph_enabled = enabled; }
 static glyph_map_t s_glyph_maps[2];
 static glyph_map_t *s_glyph_out;
 static size_t s_glyph_base;
-// 横排记录的字形垂直区间对齐到 1em 字身框，避免 hhea 留白让相邻行选区重叠或顶行落成负坐标。
-// Horizontal glyph recording uses the 1em line box so tall hhea padding cannot overlap adjacent rows or go negative.
-static int s_glyph_line_y, s_glyph_line_h;
-
 const book_layout_glyph_t *book_layout_glyphs(size_t page, size_t *count) {
     const glyph_map_t *map = &s_glyph_maps[0];
     if (count) *count = 0;
@@ -144,16 +213,9 @@ const book_layout_glyph_t *book_layout_glyphs(size_t page, size_t *count) {
     return map->glyphs;
 }
 
-static void record_link_glyph(const ttf_glyph_position_t *p);
-
 static void record_glyph(void *context, const ttf_glyph_position_t *p) {
     (void)context;
     ttf_glyph_position_t cell = *p;
-    if (s_glyph_line_h > 0) {
-        cell.y = s_glyph_line_y;
-        cell.height = s_glyph_line_h;
-    }
-    record_link_glyph(&cell);
     glyph_map_t *map = s_glyph_out;
     if (!map || !map->glyphs || map->overflow) return;
     // 行尾补出的连字符没有原文字节，也不应成为可选字形。
@@ -168,20 +230,7 @@ static void record_glyph(void *context, const ttf_glyph_position_t *p) {
         .start = (uint32_t)(s_glyph_base + cell.start), .length = (uint16_t)(cell.end - cell.start),
         .x = cell.x, .y = cell.y, .width = cell.width, .height = cell.height};
 }
-static const ttf_glyph_observer_t s_glyph_observer = {record_glyph, NULL};
-
 typedef struct { int start, end; bool vertical; } reading_guide_span_t;
-static void record_reading_guide_glyph(void *context, const ttf_glyph_position_t *p) {
-    record_glyph(NULL, p);
-    if (p->codepoint <= 0x20 || p->codepoint == 0xa0 || p->codepoint == 0x3000) return;
-    reading_guide_span_t *span = context;
-    int start = span->vertical ? p->y : p->x;
-    int length = span->vertical ? p->height : p->width;
-    if (length <= 0 || start > INT_MAX - length) return;
-    if (start < span->start) span->start = start;
-    if (start + length > span->end) span->end = start + length;
-}
-
 static void draw_reading_guide(uint8_t *fb, EpdRect area, reading_guide_span_t span) {
     int origin = span.vertical ? area.y : area.x;
     int limit = origin + (span.vertical ? area.height : area.width);
@@ -221,33 +270,12 @@ void book_layout_set_runs(const html_run_t* runs, size_t count) {
 // The link table is borrowed like the run table. Drawing records where each link landed on
 // the page, so a tap only reads this small table instead of re-wrapping or measuring text in
 // the touch callback.
-#define LINK_HIT_MAX 64u
-typedef struct {
-    int16_t link;
-    int16_t x, y, width, height;
-} link_hit_t;
 static const html_link_t* s_links;
 static size_t s_link_count;
-// 两张表：一张给屏上这一页，一张给预绘的下一页。翻页常常直接用预绘缓冲，
-// 那张页没有经过同步绘制，命中表必须在那次预绘里就记好。
-// Two tables: one for the page on screen and one for the prefetched page. A turn often
-// presents the prefetch buffer without a synchronous draw, so that page's hits must already
-// have been recorded during the prefetch.
-static link_hit_t s_link_hits[LINK_HIT_MAX], s_link_hits_next[LINK_HIT_MAX];
-static size_t s_link_hit_count, s_link_hit_count_next;
-static size_t s_link_hit_page, s_link_hit_page_next;
-static uint32_t s_link_hit_generation, s_link_hit_generation_next;
-// 当前绘制写入哪张表；同步绘制写本页，预绘写下一页。
-// Which table the current draw fills: the screen page for a synchronous draw, the next page
-// for a prefetch.
-static link_hit_t* s_link_hits_out = s_link_hits;
-static size_t* s_link_hits_out_count = &s_link_hit_count;
 
 void book_layout_set_links(const html_link_t* links, size_t count) {
     s_links = (links != NULL && count > 0) ? links : NULL;
     s_link_count = s_links != NULL ? count : 0;
-    s_link_hit_count = s_link_hit_count_next = 0;
-    s_link_hit_generation = s_link_hit_generation_next = 0;
 }
 
 void book_layout_adopt_page(size_t page) {
@@ -259,53 +287,43 @@ void book_layout_adopt_page(size_t page) {
         next->complete = false;
     } else if (s_glyph_maps[0].page != page || s_glyph_maps[0].generation != s_generation)
         s_glyph_maps[0].complete = false;
-    // 预绘页直接上屏时把它那张命中表接管过来，下一次预绘才能安全清空另一张。
-    // When a prefetched page goes straight to the screen, take over its hit table so the next
-    // prefetch can clear the other one safely.
-    if (page != s_link_hit_page_next || s_link_hit_generation_next != s_generation) return;
-    memcpy(s_link_hits, s_link_hits_next, s_link_hit_count_next * sizeof(link_hit_t));
-    s_link_hit_count = s_link_hit_count_next;
-    s_link_hit_page = page;
-    s_link_hit_generation = s_generation;
 }
 
 int book_layout_link_at(size_t page, int x, int y) {
-    // 两张表都可能属于这一页（预绘续画后屏幕页没有同步重绘），先查屏上那张再查预绘那张。
-    // Both tables can belong to this page after a prefetch resume, so try the screen table and
-    // then the prefetch table.
-    for (int pass = 0; pass < 2; ++pass) {
-        const link_hit_t* table = pass ? s_link_hits_next : s_link_hits;
-        size_t count = pass ? s_link_hit_count_next : s_link_hit_count;
-        size_t hit_page = pass ? s_link_hit_page_next : s_link_hit_page;
-        uint32_t generation = pass ? s_link_hit_generation_next : s_link_hit_generation;
-        if (page != hit_page || generation != s_generation) continue;
-        for (size_t i = 0; i < count; ++i) {
-            const link_hit_t* hit = &table[i];
-            if (x < hit->x || x >= hit->x + hit->width ||
-                y < hit->y || y >= hit->y + hit->height)
-                continue;
-            return hit->link;
+    const native_part_t *part=native_part(page,false);
+    if (part->map.count || s_native_flow_text) {
+        const re_page_t *paint=native_page(page);
+        const re_dom_t *dom=re_page_dom(paint);
+        uint32_t link=re_page_hit(paint,x-s_rect.x,y-s_rect.y);
+        if (!link) return -1;
+        for (size_t i=0;i<s_native_asset_count;++i)
+            if (s_native_assets[i].link==link) return s_native_assets[i].link_index;
+        if (!s_link_count || !s_native_strings) return -1;
+        const char *href=re_dom_attr(dom,link,"href");
+        if (!href) return -1;
+        uint32_t offset=re_dom_source(dom,link);
+        if (!s_native_flow_text) {
+            uint32_t text=re_dom_next_text(dom,link);
+            if (!text) return -1;
+            uint32_t ancestor=re_dom_node(dom,text)->parent;
+            while (ancestor && ancestor!=link) ancestor=re_dom_node(dom,ancestor)->parent;
+            if (!ancestor || !re_position_to_old(s_slice_legacy.count?&s_slice_legacy:&part->map,
+                re_dom_text_offset(dom,text),&offset)) return -1;
         }
+        size_t lo=0,hi=s_link_count;
+        while (lo<hi) {
+            size_t mid=lo+(hi-lo)/2;
+            if (s_links[mid].offset+s_links[mid].len<=offset) lo=mid+1;
+            else hi=mid;
+        }
+        if (lo>=s_link_count || s_links[lo].offset>offset) return -1;
+        // 混合章已逐条证明标签和落点；不同格式的 href 不能按字面比较。/ Hybrid labels and destinations are already proven; href spellings can differ.
+        if (s_native_hybrid) return (int)lo;
+        if (s_links[lo].href<s_native_strings_len && s_links[lo].href_len<=s_native_strings_len-s_links[lo].href &&
+            strlen(href)==s_links[lo].href_len && !memcmp(href,s_native_strings+s_links[lo].href,s_links[lo].href_len)) return (int)lo;
+        return -1;
     }
     return -1;
-}
-
-// 该字节属于哪个字体槽。没有 run 表就一律系统字体，排版与从前完全一致。
-// Which face owns this byte. Without a run table everything is the system face and the
-// layout behaves exactly as before.
-static uint8_t slot_at(size_t off) {
-    if (!s_book_styles || s_runs == NULL) return TTF_FONT_SLOT_SYSTEM;
-    const blk_t* block = block_at(off);
-    if (block == NULL || block->run_count == 0 || off < block->offset) return TTF_FONT_SLOT_SYSTEM;
-    size_t rel = off - block->offset;
-    size_t last = block->run_first + block->run_count;
-    if (last > s_run_count) last = s_run_count;
-    uint8_t slot = TTF_FONT_SLOT_SYSTEM;
-    for (size_t i = block->run_first; i < last; ++i) {
-        if (s_runs[i].offset > rel) break;
-        slot = s_runs[i].slot;
-    }
-    return slot;
 }
 
 // 装载失败或没装载的槽一律退回系统字体：拿一张空字体去量宽会得到零。
@@ -316,114 +334,15 @@ static uint8_t slot_ready_or_system(uint8_t slot) {
     return slot;
 }
 
-static void slot_select_for(size_t off) {
-    uint8_t slot = slot_ready_or_system(slot_at(off));
-    if (slot != (uint8_t)ttf_font_selected()) ttf_font_select(slot);
-}
-
-static void line_run_push(size_t offset, uint8_t slot) {
-    if (offset > UINT32_MAX) return;
-    if (s_line_run_count) {
-        ttf_run_t* prev = &s_line_runs[s_line_run_count - 1];
-        if (prev->slot == slot) return;
-        if (prev->offset == (uint32_t)offset) {
-            prev->slot = slot;
-            return;
-        }
-    }
-    if (s_line_run_count >= LINE_RUN_MAX) return;
-    s_line_runs[s_line_run_count].offset = (uint32_t)offset;
-    s_line_runs[s_line_run_count].slot = slot;
-    ++s_line_run_count;
-}
-
-// 把块内 run 平移到 s_line 的坐标系：s_line 从 visible_off 起，只覆盖这一行。
-// Shift the block's runs into s_line coordinates; s_line starts at visible_off and covers
-// this line only.
-static void line_runs_build(const blk_t* block, size_t visible_off, size_t line_end) {
-    s_line_run_count = 0;
-    if (!s_book_styles || s_runs == NULL || block == NULL || block->run_count == 0) return;
-    size_t block_end = block->offset + block->len;
-    if (visible_off < block->offset || line_end > block_end || line_end <= visible_off) return;
-    size_t base = visible_off - block->offset, stop = line_end - block->offset;
-    size_t last = block->run_first + block->run_count;
-    if (last > s_run_count) last = s_run_count;
-    for (size_t i = block->run_first; i < last; ++i) {
-        size_t from = s_runs[i].offset, to = from + s_runs[i].len;
-        if (to <= base) continue;
-        if (from >= stop) break;
-        line_run_push(from > base ? from - base : 0, slot_ready_or_system(s_runs[i].slot));
-    }
-}
-
-// 拒绝截断、过长编码、代理项和嵌入零字节。/ Reject truncation, overlong encodings, surrogates and embedded NUL.
-static size_t codepoint_size(const char* text, size_t remaining) {    if (!remaining) return 0;
-    const unsigned char* p = (const unsigned char*)text;
-    if (p[0] > 0 && p[0] < 0x80) return 1;
-    size_t n = p[0] >= 0xc2 && p[0] <= 0xdf ? 2 :
-               p[0] >= 0xe0 && p[0] <= 0xef ? 3 :
-               p[0] >= 0xf0 && p[0] <= 0xf4 ? 4 : 0;
-    if (!n || n > remaining) return 0;
-    for (size_t i = 1; i < n; i++) if ((p[i] & 0xc0) != 0x80) return 0;
-    if ((p[0] == 0xe0 && p[1] < 0xa0) || (p[0] == 0xed && p[1] >= 0xa0) ||
-        (p[0] == 0xf0 && p[1] < 0x90) || (p[0] == 0xf4 && p[1] >= 0x90)) return 0;
-    return n;
-}
-
-static uint32_t codepoint_value(const char* text, size_t n) {
-    const unsigned char* p = (const unsigned char*)text;
-    if (n == 1) return p[0];
-    uint32_t cp = p[0] & (0x7f >> n);
-    for (size_t i = 1; i < n; ++i) cp = (cp << 6) | (p[i] & 63);
-    return cp;
-}
-
-// 每行/列只定位一次首个相交链接；按实际落笔合并同一标记的字格，不占用整列或相邻正文。
-// Find the first intersecting link once per line/column, then merge its actual glyph cells, not surrounding prose.
-static size_t s_glyph_link, s_line_hit_first;
-static void begin_glyph_line(size_t start, size_t end) {
-    s_glyph_base = start;
-    s_line_hit_first = *s_link_hits_out_count;
-    size_t lo = 0, hi = s_link_count;
-    while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
-        if (s_links[mid].offset + s_links[mid].len <= start) lo = mid + 1;
-        else hi = mid;
-    }
-    s_glyph_link = lo < s_link_count && s_links[lo].offset < end ? lo : s_link_count;
-}
-
-static void record_link_glyph(const ttf_glyph_position_t *p) {
-    if (s_glyph_link >= s_link_count || p->start >= s_line_source_bytes) return;
-    size_t at = s_glyph_base + p->start;
-    while (at >= s_links[s_glyph_link].offset + s_links[s_glyph_link].len)
-        if (++s_glyph_link == s_link_count) return;
-    if (at < s_links[s_glyph_link].offset || p->width <= 0 || p->height <= 0 ||
-        p->x < 0 || p->y < 0 || p->x > INT16_MAX - p->width || p->y > INT16_MAX - p->height) return;
-    size_t n = *s_link_hits_out_count;
-    if (n > s_line_hit_first && s_link_hits_out[n - 1].link == (int)s_glyph_link) {
-        link_hit_t *hit = &s_link_hits_out[n - 1];
-        int right = hit->x + hit->width, bottom = hit->y + hit->height;
-        if (p->x < hit->x) hit->x = (int16_t)p->x;
-        if (p->y < hit->y) hit->y = (int16_t)p->y;
-        if (right < p->x + p->width) right = p->x + p->width;
-        if (bottom < p->y + p->height) bottom = p->y + p->height;
-        hit->width = (int16_t)(right - hit->x); hit->height = (int16_t)(bottom - hit->y);
-    } else if (n < LINK_HIT_MAX) {
-        s_link_hits_out[(*s_link_hits_out_count)++] = (link_hit_t){(int16_t)s_glyph_link,
-            (int16_t)p->x, (int16_t)p->y, (int16_t)p->width, (int16_t)p->height};
-    }
-}
-
 // 插图容器常带全角空白、零宽字符和换行实体；它们不是可阅读的独立段落。
 // Image wrappers often contain fullwidth spaces, zero-width characters and line-break entities, not readable paragraphs.
-static bool image_spacing_block(const blk_t* block) {
-    if (!block || block->image >= 0) return false;
-    size_t end = block->offset + block->len;
-    for (size_t at = block->offset; at < end;) {
-        size_t n = codepoint_size(s_text + at, end - at);
+static bool image_spacing_block(const html_slice_block_t* block) {
+    if (!block || (block->end_flags&HTML_SLICE_IMAGE)) return false;
+    size_t end = html_span_end(block);
+    for (size_t at = block->start; at < end;) {
+        uint32_t cp;
+        size_t n = re_utf8_read_nonzero(s_text + at, end - at, &cp);
         if (!n) return false;
-        uint32_t cp = codepoint_value(s_text + at, n);
         bool space = cp == ' ' || (cp >= '\t' && cp <= '\r') || cp == 0x85 || cp == 0xa0 ||
                      cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200b) || cp == 0x2028 ||
                      cp == 0x2029 || cp == 0x202f || cp == 0x205f || cp == 0x2060 ||
@@ -440,11 +359,11 @@ static size_t visible_start(size_t off, size_t limit);
 // Uniform layout skips whole blank lines while retaining source offsets and soft-wrapped content.
 static size_t skip_blank_lines(size_t off) {
     while (off < s_len) {
-        const blk_t *block = block_at(off);
-        if (block && block->image >= 0) break;
+        const html_slice_block_t *block = range_at(off);
+        if (block && (block->end_flags&HTML_SLICE_IMAGE)) break;
         if (off && s_text[off - 1] != '\n' && s_text[off - 1] != '\r' &&
-            (!block || off != block->offset)) break;
-        size_t limit = block ? block->offset + block->len : s_len;
+            (!block || off != block->start)) break;
+        size_t limit = block ? html_span_end(block) : s_len;
         size_t visible = visible_start(off, limit);
         if (visible < limit && s_text[visible] != '\r' && s_text[visible] != '\n') break;
         off = visible;
@@ -454,8 +373,8 @@ static size_t skip_blank_lines(size_t off) {
     return off;
 }
 
-static bool image_block_visible(const blk_t* block) {
-    return s_images_visible && (s_book_styles || !block->css_background);
+static bool image_block_visible(const html_slice_block_t* block) {
+    return s_images_visible && (s_book_styles || !(block->end_flags&HTML_FLOW_BACKGROUND));
 }
 
 // 保留原文字节位置；原书模式只跳过插图相邻留白，统一模式还跳过文本空行。
@@ -464,22 +383,22 @@ static size_t skip_image_spacing(size_t off) {
     while (off < s_len) {
         size_t visible = s_book_styles ? off : skip_blank_lines(off);
         if (visible != off) { off = visible; continue; }
-        if (!s_block_count) break;
-        const blk_t* block = block_at(off);
-        if (block->offset != off) break;
-        size_t end = block->offset + block->len;
-        if (block->image >= 0) {
+        if (!s_range_count) break;
+        const html_slice_block_t* block = range_at(off);
+        if (block->start != off) break;
+        size_t end = html_span_end(block);
+        if ((block->end_flags&HTML_SLICE_IMAGE)) {
             // 关闭书内样式时忽略由 CSS body background-image 注入的装饰底图。
             // Ignore decorative backdrops synthesized from CSS body background-image when book styles are off.
             if (image_block_visible(block)) break;
         } else {
             if (!image_spacing_block(block)) break;
-            size_t first = (size_t)(block - s_blocks), last = first + 1;
-            while (last < s_block_count && image_spacing_block(&s_blocks[last])) ++last;
-            bool adjacent = (first > 0 && s_blocks[first - 1].image >= 0) ||
-                            (last < s_block_count && s_blocks[last].image >= 0);
+            size_t first = (size_t)(block - s_ranges), last = first + 1;
+            while (last < s_range_count && image_spacing_block(&s_ranges[last])) ++last;
+            bool adjacent = (first > 0 && (s_ranges[first - 1].end_flags&HTML_SLICE_IMAGE)) ||
+                            (last < s_range_count && (s_ranges[last].end_flags&HTML_SLICE_IMAGE));
             if (!adjacent) break;
-            end = s_blocks[last - 1].offset + s_blocks[last - 1].len;
+            end = html_span_end(&s_ranges[last - 1]);
         }
         off = end;
         if (off < s_len && s_text[off] == '\n') ++off;
@@ -487,98 +406,45 @@ static size_t skip_image_spacing(size_t off) {
     return off;
 }
 
-// 中文排版禁则：右标点不得出现在行首，左标点不得停在行尾。
-// CJK kinsoku: closing punctuation may not start a line; opening punctuation may not end one.
-static bool prohibited_line_start(uint32_t cp) {
-    switch (cp) {
-        case 0x0021: case 0x0025: case 0x0029: case 0x002c: case 0x002e: case 0x003a:
-        case 0x003b: case 0x003f: case 0x005d: case 0x007d:
-        case 0x2019: case 0x201d: case 0x2026: case 0x3001: case 0x3002: case 0x3009:
-        case 0x300b: case 0x300d: case 0x300f: case 0x3011: case 0x3015: case 0x3017:
-        case 0x3019: case 0x301b: case 0xff01: case 0xff05: case 0xff09: case 0xff0c:
-        case 0xff0e: case 0xff1a: case 0xff1b: case 0xff1f: case 0xff3d: case 0xff5d:
-            return true;
-        default: return false;
-    }
-}
-
-static bool prohibited_line_end(uint32_t cp) {
-    switch (cp) {
-        case 0x0028: case 0x005b: case 0x007b: case 0x2018: case 0x201c: case 0x3008:
-        case 0x300a: case 0x300c: case 0x300e: case 0x3010: case 0x3014: case 0x3016:
-        case 0x3018: case 0x301a: case 0xff08: case 0xff3b: case 0xff5b:
-            return true;
-        default: return false;
-    }
-}
-
-static bool wrap_space(uint32_t cp) {
-    return cp == ' ' || cp == '\t' || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200a && cp != 0x2007) ||
-           cp == 0x205f || cp == 0x3000;
-}
-
-static uint32_t peek_codepoint(size_t off, size_t limit) {
-    if (off >= limit) return 0;
-    size_t n = codepoint_size(s_text + off, limit - off);
-    return n ? codepoint_value(s_text + off, n) : 0;
-}
-
-static bool latin_word_char(uint32_t cp) {
-    return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= '0' && cp <= '9') ||
-           (cp >= 0xc0 && cp <= 0x24f && cp != 0xd7 && cp != 0xf7) ||
-           (cp >= 0x300 && cp <= 0x36f) || (cp >= 0x1e00 && cp <= 0x1eff);
-}
-
-typedef enum { WRAP_FREE, WRAP_WORD, WRAP_OPEN, WRAP_CLOSE, WRAP_GLUE } wrap_class_t;
-
-static wrap_class_t wrap_class(uint32_t cp, wrap_class_t previous, size_t after, size_t limit) {
-    if (latin_word_char(cp)) return WRAP_WORD;
-    if (cp == 0xa0 || cp == 0x2007 || cp == 0x2011 || cp == 0x202f || cp == 0x2060 || cp == 0xfeff)
-        return WRAP_GLUE;
-    if (cp == '\'' || cp == '"' || cp == 0x2019 || cp == '-' || cp == 0x2010) {
-        uint32_t next = peek_codepoint(after, limit);
-        // 词内撇号与连字符不成断点；直引号仅在有开引号上下文时当作左标点。
-        // Keep internal apostrophes and hyphens; treat straight quotes as openers only in opening context.
-        if (cp != '"' && previous == WRAP_WORD && latin_word_char(next)) return WRAP_WORD;
-        if (cp == '\'' || cp == '"') {
-            bool followed_by_text = next && next != '\r' && next != '\n' &&
-                                    !wrap_space(next) && !prohibited_line_start(next);
-            return (previous == WRAP_FREE || previous == WRAP_OPEN) && followed_by_text
-                ? WRAP_OPEN : WRAP_CLOSE;
-        }
-    }
-    if (prohibited_line_start(cp)) return WRAP_CLOSE;
-    if (prohibited_line_end(cp)) return WRAP_OPEN;
-    return WRAP_FREE;
-}
-
 uint32_t book_layout_generation(void) { return s_generation; }
+
+static __attribute__((noinline)) void allocate_glyph_maps(void) {
+    for (unsigned i=0;s_glyph_enabled && i<2;++i)
+        s_glyph_maps[i].glyphs=heap_caps_malloc(BOOK_LAYOUT_GLYPH_MAX*sizeof(book_layout_glyph_t),PSRAM_CAPS);
+}
+
+static __attribute__((noinline)) bool valid_layout_rect(EpdRect rect) {
+    return rect.width>0 && rect.height>0 && rect.x>=0 && rect.y>=0 &&
+        rect.x<=INT_MAX-rect.width && rect.y<=INT_MAX-rect.height;
+}
 
 void book_layout_free(void) {
     ++s_generation;
+    re_arena_reset(&s_bounded_view.storage);s_bounded_view.page=NULL;
+    for (unsigned i=0;i<(s_native_parts?s_native_parts:1u);++i) {
+        re_chapter_reset(&s_native[i].chapter);
+        s_native[i]=(native_part_t){0};
+    }
+    free(s_history_view.bytes); s_history_view=(slice_history_view_t){0};
+    s_native_parts=0; s_native_remote_count=0; s_slice_legacy=(re_position_map_t){0}; s_slice_identity=false;
+    s_native_assets=NULL; s_native_asset_count=0; s_native_doc=NULL; s_native_hybrid=false; s_native_flow_text=false;
+    s_native_strings=NULL; s_native_strings_len=0;
     for (unsigned i = 0; i < 2; ++i) { free(s_glyph_maps[i].glyphs); s_glyph_maps[i] = (glyph_map_t){0}; }
     s_glyph_out = NULL;
-    free(s_pages);
-    free(s_line);
     free(s_images);
-    free(s_page_img_start);
     s_pages = NULL;
-    s_line = NULL; s_line_capacity = 0;
     s_images = NULL;
-    s_page_img_start = NULL;
     s_image_count = s_image_capacity = 0;
     s_text = NULL;
-    s_count = s_capacity = s_len = 0;
-    s_lead_page = SIZE_MAX;
-    s_lead_y = 0;
+    s_count = s_len = 0;
     s_px = 0;
-    s_blocks = NULL;
-    s_block_count = 0;
+    s_ranges = NULL;
+    s_changes = NULL;
+    s_change_count = 0;
+    s_range_count = 0;
     // 内链表和 run 表一样是借用的：重排不重建它，释放权归调用方。
     // The link table is borrowed like the run table: a re-layout keeps it and the caller owns
     // its lifetime.
-    s_link_hit_count = s_link_hit_count_next = 0;
-    s_link_hit_generation = s_link_hit_generation_next = 0;
     s_image_rect = (EpdRect){0, 0, 0, 0};
 }
 
@@ -609,16 +475,6 @@ void book_layout_set_book_styles(bool enabled) { s_book_styles = enabled; }
 bool book_layout_book_styles(void) { return s_book_styles; }
 void book_layout_set_vertical(bool vertical) { s_vertical = vertical; }
 bool book_layout_vertical(void) { return s_vertical; }
-void book_layout_set_chapter_lead_width(unsigned width_px) { s_chapter_lead_width = width_px; }
-void book_layout_set_chapter_lead_after(size_t start, size_t end, unsigned height_px) {
-    s_lead_start = start;
-    s_lead_skip = end;
-    s_lead_height = height_px;
-}
-void book_layout_set_chapter_lead(size_t skip_bytes, unsigned height_px) {
-    book_layout_set_chapter_lead_after(0, skip_bytes, height_px);
-}
-
 void book_layout_set_image_dims(book_layout_image_dims_fn fn, void* ctx) {
     s_dims_fn = fn;
     s_dims_ctx = ctx;
@@ -628,8 +484,12 @@ void book_layout_set_image_bleed_width(int screen_width) {
     s_image_bleed_width = screen_width > 0 ? screen_width : 0;
 }
 
+void book_layout_set_legacy_art_top_gap(int px) {
+    s_legacy_art_top_gap=(int16_t)(px>0 && px<=(int)RE_PAINT_EDGE_MAX?px:0);
+}
+
 void book_layout_set_right_slack(int px) {
-    s_right_slack = px >= 0 ? px : 0;
+    (void)px;
 }
 
 EpdRect book_layout_image_rect(void) {
@@ -652,24 +512,27 @@ static void resolve_image_rect(void) {
 // 按插图区域等比缩放、不超过区域高、不放大——与参考实现同一套规则。
 // Aspect-fit to the illustration region, never taller than it, never upscaled, matching the
 // reference implementations.
+static void fit_art(int *width,int *height,int cw,int ch) {
+    int w=*width,h=*height;
+    if (w>cw) { h=(int)((int64_t)h*cw/w); w=cw; }
+    if (h>ch) { w=(int)((int64_t)w*ch/h); h=ch; }
+    *width=w>0?w:1; *height=h>0?h:1;
+}
+
 static bool image_display_size(int image, int* out_w, int* out_h) {
     if (out_w) *out_w = 0;
     if (out_h) *out_h = 0;
     if (!s_dims_fn) return false;
     int w = 0, h = 0;
     if (!s_dims_fn(s_dims_ctx, image, &w, &h) || w <= 0 || h <= 0) return false;
-    int64_t cw = s_image_rect.width, ch = s_image_rect.height;
-    if (cw <= 0 || ch <= 0) return false;
-    if (w > cw) { h = (int)((int64_t)h * cw / w); w = (int)cw; }
-    if (h > ch) { w = (int)((int64_t)w * ch / h); h = (int)ch; }
-    if (w < 1) w = 1;
-    if (h < 1) h = 1;
+    if (s_image_rect.width<=0 || s_image_rect.height<=0) return false;
+    fit_art(&w,&h,s_image_rect.width,s_image_rect.height);
     if (out_w) *out_w = w;
     if (out_h) *out_h = h;
     return true;
 }
 
-static bool record_page_image(int image, int y, int w, int h) {
+static bool record_page_image(uint32_t key,int image,int y,int w,int h) {
     if (s_image_count == s_image_capacity) {
         size_t cap = s_image_capacity ? s_image_capacity * 2 : 16;
         if (cap > PAGE_MAX * 4) return false;
@@ -678,25 +541,32 @@ static bool record_page_image(int image, int y, int w, int h) {
         s_images = grown;
         s_image_capacity = cap;
     }
-    layout_image_t* rec = &s_images[s_image_count++];
-    rec->image = (int16_t)image;
-    rec->y = (int16_t)y;
-    rec->width = (int16_t)w;
-    rec->height = (int16_t)h;
-    if (s_page_img_start && s_count) s_page_img_start[s_count] = (uint32_t)s_image_count;
+    s_images[s_image_count++]=(layout_image_t){(int16_t)image,(int16_t)y,(int16_t)w,(int16_t)h,key};
     return true;
 }
 
+static size_t page_image_begin(size_t page) {
+    size_t lo=0,hi=s_image_count;
+    while (lo<hi) {
+        const size_t mid=lo+(hi-lo)/2;
+        if ((s_images[mid].page_and_node>>IMAGE_PAGE_SHIFT)<page) lo=mid+1;
+        else hi=mid;
+    }
+    return lo;
+}
+static const layout_image_t *page_image_at(size_t page,unsigned slot) {
+    if (page>=s_count || slot>=s_image_count) return NULL;
+    const size_t index=page_image_begin(page)+slot;
+    return index<s_image_count && (s_images[index].page_and_node>>IMAGE_PAGE_SHIFT)==page?&s_images[index]:NULL;
+}
+
 int book_layout_page_image_count(size_t page) {
-    if (page >= s_count || !s_page_img_start) return 0;
-    return (int)(s_page_img_start[page + 1] - s_page_img_start[page]);
+    return page<s_count?(int)(page_image_begin(page+1)-page_image_begin(page)):0;
 }
 
 bool book_layout_page_image_at(size_t page, int i, int* image, int* y, int* width, int* height) {
-    if (page >= s_count || !s_page_img_start || i < 0) return false;
-    uint32_t a = s_page_img_start[page];
-    if ((uint32_t)i >= s_page_img_start[page + 1] - a) return false;
-    const layout_image_t* rec = &s_images[a + (uint32_t)i];
+    const layout_image_t *rec=page_image_at(page,(unsigned)i);
+    if (!rec) return false;
     if (image) *image = rec->image;
     if (y) *y = rec->y;
     if (width) *width = rec->width;
@@ -704,43 +574,46 @@ bool book_layout_page_image_at(size_t page, int i, int* image, int* y, int* widt
     return true;
 }
 
-static const blk_t* whole_page_image_block(size_t page) {
-    if (page >= s_count || !s_block_count) return NULL;
-    const blk_t* block = block_at(s_pages[page]);
-    if (!block || block->offset != s_pages[page] || block->image < 0 ||
-        book_layout_page_has_chapter_lead(page)) return NULL;
+static const html_slice_block_t* whole_page_image_block(size_t page) {
+    if (page >= s_count || !s_range_count) return NULL;
+    const size_t start = book_layout_page_start_offset(page);
+    const html_slice_block_t* block = range_at(start);
+    if (!block || block->start != start || !(block->end_flags&HTML_SLICE_IMAGE)) return NULL;
+    // 单一图指令明确表示图页，不会把下页省略的段首留白误算到图页。/ A single raster command proves a whole-art page even before trimmed leading text.
+    if (s_native_flow_text) {
+        if (re_page_command_count(native_page(page))==1u) return block;
+        // 无尺寸的独页占位在低内存页尚未物化时，也必须交给外层整页解码。
+        // An indexed size-less sentinel must reach outer full-page decoding even before materialization.
+        if (s_bounded_view.page) for (size_t i=0;i<s_native_asset_count;++i)
+            if (!s_native_assets[i].width && s_native_assets[i].old==block->start) return block;
+    }
     // 图片流进正文之后，插图常常正好落在页首，只判断"页首是图片块"会把普通文字页也算成整页插图。
-    // 这里要求这一页的范围【只覆盖这一个图片块】，才是真正需要强刷的整页灰阶图。
+    // 整页图只覆盖这一图块及已跳过的空白；正文有墨迹则仍是混排页。
     // Once images flow into the page an inline image often sits at the top, so testing only the
-    // page start also matched ordinary text pages. Require the page to span exactly this image
-    // block: that is a whole-page gray bitmap, the case the forced refresh exists for.
-    size_t after = block->offset + block->len;
+    // page start also matched ordinary text pages. Require only this image plus spacers
+    // skipped by layout: whole gray bitmaps need the stronger refresh.
+    size_t after = html_span_end(block);
     if (after < s_len && s_text[after] == '\n') ++after;
-    size_t page_end = page + 1 < s_count ? s_pages[page + 1] : s_len;
-    if (after == page_end) return block;
-    // 延后题头前的独立首图可带模板空白；其他页面保留既有整页图判定。
-    // The opener before a deferred title may include template spacers; keep other pages unchanged.
-    return page + 1 == s_lead_page && after < page_end && skip_image_spacing(after) >= page_end
-        ? block : NULL;
+    size_t page_end = book_layout_page_start_offset(page + 1);
+    return after <= page_end && (after == page_end || skip_image_spacing(after) >= page_end) ? block : NULL;
 }
 
 int book_layout_page_image(size_t page) {
-    const blk_t* block = whole_page_image_block(page);
-    return block && image_block_visible(block) ? block->image : -1;
+    const html_slice_block_t* block = whole_page_image_block(page);
+    return block && image_block_visible(block) ? range_image(block) : -1;
 }
 
 bool book_layout_page_is_hidden_image(size_t page) {
-    if (page >= s_count || !s_block_count) return false;
-    if (book_layout_page_has_chapter_lead(page)) return false;
-    size_t begin = book_layout_page_text_start_offset(page);
+    if (page >= s_count || !s_range_count) return false;
+    size_t begin = book_layout_page_start_offset(page);
     size_t end = book_layout_page_start_offset(page + 1);
-    // 导航允许被布局跳过的空白，但不跳过纯正文空页、有题头的页或含可见插图的页。
-    // Navigation tolerates spacers skipped by layout, but never skips a text-only blank page, a title page or a visible illustration.
+    // 导航允许被布局跳过的空白，但不跳过纯正文空页或含可见插图的页。
+    // Navigation tolerates spacers skipped by layout, but never skips a text-only blank page or a visible illustration.
     if (begin >= end || skip_image_spacing(begin) < end) return false;
-    const blk_t* first = block_at(begin);
+    const html_slice_block_t* first = range_at(begin);
     if (!first) return false;
-    for (const blk_t* block = first; block < s_blocks + s_block_count && block->offset < end; ++block)
-        if (block->image >= 0 && !image_block_visible(block)) return true;
+    for (const html_slice_block_t* block = first; block < s_ranges + s_range_count && block->start < end; ++block)
+        if ((block->end_flags&HTML_SLICE_IMAGE) && !image_block_visible(block)) return true;
     return false;
 }
 
@@ -758,53 +631,14 @@ static int gap_for(int height, bool heading) {
     return (int)((unsigned)height * s_paragraph_percent / (heading ? 150 : 100));
 }
 
-static bool append_page(size_t off) {
-    if (s_count == PAGE_MAX) return false;
-    if (s_count == s_capacity) {
-        size_t cap = s_capacity ? s_capacity * 2 : 16;
-        size_t* pages = heap_caps_realloc(s_pages, cap * sizeof(*pages), PSRAM_CAPS);
-        if (!pages) return false;
-        s_pages = pages;
-        // 起点表要多一项：第 page 页的插图区间是 [start[page], start[page+1])。
-        // The start table needs one extra slot: page `page` owns [start[page], start[page+1]).
-        uint32_t* starts = heap_caps_realloc(s_page_img_start, (cap + 1) * sizeof(*starts), PSRAM_CAPS);
-        if (!starts) return false;
-        s_page_img_start = starts;
-        s_capacity = cap;
-    }
-    // 仅题头的首页用其原文前缀作锚点；插图或正文续页保留自己的真实字节起点。
-    // Anchor a title-only opener in its folded source prefix, not at the next image or body page.
-    if (s_count && s_lead_page == s_count - 1 && s_pages[s_lead_page] == off &&
-        off > s_lead_start && s_page_img_start[s_lead_page] == s_image_count)
-        s_pages[s_lead_page] = s_lead_start;
-    s_pages[s_count] = off;
-    s_page_img_start[s_count] = (uint32_t)s_image_count;
-    ++s_count;
-    s_page_img_start[s_count] = (uint32_t)s_image_count;
-    return true;
-}
-
-static bool has_chapter_lead(void) {
-    return s_lead_height || (s_vertical && s_chapter_lead_width);
-}
-
-// 先保留前置内容的页序与偏移，再为题头开启一页；竖排可能已在图后建好空页。
-// Preserve preceding pages and offsets, then start the heading; vertical flow may already have opened an empty page.
-static bool begin_deferred_lead(int64_t used) {
-    if (!used && s_page_img_start[s_count - 1] == s_image_count) s_pages[s_count - 1] = s_lead_start;
-    else if (!append_page(s_lead_start)) return false;
-    s_lead_page = s_count - 1;
-    return true;
-}
-
 // 段首的全角/半角空白不参与排版，缩进由阅读设置决定；返回第一个可见字节。
 // Leading blanks of a paragraph take no part in typesetting -- the reader setting owns the
 // indent -- so return the first visible byte.
 static size_t visible_start(size_t off, size_t limit) {
     while (off < limit) {
-        size_t n = codepoint_size(s_text + off, limit - off);
+        uint32_t cp;
+        size_t n = re_utf8_read_nonzero(s_text + off, limit - off, &cp);
         if (!n) break;
-        uint32_t cp = codepoint_value(s_text + off, n);
         if (cp == ' ' || cp == '\t' || cp == 0xa0 || cp == 0x1680 ||
             (cp >= 0x2000 && cp <= 0x200b) || cp == 0x202f || cp == 0x205f ||
             cp == 0x2060 || cp == 0x3000 || cp == 0xfeff) {
@@ -815,502 +649,2300 @@ static size_t visible_start(size_t off, size_t limit) {
     return off;
 }
 
-// 折行时保留原文字节位置；CRLF 算一个段落边界。advance_limit 是行宽（竖排是列高），
-// hang_margin 是正文右缘之外允许标点悬挂的宽度（竖排为 0，列底没有可悬挂的空白）。
-// Preserve source offsets while wrapping; CRLF is one paragraph boundary. advance_limit is the
-// line width (the column height vertically) and hang_margin is the slack beyond the body's right
-// edge that a hanging mark may use (0 vertically: a column has no bottom margin to hang into).
-// 行缓冲按实际UTF-8长度增长，包含零宽字符的长行仍可安全扩容；失败保留原指针。
-// Grow by actual UTF-8 line bytes, including long zero-width runs; failed growth keeps the old allocation.
-static bool line_append(size_t at, const char *text, size_t bytes) {
-    if (at > s_len || bytes > s_len - at) return false;
-    size_t need = at + bytes + 1;
-    if (need > s_line_capacity) {
-        size_t capacity = s_line_capacity ? s_line_capacity : 256;
-        while (capacity < need) {
-            if (capacity > (s_len + 1) / 2) { capacity = s_len + 1; break; }
-            capacity *= 2;
-        }
-        if (capacity > s_len + 1) capacity = s_len + 1;
-        char *next = heap_caps_realloc(s_line, capacity, PSRAM_CAPS);
-        if (!next) return false;
-        s_line = next; s_line_capacity = capacity;
+/* ---- 原生文本与标记投影 / Native text and markup projection ---- */
+typedef struct { const char *bytes; size_t length; } native_text_t;
+static esp_err_t native_flow_leaves(re_dom_t *dom,uint32_t parent,const char *text,size_t off,size_t limit,bool mark) {
+    // 保留确切字节；2 KiB 文本叶不会从 UTF-8 字符中间切开。/ Preserve exact bytes in 2 KiB leaves without splitting a scalar.
+    while (off<limit) {
+        size_t end=limit-off>RE_HTML_TEXT_CHUNK?off+RE_HTML_TEXT_CHUNK:limit;
+        if (end<limit) while (((uint8_t)text[end]&0xc0u)==0x80u) --end;
+        uint32_t node;
+        esp_err_t err=re_dom_add_text_span(dom,parent,(uint32_t)off,end-off,&node);
+        if (err==ESP_OK && mark) err=re_dom_mark_flow_text(dom,node);
+        if (err!=ESP_OK) return err;
+        off=end;
     }
-    if (bytes) memcpy(s_line + at, text, bytes);
-    s_line[at + bytes] = 0;
+    return ESP_OK;
+}
+static esp_err_t native_plain_populate(void *ctx,re_dom_t *dom) {
+    const native_text_t *text=ctx;
+    esp_err_t err=re_dom_bind_text(dom,text->bytes,text->length);
+    return err==ESP_OK?native_flow_leaves(dom,0,text->bytes,0,text->length,false):err;
+}
+typedef struct { uint16_t width,height; } compat_probe_t;
+#define COMPAT_PROBE_MISSING UINT16_MAX
+
+typedef struct { const char *path; uint16_t width,height; } native_probe_t;
+typedef struct {
+    reader_native_fonts_t fonts;
+    const html_text_t *content;
+    const re_dom_t *dom;
+    size_t images,missing_images,next_link,next_run;
+    compat_probe_t *probes;
+    int px,pitch,em,indent;
+    bool invalid_image;
+} flow_style_t;
+static int native_asset_index(uint32_t node);
+static bool bounded_image_dimensions(void *ctx,uint32_t node,const re_dom_image_t *image,uint16_t *w,uint16_t *h) {
+    (void)ctx;(void)image;
+    const int i=native_asset_index(node);
+    if (i<0 || !s_native_assets[i].width) return false;
+    *w=s_native_assets[i].width; *h=s_native_assets[i].height;
     return true;
 }
-static bool english_letter(unsigned char ch) {
-    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
-}
+typedef struct { uint32_t page_key; size_t *sentinels; } native_image_capture_t;
+static esp_err_t collect_native_image(void *ctx,const re_page_t *p,const re_paint_cmd_t *c);
 
-// 仅处理简单英文字词。跨行的词用原词匹配规则，不把上次的折行当成词首。
-// Match plain English words only, using the original word even on a continuation line.
-static bool english_hyphen_at(size_t from, size_t line_start, size_t fitted_end, size_t limit,
-                              int px, int available, int64_t width, size_t* split, int64_t* split_width) {
-    if (fitted_end - from < 2 || !english_letter((unsigned char)s_text[from])) return false;
-    size_t start = from;
-    if (start == line_start) {
-        while (start && english_letter((unsigned char)s_text[start - 1])) {
-            if (from - start >= BOOK_HYPHEN_EN_MAX) return false;
-            --start;
+static bool native_flow_image_dimensions(void *ctx,uint32_t id,const re_dom_image_t *image,uint16_t *w,uint16_t *h) {
+    flow_style_t *style=ctx;
+    const uint32_t at=re_dom_source(style->dom,id);
+    const html_slice_block_t *b=range_at(at);
+    const int art=range_image(b);
+    int width,height;
+    // 使用与旧路径同一个本地探针及等比缩放；绘制阶段不再查询尺寸。
+    // Use the same local probe and aspect fit as the old path; paint never probes dimensions.
+    if (!b || b->start!=at || art<0 || (size_t)art>=style->content->image_count ||
+        strcmp(image->src,style->content->images[art])) {
+        style->invalid_image=true;
+        return false;
+    }
+    compat_probe_t *probe=&style->probes[art];
+    // 宽度 0 尚未探测；UINT16_MAX 是缺图，不可能与版心内的实际宽度冲突。
+    // Zero is unprobed; UINT16_MAX means missing and cannot equal a width within the body.
+    if (!probe->width) {
+        if (image_display_size(art,&width,&height)) {
+            *probe=(compat_probe_t){(uint16_t)width,(uint16_t)height};
+        } else {
+            probe->width=COMPAT_PROBE_MISSING;
+            ++style->missing_images;
         }
     }
-    if (start) {
-        size_t prev = start - 1;
-        while (prev && ((unsigned char)s_text[prev] & 0xc0) == 0x80) --prev;
-        uint32_t cp = peek_codepoint(prev, start);
-        if (latin_word_char(cp) || cp == '-' || cp == '@' || cp == '/' || cp == '.' ||
-            (cp >= 0x80 && !wrap_space(cp) && !prohibited_line_start(cp) && !prohibited_line_end(cp)))
-            return false;
-    }
-    size_t stop = start;
-    while (stop < limit && english_letter((unsigned char)s_text[stop])) {
-        if (stop - start >= BOOK_HYPHEN_EN_MAX) return false;
-        ++stop;
-    }
-    if (stop < fitted_end) return false;
-    uint32_t after = peek_codepoint(stop, limit);
-    size_t after_size = codepoint_size(s_text + stop, limit - stop);
-    wrap_class_t next = wrap_class(after, WRAP_WORD, stop + after_size, limit);
-    if (next == WRAP_WORD || next == WRAP_GLUE || after == '@' || after == '/' ||
-        (after == '.' && latin_word_char(peek_codepoint(stop + after_size, limit)))) return false;
-    uint64_t breaks = book_hyphen_en_breaks(s_text + start, stop - start);
-    if (!breaks) return false;
-    *split = from;
-    for (size_t at = from; at < fitted_end; ++at) {
-        char letter[2] = {s_text[at], 0};
-        slot_select_for(at);
-        width += ttf_text_width_px(px, letter) + (at > line_start ? s_tracking_px : 0);
-        size_t before = at + 1;
-        if (before - from < 2 || !(breaks & (UINT64_C(1) << (before - start)))) continue;
-        int hyphen = ttf_text_width_px(px, "-");
-        int64_t candidate = width + s_tracking_px + hyphen;
-        if (hyphen > 0 && candidate >= 0 && candidate <= available) {
-            *split = before;
-            *split_width = candidate;
-        }
-    }
-    return *split > from;
+    if (probe->width==COMPAT_PROBE_MISSING) return false;
+    *w=probe->width; *h=probe->height;
+    return true;
 }
-
-static bool take_line(size_t off, int advance_limit, int hang_margin, size_t* next,
-                      bool* paragraph_end, int* px, bool* heading,
-                      int* line_width, int* indent, uint8_t* align,
-                      int* margin_before, int* margin_after,
-                      size_t* line_start, size_t* line_end) {
-    const blk_t* block = block_at(off);
-    *heading = block && block->heading;
-    *px = s_px + (*heading ? 8 : 0);
-    bool first_line = block ? off == block->offset :
-        off == 0 || s_text[off - 1] == '\n' || s_text[off - 1] == '\r';
-    *align = s_book_styles && block ? block->align : 0;
-    // 首行缩进由阅读设置控制；标题不缩进，仅在保留书内样式时沿用段落对齐。
-    // The reader setting owns indent; headings stay unindented and block alignment applies only with book styles.
-    *indent = 0;
-    if (first_line && !*heading && !*align) {
-        // 缩进按当前字体真实全角字宽和字间距计算，不把行高当字宽。
-        // Indent by actual full-width advances plus tracking, not by the font's line height.
-        slot_select_for(off);
-        // 全角空格在部分字体中不是一个汉字宽，使用正文汉字的实际推进量。
-        // Some faces have a narrow ideographic space; use an actual CJK advance instead.
-        int advance = ttf_text_width_px(*px, "一");
-        if (advance <= 0) advance = *px;
-        advance += s_tracking_px;
-        if (advance < 1) advance = 1;
-        *indent = advance * (int)s_first_line_indent_em;
-        if (s_first_line_indent_em) *indent += s_first_line_indent_adjust_px;
-        if (*indent < 0) *indent = 0;
+static esp_err_t native_flow_image(flow_style_t *style,re_dom_t *dom,uint32_t at,int art,int trailing) {
+    if (!s_native_pixels || !s_dims_fn) return ESP_ERR_NOT_SUPPORTED;
+    const char *path=style->content->images[art];
+    uint32_t node;
+    esp_err_t err=re_dom_add_element(dom,0,RE_TAG_IMG,NULL,0,RE_NODE_PROJECTED_IMAGE,at,&node);
+    if (err==ESP_OK) err=re_dom_set_attr(dom,node,"src",3,path,strlen(path));
+    if (err==ESP_OK && trailing) {
+        char css[36];
+        const int n=snprintf(css,sizeof(css),"margin-top:%dpx",trailing);
+        if (n<=0 || n>=(int)sizeof(css)) return ESP_ERR_INVALID_SIZE;
+        err=re_dom_set_attr(dom,node,"style",5,css,(size_t)n);
     }
-    if (*indent >= advance_limit) *indent = advance_limit > 1 ? advance_limit - 1 : 0;
-    if (*indent + *px > advance_limit) *indent = 0;
-    int margin_base = *px;
-    if (s_book_styles && block &&
-        ((first_line && block->margin_before_percent) || block->margin_after_percent)) {
-        slot_select_for(off);
-        margin_base = line_em_for(*px);
+    if (err==ESP_OK) ++style->images;
+    return err;
+}
+static esp_err_t native_flow_run_text(flow_style_t *style,re_dom_t *dom,uint32_t parent,
+                                        size_t begin,size_t end) {
+    while (s_book_styles && begin<end && style->next_run<s_run_count) {
+        const html_run_t *r=&s_runs[style->next_run];
+        const size_t after=r->offset+r->len;
+        if (after<=begin) { ++style->next_run; continue; }
+        if (r->offset>=end) break;
+        const size_t stop=after<end?after:end;
+        uint32_t node=parent;
+        const uint8_t slot=slot_ready_or_system(r->slot);
+        esp_err_t err=ESP_OK;
+        if (slot) {
+            // 合成字体名按实际槽绑定，与原书名或别名无关，不进入结构定位。
+            // The synthetic family binds the actual slot, not the authored alias, and never becomes a structural locator.
+            _Static_assert(TTF_FONT_SLOTS<=10,"single-digit projected slot");
+            enum { family_start=sizeof("font-family:")-1u };
+            char css[]="font-family:mogo-legacy-face-0";
+            css[sizeof(css)-2u]=(char)('0'+slot);
+            if (!style->fonts.family[slot]) style->fonts.family[slot]=re_css_family_key(css+family_start,sizeof(css)-family_start-1u);
+            err=re_dom_add_element(dom,parent,RE_TAG_SPAN,NULL,0,0,(uint32_t)begin,&node);
+            if (err==ESP_OK) err=re_dom_set_attr(dom,node,"style",5,css,sizeof(css)-1u);
+        }
+        if (err==ESP_OK) err=native_flow_leaves(dom,node,s_text,begin,stop,false);
+        if (err!=ESP_OK) return err;
+        begin=stop;
     }
-    *margin_before = s_book_styles && first_line && block ? (int)((unsigned)margin_base * block->margin_before_percent / 100) : 0;
-    *margin_after = s_book_styles && block ? (int)((unsigned)margin_base * block->margin_after_percent / 100) : 0;
-    size_t limit = block ? block->offset + block->len : s_len;
-    // 纸书常把全角空格写进段首；统一由阅读设置决定缩进，原文偏移仍保留。
-    // Printed-book source often contains leading spaces; the reader setting owns the visual indent.
-    size_t visible_off = off;
-    if (first_line && !*heading && !*align) visible_off = visible_start(off, limit);
-    if (first_line && !*heading && !*align) {
-        if (visible_off < limit && *indent > 0) {
-            size_t n = codepoint_size(s_text + visible_off, limit - visible_off);
-            if (!n) return false;
-            uint32_t cp = codepoint_value(s_text + visible_off, n);
-            if (prohibited_line_end(cp)) {
-                // 段首开标点自身常有半字留白，向缩进区悬挂，保持可见左边缘对齐。
-                // Hang an opener's own leading whitespace into the indent, keeping its ink edge aligned.
-                char glyph[5]; memcpy(glyph, s_text + visible_off, n); glyph[n] = 0;
-                slot_select_for(visible_off);
-                int bearing = ttf_text_left_bearing_px(*px, glyph);
-                if (bearing > *indent) bearing = *indent;
-                if (bearing > 0) *indent -= bearing;
+    return native_flow_leaves(dom,parent,s_text,begin,end,false);
+}
+static esp_err_t native_flow_link_text(flow_style_t *style,re_dom_t *dom,uint32_t parent,
+                                         size_t begin,size_t end) {
+    const html_text_t *content=style->content;
+    while (style->next_link<content->link_count) {
+        const html_link_t *link=&content->links[style->next_link];
+        const size_t after=link->offset+link->len;
+        if (after<=begin) { ++style->next_link; continue; }
+        if (link->offset>=end || begin==end) break;
+        size_t start=link->offset>begin?link->offset:begin, stop=after<end?after:end;
+        esp_err_t err=native_flow_run_text(style,dom,parent,begin,start);
+        uint32_t node;
+        if (err==ESP_OK) err=re_dom_add_element(dom,parent,RE_TAG_A,NULL,0,0,(uint32_t)start,&node);
+        if (err==ESP_OK) err=re_dom_set_attr(dom,node,"href",4,content->strings+link->href,link->href_len);
+        // 旧链接只增加热区，不加原书样式的下划线。/ Legacy links only add hit areas, not authored underline styling.
+        static const char ink[]="text-decoration:none";
+        if (err==ESP_OK) err=re_dom_set_attr(dom,node,"style",5,ink,sizeof(ink)-1u);
+        if (err==ESP_OK) err=native_flow_run_text(style,dom,node,start,stop);
+        if (err!=ESP_OK) return err;
+        begin=stop;
+        if (after<=end) ++style->next_link;
+    }
+    return native_flow_run_text(style,dom,parent,begin,end);
+}
+static esp_err_t native_flow_populate(void *ctx,re_dom_t *dom) {
+    flow_style_t *style=ctx;
+    style->dom=dom;
+    esp_err_t bound=re_dom_bind_text(dom,s_text,s_len);
+    if (bound!=ESP_OK) return bound;
+    int trailing=0;
+    size_t next=0;
+    html_flow_change_t attrs={0};
+    for (size_t i=0;i<s_range_count;++i) {
+        if (next<s_change_count && s_changes[next].first==i) attrs=s_changes[next++];
+        const html_slice_block_t *span=&s_ranges[i];
+        const size_t start=span->start,end=html_span_end(span);
+        if (span->end_flags&HTML_SLICE_IMAGE) {
+            if (image_block_visible(span)) {
+                esp_err_t err=native_flow_image(style,dom,span->start,attrs.art-1,trailing);
+                if (err!=ESP_OK) return err;
+                trailing=s_vertical?0:style->px/2;
             }
-        }
-    }
-    int available = advance_limit - *indent;
-    size_t end = visible_off;
-    int64_t width = 0;
-    int glyph_count = 0;
-    wrap_class_t previous = WRAP_FREE;
-    bool in_space = false, emergency_tail = false;
-    size_t word_fragment = visible_off;
-    int64_t word_prefix_width = 0;
-    // 只记最近的合法断点。尾随标点串全部放得下才提交，否则退回正文前的断点。
-    // Keep the latest legal break. A closing run must fit in full, or we rewind before its anchor.
-    size_t wrap_end = visible_off, wrap_next = visible_off, hyphen_end = visible_off;
-    int64_t wrap_width = 0, hyphen_width = 0;
-    int hang = !*heading && !*align && hang_margin > 4 ? *px / 3 : 0;
-    if (hang > hang_margin - 4) hang = hang_margin > 4 ? hang_margin - 4 : 0;
-    s_line[0] = 0;
-    *paragraph_end = false;
-    while (end < limit && s_text[end] != '\r' && s_text[end] != '\n') {
-        size_t n = codepoint_size(s_text + end, limit - end);
-        if (!n) return false;
-        uint32_t cp = codepoint_value(s_text + end, n);
-        bool space = wrap_space(cp);
-        wrap_class_t current = wrap_class(cp, in_space ? WRAP_FREE : previous, end + n, limit);
-        if (current == WRAP_WORD && previous != WRAP_WORD) {
-            word_fragment = end;
-            word_prefix_width = width;
-        }
-        if (end > visible_off && !in_space && previous != WRAP_OPEN && previous != WRAP_GLUE) {
-            if (space) {
-                // 软折行省略分隔空白，显示终点和下行原文偏移分别记录。
-                // Omit separators at a soft wrap; track the visible end and next source offset separately.
-                size_t after = end + n;
-                uint32_t following = peek_codepoint(after, limit);
-                while (wrap_space(following)) {
-                    after += codepoint_size(s_text + after, limit - after);
-                    following = peek_codepoint(after, limit);
-                }
-                wrap_class_t following_class = wrap_class(following, WRAP_FREE,
-                    after + codepoint_size(s_text + after, limit - after), limit);
-                if (following_class != WRAP_CLOSE && following_class != WRAP_GLUE) {
-                    wrap_end = end;
-                    wrap_next = after;
-                    wrap_width = width;
-                }
-            } else if (!space && current != WRAP_CLOSE && current != WRAP_GLUE &&
-                       !(previous == WRAP_WORD && current == WRAP_WORD)) {
-                wrap_end = wrap_next = end;
-                wrap_width = width;
-            }
-        }
-        // 每字按自己的字体 run 测宽，不因回退重复测量整行前缀。
-        // Measure each glyph in its own font run without remeasuring whole prefixes on rewind.
-        char glyph[5];
-        memcpy(glyph, s_text + end, n);
-        glyph[n] = 0;
-        slot_select_for(end);
-        int64_t candidate = width + ttf_text_width_px(*px, glyph) +
-                            (end > visible_off && !*heading ? s_tracking_px : 0);
-        if (candidate < 0) return false;
-        if (candidate > available || width > available) {
-            if (end == visible_off) return false;
-            // 只在可实际压缩的横排正文使用字距预算。竖排与题头不能依靠它。
-            // Only fitted horizontal body lines have a compression budget, not columns or headings.
-            int64_t squeeze = !s_vertical && !*heading && !*align && glyph_count >= 2
-                ? (int64_t)(glyph_count - 1) * 3 : 0;
-            if (current != WRAP_CLOSE || candidate > (int64_t)available + hang + squeeze) {
-                size_t split;
-                int64_t split_width = 0;
-                if (!s_vertical && !*heading && !*align && word_fragment >= wrap_end &&
-                    previous == WRAP_WORD && (current == WRAP_WORD || current == WRAP_CLOSE) &&
-                    english_hyphen_at(word_fragment, visible_off, end, limit, *px, available,
-                                      word_prefix_width, &split, &split_width)) {
-                    end = split;
-                    width = split_width;
-                    if (!line_append(end - visible_off, "-", 1)) return false;
-                    break;
-                }
-                if (wrap_end > visible_off || hyphen_end > visible_off) {
-                    // 整词移不走时，优先在已有连字符后断开，不在词内任意截断。
-                    // When a word cannot move intact, prefer its existing hyphen to an arbitrary glyph break.
-                    bool legal_break = wrap_end > visible_off;
-                    end = legal_break ? wrap_end : hyphen_end;
-                    width = legal_break ? wrap_width : hyphen_width;
-                    s_line[end - visible_off] = 0;
-                    *next = legal_break ? wrap_next : end;
-                    goto line_ready;
-                }
-                // 超长词按字兜底；极窄行最多额外容纳少量相连标点，确保可以前进。
-                // Fall back to glyph breaks for overlong words; very narrow lines may carry a small punctuation tail.
-                if (!(current == WRAP_CLOSE && (glyph_count == 1 || emergency_tail)) &&
-                    !(previous == WRAP_OPEN && glyph_count == 1 && !space)) break;
-                if (candidate > (int64_t)available + (int64_t)*px * 2) break;
-                emergency_tail = true;
-            }
-        }
-        width = candidate;
-        ++glyph_count;
-        previous = current;
-        in_space = space;
-        if (!line_append(end - visible_off, glyph, n)) return false;
-        end += n;
-        if (current == WRAP_WORD && (cp == '-' || cp == 0x2010)) {
-            hyphen_end = end;
-            hyphen_width = width;
-        }
-    }
-    *next = end;
-line_ready:
-    s_line_source_bytes = end - visible_off;
-    line_runs_build(block, visible_off, end);
-    *line_width = (int)width;
-    if (line_start) *line_start = visible_off;
-    if (line_end) *line_end = end;
-    if (*next < s_len && (s_text[*next] == '\r' || s_text[*next] == '\n')) {
-        size_t newline = (*next)++;
-        if (s_text[newline] == '\r' && *next < s_len && s_text[*next] == '\n') (*next)++;
-        *paragraph_end = !block || !block->line_break_after;
-    }
-    return *next > off;
-}
-
-/* ---- 竖排 / Vertical setting ---- */
-
-// 大于字身的旋转墨迹需自带列间留白；分页、直绘和预绘共用这一列距。
-// Oversize rotated ink needs inter-column clearance; pagination, direct draws and prefetch share this pitch.
-static int vertical_column_pitch(size_t off, int px) {
-    slot_select_for(off);
-    int pitch = line_height_for(px);
-    ttf_draw_set_runs(s_line_run_count ? s_line_runs : NULL, s_line_run_count);
-    int ink = ttf_vertical_rotated_ink_width_px(px, s_line);
-    ttf_draw_set_runs(NULL, 0);
-    slot_select_for(off);
-    return ink && ink + 2 > pitch ? ink + 2 : pitch;
-}
-
-// 竖排分页：整页自右向左铺列，列内自上而下；插图独占一页，前后各断一次。
-// 每字是正立、抬到字格右上角还是转 90°，由字体引擎的竖排绘制统一决定。
-// Vertical pagination: columns fill the page right to left and each column runs down; an
-// illustration takes a page of its own, breaking both before and after it. Whether a glyph stands
-// upright, lifts into the cell's corner or turns 90° is the font engine's vertical drawing rule.
-static bool build_vertical(size_t len) {
-    size_t off = s_lead_start ? 0 : s_lead_skip;
-    size_t visible = skip_image_spacing(off);
-    if (visible < len) off = visible;
-    else if (!s_images_visible) {
-        for (size_t i = 0; i < s_block_count; ++i)
-            if (s_blocks[i].image >= 0 && s_blocks[i].offset >= off) { off = s_blocks[i].offset; break; }
-    }
-    if (!append_page(off)) return false;
-    if (!s_lead_start && has_chapter_lead()) s_lead_page = 0;
-    const int lead_width = s_chapter_lead_width < (unsigned)s_rect.width ? (int)s_chapter_lead_width : 0;
-    int64_t used = s_lead_page == 0 ? lead_width : 0;
-    while (off < len) {
-        if (s_lead_start && s_lead_page == SIZE_MAX && off >= s_lead_start) {
-            if (!begin_deferred_lead(used)) return false;
-            used = lead_width;
-            off = s_lead_skip;
+            // 包括隐藏插图在内，占位符与 LF 始终计入旧正文，不发字格。
+            // Even hidden illustrations retain their placeholder and LF, without emitting glyphs.
+            esp_err_t err=native_flow_leaves(dom,0,s_text,start,end+(end<s_len),true);
+            if (err!=ESP_OK) return err;
             continue;
         }
-        size_t visible_off = skip_image_spacing(off);
-        if (visible_off != off) { off = visible_off; continue; }
-        const blk_t* block = block_at(off);
-        if (block && block->image >= 0 && off == block->offset) {
-            int img_w = 0, img_h = 0;
-            // 题头页的预留带不能与一张独占页的图重叠。
-            // A full-page illustration cannot share the heading reservation.
-            bool heading_band = s_lead_page == s_count - 1;
-            if (image_display_size(block->image, &img_w, &img_h)) {
-                if ((used || heading_band) && !append_page(off)) return false;
-                if (!record_page_image(block->image, 0, img_w, img_h)) return false;
-                off = block->offset + block->len;
-                if (off < len && s_text[off] == '\n') ++off;
-                // 图后另起一页给正文，图页自己只剩这一张图。
-                // Start a fresh page for the text so the image page holds nothing else.
-                if (off < len && !append_page(off)) return false;
-                used = 0;
+        const bool heading=span->end_flags&HTML_FLOW_HEADING,aux=span->end_flags&HTML_SLICE_AUX;
+        const unsigned level=html_span_level(span);
+        const re_tag_t tag=!aux && (level || heading)?RE_TAG_H1+(level?level-1u:0):RE_TAG_P;
+        const unsigned flags=RE_NODE_PROJECTED_PARAGRAPH|(aux?RE_NODE_PROJECTED_AUX:0);
+        uint32_t node;
+        esp_err_t err=re_dom_add_element(dom,0,tag,NULL,0,flags,(uint32_t)start,&node);
+        if (err!=ESP_OK) return err;
+        // 旧段前距、上一段的段后距相加；样式只来自已经校验的数值，不再次读取书源或 CSS。
+        // Add the legacy leading and previous trailing gap; project verified values without rereading the source or its CSS.
+        const int px=style->px+(heading?8:0);
+        const int pitch=heading?line_height_for(px):style->pitch;
+        const int em=heading?line_em_for(px):style->em;
+        char css[142];
+        int leading=trailing+(s_book_styles?em*attrs.before/100:0);
+        unsigned align=s_book_styles?attrs.align:0;
+        const int n=snprintf(css,sizeof(css),"margin:%dpx 0 0;font-size:%dpx;line-height:%dpx;white-space:pre-wrap;text-align:%s;text-indent:%dpx",
+            leading,px,pitch,align==1?"center":align==2?"right":heading?"left":"justify",align||heading?0:style->indent);
+        if (n<=0 || n>=(int)sizeof(css)) return ESP_ERR_INVALID_SIZE;
+        err=re_dom_set_attr(dom,node,"style",5,css,(size_t)n);
+        // 段首的印刷空白和段间 LF 仍计入旧字节，不发出可见字格。
+        // Printed leading whitespace and separating LF count toward legacy positions but emit no cells.
+        size_t begin=align||heading?start:visible_start(start,end);
+        if (err==ESP_OK) err=native_flow_leaves(dom,node,s_text,start,begin,true);
+        if (err==ESP_OK) err=native_flow_link_text(style,dom,node,begin,end);
+        if (err==ESP_OK && end<s_len) err=native_flow_leaves(dom,node,s_text,end,end+1,true);
+        if (err!=ESP_OK) return err;
+        trailing=(span->end_flags&HTML_FLOW_BREAK)?0:gap_for(pitch,heading)+
+            (s_book_styles?em*attrs.after/100:0);
+    }
+    return ESP_OK;
+}
+static bool native_flow_no_paragraph_gap(void *ctx,uint32_t offset) {
+    (void)ctx;
+    const html_slice_block_t *b=range_at(offset);
+    return b && (b->end_flags&HTML_FLOW_BREAK) && offset==html_span_end(b);
+}
+static bool native_flow_assets(const re_dom_t *dom,const flow_style_t *style,bool by_index) {
+    const size_t images=style->images;
+    s_native_assets=re_arena_calloc(&s_native[0].chapter.storage,images,sizeof(*s_native_assets));
+    if (!s_native_assets) return false;
+    for (uint32_t node=1;node<re_dom_count(dom);++node) {
+        if (!(re_dom_node(dom,node)->flags&RE_NODE_PROJECTED_IMAGE)) continue;
+        const uint32_t at=re_dom_source(dom,node);
+        const html_slice_block_t *b=range_at(at);
+        const int art=range_image(b);
+        re_dom_image_t image;
+        if (s_native_asset_count==images || !b || b->start!=at || art<0 ||
+            (size_t)art>=style->content->image_count || !re_dom_image(dom,node,&image)) return false;
+        native_asset_t *a=&s_native_assets[s_native_asset_count++];
+        *a=(native_asset_t){.path=image.src,.node=node,.old=at,.end=at+3u,.legacy=art};
+        if (by_index) {
+            const compat_probe_t probe=style->probes[art];
+            if (!probe.width) return false;
+            if (probe.width!=COMPAT_PROBE_MISSING) { a->width=probe.width; a->height=probe.height; }
+        }
+    }
+    return s_native_asset_count==images;
+}
+static esp_err_t record_native_page_images(void *ctx,uint32_t index,const re_page_t *page) {
+    native_image_capture_t capture={index<<IMAGE_PAGE_SHIFT,ctx};
+    re_paint_cursor_t cursor;
+    bool done=false;
+    re_paint_begin(page,&cursor);
+    const esp_err_t err=re_paint_replay(&cursor,UINT32_MAX,collect_native_image,&capture,&done);
+    return err==ESP_OK && !done?ESP_ERR_INVALID_STATE:err;
+}
+
+static bool prepare_bounded_page(uint32_t page,bool compat_breaks) {
+    const re_chapter_options_t options={.metrics={.ctx=&s_native_fonts,.glyph=reader_native_glyph,.warm_bounds=reader_native_warm_bounds,
+        .vertical_advance=reader_native_vertical_advance,.vertical_ink=reader_native_vertical_ink,
+        .hyphen=book_hyphen_en_breaks,.image=s_native_asset_count?bounded_image_dimensions:NULL,
+        .plain_no_paragraph_gap=compat_breaks?native_flow_no_paragraph_gap:NULL}};
+    if (re_chapter_materialize(&s_native[0].chapter,page,&options,&s_bounded_view)!=ESP_OK) return false;
+    s_bounded_page=page;
+    s_bounded_compat_breaks=compat_breaks;
+    return true;
+}
+// 投影 DOM 的文字逻辑偏移和图槽源偏移就是旧字节坐标，不保留第二份页首表。
+// Projected DOM text origins and art source offsets are already legacy byte coordinates; keep no second page table.
+static uint32_t native_text_page_offset(const re_chapter_t *chapter,uint32_t page) {
+    uint32_t within;
+    const uint32_t node=re_chapter_page_origin(chapter,page,&within);
+    if (!node) return RE_DOM_NO_OFFSET;
+    const re_dom_t *dom=re_chapter_dom(chapter);
+    const uint32_t at=re_dom_text_offset(dom,node);
+    if (at!=RE_DOM_NO_OFFSET) return at+within;
+    const re_node_t *entry=re_dom_node(dom,node);
+    return entry && (entry->flags&RE_NODE_PROJECTED_IMAGE)?re_dom_source(dom,node):RE_DOM_NO_OFFSET;
+}
+// 在同一个原生索引内提交已证明的旧字节序列，不需要第二张页首表。
+// Seal the verified byte sequence in the same native index, without a second page table.
+static bool seal_page_byte(re_chapter_t *chapter,uint32_t page,uint32_t byte,size_t limit,uint32_t *previous) {
+    if (byte>=limit || (*previous!=RE_DOM_NO_OFFSET && byte<=*previous)) return false;
+    *previous=byte;
+    return re_chapter_set_page_byte(chapter,page,byte);
+}
+static __attribute__((noinline)) void native_text_options(re_chapter_options_t *options,flow_style_t *style,
+    EpdRect rect,bool compat_breaks) {
+    const bool styled=style->content!=NULL;
+    *options=(re_chapter_options_t){
+        .style={.plain_text=!styled,.book_style=styled,.font_px=(uint16_t)style->px,.plain_line_px=(uint16_t)style->pitch,
+                .paragraph_indent=RE_CSS_LENGTH(style->indent,RE_CSS_PX),
+                .paragraph_space=RE_CSS_LENGTH(gap_for(style->pitch,false),RE_CSS_PX),
+                .force_align=!styled,.paragraph_align=RE_CSS_JUSTIFY,.antialias=style->fonts.antialias,
+                .heading_theme=styled?s_native_heading:0,.heading_px=s_native_heading_px},
+        .geometry={.width=(uint16_t)rect.width,.height=(uint16_t)rect.height,.english_hyphen=true,.reading_guides=true,
+                   .art_width=styled?(uint16_t)s_image_rect.width:0,.art_x=styled?(int16_t)(s_image_rect.x-rect.x):0},
+        .metrics={.ctx=styled?(void *)style:&style->fonts,.glyph=reader_native_glyph,.warm_bounds=reader_native_warm_bounds,
+                  .vertical_advance=reader_native_vertical_advance,
+                  .image=styled?native_flow_image_dimensions:NULL,
+                  .vertical_ink=reader_native_vertical_ink,
+                  .hyphen=book_hyphen_en_breaks,
+                  .plain_no_paragraph_gap=compat_breaks?native_flow_no_paragraph_gap:NULL},
+        .vertical=s_vertical,
+    };
+}
+
+static esp_err_t build_text_chapter(re_chapter_t *chapter,re_chapter_options_t *options,flow_style_t *style,
+    native_text_t *source,bool allow_index) {
+    // 兼容插图使用已探测的尺寸快照；绘制不重算图槽。/ Replay frozen compatibility image dimensions; never probe them during paint.
+    options->index_on_pressure=allow_index;
+    const bool styled=style->content!=NULL;
+    const re_chapter_populate_fn populate=styled?native_flow_populate:native_plain_populate;
+    void *projection=styled?(void *)style:(void *)source;
+    esp_err_t err=re_chapter_build(chapter,0,options,populate,projection);
+    for (unsigned attempt=0;err==ESP_ERR_NO_MEM && allow_index && attempt<2;++attempt) {
+        // 先用低水位账本；新申请仍被拒才借已登记的会话储备，始终重放同一份投影。
+        // Try low-water admission first; if fresh grants still fail, borrow the session's admitted reserve for the same projection.
+        if (attempt && !s_replay_bank.base) break;
+        style->dom=NULL; style->images=style->next_link=style->next_run=0; style->invalid_image=false;
+        options->index_only=true;
+        options->geometry.bounded_recovery=true;
+        options->geometry.replay_bank=attempt?&s_replay_bank:NULL;
+        err=re_chapter_build(chapter,0,options,populate,projection);
+    }
+    return err;
+}
+
+// 只在正常准入的会话中预备低水位分页储备。/ Prime the low-water paging reserve only after normal session admission.
+static __attribute__((noinline)) void prime_text_bank(size_t len,size_t blocks,bool admitted) {
+    if (admitted && s_replay_bank_enabled && len<=48u*1024u && blocks<=128u)
+        (void)re_arena_bank_prepare(&s_replay_bank);
+}
+
+static bool build_native_text(const char *text,size_t len,EpdRect rect,int px,int pitch,bool compat_breaks,
+                              const html_text_t *projected,bool allow_index) {
+    const bool styled=projected!=NULL;
+    if (!len || rect.width > (int)RE_PAINT_EDGE_MAX ||
+        rect.height > (int)RE_PAINT_EDGE_MAX || px > BOOK_READER_PX_MAX || memchr(text, 0, len)) return false;
+    native_text_t source = {text, len};
+    ttf_draw_set_runs(NULL,0);
+    s_native_fonts = (reader_native_fonts_t){.tracking=(int8_t)s_tracking_px,.stroke=(int8_t)ttf_get_stroke_adjust_fine(),
+                                             .antialias=ttf_get_antialias()};
+    int indent = (int)s_first_line_indent_em * ttf_text_width_px(px, "　") + s_first_line_indent_adjust_px;
+    if (s_range_count) {
+        // 作者缩进并不是旧阅读偏好：兼容段仍取阅读设置和实际汉字推进。
+        // Author indent never overrode the legacy reader setting; use it with the actual ideograph advance.
+        int em=ttf_text_width_px(px,"一");
+        em=(em>0?em:px)+s_tracking_px;
+        indent=s_first_line_indent_em?(int)s_first_line_indent_em*(em>0?em:1)+s_first_line_indent_adjust_px:0;
+        if (indent<0 || indent+px>(s_vertical?rect.height:rect.width)) indent=0;
+    }
+    compat_probe_t small_probes[NATIVE_IMAGE_PROBE_MAX]={0}, *large_probes=NULL;
+    // 只为超过栈内缓存的可见插图槽分配尺寸快照；每槽四字节，分页后不保留。
+    // If visible art exceeds the inline cache, use four scratch bytes per slot, freed after pagination.
+    if (styled && s_images_visible && projected->image_count>NATIVE_IMAGE_PROBE_MAX) {
+        large_probes=heap_caps_calloc(projected->image_count,sizeof(*large_probes),PSRAM_CAPS);
+        if (!large_probes) return false;
+    }
+    flow_style_t style={.fonts=s_native_fonts,.content=projected,.px=px,.pitch=pitch,.em=line_em_for(px),.indent=indent,
+                          .probes=large_probes?large_probes:small_probes};
+    re_chapter_options_t options;
+    native_text_options(&options,&style,rect,compat_breaks);
+    const esp_err_t err=build_text_chapter(&s_native[0].chapter,&options,&style,&source,allow_index);
+    if (err!=ESP_OK) { free(large_probes); return false; }
+    size_t pages = re_chapter_page_count(&s_native[0].chapter);
+    // 原正文仍由会话借用；只有每页提示可证明是同一个 UTF-8 字节流时才启用新分页。
+    // The session still borrows its old text; adopt native pages only when the offsets refer to this exact UTF-8 stream.
+    const re_dom_t *dom=re_chapter_dom(&s_native[0].chapter);
+    const bool by_index=!re_chapter_page(&s_native[0].chapter,0);
+    const bool valid=pages && !style.invalid_image && re_dom_text_bytes(dom)==len &&
+        (!style.images || native_flow_assets(dom,&style,by_index));
+    free(large_probes);
+    if (!valid) goto legacy;
+    size_t sentinels=0;
+    if (style.images) {
+        if (by_index) {
+            options.metrics.image=bounded_image_dimensions;
+            if (re_chapter_replay_index(&s_native[0].chapter,&options.metrics,record_native_page_images,&sentinels)!=ESP_OK) goto legacy;
+        } else for (size_t i=0;i<pages;++i) {
+            if (record_native_page_images(&sentinels,(uint32_t)i,re_chapter_page(&s_native[0].chapter,(uint32_t)i))!=ESP_OK) goto legacy;
+        }
+    }
+    if (sentinels!=style.missing_images || s_image_count+sentinels!=style.images) goto legacy;
+    uint32_t previous=RE_DOM_NO_OFFSET;
+    for (uint32_t i=0;i<pages;++i)
+        if (!seal_page_byte(&s_native[0].chapter,i,native_text_page_offset(&s_native[0].chapter,i),len,&previous)) goto legacy;
+    if (styled) s_native_fonts=style.fonts;
+    if (by_index && !prepare_bounded_page(0,!styled && compat_breaks)) goto legacy;
+    prime_text_bank(len,s_range_count,options.index_on_pressure && !options.geometry.bounded_recovery);
+    s_count=pages;
+    return true;
+legacy:
+    free(s_images);
+    s_images=NULL; s_image_count=s_image_capacity=0;
+    s_native_assets=NULL; s_native_asset_count=0;
+    re_chapter_reset(&s_native[0].chapter);
+    return false;
+}
+// 两种候选共用发布步骤；调用方在持有绘制锁时补齐自己的映射和图元。
+// Publish both candidate types the same way; the caller attaches its maps and art under the draw lock.
+static __attribute__((noinline)) void publish_native_chapter(const re_chapter_t *chapter,const re_chapter_view_t *view,
+    const reader_native_fonts_t *fonts,const char *text,size_t len,EpdRect rect,int px,size_t pages,size_t selected) {
+    book_layout_free();
+    s_runs=NULL; s_run_count=0; s_links=NULL; s_link_count=0;
+    s_native[0].chapter=*chapter; s_native_fonts=*fonts;
+    s_bounded_view=*view; s_bounded_page=selected; s_bounded_compat_breaks=false;
+    s_count=pages; s_text=text; s_len=len; s_rect=rect; s_px=px;
+    resolve_image_rect();
+    if (pages) allocate_glyph_maps();
+}
+
+bool book_layout_build_plain(const char *text,size_t len,EpdRect rect,int px,size_t offset,bool last,size_t *page) {
+    if ((!text && len) || len>UINT32_MAX || px<=0 || px>BOOK_READER_PX_MAX || !valid_layout_rect(rect) ||
+        rect.width>(int)RE_PAINT_EDGE_MAX || rect.height>(int)RE_PAINT_EDGE_MAX) return false;
+    const int previous_slot=ttf_font_selected();
+    ttf_font_select(TTF_FONT_SLOT_SYSTEM);
+    const int pitch=line_height_for(px);
+    re_chapter_t next={0};
+    re_chapter_view_t view={0};
+    uint32_t selected=0,pages=0;
+    flow_style_t style={.fonts={.tracking=(int8_t)s_tracking_px,.stroke=(int8_t)ttf_get_stroke_adjust_fine(),
+        .antialias=ttf_get_antialias()},.px=px,.pitch=pitch,
+        .indent=(int)s_first_line_indent_em*ttf_text_width_px(px,"　")+s_first_line_indent_adjust_px};
+    if (pitch>rect.height) goto reject;
+    if (len) {
+        native_text_t source={text,len};
+        re_chapter_options_t options;
+        native_text_options(&options,&style,rect,false);
+        if (build_text_chapter(&next,&options,&style,&source,true)!=ESP_OK) goto reject;
+        if (re_dom_text_bytes(re_chapter_dom(&next))!=len) goto reject;
+        pages=re_chapter_page_count(&next);
+        uint32_t previous=RE_DOM_NO_OFFSET;
+        for (uint32_t i=0;i<pages;++i) {
+            const uint32_t byte=native_text_page_offset(&next,i);
+            if (!seal_page_byte(&next,i,byte,len,&previous)) goto reject;
+            if (last || byte<=offset) selected=i;
+        }
+        if (pages && !re_chapter_page(&next,0) && re_chapter_materialize(&next,selected,&options,&view)!=ESP_OK) goto reject;
+        if (pages) prime_text_bank(len,0,!options.geometry.bounded_recovery);
+    }
+    // 原生候选完成后才释放活动页；空章仍提交旧协议的静态零号页。
+    // Release the active page only after native admission; empty chapters keep the existing static page at byte zero.
+    if (!pages) re_chapter_reset(&next);
+    publish_native_chapter(&next,&view,&style.fonts,text,len,rect,px,pages,selected);
+    if (!pages) { s_empty_offset=0; s_pages=&s_empty_offset; s_count=1; }
+    if (page) *page=selected;
+    return true;
+reject:
+    re_arena_reset(&view.storage);
+    re_chapter_reset(&next);
+    ttf_font_select(previous_slot);
+    return false;
+}
+
+static bool native_flow_links_valid(const html_text_t *content) {
+    if (!content->link_count) return s_link_count==0;
+    if (!content->links || !content->strings || s_links!=content->links || s_link_count!=content->link_count) return false;
+    size_t previous=0;
+    for (size_t i=0;i<content->link_count;++i) {
+        const html_link_t *l=&content->links[i];
+        if (!l->len || l->offset<previous || l->offset>=s_len || l->len>s_len-l->offset ||
+            !l->href_len || l->href>=content->strings_len || l->href_len>content->strings_len-l->href ||
+            memchr(content->strings+l->href,0,l->href_len)) return false;
+        const size_t after=l->offset+l->len;
+        if (((uint8_t)s_text[l->offset]&0xc0u)==0x80u || (after<s_len && ((uint8_t)s_text[after]&0xc0u)==0x80u)) return false;
+        // 旧行排只给文字标签登记热区；完整图占位可以落在链接内，但不能代替标签。
+        // Legacy layout only hit-tests text labels. A complete raster cell may lie in the link,
+        // but it must never stand in for its label.
+        const html_slice_block_t *b=range_at(l->offset);
+        bool has_cell=false;
+        for (;b && b<s_ranges+s_range_count && b->start<after;++b) {
+            const size_t end=html_span_end(b);
+            if (end<=l->offset) continue;
+            if ((b->end_flags&HTML_SLICE_IMAGE) && (l->image_noteref || l->offset>b->start || after<end)) return false;
+            has_cell=true;
+        }
+        if (!has_cell) return false;
+        previous=after;
+    }
+    return true;
+}
+static bool native_flow_runs_valid(const html_text_t *content) {
+    if (!s_book_styles) return true;
+    if (s_run_count!=content->run_count || (content->run_count && (!content->runs || s_runs!=content->runs))) return false;
+    size_t next=0;
+    for (size_t i=0;i<s_range_count && next<s_run_count;++i) {
+        const html_slice_block_t *span=&s_ranges[i];
+        const size_t end=html_span_end(span);
+        if (s_runs[next].offset>=end) continue;
+        if (span->end_flags&HTML_SLICE_IMAGE) return false;
+        size_t pos=span->start;
+        do {
+            const html_run_t *r=&s_runs[next++];
+            if (!r->len || r->offset!=pos || r->len>end-pos || r->slot>=TTF_FONT_SLOTS ||
+                ((uint8_t)s_text[pos]&0xc0u)==0x80u) return false;
+            pos+=r->len;
+        } while (pos<end && next<s_run_count);
+        if (pos!=end) return false;
+    }
+    return next==s_run_count;
+}
+// 原书 DOM 无法采用时，用同一份正文、稀疏样式和绝对区间直接创建原生树。
+// When authored DOM is ineligible, build a native tree from the same bytes, sparse changes and absolute spans.
+static bool __attribute__((cold)) build_native_flow(const html_text_t *content,EpdRect rect,int px,int pitch) {
+    if (!native_flow_links_valid(content) || !native_flow_runs_valid(content)) return false;
+    bool compat_breaks=false,styled=content->image_count || content->link_count ||
+        (s_book_styles && content->run_count);
+    size_t images=0;
+    styled|=content->change_count!=0;
+    for (size_t i=0;i<content->count;++i) {
+        const html_slice_block_t *span=&s_ranges[i];
+        if (span->end_flags&HTML_SLICE_IMAGE) {
+            if (images>=content->image_count || !content->images[images] || !*content->images[images] ||
+                html_span_end(span)-span->start!=3u || memcmp(content->utf8+span->start,"\xef\xbf\xbc",3)) return false;
+            ++images;
+        }
+        if ((span->end_flags&(HTML_FLOW_HEADING|HTML_FLOW_LEVEL_MASK)) ||
+            visible_start(span->start,html_span_end(span))!=span->start) styled=true;
+        compat_breaks|=(span->end_flags&HTML_FLOW_BREAK)!=0;
+    }
+    if (images!=content->image_count ||
+        (images && (s_image_rect.width>(int)RE_PAINT_EDGE_MAX || s_image_rect.x-rect.x<INT16_MIN)) ||
+        !build_native_text(content->utf8,content->len,rect,px,pitch,compat_breaks,styled?content:NULL,true)) return false;
+    // 合成树只用于行排和命中旧字节；不得把树路径写入用户进度、书签或划线。
+    // The synthetic tree is only for line flow and legacy hit offsets; never persist its paths.
+    s_native_strings=content->strings;s_native_strings_len=content->strings_len;
+    s_native_flow_text=true;
+    return true;
+}
+
+// 旧路径已选中的嵌字必须在 DOM 中仍使用同槽，作者候选列表不一致就保留旧页。
+// Require DOM styles to preserve the loaded face of every known legacy run; fall back if family resolution differs.
+static bool native_fonts_match(const html_text_t *content,const re_dom_t *dom) {
+    if (!s_book_styles || !content->run_count) return true;
+    if (!content->runs) return false;
+    const re_css_styles_t *styles=re_chapter_styles(&s_native[0].chapter);
+    for (size_t i=0;i<content->run_count;++i) {
+        const html_run_t *run=&content->runs[i];
+        if (!run->slot) continue;
+        if (run->slot>=TTF_FONT_SLOTS || !ttf_font_slot_ready(run->slot) || !s_native_fonts.family[run->slot] ||
+            run->offset>content->len || run->len>content->len-run->offset) return false;
+        uint32_t begin=(uint32_t)run->offset,end=begin+(uint32_t)run->len;
+        while (end>begin && (unsigned char)content->utf8[end-1]<=0x20) --end;
+        if (end==begin) continue;
+        uint32_t from,to;
+        if (!re_position_to_dom(&s_native[0].map,begin,&from) || !re_position_to_dom(&s_native[0].map,end-1,&to)) return false;
+        for (uint32_t node=re_dom_text_seek(dom,from,NULL);node && re_dom_text_offset(dom,node)<=to;node=re_dom_next_text(dom,node+1)) {
+            const re_style_t *style=re_css_style(styles,node);
+            if (!style || (uint32_t)style->value[RE_CSS_FONT_FAMILY]!=s_native_fonts.family[run->slot]) return false;
+        }
+    }
+    return true;
+}
+
+typedef struct {
+    reader_native_fonts_t fonts;
+    const html_text_t *content;
+    const re_doc_t *doc,*shadow;
+    native_probe_t probes[NATIVE_IMAGE_PROBE_MAX],*all_probes;
+    size_t probe_cap;
+    unsigned next_probe;
+    bool missing;
+} native_markup_metrics_t;
+
+static bool native_asset_matches(const native_markup_metrics_t *m,const char *uri,const char *alias) {
+    return alias && ((!m->shadow && !strcmp(uri,alias)) ||
+                     re_doc_same_asset(m->doc,m->shadow?m->shadow:m->doc,uri,alias));
+}
+
+// 同一 DOM 路径共用一次尺寸探针，整章索引重试不驱逐已知尺寸。/ Reuse one probe per DOM URI without evicting verified dimensions during index retry.
+static native_probe_t *native_image_probe(native_markup_metrics_t *m,const char *path) {
+    if (!m->all_probes) {
+        for (unsigned i=0;i<NATIVE_IMAGE_PROBE_MAX;++i)
+            if (m->probes[i].path && !strcmp(m->probes[i].path,path)) return &m->probes[i];
+        return NULL;
+    }
+    uint32_t hash=2166136261u;
+    for (const unsigned char *p=(const unsigned char *)path;*p;++p) hash=(hash^*p)*16777619u;
+    size_t mask=m->probe_cap-1,i=hash&mask,first=i;
+    do {
+        native_probe_t *probe=&m->all_probes[i];
+        if (!probe->path || !strcmp(probe->path,path)) return probe;
+        i=(i+1)&mask;
+    } while (i!=first);
+    return NULL;
+}
+
+static bool native_image_dimensions(void *ctx,uint32_t node,const re_dom_image_t *image,uint16_t *w,uint16_t *h) {
+    (void)node;
+    native_markup_metrics_t *m=ctx;
+    if (image->src) {
+        native_probe_t *probe=native_image_probe(m,image->src);
+        if (probe && probe->path) {
+            *w=probe->width; *h=probe->height;
+            return true;
+        }
+        int width=0,height=0;
+        if (s_native_dims && !m->shadow) (void)s_native_dims(s_dims_ctx,image->src,&width,&height);
+        else if (m->content && m->content->images) for (size_t i=0;i<m->content->image_count;++i) {
+            const char *alias=m->content->images[i];
+            if (!native_asset_matches(m,image->src,alias)) continue;
+            if (s_native_dims) (void)s_native_dims(s_dims_ctx,alias,&width,&height);
+            else if (s_dims_fn) (void)s_dims_fn(s_dims_ctx,(int)i,&width,&height);
+            break;
+        }
+        if (width>0 && height>0 && width<=UINT16_MAX && height<=UINT16_MAX) {
+            if (!probe) probe=&m->probes[m->next_probe++%NATIVE_IMAGE_PROBE_MAX];
+            *probe=(native_probe_t){image->src,*w=(uint16_t)width,*h=(uint16_t)height};
+            return true;
+        }
+    }
+    m->missing=true;
+    return false;
+}
+
+// 仅跳过已配对的 U+FFFC 和旧图标脚注的生成标签，不吞掉书中的同样正文。
+// Skip only paired U+FFFC image cells and generated note labels, never matching authored text.
+static uint32_t native_skip_image(void *ctx,uint32_t at) {
+    (void)ctx;
+    size_t l=0,r=s_native_asset_count;
+    while (l<r) {
+        size_t m=l+(r-l)/2;
+        if (s_native_assets[m].old<at) l=m+1; else r=m;
+    }
+    return l<s_native_asset_count && s_native_assets[l].old==at?s_native_assets[l].end:at;
+}
+static uint32_t native_noteref_parent(const re_dom_t *dom,uint32_t id) {
+    for (uint32_t p=re_dom_node(dom,id)->parent;p;p=re_dom_node(dom,p)->parent) {
+        const re_node_t *n=re_dom_node(dom,p);
+        if (n->tag==RE_TAG_A) return n->flags&RE_NODE_NOTEREF?p:0;
+    }
+    return 0;
+}
+static const char *native_old_href(const html_text_t *c,const html_link_t *old) {
+    // 旧字符串池只有长度，不保证 href 后有 NUL。/ Legacy pool entries have a length, not a NUL terminator.
+    if (!c->strings || !old->href_len || old->href>=c->strings_len || old->href_len>c->strings_len-old->href ||
+        old->offset>c->len || old->len>c->len-old->offset) return NULL;
+    return c->strings+old->href;
+}
+static bool native_old_note(const html_text_t *c,const re_dom_t *dom,uint32_t link,size_t i) {
+    const html_link_t *old=&c->links[i];
+    const char *href=re_dom_attr(dom,link,"href");
+    const char *old_href=native_old_href(c,old);
+    if (!href || !old_href || strlen(href)!=old->href_len || memcmp(href,old_href,old->href_len) ||
+        old->len<3 || old->len>6) return false;
+    // 旧解析器仅在图标链接没有原标签时按 href 尾号生成 [N] 或 [*]。
+    // The legacy parser generated [N] or [*] from the href only when there was no authored label.
+    const char *end=href+old->href_len,*digits=end,*label=c->utf8+old->offset;
+    while (digits>href && digits[-1]>='0' && digits[-1]<='9') --digits;
+    size_t n=(size_t)(end-digits);
+    return label[0]=='[' && label[old->len-1]==']' &&
+        ((n && n<=4)? old->len==n+2 && !memcmp(label+1,digits,n) : old->len==3 && label[1]=='*');
+}
+static bool native_pair_images(const native_markup_metrics_t *metrics,const re_dom_t *dom,size_t total) {
+    const html_text_t *content=metrics->content;
+    if (total) {
+        s_native_assets=re_arena_calloc(&s_native[0].chapter.storage,total,sizeof(*s_native_assets));
+        if (!s_native_assets) return false;
+    }
+    size_t block=0,ordinary=0,note=0;
+    for (uint32_t id=1;id<re_dom_count(dom);++id) {
+        const re_node_t *node=re_dom_node(dom,id);
+        // 纯矢量和对象仍走现有路径；本适配器只接受可一一核对的普通栅格插图。
+        // Vector drawings and objects retain the legacy path; accept only paired raster illustrations here.
+        if (node->tag==RE_TAG_SVG || (node->tag==RE_TAG_OTHER && !strcmp(re_dom_name(dom,id),"object"))) return false;
+        if (node->tag!=RE_TAG_IMG && node->tag!=RE_TAG_IMAGE) continue;
+        re_dom_image_t image;
+        if (s_native_asset_count==total || !re_dom_image(dom,id,&image) || !image.src || !*image.src) return false;
+        native_asset_t asset={.node=id,.path=image.src,.legacy=-1,.link=native_noteref_parent(dom,id)};
+        if (asset.link) {
+            while (note<content->link_count && !content->links[note].image_noteref) ++note;
+            if (note==content->link_count || !native_old_note(content,dom,asset.link,note)) return false;
+            const html_link_t *old=&content->links[note];
+            // 有原标签（包括恰好等于生成标签的原文字）时不猜测。/ Never discard authored labels, even identical spellings.
+            for (uint32_t text=re_dom_next_text(dom,asset.link);text;text=re_dom_next_text(dom,text+1)) {
+                uint32_t p=re_dom_node(dom,text)->parent;
+                while (p && p!=asset.link) p=re_dom_node(dom,p)->parent;
+                if (!p) break;
+                const char *label=re_dom_text(dom,text);
+                const char *end=label+re_dom_node(dom,text)->text_len;
+                while (label<end && (unsigned char)*label<=' ') ++label;
+                if (label<end) return false;
+            }
+            asset.old=(uint32_t)old->offset; asset.end=asset.old+(uint32_t)old->len; asset.link_index=(uint16_t)note++;
+        } else {
+            while (block<content->count && !(s_ranges[block].end_flags&HTML_SLICE_IMAGE)) ++block;
+            if (ordinary>=content->image_count || block>=content->count ||
+                !native_asset_matches(metrics,image.src,content->images[ordinary])) return false;
+            const html_slice_block_t *b=&s_ranges[block++];
+            if ((b->end_flags&HTML_SLICE_SKIP) || html_span_end(b)-b->start!=3 ||
+                memcmp(content->utf8+b->start,"\xef\xbf\xbc",3)) return false;
+            asset.path=content->images[ordinary];
+            asset.old=b->start; asset.end=asset.old+3; asset.legacy=(int16_t)ordinary++;
+        }
+        if (s_native_asset_count && asset.old<s_native_assets[s_native_asset_count-1].end) return false;
+        s_native_assets[s_native_asset_count++]=asset;
+    }
+    return s_native_asset_count==total;
+}
+static int asset_index(const native_asset_t *assets,size_t count,uint32_t node) {
+    size_t l=0,r=count;
+    while (l<r) {
+        size_t m=l+(r-l)/2;
+        if (assets[m].node<node) l=m+1; else r=m;
+    }
+    return l<count && assets[l].node==node ? (int)l : -1;
+}
+static int native_asset_index(uint32_t node) { return asset_index(s_native_assets,s_native_asset_count,node); }
+// 过深路径仅在逻辑字节可原样重放时生效；续字节或被裁剪的提示不能当成精确定位。
+// A deep path may use its original logical byte; never promote a clipped hint or UTF-8 continuation byte to an exact landing.
+static bool native_logical_text(const re_dom_t *dom,const re_xpointer_t *pos,re_xp_target_t target,uint32_t *out) {
+    bool hinted=pos->flags==RE_XP_HINT_ONLY && target.match==RE_XP_HINT;
+    if (!hinted && target.match!=RE_XP_EXACT) return false;
+    uint32_t logical=re_dom_text_offset(dom,target.node);
+    if (logical==RE_DOM_NO_OFFSET || target.offset>UINT32_MAX-logical) return false;
+    logical+=target.offset;
+    if (hinted && logical!=pos->text_off_hint) return false;
+    *out=logical;
+    return true;
+}
+static bool restore_offset(const re_dom_t *dom,const re_xpointer_t *p,uint16_t fragment,const re_position_map_t *map,
+    const native_asset_t *assets,size_t count,uint32_t *out) {
+    re_xp_target_t target=re_xpointer_resolve(dom,fragment,p);
+    if (p->fragment!=fragment) return false;
+    if (p->flags==RE_XP_ELEMENT) {
+        if (target.match!=RE_XP_EXACT) return false;
+        int asset=asset_index(assets,count,target.node);
+        if (asset<0) return false;
+        *out=assets[asset].old;
+        return true;
+    }
+    uint32_t logical;
+    if (!native_logical_text(dom,p,target,&logical) ||
+        (p->flags==RE_XP_HINT_ONLY && re_dom_is_slice(dom) && logical==re_dom_text_bytes(dom))) return false;
+    if (map->count) return re_position_to_old(map,logical,out);
+    *out=logical;
+    return true;
+}
+static bool seal_mapped_page(re_chapter_t *chapter,uint32_t page,uint16_t fragment,const re_position_map_t *map,
+    const native_asset_t *assets,size_t count,size_t limit,uint32_t *previous) {
+    re_xpointer_t start;
+    uint32_t byte;
+    return re_chapter_page_start(chapter,page,&start) &&
+        restore_offset(re_chapter_dom(chapter),&start,fragment,map,assets,count,&byte) &&
+        seal_page_byte(chapter,page,byte,limit,previous);
+}
+static bool restore_landing(const re_dom_t *dom,const re_xpointer_t *pos,uint16_t fragment,
+    const re_position_map_t *map,const native_asset_t *assets,size_t count,uint32_t len,uint32_t *old) {
+    if (restore_offset(dom,pos,fragment,map,assets,count,old)) return *old<=len;
+    if (pos->flags!=RE_XP_ELEMENT) return false;
+    re_xp_target_t target=re_xpointer_resolve(dom,fragment,pos);
+    if (target.match!=RE_XP_EXACT) return false;
+    uint32_t text=re_dom_next_text(dom,target.node);
+    return text && re_position_to_old(map,re_dom_text_offset(dom,text),old) && *old<len;
+}
+static esp_err_t collect_native_image(void *ctx,const re_page_t *p,const re_paint_cmd_t *c) {
+    if (c->kind!=RE_PAINT_INLINE_IMG && c->kind!=RE_PAINT_BLOCK_IMG) return ESP_OK;
+    const native_image_capture_t *capture=ctx;
+    int asset=native_asset_index(c->node);
+    if (asset>=0 && capture->sentinels && c->kind==RE_PAINT_BLOCK_IMG && !c->box.w && !c->box.h &&
+        re_page_command_count(p)==1u && (re_dom_node(re_page_dom(p),c->node)->flags&RE_NODE_PROJECTED_IMAGE)) {
+        ++*capture->sentinels;
+        return ESP_OK;
+    }
+    if (asset<0 || !record_page_image(capture->page_key|c->node,s_native_assets[asset].legacy,c->box.y,c->box.w,c->box.h)) return ESP_ERR_NO_MEM;
+    return ESP_OK;
+}
+
+// 仅复用已经通过 I/O 探针的尺寸；缓存未覆盖全章时不接受带图的有界结果。
+// Replay only dimensions already verified by the source probe; incomplete coverage rejects bounded illustrated output.
+static bool freeze_image_dimensions(native_markup_metrics_t *m,const re_dom_t *dom) {
+    for (size_t i=0;i<s_native_asset_count;++i) {
+        native_asset_t *a=&s_native_assets[i];
+        // 竖排图标脚注用文字标记，不探测位图尺寸。/ Vertical note icons use text markers and do not probe raster dimensions.
+        if (s_vertical && a->link) continue;
+        re_dom_image_t image;
+        if (!re_dom_image(dom,a->node,&image)) return false;
+        const native_probe_t *probe=native_image_probe(m,image.src);
+        if (!probe || !probe->path) return false;
+        a->width=probe->width; a->height=probe->height;
+    }
+    return true;
+}
+// 整章和切片必须从同一快照取得排版参数，避免回跳或重排时变更版心。
+// Whole fragments and slices use the same typography snapshot, including after navigation and reflow.
+static void native_markup_options(native_markup_metrics_t *metrics,EpdRect rect,int px,int pitch,re_chapter_options_t *options) {
+    ttf_font_select(TTF_FONT_SLOT_SYSTEM);
+    ttf_draw_set_runs(NULL,0);
+    metrics->fonts=(reader_native_fonts_t){.tracking=(int8_t)s_tracking_px,.stroke=(int8_t)ttf_get_stroke_adjust_fine(),
+        .antialias=ttf_get_antialias()};
+    if (s_book_styles) memcpy(metrics->fonts.family,s_native_faces,sizeof(s_native_faces));
+    int indent=(int)s_first_line_indent_em*ttf_text_width_px(px,"　")+s_first_line_indent_adjust_px;
+    *options=(re_chapter_options_t){
+        .style={.font_px=(uint16_t)px,.line_percent=(uint16_t)s_line_percent,.book_style=s_book_styles,
+            .paragraph_indent=RE_CSS_LENGTH(indent,RE_CSS_PX),.paragraph_space=RE_CSS_LENGTH(gap_for(pitch,false),RE_CSS_PX),
+            .force_indent=!s_book_styles,.force_space=!s_book_styles,.antialias=metrics->fonts.antialias,
+            .heading_theme=s_native_heading,.heading_px=s_native_heading_px},
+        .geometry={.width=(uint16_t)rect.width,.height=(uint16_t)rect.height,.hide_images=!s_images_visible,.english_hyphen=true,.reading_guides=true,
+                   .art_width=(uint16_t)s_image_bleed_width,.art_x=(int16_t)-rect.x},
+        .metrics={.ctx=metrics,.glyph=reader_native_glyph,.warm_bounds=reader_native_warm_bounds,
+                  .vertical_advance=reader_native_vertical_advance,
+                  .vertical_ink=reader_native_vertical_ink,
+            .hyphen=book_hyphen_en_breaks,.image=native_image_dimensions},
+        .vertical=s_vertical,
+    };
+}
+
+// 比对链接实际覆盖的首尾字节；不把同名、不同落点的链接视作同一条。
+// Verify the link's first and last covered bytes, not merely a matching href.
+static bool hybrid_visible(const re_dom_t *dom,const re_css_styles_t *styles,uint32_t node) {
+    for (uint32_t i=node;i;i=re_dom_node(dom,i)->parent) {
+        const re_style_t *style=re_css_style(styles,i);
+        if ((re_dom_node(dom,i)->flags&RE_NODE_HIDDEN) || (style && style->value[RE_CSS_DISPLAY]==RE_CSS_NONE)) return false;
+    }
+    return true;
+}
+static bool mapped_link_label(const re_dom_t *dom,const re_css_styles_t *styles,uint32_t node,
+                              const re_position_map_t *map,const char *text,size_t a,size_t b) {
+    uint32_t first=UINT32_MAX,last=0;
+    for (uint32_t i=re_dom_node(dom,node)->first_child;i;) {
+        const re_node_t *n=re_dom_node(dom,i);
+        if (n->tag==RE_TAG_A) return false;
+        if (n->tag==RE_TAG_TEXT && !(n->flags&RE_NODE_HIDDEN)) {
+            const char *label=re_dom_text(dom,i);
+            uint32_t base=re_dom_text_offset(dom,i),a=0,b=n->text_len;
+            while (a<b && (unsigned char)label[a]<=' ') ++a;
+            while (b>a && (unsigned char)label[b-1]<=' ') --b;
+            if (a<b) {
+                if (base==RE_DOM_NO_OFFSET || !hybrid_visible(dom,styles,i) ||
+                    (first!=UINT32_MAX && base+a<=last)) return false;
+                if (first==UINT32_MAX) first=base+a;
+                last=base+b-1;
+            }
+        }
+        if (n->first_child) { i=n->first_child; continue; }
+        while (i!=node && !re_dom_node(dom,i)->next_sibling) i=re_dom_node(dom,i)->parent;
+        i=i==node?0:re_dom_node(dom,i)->next_sibling;
+    }
+    while (a<b && (unsigned char)text[a]<=' ') ++a;
+    while (b>a && (unsigned char)text[b-1]<=' ') --b;
+    uint32_t x,y,check;
+    return first!=UINT32_MAX && a<b && re_position_to_old(map,first,&x) && x==a &&
+        re_position_to_old(map,last,&y) && y==b-1 &&
+        re_position_to_dom(map,x,&check) && check==first &&
+        re_position_to_dom(map,y,&check) && check==last;
+}
+static bool hybrid_link_label(const re_dom_t *dom,const re_css_styles_t *styles,uint32_t node,
+                              const re_position_map_t *map,const html_text_t *c,const html_link_t *old) {
+    return mapped_link_label(dom,styles,node,map,c->utf8,old->offset,old->offset+old->len);
+}
+static bool hybrid_literal_id(const char *href,char id[RE_NOTE_ID_BYTES]) {
+    return href && *href=='#' && re_footnote_anchor(href,id) && !strcmp(href+1,id);
+}
+// 只解析组内已经原样保留的物理树；#id 必须留在同片，容器偏移可以跨片但不能跨旧章。
+// Resolve only trees retained by this verified legacy chapter. #id is local; container offsets may cross pieces, never legacy chapters.
+static uint32_t hybrid_target(const re_doc_t *doc,const native_part_t *origin,unsigned parts,const char *href,
+                              const native_part_t **target) {
+    char id[RE_NOTE_ID_BYTES];
+    if (hybrid_literal_id(href,id)) {
+        *target=origin;
+        return re_dom_find_id(re_chapter_dom(&origin->chapter),id,strlen(id));
+    }
+    size_t physical;
+    uint32_t offset;
+    if (!re_doc_link_target(doc,href,&physical,&offset)) return 0;
+    for (unsigned i=0;i<parts;++i) if (s_native[i].physical==physical) {
+        *target=&s_native[i];
+        return re_dom_find_source_element(re_chapter_dom(&s_native[i].chapter),offset);
+    }
+    return 0;
+}
+static bool hybrid_group_plain(const re_dom_t *dom,const re_css_styles_t *styles);
+
+// 验证目标旧章的正文和真实目标；不递归验证其链接，进入目标时由正常章事务再核对。
+// Prove the destination's complete legacy text and exact landing without recursively following its links.
+static bool hybrid_remote_link(const re_doc_t *doc,const native_part_t *origin,uint16_t legacy,
+    const char *href,const char *old_href,size_t old_len) {
+    size_t old_chapter,physical,seen=0;
+    uint32_t old_source,source;
+    const size_t n=re_doc_count(doc);
+    char uri[RE_NOTE_ID_BYTES];
+    if (!doc->shadow || s_native_remote_count==NATIVE_REMOTE_LINKS_MAX || n>HYBRID_PROBE_SPINE_MAX ||
+        re_doc_total(doc)>HYBRID_PROBE_BYTES_MAX || re_doc_total(doc->shadow)>HYBRID_PROBE_BYTES_MAX ||
+        old_len<=9 || old_len>=sizeof(uri) || memcmp(old_href,"mobi-pos:",9) || memchr(old_href,0,old_len)) return false;
+    memcpy(uri,old_href,old_len); uri[old_len]=0;
+    if (!re_doc_link_target(doc->shadow,uri,&old_chapter,&old_source) || old_chapter==legacy || old_chapter>UINT16_MAX ||
+        !re_doc_link_target(doc,href,&physical,&source) || physical>=n) return false;
+    book_hybrid_probe_t target={0};
+    bool ok=false;
+    if (book_hybrid_probe(doc->shadow,old_chapter,old_source,&target)!=ESP_OK || !target.utf8 ||
+        target.len>HYBRID_PROBE_BYTES_MAX) goto done;
+    for (size_t k=0;k<n;++k) {
+        re_arena_t scratch;
+        re_dom_t *dom=NULL;
+        re_arena_init(&scratch,RE_ARENA_BLOCK_SMALL,RE_ARENA_CHAPTER_BUDGET,RE_ARENA_READER_RESERVE);
+        const esp_err_t loaded=re_html_load(&scratch,doc,k,&dom);
+        const bool equivalent=loaded==ESP_OK && re_position_equivalent(dom,target.utf8,(uint32_t)target.len,NULL,NULL);
+        if (equivalent) ++seen;
+        if (k==physical && equivalent) {
+            re_position_map_t map={0};
+            re_arena_t rules;
+            re_arena_init(&rules,RE_ARENA_BLOCK_SMALL,RE_CHAPTER_RULE_BUDGET,RE_ARENA_READER_RESERVE);
+            const re_css_prefs_t *prefs=re_css_prefs(re_chapter_styles(&origin->chapter));
+            re_css_t *css=prefs->book_style?re_css_create(&rules):NULL;
+            re_css_styles_t *styles=NULL;
+            const uint32_t node=re_dom_find_source_element(dom,source);
+            const uint32_t text=node?re_dom_next_text(dom,node):0;
+            re_xpointer_t xp;
+            uint32_t projected;
+            ok=node && text && (!prefs->book_style || (css && re_css_add_dom(css,doc,k,dom)==ESP_OK)) &&
+                re_css_compute(&scratch,css,dom,prefs,&styles)==ESP_OK && hybrid_group_plain(dom,styles) &&
+                hybrid_visible(dom,styles,node) && hybrid_visible(dom,styles,text) &&
+                re_position_map_build_equivalent(&map,&scratch,dom,target.utf8,(uint32_t)target.len,NULL,NULL)==ESP_OK &&
+                re_xpointer_make(dom,(uint16_t)k,node,0,&xp) && xp.flags==RE_XP_ELEMENT &&
+                restore_landing(dom,&xp,(uint16_t)k,&map,NULL,0,(uint32_t)target.len,&projected) &&
+                projected==target.landing && re_xpointer_pack_hybrid(&xp,(uint16_t)old_chapter);
+            re_arena_reset(&rules);
+        }
+        re_arena_reset(&scratch);
+        if (loaded!=ESP_OK || seen>1 || (k==physical && !ok)) { ok=false; break; }
+    }
+    if (ok) s_native_remote_links[s_native_remote_count++]=(native_remote_link_t){.source=source,.origin=origin->physical,
+        .physical=(uint16_t)physical,.legacy=(uint16_t)old_chapter};
+done:
+    free(target.utf8);
+    return ok;
+}
+
+static bool hybrid_link_positions(const re_doc_t *doc,unsigned parts,uint16_t legacy,const html_text_t *c) {
+    s_native_remote_count=0;
+    // 每条内链必须分别通过旧版标签/目的地和新版标签/目的地的字节验证。
+    // Prove every link's source label and destination bytes independently in both representations.
+    if (c->link_count>256u || (c->link_count && (c->anchor_count>4096u || s_native_asset_count))) return false;
+    size_t next=0,raw=0;
+    for (unsigned part=0;part<parts;++part) {
+        const native_part_t *origin=&s_native[part];
+        const re_dom_t *dom=re_chapter_dom(&origin->chapter);
+        const re_css_styles_t *styles=re_chapter_styles(&origin->chapter);
+        for (uint32_t i=1;i<re_dom_count(dom);++i) {
+            if (re_dom_node(dom,i)->tag!=RE_TAG_A) continue;
+            const char *href=re_dom_attr(dom,i,"href");
+            if (re_dom_attr(dom,i,"filepos")) return false;
+            if (!href) continue;
+            if (next==c->link_count || !hybrid_visible(dom,styles,i) || (*href!='#' && ++raw>32)) return false;
+            const html_link_t *old=&c->links[next++];
+            size_t dest;
+            const char *old_href=native_old_href(c,old);
+            if (old->image_noteref || !old_href || old->href_len<=1 || old->href_len>RE_NOTE_ID_BYTES ||
+                !hybrid_link_label(dom,styles,i,&origin->map,c,old)) return false;
+            if (*old_href!='#') {
+                if (!hybrid_remote_link(doc,origin,legacy,href,old_href,old->href_len)) return false;
+                continue;
+            }
+            // 不比较未解码与已解码地址；有歧义时保持原路径。/ Do not conflate encoded and literal destinations.
+            for (size_t j=1;j<old->href_len;++j)
+                if ((unsigned char)old_href[j]<32u || old_href[j]==127 || old_href[j]=='%' || old_href[j]=='&') return false;
+            if (!html_text_find_anchor(c,old_href+1,old->href_len-1,&dest)) return false;
+            const native_part_t *target=NULL;
+            uint32_t node=hybrid_target(doc,origin,parts,href,&target),at;
+            if (!node || !target) return false;
+            const re_dom_t *target_dom=re_chapter_dom(&target->chapter);
+            const re_css_styles_t *target_styles=re_chapter_styles(&target->chapter);
+            uint32_t landing=re_dom_next_text(target_dom,node);
+            re_xpointer_t position;
+            if (!landing || !hybrid_visible(target_dom,target_styles,node) || !hybrid_visible(target_dom,target_styles,landing) ||
+                !re_xpointer_make(target_dom,target->physical,node,0,&position) || position.flags!=RE_XP_ELEMENT ||
+                !restore_landing(target_dom,&position,target->physical,&target->map,s_native_assets,s_native_asset_count,
+                    target->map.old_end,&at) || at!=dest || !re_xpointer_pack_hybrid(&position,legacy)) return false;
+        }
+    }
+    return next==c->link_count;
+}
+
+static bool hybrid_image_positions(const re_dom_t *dom) {
+    // 不只比较插图次序：图前后的正文在两套表示中也必须相同。/ Image order alone is insufficient: images must separate the same text on both sides.
+    const re_css_styles_t *styles=re_chapter_styles(&s_native[0].chapter);
+    for (size_t i=0;i<s_native_asset_count;++i) {
+        const native_asset_t *asset=&s_native_assets[i];
+        uint32_t next=re_dom_next_text(dom,asset->node+1u),old_next,expected;
+        uint32_t logical=next?re_dom_text_offset(dom,next):re_dom_text_bytes(dom);
+        if (!hybrid_visible(dom,styles,asset->node) ||
+            !re_position_to_old(&s_native[0].map,logical,&old_next) ||
+            !re_position_to_dom(&s_native[0].map,asset->end,&expected) ||
+            !re_position_to_old(&s_native[0].map,expected,&expected) || old_next!=expected) return false;
+    }
+    return true;
+}
+
+static bool build_native_markup(const re_doc_t *doc,uint16_t fragment,uint16_t physical,const html_text_t *content,
+                                EpdRect rect,int px,int pitch,const re_doc_t *shadow) {
+    const re_fragment_kind_t kind=re_doc_fragment_kind(doc);
+    // 容器的 BOM 探测和 Windows-1252 均由 DOM 解码，是否采用原生页仍取决于旧坐标验证。
+    // The DOM decodes BOM-detected markup and Windows-1252; adopt native pages only after legacy offset verification.
+    if ((kind!=RE_FRAGMENT_HTML_DETECT && kind!=RE_FRAGMENT_HTML_UTF8 && kind!=RE_FRAGMENT_HTML_CP1252) || !content->len ||
+        content->len>UINT32_MAX || (content->image_count && !s_native_pixels) ||
+        (shadow && content->link_count && content->image_count) ||
+        rect.width>(int)RE_PAINT_EDGE_MAX || rect.height>(int)RE_PAINT_EDGE_MAX || px>BOOK_READER_PX_MAX) return false;
+    if ((content->image_count && !content->images) || (content->link_count && !content->links) ||
+        content->image_count>INT16_MAX || content->link_count>INT16_MAX) return false;
+    size_t total=content->image_count;
+    for (size_t i=0;i<content->link_count;++i) total+=content->links[i].image_noteref;
+    native_markup_metrics_t metrics={.content=content,.doc=doc,.shadow=shadow};
+    re_chapter_options_t options;
+    native_markup_options(&metrics,rect,px,pitch,&options);
+    s_native_fonts=metrics.fonts;
+    if (s_images_visible && total>NATIVE_IMAGE_PROBE_MAX) {
+        // 表不超过半满，旧图文记录必须逐个配对。/ Keep the table at most half full for the expected one-to-one asset pairs.
+        size_t cap=NATIVE_IMAGE_PROBE_MAX*2u;
+        while (cap<total*2u) cap*=2u;
+        const size_t bytes=cap*sizeof(*metrics.all_probes);
+        metrics.all_probes=mm_alloc(MM_OWNER_READER,MM_POOL_PSRAM,bytes,0,RE_ARENA_READER_RESERVE);
+        if (metrics.all_probes) memset(metrics.all_probes,0,bytes);
+        metrics.probe_cap=cap;
+    }
+    // 混合章与原书页共用尺寸快照；仍在采用前逐图核对旧记录和旧文字节。
+    // Hybrid and authored pages share frozen dimensions; still verify each legacy art record and text byte before adopting a hybrid.
+    options.index_on_pressure=!s_images_visible || total<=NATIVE_IMAGE_PROBE_MAX || metrics.all_probes;
+    esp_err_t loaded=re_chapter_load(&s_native[0].chapter,doc,physical,RE_CHAPTER_WHOLE,&options);
+    // 无图整章可从原始流重建同一作者树，保留 CSS，不先降格到平铺投影。
+    // A text-only whole chapter may rebuild the authored DOM and CSS instead of immediately degrading to projected text.
+    for (unsigned attempt=0;loaded==ESP_ERR_NO_MEM && !total && content->len<=48u*1024u &&
+        content->count<=128u && attempt<2;++attempt) {
+        if (attempt && !s_replay_bank.base) break;
+        // 先前候选树已销毁，尺寸探针中可能引用其中的路径。/ Failed DOMs are gone; dimension probes may have borrowed their paths.
+        memset(metrics.probes,0,sizeof(metrics.probes)); metrics.missing=false;
+        options.index_only=true;
+        options.geometry.bounded_recovery=true;
+        options.geometry.replay_bank=attempt?&s_replay_bank:NULL;
+        loaded=re_chapter_load(&s_native[0].chapter,doc,physical,RE_CHAPTER_WHOLE,&options);
+    }
+    if (loaded!=ESP_OK) {
+        (void)mm_free(metrics.all_probes);
+        return false;
+    }
+    const bool by_index=!re_chapter_page(&s_native[0].chapter,0);
+    s_native[0].physical=physical;
+    const re_dom_t *dom=re_chapter_dom(&s_native[0].chapter);
+    size_t pages=re_chapter_page_count(&s_native[0].chapter);
+    if (metrics.missing || !pages || !native_pair_images(&metrics,dom,total) ||
+        (s_images_visible && s_native_asset_count && !s_native_pixels)) goto fallback;
+    if (by_index && s_images_visible && !freeze_image_dimensions(&metrics,dom)) goto fallback;
+    (void)mm_free(metrics.all_probes); metrics.all_probes=NULL;
+    re_position_skip_fn skip=s_native_asset_count?native_skip_image:NULL;
+    esp_err_t mapping=shadow?re_position_map_build_equivalent(&s_native[0].map,&s_native[0].chapter.storage,dom,content->utf8,
+                                                             (uint32_t)content->len,skip,NULL):
+        re_position_map_build(&s_native[0].map,&s_native[0].chapter.storage,dom,content->utf8,(uint32_t)content->len,skip,NULL);
+    if (mapping!=ESP_OK || !s_native[0].map.count ||
+        (shadow && (!hybrid_image_positions(dom) || !hybrid_link_positions(doc,1,fragment,content))) ||
+        !native_fonts_match(content,dom)) goto fallback;
+    uint32_t previous=RE_DOM_NO_OFFSET;
+    const bool capture=s_native_asset_count && s_images_visible;
+    for (uint32_t i=0;i<pages;++i) {
+        if (!seal_mapped_page(&s_native[0].chapter,i,physical,&s_native[0].map,s_native_assets,s_native_asset_count,content->len,&previous)) goto fallback;
+        if (capture && !by_index && record_native_page_images(NULL,i,re_chapter_page(&s_native[0].chapter,i))!=ESP_OK) goto fallback;
+    }
+    if (capture && by_index) {
+        options.metrics.image=bounded_image_dimensions;
+        if (re_chapter_replay_index(&s_native[0].chapter,&options.metrics,record_native_page_images,NULL)!=ESP_OK) goto fallback;
+    }
+    if (by_index && !prepare_bounded_page(0,false)) goto fallback;
+    s_native_fragment=fragment; s_native[0].physical=physical; s_native_doc=doc; s_native_hybrid=shadow!=NULL;
+    s_native_strings=content->strings; s_native_strings_len=content->strings_len;
+    s_count=pages;
+    return true;
+fallback:
+    (void)mm_free(metrics.all_probes); free(s_images);
+    s_images=NULL; s_image_count=s_image_capacity=0;
+    re_chapter_reset(&s_native[0].chapter);
+    s_native[0].map=(re_position_map_t){0}; s_native_assets=NULL; s_native_asset_count=0; s_native_remote_count=0;
+    return false;
+}
+
+// 预筛只略过旧解析器标识的图片占位。真正排版再次验证图记录、图位置和链接。
+// The prefilter skips only known legacy image cells. Layout must still prove record identity, image placement and links.
+static uint32_t hybrid_screen_image(void *ctx,uint32_t at) {
+    const html_text_t *c=ctx;
+    const html_slice_block_t *span=range_at(at);
+    return span && span->start==at && (span->end_flags&HTML_SLICE_IMAGE) && html_span_end(span)==at+3u &&
+        !memcmp(c->utf8+at,"\xef\xbf\xbc",3)?at+3u:at;
+}
+typedef struct {
+    uint32_t offset[NATIVE_PARTS_MAX+1];
+    re_dom_window_t window;
+    uint16_t first;
+    uint8_t count;
+} hybrid_group_t;
+
+static bool hybrid_group_plain(const re_dom_t *dom,const re_css_styles_t *styles) {
+    for (uint32_t i=1;i<re_dom_count(dom);++i) {
+        const re_node_t *node=re_dom_node(dom,i);
+        switch (node->tag) {
+            case RE_TAG_IMG: case RE_TAG_IMAGE: case RE_TAG_SVG: return false;
+            case RE_TAG_OTHER:
+                if (!strcmp(re_dom_name(dom,i),"object")) return false;
+                break;
+            case RE_TAG_TEXT:
+                if (styles && !(node->flags&RE_NODE_HIDDEN) && !hybrid_visible(dom,styles,i)) return false;
+                break;
+            default: break;
+        }
+    }
+    return true;
+}
+
+static bool build_hybrid_group(const re_doc_t *doc,uint16_t legacy,const re_doc_t *shadow,const hybrid_group_t *group,
+    const html_text_t *content,EpdRect rect,int px,int pitch) {
+    if (rect.width>(int)RE_PAINT_EDGE_MAX || rect.height>(int)RE_PAINT_EDGE_MAX || px>BOOK_READER_PX_MAX) return false;
+    native_markup_metrics_t metrics={.content=content,.doc=doc,.shadow=shadow};
+    re_chapter_options_t options;
+    native_markup_options(&metrics,rect,px,pitch,&options);
+    options.geometry.hide_images=true;
+    options.geometry.window=group->window;
+    options.arena_budget=RE_ARENA_CHAPTER_BUDGET;
+    size_t total=0;
+    for (unsigned i=0;i<group->count;++i) {
+        if (options.arena_budget<RE_ARENA_BLOCK_SMALL) goto fallback;
+        native_part_t *part=&s_native[i];
+        part->first=total;
+        part->physical=(uint16_t)(group->first+i);
+        if (re_chapter_load(&part->chapter,doc,part->physical,RE_CHAPTER_WHOLE,&options)!=ESP_OK) goto fallback;
+        uint32_t end;
+        const re_dom_t *dom=re_chapter_dom(&part->chapter);
+        const uint32_t pages=re_chapter_page_count(&part->chapter);
+        if (!pages || pages>RE_CHAPTER_PAGE_LIMIT-total || !hybrid_group_plain(dom,re_chapter_styles(&part->chapter))) goto fallback;
+        if (group->window.first) {
+            if (re_position_map_match_window(&part->map,&part->chapter.storage,dom,content->utf8,(uint32_t)content->len,
+                    group->window.first,&part->window)!=ESP_OK || part->window.next!=group->window.next) goto fallback;
+        } else if (re_position_map_match_part(&part->map,&part->chapter.storage,dom,content->utf8,(uint32_t)content->len,
+                       group->offset[i],&end)!=ESP_OK || end!=group->offset[i+1]) goto fallback;
+        options.arena_budget-=part->chapter.storage.committed;
+        total+=pages;
+    }
+    if (!hybrid_link_positions(doc,group->count,legacy,content)) goto fallback;
+    uint32_t previous=RE_DOM_NO_OFFSET;
+    for (unsigned i=0;i<group->count;++i) {
+        native_part_t *part=&s_native[i];
+        const uint32_t pages=re_chapter_page_count(&part->chapter);
+        for (uint32_t j=0;j<pages;++j)
+            if (!seal_mapped_page(&part->chapter,j,part->physical,&part->map,NULL,0,part->map.old_end,&previous)) goto fallback;
+    }
+    s_count=total;
+    s_native_fonts=metrics.fonts;
+    s_native_parts=group->count;
+    s_native_fragment=legacy; s_native_doc=doc; s_native_hybrid=true;
+    s_native_strings=content->strings; s_native_strings_len=content->strings_len;
+    return true;
+fallback:
+    s_native_remote_count=0;
+    for (unsigned i=0;i<group->count;++i) {
+        re_chapter_reset(&s_native[i].chapter);
+        s_native[i]=(native_part_t){0};
+    }
+    return false;
+}
+
+// 整个 KF8 片段必须由连续旧章覆盖；不尝试从正文中任选一个匹配子串。
+// A complete KF8 fragment must be covered by consecutive old chapters; never choose an arbitrary matching substring.
+static bool hybrid_merge_probe(const re_dom_t *dom,const book_hybrid_probe_t *old,size_t count,size_t current,
+                               uint16_t physical,hybrid_group_t *match) {
+    for (size_t start=0;start<=current;++start) {
+        re_dom_window_t window={0},selected={0};
+        for (size_t i=start;i<count && i-start<NATIVE_PARTS_MAX;++i) {
+            if (!old[i].utf8 || re_position_map_match_window(NULL,NULL,dom,old[i].utf8,(uint32_t)old[i].len,
+                    window.next,&window)!=ESP_OK) break;
+            if (i==current) selected=window;
+            if (window.next) continue;
+            if (selected.first && i>start) {
+                if (match->count) return false;
+                *match=(hybrid_group_t){.first=physical,.count=1,.window=selected};
+            }
+            break;
+        }
+    }
+    return true;
+}
+
+static bool hybrid_merge_eligible(const html_text_t *old) {
+    return old->len && old->len<=512u*1024u && !old->image_count && !old->link_count &&
+        (!s_book_styles || !old->run_count);
+}
+
+static bool build_hybrid_merge(const re_doc_t *doc,const re_doc_t *legacy,uint16_t fragment,const html_text_t *content,
+                               EpdRect rect,int px,int pitch) {
+    const size_t count=re_doc_count(legacy);
+    if (count<2 || fragment>=count || re_doc_total(legacy)>512u*1024u || !hybrid_merge_eligible(content)) return false;
+    const size_t before=fragment<NATIVE_PARTS_MAX-1?fragment:NATIVE_PARTS_MAX-1;
+    const size_t start=fragment-before,limit=count-start<2u*NATIVE_PARTS_MAX-1?count-start:2u*NATIVE_PARTS_MAX-1;
+    book_hybrid_probe_t old[2u*NATIVE_PARTS_MAX-1]={0};
+    hybrid_group_t match={0};
+    size_t bytes=content->len;
+    bool ok=false;
+    for (size_t i=0;i<limit;++i) {
+        if (i==before) { old[i].utf8=content->utf8; old[i].len=content->len; continue; }
+        if (book_hybrid_probe(legacy,start+i,SIZE_MAX,&old[i])!=ESP_OK || old[i].len>512u*1024u-bytes) goto done;
+        bytes+=old[i].len;
+    }
+    for (size_t i=0,n=re_doc_count(doc);i<n;++i) {
+        re_arena_t scratch;
+        re_dom_t *dom=NULL;
+        re_arena_init(&scratch,RE_ARENA_BLOCK_SMALL,RE_ARENA_CHAPTER_BUDGET,RE_ARENA_READER_RESERVE);
+        const bool valid=re_html_load(&scratch,doc,i,&dom)==ESP_OK &&
+            (!hybrid_group_plain(dom,NULL) || hybrid_merge_probe(dom,old,limit,before,(uint16_t)i,&match));
+        re_arena_reset(&scratch);
+        if (!valid) goto done;
+    }
+    ok=match.count!=0;
+done:
+    for (size_t i=0;i<limit;++i) if (i!=before) free(old[i].utf8);
+    return ok && build_hybrid_group(doc,fragment,legacy,&match,content,rect,px,pitch);
+}
+
+static bool build_hybrid_markup(const re_doc_t *alternate,const re_doc_t *legacy,uint16_t fragment,
+                                const html_text_t *content,EpdRect rect,int px,int pitch) {
+    const size_t n=re_doc_count(alternate);
+    if (!n || alternate->shadow!=legacy) return false;
+    bool ordinal=n==re_doc_count(legacy);
+    if (ordinal && build_native_markup(alternate,fragment,fragment,content,rect,px,pitch,legacy)) return true;
+    // 章序不同时，只借用有界扫描找到的唯一对应；未成组的前缀不能独自发布。
+    // Require a unique match in a bounded scan when spines differ. Never publish a partial group.
+    if (n>HYBRID_PROBE_SPINE_MAX || re_doc_total(alternate)>HYBRID_PROBE_BYTES_MAX || content->len>UINT32_MAX ||
+        (content->link_count && content->image_count)) return false;
+    const bool groups=!content->image_count && (!s_book_styles || !content->run_count);
+    hybrid_group_t pending[NATIVE_PARTS_MAX]={0},match={0};
+    unsigned pending_count=0;
+    bool overlong=false;
+    for (size_t i=0;i<n;++i) {
+        re_arena_t scratch;
+        re_dom_t *dom=NULL;
+        re_arena_init(&scratch,RE_ARENA_BLOCK_SMALL,RE_ARENA_CHAPTER_BUDGET,RE_ARENA_READER_RESERVE);
+        const esp_err_t err=re_html_load(&scratch,alternate,i,&dom);
+        if (err!=ESP_OK) { re_arena_reset(&scratch); return false; }
+        unsigned kept=0;
+        bool ambiguous=false;
+        if (groups && hybrid_group_plain(dom,NULL)) {
+            for (unsigned j=0;j<pending_count;++j) {
+                hybrid_group_t cand=pending[j];
+                uint32_t end;
+                if (re_position_map_match_part(NULL,NULL,dom,content->utf8,(uint32_t)content->len,
+                        cand.offset[cand.count],&end)!=ESP_OK) continue;
+                cand.offset[++cand.count]=end;
+                if (end==content->len) { ambiguous |= match.count!=0; match=cand; }
+                else if (cand.count<NATIVE_PARTS_MAX) pending[kept++]=cand;
+                else overlong=true;
+            }
+            uint32_t end;
+            if (re_position_map_match_part(NULL,NULL,dom,content->utf8,(uint32_t)content->len,0,&end)==ESP_OK &&
+                end<content->len) pending[kept++]=(hybrid_group_t){.first=(uint16_t)i,.count=1,.offset={0,end}};
+        }
+        pending_count=kept;
+        bool equal=re_position_equivalent(dom,content->utf8,(uint32_t)content->len,
+            content->image_count?hybrid_screen_image:NULL,(void *)content);
+        re_arena_reset(&scratch);
+        if (ambiguous || (equal && match.count)) return false;
+        if (equal) match=(hybrid_group_t){.first=(uint16_t)i,.count=1};
+    }
+    if (overlong) return false;
+    if (match.count>1) return build_hybrid_group(alternate,fragment,legacy,&match,content,rect,px,pitch);
+    if (match.count) return !(ordinal && match.first==fragment) &&
+        build_native_markup(alternate,fragment,match.first,content,rect,px,pitch,legacy);
+    return groups && build_hybrid_merge(alternate,legacy,fragment,content,rect,px,pitch);
+}
+
+typedef struct {
+    const re_dom_t *dom;
+    native_asset_t *assets;
+    size_t count,cap;
+    layout_image_t *images;
+    size_t used;
+    uint32_t page_key;
+} slice_projection_t;
+static void project_slice_asset(void *ctx,uint32_t node,uint32_t local) {
+    slice_projection_t *p=ctx;
+    re_dom_image_t image;
+    if (p->count<p->cap && re_dom_image(p->dom,node,&image))
+        p->assets[p->count++]=(native_asset_t){.path=image.src,.node=node,.old=local,.end=local+3,.legacy=-1};
+}
+static uint32_t skip_slice_asset(void *ctx,uint32_t old) {
+    const slice_projection_t *p=ctx;
+    size_t low=0,high=p->count;
+    while (low<high) {
+        size_t mid=low+(high-low)/2;
+        if (p->assets[mid].old<old) low=mid+1; else high=mid;
+    }
+    return low<p->count && p->assets[low].old==old?p->assets[low].end:old;
+}
+static esp_err_t project_slice_command(void *ctx,const re_page_t *page,const re_paint_cmd_t *c) {
+    (void)page;
+    slice_projection_t *p=ctx;
+    if (c->kind!=RE_PAINT_INLINE_IMG && c->kind!=RE_PAINT_BLOCK_IMG) return ESP_OK;
+    if (p->used>=p->cap || asset_index(p->assets,p->count,c->node)<0) return ESP_ERR_INVALID_SIZE;
+    p->images[p->used++]=(layout_image_t){.image=-1,.y=c->box.y,.width=c->box.w,.height=c->box.h,.page_and_node=p->page_key|c->node};
+    return ESP_OK;
+}
+
+// 只记录原生投影不能重建的空白，不复制正文。/ Keep only whitespace the native projection cannot recreate, never body text.
+#define HISTORY_EDGE 8u
+#define HISTORY_SLICES 128u
+#define HISTORY_BODY (96u * 1024u)
+#define HISTORY_PATCHES (16u * 1024u)
+#define HISTORY_CONTEXT (BOOK_EXCERPT_SCAN_BYTES + BOOK_EXCERPT_LOOKBEHIND)
+typedef struct {
+    uint64_t fingerprint;
+    uint32_t end;
+    uint16_t patch_end,grow;
+} slice_receipt_t;
+typedef struct {
+    uint32_t at;
+    uint16_t drop,add;
+} slice_space_patch_t;
+struct book_slice_history {
+    size_t used;
+    uint64_t body_fingerprint; // 无切片记录时复验临时书源投影。/ Revalidate transient source projections when no slice records fit.
+    uint16_t patch_size,capacity;
+    uint8_t tail;
+    char trailing[HISTORY_EDGE];
+    slice_receipt_t slices[HISTORY_SLICES];
+    char patches[];
+};
+
+typedef struct {
+    const struct book_slice_history *receipt;
+    struct book_slice_history *capture;
+    char *scratch,*prior;
+    size_t capacity,prior_size;
+    bool peek;
+    slice_space_patch_t last;
+    uint16_t space_offset;
+    slice_history_view_t view;
+} slice_history_work_t;
+
+// 摘要只检测重放漂移；书源完整性仍由受验证的原始流负责。/ Detect replay drift; validated raw streams still own document integrity.
+static uint64_t history_fingerprint(const char *bytes,size_t size) {
+    uint64_t h=UINT64_C(14695981039346656037);
+    for (size_t i=0;i<size;++i) h=(h^(uint8_t)bytes[i])*UINT64_C(1099511628211);
+    return h;
+}
+static bool history_scratch(slice_history_work_t *w,size_t needed) {
+    if (needed>w->capacity) {
+        char *grown=heap_caps_realloc(w->scratch,needed,PSRAM_CAPS);
+        if (!grown) return false;
+        w->scratch=grown; w->capacity=needed;
+    }
+    return true;
+}
+static esp_err_t history_projection(slice_history_work_t *w,const re_dom_t *dom,size_t *size) {
+    esp_err_t err=re_position_slice_project(dom,true,true,NULL,0,size,NULL,NULL);
+    if (err!=ESP_OK || *size>HISTORY_BODY) return err==ESP_OK?ESP_ERR_NOT_SUPPORTED:err;
+    if (!history_scratch(w,*size+1)) return ESP_ERR_NO_MEM;
+    return re_position_slice_project(dom,true,true,w->scratch,w->capacity,size,NULL,NULL);
+}
+static size_t history_space_end(const char *bytes,size_t at,size_t len) {
+    size_t width;
+    while ((width=re_position_space_bytes(bytes+at,len-at))) at+=width;
+    return at;
+}
+static bool history_patch(slice_history_work_t *w,size_t at,size_t drop,const char *bytes,size_t add) {
+    struct book_slice_history *h=w->capture;
+    // 非零间距复用本片上一次空白替换，零引出新记录。/ A nonzero stride repeats this slice's last edit; zero introduces a new one.
+    const size_t stride=at-w->last.at;
+    const bool repeat=w->space_offset && stride && stride<=UINT8_MAX && w->last.drop==drop && w->last.add==add &&
+        !memcmp(h->patches+w->space_offset,bytes,add);
+    const size_t need=h->patch_size+1+(repeat?0:sizeof(slice_space_patch_t)+add);
+    if (need>HISTORY_PATCHES || drop>UINT16_MAX) return false;
+    if (need>h->capacity) {
+        size_t capacity=h->capacity?h->capacity*2u:128u;
+        while (capacity<need) capacity*=2u;
+        h=heap_caps_realloc(h,sizeof(*h)+capacity,PSRAM_CAPS);
+        if (!h) return false;
+        w->capture=h;
+        h->capacity=(uint16_t)capacity;
+    }
+    h->patches[h->patch_size++]=repeat?(char)stride:0;
+    if (!repeat) {
+        w->last=(slice_space_patch_t){(uint32_t)at,(uint16_t)drop,(uint16_t)add};
+        w->space_offset=(uint16_t)(h->patch_size+sizeof(w->last));
+        memcpy(h->patches+h->patch_size,&w->last,sizeof(w->last));
+        memcpy(h->patches+w->space_offset,bytes,add);
+    } else w->last.at=(uint32_t)at;
+    h->patch_size=(uint16_t)need;
+    return true;
+}
+static bool history_capture(slice_history_work_t *w,const re_html_slice_t *slice,const char *old,uint32_t start,uint32_t end) {
+    size_t size,grow=0;
+    const size_t len=end-start;
+    if (slice->index>=HISTORY_SLICES || w->capture->used!=slice->index || len>HISTORY_BODY ||
+        history_projection(w,slice->dom,&size)!=ESP_OK) return false;
+    if (size!=len || memcmp(w->scratch,old,len)) {
+        w->space_offset=0;
+        size_t a=0,b=0;
+        for (;;) {
+            const size_t next=history_space_end(w->scratch,a,size),last=history_space_end(old,b,len);
+            const size_t drop=next-a,add=last-b;
+            if (drop!=add || (add && memcmp(w->scratch+a,old+b,add))) {
+                if (!history_patch(w,a,drop,old+b,add)) return false;
+                if (add>drop) grow+=add-drop;
+                if (grow>HISTORY_PATCHES) return false;
+            }
+            a=next; b=last;
+            if (a==size || b==len) {
+                if (a!=size || b!=len) return false;
+                break;
+            }
+            if (w->scratch[a++]!=old[b++]) return false;
+        }
+    }
+    struct book_slice_history *h=w->capture;
+    h->slices[h->used++]=(slice_receipt_t){.end=end,.patch_end=h->patch_size,.grow=(uint16_t)grow,
+        .fingerprint=history_fingerprint(w->scratch,size)};
+    return true;
+}
+static esp_err_t history_replay(slice_history_work_t *w,const re_html_slice_t *slice,uint32_t start,uint32_t *end) {
+    const size_t index=slice->index;
+    if (index>=w->receipt->used) return ESP_ERR_INVALID_STATE;
+    const slice_receipt_t *r=&w->receipt->slices[index];
+    size_t size;
+    esp_err_t err=history_projection(w,slice->dom,&size);
+    if (err!=ESP_OK) return err;
+    const size_t len=r->end-start;
+    size_t patch=index?w->receipt->slices[index-1].patch_end:0;
+    if (r->fingerprint!=history_fingerprint(w->scratch,size) || r->end<start || len>HISTORY_BODY ||
+        patch>r->patch_end || r->patch_end>w->receipt->patch_size || r->patch_end>HISTORY_PATCHES || r->grow>HISTORY_PATCHES)
+        return ESP_ERR_INVALID_STATE;
+    if (patch!=r->patch_end) {
+        // 向右预留最大膨胀空间，再正向复制；无需第二份切片。/ Reserve expansion at the front, then replay forward without a second slice.
+        if (!history_scratch(w,size+r->grow+1)) return ESP_ERR_NO_MEM;
+        char *const input=w->scratch+r->grow;
+        if (r->grow) memmove(input,w->scratch,size);
+        size_t src=0,dst=0;
+        slice_space_patch_t p={0};
+        const char *space=NULL;
+        do {
+            const uint8_t stride=(uint8_t)w->receipt->patches[patch++];
+            if (stride) {
+                if (!space) return ESP_ERR_INVALID_STATE;
+                p.at+=stride;
             } else {
-                if ((used || heading_band) && !append_page(off)) return false;
-                used = s_rect.width;
-                off = block->offset + block->len;
-                if (off < len && s_text[off] == '\n') ++off;
+                if (r->patch_end-patch<sizeof(p)) return ESP_ERR_INVALID_STATE;
+                memcpy(&p,w->receipt->patches+patch,sizeof(p)); patch+=sizeof(p);
+                if (p.add>r->patch_end-patch) return ESP_ERR_INVALID_STATE;
+                space=w->receipt->patches+patch; patch+=p.add;
             }
-            continue;
-        }
-        int lead = s_lead_page == s_count - 1 ? (int)s_lead_height : 0;
-        size_t next;
-        bool paragraph_end, heading;
-        int px, run_height, indent, margin_before, margin_after;
-        uint8_t align;
-        if (!take_line(off, s_rect.height - lead, 0, &next, &paragraph_end, &px, &heading,
-                       &run_height, &indent, &align, &margin_before, &margin_after,
-                       NULL, NULL)) return false;
-        int pitch = vertical_column_pitch(off, px);
-        if (pitch > s_rect.width) return false;
-        int leading = used ? margin_before : 0;
-        if (used + leading + pitch > s_rect.width) {
-            if (!append_page(off)) return false;
-            used = 0;
-            leading = 0;
-        }
-        used += leading + pitch;
-        if (paragraph_end) used += gap_for(pitch, heading) + margin_after;
-        off = next;
+            if (p.at<src || p.at>size || p.drop>size-p.at ||
+                p.at-src>len-dst || p.add>len-dst-(p.at-src) ||
+                dst+(p.at-src)+p.add>r->grow+p.at+p.drop) return ESP_ERR_INVALID_STATE;
+            memmove(w->scratch+dst,input+src,p.at-src); dst+=p.at-src;
+            memcpy(w->scratch+dst,space,p.add); dst+=p.add;
+            src=p.at+p.drop;
+        } while (patch!=r->patch_end);
+        if (size-src!=len-dst) return ESP_ERR_INVALID_STATE;
+        memmove(w->scratch+dst,input+src,size-src);
+    } else if (size!=len) return ESP_ERR_INVALID_STATE;
+    *end=r->end;
+    return ESP_OK;
+}
+static esp_err_t history_choose(slice_history_work_t *w,uint32_t start,uint32_t end) {
+    const size_t n=end-start;
+    free(w->view.bytes);
+    w->view=(slice_history_view_t){heap_caps_malloc(w->prior_size+n+HISTORY_EDGE,PSRAM_CAPS),
+        start-(uint32_t)w->prior_size,end};
+    if (!w->view.bytes) return ESP_ERR_NO_MEM;
+    if (w->prior_size) memcpy(w->view.bytes,w->prior,w->prior_size);
+    memcpy(w->view.bytes+w->prior_size,w->scratch,n);
+    w->peek=false;
+    return ESP_OK;
+}
+static esp_err_t history_remember(slice_history_work_t *w,size_t n) {
+    if (!n) return ESP_OK;
+    if (!w->prior && !(w->prior=heap_caps_malloc(HISTORY_CONTEXT,PSRAM_CAPS))) return ESP_ERR_NO_MEM;
+    if (n>HISTORY_CONTEXT) { memcpy(w->prior,w->scratch+n-HISTORY_CONTEXT,HISTORY_CONTEXT); w->prior_size=HISTORY_CONTEXT; }
+    else {
+        size_t keep=w->prior_size;
+        if (keep>HISTORY_CONTEXT-n) keep=HISTORY_CONTEXT-n;
+        memmove(w->prior,w->prior+w->prior_size-keep,keep);
+        memcpy(w->prior+keep,w->scratch,n);
+        w->prior_size=keep+n;
     }
+    return ESP_OK;
+}
+static __attribute__((noinline)) bool history_tail(struct book_slice_history *h,size_t slices,const char *tail,size_t bytes) {
+    if (h->used!=slices || bytes>HISTORY_EDGE) return false;
+    h->tail=(uint8_t)bytes;
+    if (bytes) memcpy(h->trailing,tail,bytes);
+    return true;
+}
+static void history_reset(slice_history_work_t *w) {
+    free(w->scratch); free(w->prior); free(w->view.bytes); free(w->capture);
+    *w=(slice_history_work_t){0};
+}
+
+typedef struct {
+    const html_text_t *old;
+    const re_position_source_t *source;
+    const re_xpointer_t *target;
+    const re_doc_t *doc;
+    slice_projection_t *projection;
+    size_t image_next,image_block,selected_image,selected_block;
+    bool observe_links,selected_links;
+    size_t old_target,link_next,selected_link;
+    uint32_t request,selected,best,link_node,link_end,selected_size;
+    re_position_slice_proof_t proof,selected_start;
+    esp_err_t result;
+    slice_history_work_t *history;
+} legacy_slice_choice_t;
+
+static bool finish_slice_link(legacy_slice_choice_t *c) {
+    if (!c->link_node) return true;
+    const html_link_t *old=&c->old->links[c->link_next];
+    if (c->link_end!=old->offset+old->len) return false;
+    ++c->link_next;
+    c->link_node=0;
     return true;
 }
 
-bool book_layout_build(const char* utf8, size_t len, EpdRect rect, int px) {
-    return book_layout_build_blocks(utf8, len, NULL, 0, rect, px);
+// 只用已逐字节核对的范围判定链接归属；文字相同但移动链接边界仍必须拒绝。
+// Link ownership uses byte-proven ranges only. Identical text with shifted link boundaries must still fail.
+static bool observe_slice_link(legacy_slice_choice_t *c,const re_dom_t *dom,uint32_t node,uint32_t begin,uint32_t end) {
+    uint32_t link=re_dom_node(dom,node)->parent;
+    while (link && re_dom_node(dom,link)->tag!=RE_TAG_A) link=re_dom_node(dom,link)->parent;
+    const char *href=link?re_dom_attr(dom,link,"href"):NULL;
+    if (!href || !*href) link=0;
+    if (link && (re_dom_node(dom,link)->flags&(RE_NODE_CONTINUED|RE_NODE_TAIL_OPEN))) return false;
+    if (link==c->link_node && link) { c->link_end=end; return true; }
+    if (!finish_slice_link(c)) return false;
+    if (!link) return c->link_next==c->old->link_count || end<=c->old->links[c->link_next].offset;
+    if (c->link_next==c->old->link_count) return false;
+    const html_link_t *old=&c->old->links[c->link_next];
+    const char *raw=native_old_href(c->old,old);
+    // 旧折叠器可能计入一个待写空格，或在链接以图开始时强制补一个块间 LF；两者都没有热区。
+    // Legacy folding may include one pending space, or an inserted block LF before a leading raster.
+    // Neither belongs to the DOM hit area.
+    bool separator=false;
+    if (raw && old->offset<c->old->len && old->offset+1==begin) {
+        const char *gap;
+        size_t available;
+        if (c->source->window(c->source->context,(uint32_t)old->offset,1,&gap,&available)!=ESP_OK) return false;
+        separator=gap[0]==' ' || (gap[0]=='\n' && re_dom_node(dom,node)->tag!=RE_TAG_TEXT);
+    }
+    if (!raw || old->image_noteref || old->palm_position!=!!(re_dom_node(dom,link)->flags&RE_NODE_PALM_POSITION) ||
+        strlen(href)!=old->href_len || memcmp(raw,href,old->href_len) ||
+        (old->offset!=begin && !separator) ||
+        end>old->offset+old->len) return false;
+    c->link_node=link;
+    c->link_end=end;
+    return true;
 }
-bool book_layout_build_blocks(const char* utf8, size_t len, const blk_t* blocks, size_t count, EpdRect rect, int px) {
+
+static bool observe_slice_event(void *ctx,const re_dom_t *dom,uint32_t node,uint32_t begin,uint32_t end) {
+    legacy_slice_choice_t *c=ctx;
+    const re_node_t *n=re_dom_node(dom,node);
+    // 图片和文字一样必须核对祖先链接、href 与原字节边界；这是原书 DOM，不补造热区。
+    // Validate a raster's anchor, href and legacy byte boundaries just like text, using the authored DOM.
+    if (c->observe_links && !observe_slice_link(c,dom,node,begin,end)) return false;
+    if (n->tag==RE_TAG_TEXT) return true;
+    if (c->image_next>=c->old->image_count) return false;
+    for (;c->image_block<c->old->count;++c->image_block) {
+        const html_slice_block_t *span=&c->old->slice_blocks[c->image_block];
+        if (!(span->end_flags&HTML_SLICE_IMAGE)) continue;
+        if (span->start!=begin || html_span_end(span)!=end || (span->end_flags&HTML_SLICE_SKIP)) return false;
+        break;
+    }
+    re_dom_image_t picture;
+    if (c->image_block==c->old->count || !re_dom_image(dom,node,&picture) || !picture.src || !*picture.src) return false;
+    const char *path=c->old->images[c->image_next];
+    // 同流候选不得再次读源；只有已结束的重放可解析资源别名。/ A co-streaming candidate cannot reenter its source; only later replay can resolve asset aliases.
+    if (!path || (strcmp(path,picture.src) && (!c->doc || !re_doc_same_asset(c->doc,c->doc,picture.src,path)))) return false;
+    if (c->projection) {
+        int at=asset_index(c->projection->assets,c->projection->count,node);
+        if (at<0) return false;
+        native_asset_t *asset=&c->projection->assets[at];
+        asset->legacy_at=begin;
+        asset->legacy=(int16_t)c->image_next;
+        if (c->link_node) {
+            if (c->link_next>UINT16_MAX) return false;
+            asset->link=c->link_node;
+            asset->link_index=(uint16_t)c->link_next;
+        }
+    }
+    ++c->image_next;
+    ++c->image_block;
+    return true;
+}
+
+static esp_err_t match_slice_events(legacy_slice_choice_t *c,uint32_t index,const re_dom_t *dom,
+    const re_position_source_t *source,bool images,re_position_map_t *map,re_arena_t *arena) {
+    c->source=source;
+    const esp_err_t err=re_position_slice_match_source(&c->proof,index,dom,source,map,arena,images,
+        c->observe_links||images?observe_slice_event:NULL,c);
+    c->source=NULL;
+    if (err==ESP_OK && (!finish_slice_link(c) || (c->link_next<c->old->link_count &&
+        c->old->links[c->link_next].offset<c->proof.old_at))) return ESP_ERR_NOT_SUPPORTED;
+    return err;
+}
+
+// 匹配器只借用候选或重放窗口中的绝对字节区间。/ The matcher borrows absolute ranges from a candidate or replay window.
+typedef struct { const char *bytes; uint32_t begin,end,base; } legacy_slice_input_t;
+static esp_err_t legacy_slice_input(void *ctx,uint32_t at,size_t needed,const char **bytes,size_t *available) {
+    const legacy_slice_input_t *input=ctx;
+    if (at<input->begin || at>input->end || needed>input->end-at) return ESP_ERR_INVALID_ARG;
+    *bytes=input->bytes+(at-input->base);
+    *available=input->end-at;
+    if (*available>1024u) *available=1024u;
+    return ESP_OK;
+}
+
+typedef struct {
+    char *bytes;
+    size_t used,capacity,blocks_capacity;
+    html_text_t meta;
+    html_link_sink_t links;
+    legacy_slice_choice_t match;
+    slice_history_work_t work;
+    bool rejected;
+} history_stream_t;
+
+static bool streamed_text(void *ctx,const char *bytes,size_t len) {
+    history_stream_t *s=ctx;
+    const size_t limit=HISTORY_BODY+8192u;
+    if (s->rejected) return false;
+    const size_t need=s->used+len;
+    if (need>s->capacity) {
+        size_t cap=s->capacity?s->capacity*2u:4096u;
+        if (cap>limit) cap=limit;
+        if (need>cap) return false;
+        char *grown=heap_caps_realloc(s->bytes,cap,PSRAM_CAPS);
+        if (!grown) return false;
+        s->bytes=grown; s->capacity=cap;
+    }
+    memcpy(s->bytes+s->used,bytes,len); s->used=need;
+    return true;
+}
+static bool streamed_block(void *ctx,uint32_t begin,uint32_t end_flags) {
+    history_stream_t *s=ctx;
+    if (s->meta.count==s->blocks_capacity) {
+        size_t cap=s->blocks_capacity?s->blocks_capacity*2u:128u;
+        html_slice_block_t *grown=heap_caps_realloc(s->meta.slice_blocks,cap*sizeof(*grown),PSRAM_CAPS);
+        if (!grown) return false;
+        s->meta.slice_blocks=grown; s->blocks_capacity=cap;
+    }
+    s->meta.slice_blocks[s->meta.count++]=(html_slice_block_t){begin,end_flags};
+    return true;
+}
+static bool streamed_site(void *ctx,book_epub_site_kind_t kind,size_t raw,const char *href,size_t n,size_t start,size_t end) {
+    (void)raw;
+    history_stream_t *s=ctx;
+    if (kind==BOOK_EPUB_SITE_IMAGE) return html_text_append_image(&s->meta,href,n)==ESP_OK;
+    if (kind!=BOOK_EPUB_SITE_LINK && kind!=BOOK_EPUB_SITE_FILEPOS) return true;
+    const size_t before=s->meta.link_count;
+    if (html_text_append_link(&s->links,start,end,href,n,false)!=ESP_OK || s->meta.link_count==before) return false;
+    s->meta.links[before].palm_position=kind==BOOK_EPUB_SITE_FILEPOS;
+    return true;
+}
+
+static esp_err_t streamed_slice(void *ctx,const re_html_slice_t *slice) {
+    history_stream_t *s=ctx;
+    if (s->rejected) return ESP_OK;
+    const uint32_t start=s->match.proof.old_at;
+    legacy_slice_input_t input={.bytes=s->bytes,.begin=start,.end=start+(uint32_t)s->used,.base=start};
+    const re_position_source_t source={legacy_slice_input,&input,input.end};
+    s->meta.len=input.end;
+    // 并行核对原 href 和旧字节范围，防止相同文字移到别的链接下。/ Check original href and byte range together; matching text cannot stand in for link ownership.
+    if (match_slice_events(&s->match,slice->index,slice->dom,&source,s->meta.image_count!=0,NULL,NULL)!=ESP_OK ||
+        !history_capture(&s->work,slice,s->bytes?s->bytes:"",start,s->match.proof.old_at)) {
+        s->rejected=true;
+        return ESP_OK;
+    }
+    const size_t taken=s->match.proof.old_at-start;
+    s->used-=taken;
+    if (s->used && taken) memmove(s->bytes,s->bytes+taken,s->used);
+    return ESP_OK;
+}
+
+// 首次构造凭证，不在日常翻页或绘制热路径上。/ First-time receipt construction, outside steady-state turns and paint.
+esp_err_t __attribute__((cold)) book_layout_prove_history(const re_doc_t *doc,uint16_t fragment,html_text_t *meta,struct book_slice_history **receipt) {
+    history_stream_t s={.links.text=&s.meta,.match={.old=&s.meta,.observe_links=true}};
+    if (doc->hybrid) return ESP_ERR_NOT_SUPPORTED;
+    book_prose_headings_t headings={0};
+    if (doc->format!=RE_DOC_EPUB && !book_source_prose_headings(fragment,&headings)) return ESP_ERR_NOT_SUPPORTED;
+    s.work.capture=heap_caps_calloc(1,sizeof(*s.work.capture),PSRAM_CAPS);
+    if (!s.work.capture) return ESP_ERR_NO_MEM;
+    const book_prose_windows_t windows={streamed_text,streamed_block,streamed_slice,streamed_site,&headings,&s};
+    esp_err_t err=book_walk_prose(doc,fragment,&windows);
+    if (err==ESP_OK && s.rejected) err=ESP_ERR_NOT_SUPPORTED;
+    if (err==ESP_OK) {
+        const uint32_t start=s.match.proof.old_at,end=start+(uint32_t)s.used;
+        legacy_slice_input_t input={.bytes=s.bytes,.begin=start,.end=end,.base=start};
+        const re_position_source_t source={legacy_slice_input,&input,end};
+        if (!s.work.capture->used || s.match.link_next!=s.meta.link_count ||
+            s.match.image_next!=s.meta.image_count || !history_tail(s.work.capture,s.match.proof.index,s.bytes,s.used) ||
+            re_position_slice_end(&s.match.proof,&source)!=ESP_OK)
+            err=ESP_ERR_NOT_SUPPORTED;
+        else {
+            s.meta.len=end;
+            *meta=s.meta; s.meta=(html_text_t){0};
+            *receipt=s.work.capture; s.work.capture=NULL;
+        }
+    }
+    free(s.bytes); html_text_free(&s.meta); history_reset(&s.work);
+    return err;
+}
+
+static unsigned rank_legacy_slice(void *context,const re_html_slice_t *slice) {
+    legacy_slice_choice_t *c=context;
+    if (c->result!=ESP_OK) return 0;
+    bool links=false,images=false;
+    for (uint32_t id=1;id<re_dom_count(slice->dom);++id) {
+        const re_node_t *n=re_dom_node(slice->dom,id);
+        if (n->flags&RE_NODE_HIDDEN) continue;
+        const char *href=n->tag==RE_TAG_A?re_dom_attr(slice->dom,id,"href"):NULL;
+        if (n->tag==RE_TAG_SVG ||
+            (n->tag==RE_TAG_OTHER && !strcmp(re_dom_name(slice->dom,id),"object")) ||
+            (n->tag==RE_TAG_A && (re_dom_attr(slice->dom,id,"filepos") ||
+                (href && *href && (n->flags&(RE_NODE_CONTINUED|RE_NODE_TAIL_OPEN)))))) {
+            c->result=ESP_ERR_NOT_SUPPORTED;
+            return 0;
+        }
+        links|=href && *href;
+        images|=n->tag==RE_TAG_IMG || n->tag==RE_TAG_IMAGE;
+    }
+    re_position_slice_proof_t start=c->proof;
+    const size_t first_image=c->image_next,first_block=c->image_block,first_link=c->link_next;
+    c->observe_links=links;
+    legacy_slice_input_t input={.bytes=c->old->utf8,.begin=start.old_at,.end=(uint32_t)c->old->len};
+    slice_history_work_t *w=c->history;
+    if (w && w->receipt) {
+        c->result=history_replay(w,slice,start.old_at,&input.end);
+        if (c->result!=ESP_OK) return 0;
+        input.bytes=w->scratch; input.base=start.old_at;
+        if (w->view.bytes && !w->peek && w->view.end==start.old_at && input.end>start.old_at) {
+            w->view.bytes[w->view.end-w->view.begin]=w->scratch[0];
+            ++w->view.end; w->peek=true;
+        }
+    }
+    const re_position_source_t source={legacy_slice_input,&input,input.end};
+    c->result=match_slice_events(c,slice->index,slice->dom,&source,images,NULL,NULL);
+    if (c->result!=ESP_OK) return 0;
+    if (w && w->capture && !history_capture(w,slice,c->old->utf8+start.old_at,start.old_at,c->proof.old_at)) history_reset(w);
+    if (w && w->receipt && c->proof.old_at!=input.end) { c->result=ESP_ERR_INVALID_STATE; return 0; }
+    if (start.old_at==c->proof.old_at) return 0;
+    uint32_t score=0;
+    if (c->target && c->old_target!=SIZE_MAX) score=slice->index==c->request?1:0;
+    else if (c->target) {
+        re_xp_target_t hit=re_xpointer_resolve(slice->dom,c->target->fragment,c->target);
+        const re_node_t *node=re_dom_node(slice->dom,hit.node);
+        if (hit.match==RE_XP_EXACT) score=node && !(node->flags&RE_NODE_CONTINUED)?4:3;
+        else if (hit.match==RE_XP_NEARBY) score=2;
+        else if (hit.match==RE_XP_HINT) score=c->target->text_off_hint<c->proof.logical?2:1;
+    } else if (c->old_target!=SIZE_MAX) {
+        if (c->old_target<c->proof.old_at && c->old_target>=start.old_at) score=2;
+        else if (c->old_target>=c->proof.old_at) score=1+slice->index;
+        // 向后寻找第一个包含旧目标字符的片，只有旧尾部空白才落到最后一片。
+        // Choose the containing slice; only trailing legacy whitespace can select the last preceding slice.
+        score=c->old_target<c->proof.old_at ? (score?UINT32_MAX:0) : score;
+    } else if (c->request==RE_CHAPTER_FIRST) score=1;
+    else if (c->request==RE_CHAPTER_LAST) score=slice->index+1;
+    else if ((c->request&~RE_CHAPTER_RANGE_INDEX)==RE_CHAPTER_FROM(0)) score=slice->index>=(c->request&RE_CHAPTER_RANGE_INDEX)?1:0;
+    else if ((c->request&~RE_CHAPTER_RANGE_INDEX)==RE_CHAPTER_THROUGH(0)) score=slice->index<=(c->request&RE_CHAPTER_RANGE_INDEX)?slice->index+1:0;
+    else score=slice->index==c->request?1:0;
+    if (score>c->best) {
+        if (w && w->receipt && (c->result=history_choose(w,start.old_at,c->proof.old_at))!=ESP_OK) return 0;
+        c->best=score; c->selected=slice->index;
+        c->selected_start=start; c->selected_size=c->proof.old_at-start.old_at; c->selected_image=first_image; c->selected_block=first_block;
+        c->selected_link=first_link; c->selected_links=links;
+    }
+    if (w && w->receipt && (c->result=history_remember(w,input.end-start.old_at))!=ESP_OK) return 0;
+    return score;
+}
+static __attribute__((cold)) esp_err_t legacy_slice_complete(void *context,const re_html_slice_t *selected) {
+    const legacy_slice_choice_t *c=context;
+    if (c->result!=ESP_OK) return c->result==ESP_ERR_NOT_FOUND?ESP_ERR_NOT_SUPPORTED:c->result;
+    legacy_slice_input_t input={.bytes=c->old->utf8,.begin=c->proof.old_at,.end=(uint32_t)c->old->len};
+    slice_history_work_t *w=c->history;
+    // 单片仅接受由原始流生成的凭证，不改变旧整章候选的准入。/ Accept a single slice only with a streamed receipt, not a flat candidate.
+    if (c->image_next!=c->old->image_count || c->link_next!=c->old->link_count ||
+        c->selected!=selected->index || (selected->count<=1 && !(w && w->receipt))) return ESP_ERR_NOT_SUPPORTED;
+    uint32_t remaining=input.end-input.begin;
+    if (w && w->receipt) {
+        if (w->receipt->used!=selected->count || w->receipt->tail!=remaining) return ESP_ERR_INVALID_STATE;
+        input.bytes=w->receipt->trailing; input.base=input.begin;
+        if (w->view.bytes && !w->peek && remaining && w->view.end==input.begin) {
+            memcpy(w->view.bytes+w->view.end-w->view.begin,input.bytes,remaining);
+            w->view.end+=remaining;
+        }
+    }
+    const re_position_source_t source={legacy_slice_input,&input,input.end};
+    const esp_err_t tail=re_position_slice_end(&c->proof,&source);
+    if (tail!=ESP_OK) return tail==ESP_ERR_NOT_FOUND?ESP_ERR_NOT_SUPPORTED:tail;
+    if (w && w->capture && !history_tail(w->capture,selected->count,c->old->utf8+input.begin,remaining)) history_reset(w);
+    if (w) {
+        free(w->scratch); w->scratch=NULL; w->capacity=0;
+        free(w->prior); w->prior=NULL; w->prior_size=0;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t history_capture_view(slice_history_work_t *w,const legacy_slice_choice_t *c,bool record) {
+    const uint32_t at=c->selected_start.old_at;
+    const uint32_t begin=at>HISTORY_CONTEXT?at-HISTORY_CONTEXT:0;
+    uint32_t end=at+c->selected_size;
+    end=end==c->proof.old_at?(uint32_t)c->old->len:end+1;
+    if (end-at>HISTORY_BODY+HISTORY_EDGE) return ESP_ERR_NOT_SUPPORTED;
+    if (record && !w->capture) {
+        // 差异超限或录制内存不足：只保留摘要，下次从书源复验，不持有整章正文。
+        // If edits or capture memory exceed the budget, seal a fresh source read instead of retaining prose.
+        w->capture=heap_caps_calloc(1,sizeof(*w->capture),PSRAM_CAPS);
+        if (!w->capture) return ESP_ERR_NO_MEM;
+        w->capture->body_fingerprint=history_fingerprint(c->old->utf8,c->old->len);
+    }
+    w->view.bytes=heap_caps_malloc(end-begin,PSRAM_CAPS);
+    if (!w->view.bytes) return ESP_ERR_NO_MEM;
+    memcpy(w->view.bytes,c->old->utf8+begin,end-begin);
+    w->view.begin=begin; w->view.end=end;
+    return ESP_OK;
+}
+static __attribute__((noinline)) bool convert_slice_offset(const re_position_map_t *src,const re_position_map_t *dst,uint32_t in,uint32_t *out) {
+    uint32_t logical;
+    return re_position_to_dom(src,in,&logical) && re_position_to_old(dst,logical,out);
+}
+static bool convert_slice_range(const re_position_map_t *src,const re_position_map_t *dst,uint32_t *start,uint32_t *end) {
+    uint32_t a,b,logical,low,tail;
+    if (!start || !end || *start>=*end || !convert_slice_offset(src,dst,*start,&a)) return false;
+    // 半开区间优先贴着最后一个已验证字符结束；不要把下一词前的空白归入划线。
+    // End on the last verified character when possible; never add the whitespace before the next word to a mark.
+    const bool exact=re_position_to_dom(src,*end-1,&logical) && logical<UINT32_MAX &&
+        re_position_old_span(src,logical,logical+1,&low,&tail) && tail==*end &&
+        re_position_old_span(dst,logical,logical+1,&low,&b);
+    if ((!exact && !convert_slice_offset(src,dst,*end,&b)) || a>=b) return false;
+    *start=a; *end=b;
+    return true;
+}
+// U+FFFC 单元没有规范文本坐标，必须走经验证的另一个半开区间，不借下一字的位置。
+// U+FFFC cells have no normalized text coordinate; use the separately verified span, not the next glyph.
+static const native_asset_t *slice_asset_offset(const native_asset_t *assets,size_t count,uint32_t at,bool legacy) {
+    for (size_t i=0;i<count;++i) if (!legacy || assets[i].legacy>=0) {
+        const uint32_t begin=legacy?assets[i].legacy_at:assets[i].old;
+        if (at>=begin && at-begin<3u) return &assets[i];
+    }
+    return NULL;
+}
+typedef struct {
+    const re_dom_t *dom;
+    const re_doc_t *doc;
+    const re_css_styles_t *styles;
+    const re_position_map_t *map;
+    const char *text;
+    const slice_projection_t *projection;
+    uint32_t last_link;
+    size_t remaining,image_next;
+    uint16_t fragment;
+} identity_link_proof_t;
+
+// 旧版空命名锚点只在同一段内借后继文字，不跨段猜测落点。
+// Empty named anchors borrow following text within their paragraph only, never across a block boundary.
+static uint32_t identity_target_scope(const re_dom_t *dom,uint32_t node) {
+    const re_node_t *n=re_dom_node(dom,node);
+    if (!n) return 0;
+    if (n->tag==RE_TAG_P) return node;
+    return n->tag==RE_TAG_A && n->parent && re_dom_node(dom,n->parent)->tag==RE_TAG_P &&
+        !n->first_child && !re_dom_attr(dom,node,"href")?n->parent:0;
+}
+
+static bool identity_visible_text(const identity_link_proof_t *p,uint32_t node,uint32_t scope) {
+    const uint32_t text=re_dom_next_text(p->dom,node);
+    uint32_t ancestor=text;
+    while (ancestor && ancestor!=scope) ancestor=re_dom_node(p->dom,ancestor)->parent;
+    return ancestor && hybrid_visible(p->dom,p->styles,text);
+}
+
+static bool identity_prose_site(void *ctx,book_epub_site_kind_t kind,size_t raw,const char *value,size_t len,
+    size_t start,size_t end) {
+    identity_link_proof_t *p=ctx;
+    if (kind==BOOK_EPUB_SITE_IMAGE) {
+        if (p->image_next==p->projection->count) return false;
+        const native_asset_t *asset=&p->projection->assets[p->image_next++];
+        return asset->old==start && asset->end==end && re_dom_source(p->dom,asset->node)==raw &&
+            strlen(asset->path)==len && !memcmp(asset->path,value,len) && hybrid_visible(p->dom,p->styles,asset->node);
+    }
+    if (kind==BOOK_EPUB_SITE_ID) {
+        const uint32_t node=re_dom_find_id(p->dom,value,len);
+        if (!node || re_dom_source(p->dom,node)!=raw) return false;
+        const uint32_t scope=identity_target_scope(p->dom,node);
+        if (!scope) return true;
+        uint32_t old;
+        re_xpointer_t xp;
+        return identity_visible_text(p,node,scope) && re_xpointer_make(p->dom,p->fragment,node,0,&xp) &&
+            xp.flags==RE_XP_ELEMENT && restore_landing(p->dom,&xp,p->fragment,p->map,NULL,0,p->map->old_end,&old) && old==start;
+    }
+    // XML 禁止链接嵌套；与 DOM 中下一个链接按同一顺序核对，避免逐条扫描正文。
+    // The XML grammar forbids nested links. Compare to the next DOM link instead of rescanning the body per link.
+    if (!p->remaining) return false;
+    uint32_t node=p->last_link;
+    const char *href=NULL;
+    while (++node<re_dom_count(p->dom))
+        if (re_dom_node(p->dom,node)->tag==RE_TAG_A && (href=re_dom_attr(p->dom,node,"href"))) break;
+    if (!href || re_dom_source(p->dom,node)!=raw || strlen(href)!=len || memcmp(href,value,len) ||
+        !hybrid_visible(p->dom,p->styles,node)) return false;
+    p->last_link=node;
+    // 同页目标立即核对；跨文件已证明是原样的包内路径，按点击时的原生目标读流验证。
+    // Check local anchors now. Exact package-relative targets are validated by the native destination stream on demand.
+    if (*href=='#') {
+        char anchor[HTML_ANCHOR_ID_MAX];
+        if (!re_legacy_fragment_id(href+1,anchor,sizeof(anchor),true) || !identity_target_scope(p->dom,re_dom_find_id(p->dom,anchor,strlen(anchor)))) return false;
+    } else if (p->doc->format==RE_DOC_KF8) {
+        // 只承认未改写的本章段首；段中、空段、跨章或无效的记录位置仍不做同一性声明。
+        // Prove only an exact local paragraph start; reject interior, empty, remote or invalid record positions.
+        const uint32_t target=re_footnote_local_native(p->doc,p->dom,p->fragment,href);
+        const re_node_t *block=re_dom_node(p->dom,target);
+        if (!block || block->tag!=RE_TAG_P || !identity_visible_text(p,target,target)) return false;
+    }
+    if (!mapped_link_label(p->dom,p->styles,node,p->map,p->text,start,end)) return false;
+    --p->remaining;
+    return true;
+}
+
+static esp_err_t build_slice_candidate(const re_doc_t *doc,uint16_t fragment,uint32_t slice,const re_xpointer_t *target,
+    const html_text_t *shadow,size_t old_target,size_t local_target,EpdRect rect,int px,html_text_t *out,size_t *page,
+    struct book_slice_history **history) {
+    const bool backward=slice==RE_CHAPTER_LAST || (slice&~RE_CHAPTER_RANGE_INDEX)==RE_CHAPTER_THROUGH(0);
+    const bool identity=slice==BOOK_LAYOUT_IDENTITY_SLICE;
+    if (identity) slice=RE_CHAPTER_FIRST;
+    const size_t shadow_len=shadow?shadow->len:0;
+    const struct book_slice_history *receipt=history?*history:NULL;
+    // 历史坐标长度不等于驻留分配；只有真的借用平坦旧正文才能从预算扣整章。/ A receipt's coordinate length is not resident memory; charge a whole body only when actually borrowing one.
+    const size_t flat_bytes=receipt?0:shadow_len;
+    if ((receipt && (!shadow || shadow->utf8)) || !out || out->utf8 || !page || !doc || rect.width<=0 || rect.height<=0 ||
+        rect.width>(int)RE_PAINT_EDGE_MAX || rect.height>(int)RE_PAINT_EDGE_MAX ||
+        px<BOOK_READER_PX_MIN || px>BOOK_READER_PX_MAX || (target && target->fragment!=fragment) ||
+        (shadow && ((!shadow->utf8 && !receipt) || !shadow_len || (shadow->image_count && (!shadow->images || !shadow->slice_blocks ||
+                    shadow->image_count>INT16_MAX)) || (shadow->link_count && !shadow->links) ||
+                    (old_target!=SIZE_MAX && old_target>shadow_len)))) return ESP_ERR_INVALID_ARG;
+    if (flat_bytes>RE_ARENA_CHAPTER_BUDGET-2u*RE_ARENA_BLOCK_SMALL) return ESP_ERR_NO_MEM;
+    int previous_slot=ttf_font_selected();
+    native_markup_metrics_t metrics={.doc=doc,.content=shadow};
+    re_chapter_options_t options;
+    native_markup_options(&metrics,rect,px,line_height_for(px),&options);
+    // 无图切片可重放原生页；含图候选仍须从实际绘制指令验证资源和范围。
+    // Text-only slices can replay native pages; art candidates still prove resources and bounds from retained commands.
+    options.index_on_pressure=true;
+    // 独立漫画图由整页图层绘制，排版不按竖排文字的规则移动图槽。
+    // The full-page art layer paints standalone comics; do not shift the slot as vertical text art.
+    const bool comic=identity && book_is_epub_comic();
+    if (comic) options.vertical=false;
+    if (flat_bytes) options.arena_budget=RE_ARENA_CHAPTER_BUDGET-flat_bytes;
+    re_chapter_t next={0};
+    re_chapter_view_t view={0};
+    uint32_t target_page=0;
+    legacy_slice_choice_t legacy;
+    bool capture_history=history && !receipt;
+    slice_history_work_t work={0};
+    esp_err_t err;
+    if (!shadow) {
+        err=target?re_chapter_load_position(&next,doc,target,&options,&target_page):
+            re_chapter_load(&next,doc,fragment,slice,&options);
+    } else for (;;) {
+        memset(metrics.probes,0,sizeof(metrics.probes)); metrics.next_probe=0; metrics.missing=false;
+        history_reset(&work);
+        work.receipt=receipt;
+        if (capture_history) work.capture=heap_caps_malloc(sizeof(*work.capture),PSRAM_CAPS);
+        if (work.capture) work.capture->used=work.capture->capacity=work.capture->patch_size=0;
+        legacy=(legacy_slice_choice_t){.doc=doc,.old=shadow,.target=target,.old_target=old_target,.request=slice,.history=&work};
+        const re_chapter_slice_choice_t picker={rank_legacy_slice,legacy_slice_complete,&legacy};
+        err=re_chapter_load_chosen(&next,doc,fragment,&options,&picker);
+        if (err==ESP_ERR_NOT_FOUND && legacy.result!=ESP_OK)
+            err=legacy.result==ESP_ERR_NOT_FOUND?ESP_ERR_NOT_SUPPORTED:legacy.result;
+        // 录制空白差异失败可改用书源复验，不能跳过候选校验。/ Retry without deltas, never without verification.
+        if (err==ESP_ERR_NO_MEM && work.capture) { capture_history=false; continue; }
+        if (err!=ESP_OK || re_chapter_page_count(&next) || target || old_target!=SIZE_MAX) break;
+        // 作者 CSS 可能隐藏整个原始分片。范围查询继续，精确落点不得偷换到另一片。
+        // Author CSS may hide an entire raw slice. Continue range searches, never substitute another exact landing.
+        bool forward=slice==RE_CHAPTER_FIRST || (slice&~RE_CHAPTER_RANGE_INDEX)==RE_CHAPTER_FROM(0);
+        uint32_t index=re_chapter_slice(&next),count=re_chapter_slice_count(&next);
+        if (!forward && !backward) break;
+        re_chapter_reset(&next);
+        if ((forward && index+1==count) || (backward && !index)) { err=ESP_ERR_NOT_FOUND; break; }
+        slice=forward?RE_CHAPTER_FROM(index+1):RE_CHAPTER_THROUGH(index-1);
+    }
+    ttf_font_select(previous_slot);
+    if (err!=ESP_OK) { history_reset(&work); return err; }
+    slice_projection_t projected={.dom=re_chapter_dom(&next)};
+    re_position_map_t map={0},legacy_map={0};
+    size_t text_size=0;
+    const uint32_t pages=re_chapter_page_count(&next);
+    char *text=NULL;
+    err=ESP_ERR_INVALID_STATE;
+    if (!pages || !re_dom_is_slice(projected.dom) || ((shadow || identity) && metrics.missing)) goto discard;
+    if (identity && re_chapter_slice_count(&next)!=1u) { err=ESP_ERR_NOT_SUPPORTED; goto discard; }
+    for (uint32_t id=1;id<re_dom_count(projected.dom);++id) {
+        const re_node_t *node=re_dom_node(projected.dom,id);
+        re_dom_image_t src;
+        if (!(node->flags&RE_NODE_HIDDEN) && re_dom_image(projected.dom,id,&src) && src.src && *src.src) ++projected.cap;
+    }
+    const bool by_index=!re_chapter_page(&next,0);
+    if (by_index && projected.cap) { err=ESP_ERR_NOT_SUPPORTED; goto discard; }
+    if (projected.cap && !(projected.assets=re_arena_calloc(&next.storage,projected.cap,sizeof(*projected.assets)))) goto oom;
+    err=re_position_slice_project(projected.dom,true,identity,NULL,0,&text_size,NULL,NULL);
+    if (err!=ESP_OK) goto discard;
+    text=heap_caps_malloc(text_size+1,PSRAM_CAPS);
+    if (!text) goto oom;
+    err=re_position_slice_project(projected.dom,true,identity,text,text_size+1,&text_size,project_slice_asset,&projected);
+    if (err!=ESP_OK) goto discard;
+    err=re_position_map_build_slice(&map,&next.storage,projected.dom,text,(uint32_t)text_size,
+        projected.cap?skip_slice_asset:NULL,&projected);
+    if (err!=ESP_OK) goto discard;
+    if (identity) {
+        identity_link_proof_t proof={.dom=projected.dom,.doc=doc,.styles=re_chapter_styles(&next),.map=&map,.text=text,
+            .projection=&projected,.fragment=fragment};
+        for (uint32_t i=1;i<re_dom_count(projected.dom);++i)
+            if (re_dom_node(projected.dom,i)->tag==RE_TAG_A && re_dom_attr(projected.dom,i,"href")) ++proof.remaining;
+        err=book_source_verify_projection(doc,fragment,text,text_size,
+            proof.remaining || projected.count?identity_prose_site:NULL,&proof);
+        if (err==ESP_OK && (proof.remaining || proof.image_next!=projected.count)) err=ESP_ERR_NOT_SUPPORTED;
+        if (err!=ESP_OK) goto discard;
+    }
+    if (identity) legacy_map=map;
+    // 片内坐标只用于原切片的重排：候选必须逐字节证明同一投影，不能把它再解释成导航偏移。
+    // A local offset is for same-slice reflow only: prove the complete projected bytes before using it, never interpret it as a navigation offset.
+    if (local_target!=SIZE_MAX && (local_target>text_size || text_size!=s_len || memcmp(text,s_text,text_size))) {
+        err=ESP_ERR_INVALID_STATE; goto discard;
+    }
+    if (projected.cap && s_images_visible) {
+        projected.images=heap_caps_calloc(projected.cap,sizeof(*projected.images),PSRAM_CAPS);
+        if (!projected.images) goto oom;
+    }
+    uint32_t previous=RE_DOM_NO_OFFSET;
+    for (uint32_t i=0;i<pages;++i) {
+        const re_page_t *paint=re_chapter_page(&next,i);
+        err=ESP_ERR_INVALID_STATE;
+        if ((!by_index && !paint) || !seal_mapped_page(&next,i,fragment,&map,projected.assets,projected.count,text_size,&previous)) goto discard;
+        if (projected.images) {
+            projected.page_key=(uint32_t)i<<IMAGE_PAGE_SHIFT;
+            re_paint_cursor_t cursor;
+            bool done=false;
+            re_paint_begin(paint,&cursor);
+            err=re_paint_replay(&cursor,UINT32_MAX,project_slice_command,&projected,&done);
+            if (err!=ESP_OK) goto discard;
+        }
+    }
+    if (comic) {
+        err=ESP_ERR_NOT_SUPPORTED;
+        if (pages!=1 || projected.used!=1) goto discard;
+        const native_probe_t *probe=native_image_probe(&metrics,projected.assets[0].path);
+        if (!probe) goto discard;
+        int w=probe->width,h=probe->height;
+        fit_art(&w,&h,rect.width>s_image_bleed_width?rect.width:s_image_bleed_width,rect.height);
+        projected.images[0].width=w; projected.images[0].height=h; projected.images[0].y=0;
+    }
+    if (shadow) {
+        legacy_slice_choice_t replay={.doc=doc,.old=shadow,.projection=&projected,.image_next=legacy.selected_image,
+            .image_block=legacy.selected_block,.link_next=legacy.selected_link,.observe_links=legacy.selected_links,.proof=legacy.selected_start};
+        legacy_slice_input_t input={.bytes=shadow->utf8,.begin=legacy.selected_start.old_at,
+            .end=legacy.selected_start.old_at+legacy.selected_size};
+        if (work.view.bytes) { input.bytes=work.view.bytes; input.base=work.view.begin; }
+        const re_position_source_t source={legacy_slice_input,&input,input.end};
+        err=match_slice_events(&replay,re_chapter_slice(&next),projected.dom,&source,projected.count!=0,&legacy_map,&next.storage);
+        if (err!=ESP_OK) goto discard;
+        if ((!legacy_map.count && !projected.count) || legacy_map.old_end-legacy_map.old_start!=legacy.selected_size ||
+            replay.image_next-legacy.selected_image!=projected.count) {
+            err=ESP_ERR_NOT_SUPPORTED; goto discard;
+        }
+        if (legacy_map.old_end==legacy.proof.old_at) legacy_map.old_end=shadow_len;
+    }
+    if (target || old_target!=SIZE_MAX || local_target!=SIZE_MAX) {
+        uint32_t old;
+        err=ESP_ERR_NOT_FOUND;
+        if (local_target!=SIZE_MAX) old=(uint32_t)local_target;
+        else if (target) {
+            if (!restore_landing(projected.dom,target,fragment,&map,projected.assets,projected.count,(uint32_t)text_size,&old)) goto discard;
+            if (shadow || identity) {
+                // 恢复原切片时，两种坐标必须落到同一旧字节；不接受靠近但不同的落点。
+                // A rollback into the original slice requires both coordinates to identify the same legacy byte.
+                if (shadow && old_target!=SIZE_MAX) {
+                    const native_asset_t *asset=slice_asset_offset(projected.assets,projected.count,old,false);
+                    uint32_t legacy_byte;
+                    if (asset ? (asset->old!=old || asset->legacy_at!=old_target) :
+                        (!convert_slice_offset(&map,&legacy_map,old,&legacy_byte) || legacy_byte!=old_target)) goto discard;
+                }
+                re_xp_target_t hit=re_xpointer_resolve(projected.dom,fragment,target);
+                const re_css_styles_t *styles=re_chapter_styles(&next);
+                if (!hit.node || !hybrid_visible(projected.dom,styles,hit.node) ||
+                    (target->flags==RE_XP_ELEMENT && (hit.match!=RE_XP_EXACT ||
+                        (asset_index(projected.assets,projected.count,hit.node)>=0?!s_images_visible:
+                         !hybrid_visible(projected.dom,styles,re_dom_next_text(projected.dom,hit.node)))))) goto discard;
+            }
+        } else if (identity) {
+            old=(uint32_t)(old_target>text_size?text_size:old_target);
+            while (old && old<text_size && ((uint8_t)text[old]&0xc0u)==0x80u) --old;
+        }
+        else {
+            // 凭证读取只知道绝对偏移；用已复验窗口归整到历史 UTF-8 字符起点。
+            // The receipt only knew the absolute byte. Align it using the validated historical UTF-8 window.
+            if (receipt && old_target>=work.view.begin && old_target<work.view.end) {
+                while (old_target>work.view.begin && ((uint8_t)work.view.bytes[old_target-work.view.begin]&0xc0u)==0x80u)
+                    --old_target;
+            }
+            const native_asset_t *asset=slice_asset_offset(projected.assets,projected.count,(uint32_t)old_target,true);
+            if (asset) {
+                if (old_target!=asset->legacy_at || !s_images_visible ||
+                    !hybrid_visible(projected.dom,re_chapter_styles(&next),asset->node)) goto discard;
+                old=asset->old;
+            } else if (old_target==shadow_len) old=(uint32_t)text_size;
+            else {
+                uint32_t logical;
+                if (!re_position_to_dom(&legacy_map,(uint32_t)old_target,&logical) || !re_position_to_old(&map,logical,&old)) goto discard;
+                uint32_t node=re_dom_text_seek(projected.dom,logical,NULL);
+                if (!node || !hybrid_visible(projected.dom,re_chapter_styles(&next),node)) goto discard;
+            }
+        }
+        size_t lo=0,hi=pages;
+        while (lo+1<hi) {
+            size_t mid=lo+(hi-lo)/2;
+            if (re_chapter_page_byte(&next,(uint32_t)mid)<=old) lo=mid; else hi=mid;
+        }
+        target_page=(uint32_t)lo;
+    } else if (backward) {
+        // 倒翻时先物化实际落点，再替换已显示的页。/ Materialize the final page before replacing the visible page on a backward turn.
+        target_page=pages-1;
+    }
+    if (by_index) {
+        err=re_chapter_materialize(&next,target_page,&options,&view);
+        if (err!=ESP_OK) goto discard;
+    }
+    // 任何旧坐标片都必须先备好窗口；不能用整章正文掩盖分配失败。/ Every compatible slice needs its window before commit, even under pressure.
+    if (shadow && !receipt) {
+        err=history_capture_view(&work,&legacy,history!=NULL);
+        if (err!=ESP_OK) goto discard;
+    }
+    publish_native_chapter(&next,&view,&metrics.fonts,text,text_size,rect,px,pages,target_page);
+    if (shadow && shadow->link_count) {
+        s_links=shadow->links; s_link_count=shadow->link_count;
+        s_native_strings=shadow->strings; s_native_strings_len=shadow->strings_len;
+    }
+    s_native[0].map=map;
+    s_slice_legacy=legacy_map; s_slice_identity=identity;
+    s_history_view=work.view; work.view=(slice_history_view_t){0};
+    if (history && work.capture) { *history=work.capture; work.capture=NULL; }
+    history_reset(&work);
+    s_native_doc=doc; s_native_fragment=s_native[0].physical=fragment; s_native_assets=projected.assets; s_native_asset_count=projected.count;
+    s_images=projected.images; s_image_count=projected.used; s_image_capacity=projected.cap;
+    *out=(html_text_t){.utf8=text,.len=text_size};
+    *page=target_page;
+    return ESP_OK;
+oom:
+    err=ESP_ERR_NO_MEM;
+discard:
+    history_reset(&work); free(projected.images); free(text); re_chapter_reset(&next);
+    return err;
+}
+
+typedef struct { size_t index; const re_page_t *page; const re_position_map_t *map; } native_draw_context_t;
+static bool lookup_native_image(void *ctx,const re_page_t *p,const re_paint_cmd_t *c,re_img_view_t *view) {
+    (void)p;
+    const native_draw_context_t *draw=ctx;
+    if (!s_native_pixels) return false;
+    const size_t a=page_image_begin(draw->index);
+    const uint32_t key=((uint32_t)draw->index<<IMAGE_PAGE_SHIFT)|c->node;
+    for (size_t at=a;at<s_image_count && (s_images[at].page_and_node>>IMAGE_PAGE_SHIFT)==draw->index;++at) if (s_images[at].page_and_node==key) {
+        uint16_t width=0,height=0;
+        const uint8_t *pixels=s_native_pixels(draw->index,(unsigned)(at-a),&width,&height);
+        if (!pixels || !width || !height) return false;
+        *view=(re_img_view_t){pixels,width,height,(uint16_t)((width+1u)/2u)};
+        return true;
+    }
+    return false;
+}
+
+static void record_native_glyph(void *ctx,uint32_t node,const ttf_glyph_position_t *p) {
+    const native_draw_context_t *draw=ctx;
+    const re_page_t *page=draw->page;
+    const re_position_map_t *map=draw->map;
+    uint32_t offset=re_dom_text_offset(re_page_dom(page),node);
+    if (offset==RE_DOM_NO_OFFSET || p->width<=0 || p->height<=0) return;
+    const re_node_t *n=re_dom_node(re_page_dom(page),node);
+    if (p->start>=n->text_len || (map->count && p->end>n->text_len)) return;
+    ttf_glyph_position_t cell=*p;
+    if (map->count) {
+        uint32_t start,end;
+        if (!re_position_old_span(map,offset+(uint32_t)p->start,offset+(uint32_t)p->end,&start,&end)) return;
+        cell.start=start; cell.end=end;
+        s_glyph_base=0; s_line_source_bytes=s_len;
+    } else {
+        s_glyph_base=offset; s_line_source_bytes=n->text_len;
+    }
+    record_glyph(NULL,&cell);
+}
+static esp_err_t draw_native_instruction(void *ctx,const re_page_t *page,const re_paint_cmd_t *c) {
+    if (c->kind!=RE_PAINT_READING_GUIDE) {
+        if (s_native_flow_text && c->kind==RE_PAINT_BLOCK_IMG && !c->box.y && s_image_bleed_width && s_legacy_art_top_gap) {
+            // 只移墨迹，不改变插图槽和题头坐标；整页、分片同走此回放。
+            // Shift ink only, leaving slots and the heading intact; both draw paths replay this.
+            re_paint_cmd_t moved=*c;
+            moved.box.y=(int16_t)-s_legacy_art_top_gap;
+            return reader_native_emit(ctx,page,&moved);
+        }
+        return reader_native_emit(ctx,page,c);
+    }
+    if (!s_reading_line) return ESP_OK;
+    const reader_native_draw_t *d=ctx;
+    const bool vertical=(c->flags&RE_PAINT_VERTICAL)!=0;
+    EpdRect r={d->x+c->box.x,d->y+c->box.y,c->box.w,c->box.h};
+    // 导读线在对应文字之前绘制，偏移或底部裁切不会抹掉文字。
+    // Paint the guide before its text so offsets and clamps cannot erase glyphs.
+    if (vertical) {
+        r.x+=s_reading_line_offset;
+        if (r.x<d->x+c->baseline) r.x=d->x+c->baseline;
+        if (r.x>d->x+s_rect.width-2) r.x=d->x+s_rect.width-2;
+        if (r.x<d->x+c->baseline) return ESP_OK;
+    } else {
+        r.y+=s_reading_line_offset;
+        if (r.y<d->y) r.y=d->y;
+        if (r.y>d->y+s_rect.height-2) r.y=d->y+s_rect.height-2;
+    }
+    const int origin=vertical?d->y:d->x;
+    draw_reading_guide(d->fb,r,(reading_guide_span_t){origin+(int)c->offset,origin+(int)c->length,vertical});
+    return ESP_OK;
+}
+static bool draw_native_text(uint8_t *fb,size_t index,EpdRect rect,book_layout_draw_cursor_t *idle) {
+    const re_page_t *p=native_page(index);
+    if (!p) return false;
+    reader_native_fonts_t fonts=s_native_fonts;
+    // 抗锯齿和笔画可只重绘；读取当前字库参数，不额外重排。
+    // Antialiasing and stroke can repaint without layout; use the current face settings.
+    fonts.antialias=ttf_get_antialias();fonts.stroke=(int8_t)ttf_get_stroke_adjust_fine();
+    native_draw_context_t context={index,p,&native_part(index,false)->map};
+    reader_native_draw_t d={.fb=fb,.x=rect.x,.y=rect.y,.night_ink=s_reading_line_monochrome,.fonts=&fonts,.ctx=&context,
+                             .image=lookup_native_image,
+                             .glyph=s_glyph_out&&s_glyph_out->glyphs?record_native_glyph:NULL};
+    re_paint_cursor_t once;
+    re_paint_cursor_t *cursor=idle?&idle->native:&once;
+    if (!idle||!idle->started) re_paint_begin(p,cursor);
+    bool done=false;
+    do {
+        esp_err_t err=re_paint_replay(cursor,idle?8:128,draw_native_instruction,&d,&done);
+        if (err!=ESP_OK) { if(idle)idle->failed=true;return true; }
+    } while(!done&&!idle);
+    if (idle) { idle->started=true;idle->complete=done; }
+    return true;
+}
+
+static bool __attribute__((cold)) build_flow(const html_text_t *content,EpdRect rect,int px,
+                         const struct re_doc *doc,const struct re_doc *alternate,uint16_t fragment) {
+    const char *utf8=content->utf8;
+    const size_t len=content->len,count=content->count;
+    const html_slice_block_t *ranges=content->slice_blocks;
 #if CONFIG_READER_PERF
     READER_PERF_SCOPE(READER_PERF_LAYOUT);
 #endif
     book_layout_free();
-    if ((!utf8 && len) || len == SIZE_MAX || s_lead_skip > len || s_lead_height >= (unsigned)rect.height ||
+    if ((!utf8 && len) || len == SIZE_MAX ||
         px <= 0 || px > INT_MAX / 3 ||
-        rect.width <= 0 || rect.height <= 0 || rect.x < 0 || rect.y < 0 ||
-        rect.x > INT_MAX - rect.width || rect.y > INT_MAX - rect.height) return false;
-    if (s_lead_start && (s_lead_start >= s_lead_skip || !has_chapter_lead())) return false;
+        !valid_layout_rect(rect)) return false;
     ttf_font_select(TTF_FONT_SLOT_SYSTEM);
     int line_height = line_height_for(px);
     if (line_height > rect.height) return false;
     for (size_t off = 0; off < len;) {
-        size_t n = codepoint_size(utf8 + off, len - off);
+        size_t n = re_utf8_read_nonzero(utf8 + off, len - off, NULL);
         if (!n) return false;
         off += n;
     }
-    if (count) {
-        if (!blocks || count > HTML_TEXT_MAX_BLOCKS) return false;
-        size_t expected = 0;
-        for (size_t i = 0; i < count; ++i) {
-            const blk_t* b = &blocks[i];
-            if (b->offset != expected || b->offset >= len || !b->len || b->len > len - b->offset ||
-                ((unsigned char)utf8[b->offset] & 0xc0) == 0x80) return false;
-            size_t end = b->offset + b->len;
-            if (i + 1 < count) {
-                if (end >= len || utf8[end] != '\n') return false;
-                expected = end + 1;
-            } else if (end != len) return false;
-        }
+    if ((count && !ranges) || count>HTML_TEXT_MAX_BLOCKS || content->change_count>count ||
+        (content->change_count && !content->changes)) return false;
+    size_t expected=0,next=0,art=0;
+    html_flow_change_t attrs={0};
+    for (size_t i=0;i<count;++i) {
+        const html_slice_block_t *span=&ranges[i];
+        const size_t end=html_span_end(span);
+        if (span->start!=expected || expected>=end || end>len || ((uint8_t)utf8[expected]&0xc0)==0x80 ||
+            (i+1<count?(end==len || utf8[end]!='\n'):end!=len) || html_span_level(span)>6) return false;
+        if (next<content->change_count && content->changes[next].first==i) attrs=content->changes[next++];
+        if (attrs.align>2) return false;
+        if (span->end_flags&HTML_SLICE_IMAGE) {
+            if (attrs.art!=++art) return false;
+        } else if (attrs.art) return false;
+        expected=end+1;
     }
-    s_blocks = blocks;
-    s_block_count = count;
+    if (next!=content->change_count || art!=content->image_count || art>INT16_MAX || (art && !content->images)) return false;
+    s_ranges=ranges;
+    s_range_count=count;
+    s_changes=content->changes;
+    s_change_count=content->change_count;
     s_text = utf8;
     s_len = len;
     s_px = px;
     s_rect = rect;
     resolve_image_rect();
-    s_line_capacity = len + 1 < 256 ? len + 1 : 256;
-    s_line = heap_caps_malloc(s_line_capacity, PSRAM_CAPS);
-    for (unsigned i = 0; s_glyph_enabled && i < 2; ++i)
-        s_glyph_maps[i].glyphs = heap_caps_malloc(BOOK_LAYOUT_GLYPH_MAX * sizeof(book_layout_glyph_t), PSRAM_CAPS);
-    size_t off = s_lead_start ? 0 : s_lead_skip;
-    if (!s_line) goto fail;
-    if (s_vertical) {
-        if (!build_vertical(len)) goto fail;
-        ttf_font_select(TTF_FONT_SLOT_SYSTEM);
+    if (doc && count &&
+        ((alternate && build_hybrid_markup(alternate,doc,fragment,content,rect,px,line_height)) ||
+         build_native_markup(doc,fragment,fragment,content,rect,px,line_height,NULL) ||
+         build_native_flow(content,rect,px,line_height))) {
+        // 成功采用原书 DOM 同样预留受压重排空间，不必先开一章平铺正文。
+        // Admit recovery reserve after authored DOM success too; no need to open projected markup first.
+        if (s_native_doc) prime_text_bank(len,count,!s_bounded_view.page);
+        allocate_glyph_maps();
         return true;
     }
-    size_t visible_off = skip_image_spacing(off);
-    if (visible_off < len) off = visible_off;
-    else if (!s_images_visible) {
-        // 纯插图章节仍保留可检测的插图页，让跨章跳过逻辑继续前进。
-        // Image-only chapters keep a detectable image page for the chapter-skip path.
-        for (size_t i = 0; i < count; ++i)
-            if (blocks[i].image >= 0 && blocks[i].offset >= off) { off = blocks[i].offset; break; }
+    const size_t first=skip_image_spacing(0);
+    // 空白和全隐藏章没有待排文字；保留历史页首和隐藏图跳章语义，不申请页表或度量缓冲。
+    // No ink remains in a blank or fully hidden chapter. Keep its old anchor and hidden-art navigation without allocating a layout table.
+    if (first==len) {
+        s_empty_offset=0;
+        if (!s_images_visible) for (size_t i=0;i<count;++i) {
+            if (ranges[i].end_flags&HTML_SLICE_IMAGE) { s_empty_offset=ranges[i].start; break; }
+        }
+        goto single_page;
     }
-    if (!append_page(off)) goto fail;
-    if (!s_lead_start && has_chapter_lead()) s_lead_page = 0;
-    int64_t used = s_lead_page == 0 ? s_lead_height : 0;
-    // 上一段留下的段距，还没决定是否落在本页：页底放不下时压缩到剩余空间。
-    // Gap from the previous paragraph, not yet committed: at the page bottom it shrinks to the
-    // space that is left instead of pushing the next line over.
-    int64_t pending_gap = 0;
-    while (off < len) {
-        if (s_lead_start && s_lead_page == SIZE_MAX && off >= s_lead_start) {
-            // 小幅首图下放得下题头就同页排；未知尺寸或满页图片后另起题头页。
-            // Keep the band below short opener art on the same page; start a new page after full or unknown art.
-            if (s_page_img_start[s_count - 1] < s_image_count && used + s_lead_height <= rect.height) {
-                s_lead_page = s_count - 1;
-                s_lead_y = (int)used;
-            } else {
-                if (!begin_deferred_lead(used)) goto fail;
-                used = 0;
-            }
-            used += s_lead_height;
-            pending_gap = 0;
-            off = s_lead_skip;
-            continue;
-        }
-        size_t visible = skip_image_spacing(off);
-        if (visible != off) { off = visible; continue; }
-        const blk_t* block = block_at(off);
-        if (block && block->image >= 0 && off == block->offset) {
-            used += pending_gap;
-            pending_gap = 0;
-            int img_w = 0, img_h = 0;
-            if (image_display_size(block->image, &img_w, &img_h)) {
-                // 图是页面流里的一个块：放得下就留在本页，文字接着图下面排；放不下才翻页。
-                // An image is one block in the page flow: keep it on this page when it fits and
-                // let the text continue below it; only start a new page when it does not fit.
-                if (used && used + img_h > s_image_rect.height) {
-                    if (!append_page(off)) goto fail;
-                    used = 0;
-                }
-                if (!record_page_image(block->image, (int)used, img_w, img_h)) goto fail;
-                used += img_h + px / 2;  // 图下留半个行高 / half a line under the image
-            } else {
-                // 取不到尺寸时退回整页显示，保证纯插图章节仍可被跨章跳过逻辑识别。
-                // Without dimensions, fall back to a whole-page image so an image-only chapter
-                // stays detectable by the chapter-skip path.
-                if (used && !append_page(off)) goto fail;
-                used = rect.height;
-            }
-            off = block->offset + block->len;
-            if (off < len && utf8[off] == '\n') ++off;
-            continue;
-        }
-        size_t next;
-        bool paragraph_end, heading;
-        int line_px, line_width, indent, margin_before, margin_after;
-        uint8_t align;
-        if (!take_line(off, s_rect.width, right_slack(), &next, &paragraph_end, &line_px, &heading,
-                       &line_width, &indent, &align, &margin_before, &margin_after,
-                       NULL, NULL)) goto fail;
-        (void)line_width; (void)indent; (void)align;
-        slot_select_for(off);
-        int line_em = line_em_for(line_px);
-        line_height = line_height_for(line_px);
-        if (line_height > rect.height) goto fail;
-        // 页底按字身高度判定，不按整行盒：行盒尾部那段行距是不可见留白，属于页脚侧边距，
-        // 不该把这一行挤到下一页。行盒底允许悬出正文底，墨迹仍在版心内。
-        // Page-bottom fit uses the glyph body height, not the whole line box: the box's trailing
-        // leading is invisible margin on the footer side and must not push this line over. The
-        // box bottom may hang below the body while the ink stays inside.
-        int leading = used ? margin_before : 0;
-        if (used + leading + line_em > rect.height) {
-            if (!append_page(off)) goto fail;
-            used = 0;
-            leading = 0;
-            pending_gap = 0;
-        }
-        int64_t gap = pending_gap;
-        int64_t room = (int64_t)rect.height - used - leading - line_em;
-        // 段距落在页底时压缩到剩余空间，不把下一段首行推到下一页。
-        // A paragraph gap that lands at the page bottom shrinks to the space left instead of
-        // pushing the next paragraph's first line over.
-        if (gap > room) gap = room;
-        used += gap + leading;
-        pending_gap = 0;
-        used += line_height;
-        if (paragraph_end) pending_gap = gap_for(line_height, heading) + margin_after;
-        off = next;
+    // 纯单图（包括漫画）复用静态页首，只为可探测的图元分配。/ A sole image, including comics, only allocates a record if measured.
+    if (count==1 && art) {
+        int width, height;
+        if (image_block_visible(ranges) && image_display_size(0, &width, &height) &&
+            !record_page_image(0, 0, 0, width, height)) goto fail;
+        s_empty_offset=0;
+        goto single_page;
     }
-    // 测量会按 run 移动游标；还回去，后面的界面与状态栏仍从系统字体起。
-    // Measuring moves the cursor across spans; hand it back so the UI and status bar still
-    // start from the system face.
-    ttf_font_select(TTF_FONT_SLOT_SYSTEM);
+    // 混排漫画仍需分页；不进作者布局时使用相同的原生投影和索引。
+    // Multi-item comics still need pages; use the same native projection and index if authored layout is bypassed.
+    if (!doc && count && build_native_flow(content,rect,px,line_height)) {
+        allocate_glyph_maps();
+        return true;
+    }
+    goto fail;
+single_page:
+    s_pages=&s_empty_offset;
+    s_count=1;
     return true;
 fail:
     ttf_font_select(TTF_FONT_SLOT_SYSTEM);
@@ -1318,337 +2950,406 @@ fail:
     return false;
 }
 
+static esp_err_t build_slice(const re_doc_t *doc,uint16_t fragment,uint32_t slice,const re_xpointer_t *target,
+    const html_text_t *meta,size_t old_target,size_t local_target,EpdRect rect,int px,html_text_t *out,size_t *page,
+    struct book_slice_history **history) {
+    if (!history || !*history || (*history)->used)
+        return build_slice_candidate(doc,fragment,slice,target,meta,old_target,local_target,rect,px,out,page,history);
+    // 先关闭书源读取，再让原生排版复验所有事件。只借临时正文，链接和图片始终来自已提交的元数据。
+    // Finish the read before native event verification. Only prose is temporary; borrow links and images from committed metadata.
+    if (!meta || meta->utf8 || doc!=book_active_doc()) return ESP_ERR_INVALID_STATE;
+    html_text_t fresh={0};
+    esp_err_t err=book_chapter_load_slice_proof(fragment,&fresh);
+    if (err==ESP_OK && (!fresh.utf8 || fresh.len!=meta->len || fresh.count!=meta->count ||
+        (fresh.count && (!fresh.slice_blocks || !meta->slice_blocks ||
+            memcmp(fresh.slice_blocks,meta->slice_blocks,fresh.count*sizeof(*meta->slice_blocks)))) ||
+        history_fingerprint(fresh.utf8,fresh.len)!=(*history)->body_fingerprint ||
+        (s_history_view.bytes && (s_history_view.end>fresh.len || memcmp(fresh.utf8+s_history_view.begin,
+            s_history_view.bytes,s_history_view.end-s_history_view.begin))))) err=ESP_ERR_INVALID_CRC;
+    if (err==ESP_OK) {
+        html_text_t proof=*meta;
+        proof.utf8=fresh.utf8; fresh.utf8=NULL;
+        html_text_free(&fresh);
+        if (!target && old_target<proof.len)
+            while (old_target && ((uint8_t)proof.utf8[old_target]&0xc0u)==0x80u) --old_target;
+        err=build_slice_candidate(doc,fragment,slice,target,&proof,old_target,local_target,rect,px,out,page,NULL);
+        free(proof.utf8);
+    } else html_text_free(&fresh);
+    return err;
+}
+
+esp_err_t book_layout_build_slice_history(const re_doc_t *doc,uint16_t fragment,uint32_t slice,const re_xpointer_t *target,
+    const html_text_t *shadow,size_t old_target,EpdRect rect,int px,html_text_t *out,size_t *page,
+    struct book_slice_history **history) {
+    if (slice==BOOK_LAYOUT_IDENTITY_SLICE ? shadow!=NULL : !shadow && old_target!=SIZE_MAX)
+        return ESP_ERR_NOT_SUPPORTED;
+    if (shadow && target && old_target!=SIZE_MAX && slice>RE_CHAPTER_RANGE_INDEX) return ESP_ERR_INVALID_ARG;
+    return build_slice(doc,fragment,slice,target,shadow,old_target,SIZE_MAX,rect,px,out,page,history);
+}
+#if defined(READER_NATIVE_TEXT_HOST)
+esp_err_t book_layout_build_slice(const re_doc_t *doc,uint16_t fragment,uint32_t slice,const re_xpointer_t *target,
+    const html_text_t *shadow,size_t old_target,EpdRect rect,int px,html_text_t *out,size_t *page) {
+    return book_layout_build_slice_history(doc,fragment,slice,target,shadow,old_target,rect,px,out,page,NULL);
+}
+#endif
+esp_err_t book_layout_reflow_slice_history(const re_doc_t *doc,const html_text_t *shadow,size_t offset,
+    EpdRect rect,int px,html_text_t *out,size_t *page,struct book_slice_history **history) {
+    uint32_t slice;
+    if (doc!=s_native_doc || offset>s_len || !book_layout_slice_info(&slice,NULL,NULL)) return ESP_ERR_INVALID_STATE;
+    if (book_layout_slice_is_identity()) slice=BOOK_LAYOUT_IDENTITY_SLICE;
+    return build_slice(doc,s_native_fragment,slice,NULL,shadow,SIZE_MAX,offset,rect,px,out,page,history);
+}
+const char *book_layout_slice_history_window(const void *ctx,size_t begin,size_t end) {
+    (void)ctx;
+    return s_history_view.bytes && begin>=s_history_view.begin && begin<end && end<=s_history_view.end?
+        s_history_view.bytes+(begin-s_history_view.begin):NULL;
+}
+bool book_layout_slice_is_identity(void) {
+    return s_slice_identity;
+}
+bool book_layout_slice_has_legacy_coordinates(void) {
+    return s_slice_legacy.old_end!=0;
+}
+bool book_layout_slice_contains_legacy(uint32_t start,uint32_t end) {
+    return start<end && start>=s_slice_legacy.old_start && end<=s_slice_legacy.old_end;
+}
+static __attribute__((noinline)) bool identity_boundary(uint32_t at) {
+    return at==s_len || (at<s_len && ((uint8_t)s_text[at]&0xc0u)!=0x80u);
+}
+static __attribute__((noinline)) bool slice_coordinate(uint32_t at,uint32_t *out,bool from_old) {
+    if (!out) return false;
+    if (s_slice_identity) {
+        if (!identity_boundary(at)) return false;
+        *out=at;
+        return true;
+    }
+    const uint32_t old_end=s_slice_legacy.old_end;
+    if (!old_end) return false;
+    if (at==(from_old?old_end:s_len)) {
+        // 双端共享的字节属于后继片；仅尾片接受本章结束坐标。/ A shared endpoint belongs to the next slice, except at chapter EOF.
+        if (from_old && re_chapter_slice(&s_native[0].chapter)+1<re_chapter_slice_count(&s_native[0].chapter)) return false;
+        *out=from_old?(uint32_t)s_len:old_end;
+        return true;
+    }
+    const native_asset_t *asset=slice_asset_offset(s_native_assets,s_native_asset_count,at,from_old);
+    if (asset) {
+        if (at!=(from_old?asset->legacy_at:asset->old)) return false;
+        *out=from_old?asset->old:asset->legacy_at;
+        return true;
+    }
+    const re_position_map_t *local=&s_native[0].map;
+    return from_old?convert_slice_offset(&s_slice_legacy,local,at,out):convert_slice_offset(local,&s_slice_legacy,at,out);
+}
+bool book_layout_slice_legacy_offset(uint32_t local,uint32_t *old) {
+    return slice_coordinate(local,old,false);
+}
+bool book_layout_slice_local_offset(uint32_t old,uint32_t *local) {
+    return slice_coordinate(old,local,true);
+}
+static bool identity_range(const uint32_t *start,const uint32_t *end) {
+    return start && end && *start<*end && identity_boundary(*start) && identity_boundary(*end);
+}
+bool book_layout_slice_legacy_range(uint32_t *start,uint32_t *end) {
+    if (book_layout_slice_is_identity()) return identity_range(start,end);
+    return convert_slice_range(&s_native[0].map,&s_slice_legacy,start,end);
+}
+bool book_layout_slice_local_range(uint32_t *start,uint32_t *end,bool clip) {
+    if (!start || !end || !s_slice_legacy.count) return false;
+    uint32_t a=*start,b=*end;
+    if (clip) {
+        if (a<s_slice_legacy.old_start) a=s_slice_legacy.old_start;
+        if (b>s_slice_legacy.old_end) b=s_slice_legacy.old_end;
+    }
+    if (!(book_layout_slice_is_identity()?identity_range(&a,&b):convert_slice_range(&s_slice_legacy,&s_native[0].map,&a,&b))) return false;
+    *start=a; *end=b;
+    return true;
+}
+bool book_layout_slice_text_offset(uint32_t local,uint32_t *logical) {
+    return re_dom_is_slice(re_chapter_dom(&s_native[0].chapter)) && re_position_to_dom(&s_native[0].map,local,logical);
+}
+
+bool book_layout_slice_info(uint32_t *index,uint32_t *count,uint32_t *text_base) {
+    const re_dom_t *dom=re_chapter_dom(&s_native[0].chapter);
+    if (!s_native_doc || !re_dom_is_slice(dom)) return false;
+    if (index) *index=re_chapter_slice(&s_native[0].chapter);
+    if (count) *count=re_chapter_slice_count(&s_native[0].chapter);
+    if (text_base) *text_base=re_dom_text_start(dom);
+    return true;
+}
+
+bool book_layout_slice_bytes(uint32_t *begin,uint32_t *end) {
+    return s_native_doc && re_chapter_slice_bytes(&s_native[0].chapter,begin,end);
+}
+
+void book_layout_set_native_heading(uint8_t theme,uint8_t px) {
+    s_native_heading=theme<=4?theme:0;
+    s_native_heading_px=px;
+}
+
+void book_layout_set_native_face(unsigned slot,uint32_t key) {
+    if (slot && slot<TTF_FONT_SLOTS) s_native_faces[slot]=key;
+}
+
+bool book_layout_build_hybrid_doc(const struct re_doc *doc,const struct re_doc *alternate,uint16_t fragment,
+                                  const html_text_t *content,EpdRect rect,int px) {
+    return content && build_flow(content,rect,px,doc,alternate,fragment);
+}
+bool book_layout_build_doc(const struct re_doc *doc,uint16_t fragment,const html_text_t *content,EpdRect rect,int px) {
+    return book_layout_build_hybrid_doc(doc,NULL,fragment,content,rect,px);
+}
+
 size_t book_layout_page_count(void) { return s_count; }
 
 size_t book_layout_page_start_offset(size_t page) {
-    return page < s_count ? s_pages[page] : s_len;
+    if (page>=s_count) return s_len;
+    if (!s_pages) {
+        const native_part_t *part=native_part(page,false);
+        return re_chapter_page_byte(&part->chapter,(uint32_t)(page-part->first));
+    }
+    return s_pages[page];
 }
 
-bool book_layout_page_has_chapter_lead(size_t page) {
-    return page < s_count && page == s_lead_page;
+void book_layout_set_native_image_pixels(book_layout_image_pixels_fn fn) {
+    s_native_pixels=fn;
 }
 
-int book_layout_chapter_lead_y(size_t page) {
-    return book_layout_page_has_chapter_lead(page) ? s_lead_y : 0;
+void book_layout_set_native_image_source_dims(book_layout_image_source_dims_fn fn) {
+    s_native_dims=fn;
 }
 
-size_t book_layout_page_text_start_offset(size_t page) {
-    size_t off = book_layout_page_start_offset(page);
-    return book_layout_page_has_chapter_lead(page) && off < s_lead_skip ? s_lead_skip : off;
+const char *book_layout_native_image_path(size_t page,unsigned slot) {
+    const layout_image_t *image=page_image_at(page,slot);
+    if (!image || !native_page(page)) return NULL;
+    int index=native_asset_index(image->page_and_node&IMAGE_NODE_MASK);
+    return index>=0?s_native_assets[index].path:NULL;
+}
+
+bool book_layout_page_ready(size_t page) {
+    if (page>=s_count) return false;
+    return !s_bounded_view.page || page==s_bounded_page;
+}
+
+bool book_layout_can_prefetch_page(size_t page) {
+    return book_layout_page_ready(page);
+}
+
+int book_layout_prefetch_step(size_t page) {
+    if (book_layout_page_ready(page)) return 1;
+    return -1;
+}
+
+bool book_layout_prepare_page(size_t page) {
+    if (page>=s_count) return false;
+    if (s_bounded_view.page && page!=s_bounded_page) {
+        if (!prepare_bounded_page((uint32_t)page,s_bounded_compat_breaks)) return false;
+        ++s_generation;
+    }
+    return true;
+}
+
+bool book_layout_uses_native(size_t page) {
+    return s_bounded_view.page?page<s_count:native_page(page)!=NULL;
+}
+
+bool book_layout_native_images(size_t page) {
+    return native_page(page) && book_layout_page_image_count(page)>0 && !book_is_epub_comic();
+}
+
+static uint16_t native_source_fragment(const native_part_t *part,uint16_t fragment) {
+    return s_native_doc?part->physical:fragment;
+}
+static const native_part_t *bind_position(re_xpointer_t *p,const re_xpointer_t *saved,uint16_t fragment) {
+    if (s_native_flow_text || !saved || saved->fragment!=fragment || (s_native_doc && fragment!=s_native_fragment)) return NULL;
+    if (s_native_hybrid) {
+        unsigned count=s_native_parts?s_native_parts:1u;
+        for (unsigned i=0;i<count;++i) {
+            const native_part_t *part=&s_native[i];
+            if (!re_xpointer_unpack_hybrid(saved,fragment,part->physical,p)) continue;
+            if (part->window.first) {
+                const re_xp_target_t target=re_xpointer_resolve(re_chapter_dom(&part->chapter),part->physical,p);
+                if (!target.node || !re_dom_window_contains(part->window,target.node)) return NULL;
+            }
+            return part;
+        }
+        return NULL;
+    }
+    if (saved->flags&RE_XP_HYBRID_KF8) return NULL;
+    *p=*saved;
+    return &s_native[0];
+}
+static bool identify_position(re_xpointer_t *p) {
+    return !s_native_hybrid || re_xpointer_pack_hybrid(p,s_native_fragment);
+}
+
+bool book_layout_native_position(size_t offset, uint16_t fragment, re_xpointer_t *out) {
+    const native_part_t *part=native_part(offset,true);
+    const re_dom_t *dom=re_chapter_dom(&part->chapter);
+    if (s_native_flow_text || offset>s_len || offset>UINT32_MAX || !out || !dom) return false;
+    if (s_native_doc && fragment!=s_native_fragment) return false;
+    const uint16_t physical=native_source_fragment(part,fragment);
+    size_t l=0,r=s_native_asset_count;
+    while (l<r) {
+        size_t m=l+(r-l)/2;
+        if (s_native_assets[m].old<offset) l=m+1; else r=m;
+    }
+    if (l<s_native_asset_count && s_native_assets[l].old==offset) {
+        if (!re_xpointer_make(dom,physical,s_native_assets[l].node,0,out) || out->flags!=RE_XP_ELEMENT) return false;
+        return identify_position(out);
+    }
+    uint32_t logical=(uint32_t)offset;
+    if (part->map.count && !re_position_to_dom(&part->map,logical,&logical)) return false;
+    if (part->window.first && offset==part->map.old_end) {
+        uint32_t inner=0;
+        uint32_t node=re_dom_text_seek(dom,logical-1,&inner);
+        if (!re_dom_window_contains(part->window,node) || !re_xpointer_make(dom,physical,node,inner+1,out)) return false;
+    } else if (!re_xpointer_from_text(dom,physical,logical,out) || out->text_off_hint!=logical) return false;
+    return identify_position(out);
+}
+
+bool book_layout_native_resolve(const re_xpointer_t *position,uint16_t fragment,size_t *offset) {
+    uint32_t old;
+    re_xpointer_t bound;
+    const native_part_t *part=bind_position(&bound,position,fragment);
+    if (!offset || !part || !restore_offset(re_chapter_dom(&part->chapter),&bound,native_source_fragment(part,fragment),
+        &part->map,s_native_assets,s_native_asset_count,&old) || old>s_len) return false;
+    *offset=old;
+    return true;
+}
+
+bool book_layout_native_landing(const re_xpointer_t *position,uint16_t fragment,size_t *offset) {
+    uint32_t old;
+    re_xpointer_t bound;
+    const native_part_t *part=bind_position(&bound,position,fragment);
+    if (!offset || !part || !restore_landing(re_chapter_dom(&part->chapter),&bound,native_source_fragment(part,fragment),
+        &part->map,s_native_assets,s_native_asset_count,(uint32_t)s_len,&old) ||
+        (s_native_parts>1 && native_part(old,true)!=part)) return false;
+    if (s_slice_legacy.old_end && bound.flags==RE_XP_ELEMENT) {
+        const re_dom_t *dom=re_chapter_dom(&part->chapter);
+        const native_asset_t *asset=slice_asset_offset(s_native_assets,s_native_asset_count,old,false);
+        if (asset && (!s_images_visible || !hybrid_visible(dom,re_chapter_styles(&part->chapter),asset->node))) return false;
+    }
+    *offset=old;
+    return true;
+}
+uint32_t book_layout_native_hit(size_t page,int x,int y,const re_dom_t **dom,const re_doc_t **doc,uint16_t *physical) {
+    if (!s_native_doc || page>=s_count) return 0;
+    const re_page_t *paint=native_page(page);
+    uint32_t hit=re_page_hit(paint,x-s_rect.x,y-s_rect.y);
+    if (hit) {
+        if (dom) *dom=re_page_dom(paint);
+        if (doc) *doc=s_native_doc;
+        if (physical) *physical=native_part(page,false)->physical;
+    }
+    return hit;
+}
+bool book_layout_hybrid_remote_target(const re_doc_t *doc,uint16_t origin,const char *href,
+    uint16_t *physical,uint16_t *legacy,uint32_t *source) {
+    if (!doc || doc!=s_native_doc || !s_native_hybrid || !href || !physical || !legacy || !source || !s_native_remote_count)
+        return false;
+    size_t fragment;
+    uint32_t offset;
+    if (!re_doc_link_target(doc,href,&fragment,&offset)) return false;
+    for (unsigned i=0;i<s_native_remote_count;++i) {
+        const native_remote_link_t *link=&s_native_remote_links[i];
+        if (link->origin==origin && link->physical==fragment && link->source==offset) {
+            *physical=link->physical; *legacy=link->legacy; *source=link->source;
+            return true;
+        }
+    }
+    return false;
+}
+bool book_layout_hybrid_link_target(const re_doc_t *doc,uint16_t origin,const char *href,
+    const re_dom_t **dom,uint16_t *physical,uint32_t *node) {
+    if (!doc || doc!=s_native_doc || !s_native_hybrid || s_native_parts<2 || !href || !dom || !physical || !node) return false;
+    for (unsigned i=0;i<s_native_parts;++i) if (s_native[i].physical==origin) {
+        const native_part_t *part=NULL;
+        uint32_t found=hybrid_target(doc,&s_native[i],s_native_parts,href,&part);
+        if (!found || !part) return false;
+        *dom=re_chapter_dom(&part->chapter); *physical=part->physical; *node=found;
+        return true;
+    }
+    return false;
+}
+uint32_t book_layout_native_family(unsigned slot) {
+    return slot<TTF_FONT_SLOTS?s_native_fonts.family[slot]:0;
+}
+
+bool book_layout_native_quote(uint16_t fragment,uint32_t hint,const char *quote,size_t length,re_xpointer_t *start,re_xpointer_t *end) {
+    const native_part_t *part=native_part(hint,true);
+    const re_dom_t *dom=re_chapter_dom(&part->chapter);
+    if (s_native_flow_text || !dom || !quote || !length || !start || !end || start==end || hint>s_len) return false;
+    uint32_t logical=hint;
+    if (part->map.count && (fragment!=s_native_fragment || !re_position_to_dom(&part->map,hint,&logical))) return false;
+    re_arena_t scratch;
+    re_arena_init(&scratch,RE_ARENA_BLOCK_SMALL,96u*1024u,RE_ARENA_READER_RESERVE);
+    re_xpointer_t a,b;
+    bool found=re_position_find_quote(&scratch,dom,native_source_fragment(part,fragment),logical,16u*1024u,
+        part->window.first?&part->map:NULL,quote,length,&a,&b)==ESP_OK &&
+        a.text_off_hint<b.text_off_hint && b.text_off_hint!=RE_XP_NO_HINT;
+    re_arena_reset(&scratch);
+    found=found && identify_position(&a) && identify_position(&b);
+    if (found) { *start=a; *end=b; }
+    return found;
+}
+
+bool book_layout_native_anchor_range(uint16_t fragment,uint32_t from,uint32_t to,re_xpointer_t *start,re_xpointer_t *end) {
+    const native_part_t *part=native_part(from,true);
+    const re_dom_t *dom=re_chapter_dom(&part->chapter);
+    if (s_native_flow_text || !dom || !start || !end || start==end || from>=to || to>s_len ||
+        (s_native_doc && fragment!=s_native_fragment)) return false;
+    if (native_part(to-1,true)!=part) return false;
+    uint32_t a=from,b=to-1;
+    if (part->map.count) {
+        uint32_t first,last,tail;
+        if (!re_position_to_dom(&part->map,from,&a) || !re_position_to_dom(&part->map,to-1,&b) ||
+            !re_position_old_span(&part->map,a,a+1,&first,&tail) || first!=from ||
+            !re_position_old_span(&part->map,b,b+1,&last,&tail) || tail!=to) return false;
+    }
+    uint32_t inner=0,node=re_dom_text_seek(dom,b,&inner);
+    re_xpointer_t left,right;
+    const uint16_t physical=native_source_fragment(part,fragment);
+    if (!node || !re_xpointer_from_text(dom,physical,a,&left) || left.text_off_hint!=a ||
+        !re_xpointer_make(dom,physical,node,inner+1,&right) || right.text_off_hint!=b+1 ||
+        (left.flags && left.flags!=RE_XP_HINT_ONLY) || (right.flags && right.flags!=RE_XP_HINT_ONLY)) return false;
+    if (!identify_position(&left) || !identify_position(&right)) return false;
+    *start=left; *end=right;
+    return true;
+}
+
+bool book_layout_native_range(uint16_t fragment,const re_xpointer_t *start,const re_xpointer_t *end,uint32_t *from,uint32_t *to) {
+    if (!from || !to || from==to || !start || !end || start->fragment!=fragment || end->fragment!=fragment) return false;
+    size_t old_begin;
+    if (!book_layout_native_resolve(start,fragment,&old_begin) || old_begin>UINT32_MAX) return false;
+    re_xpointer_t bound;
+    const native_part_t *part=bind_position(&bound,end,fragment);
+    if (!part || !re_xpointer_same_origin(start,end)) return false;
+    const re_dom_t *dom=re_chapter_dom(&part->chapter);
+    re_xp_target_t tail=re_xpointer_resolve(dom,native_source_fragment(part,fragment),&bound);
+    uint32_t logical,old_end;
+    if (!native_logical_text(dom,&bound,tail,&logical)) return false;
+    if (part->map.count) {
+        uint32_t last;
+        if (!logical || !re_position_old_span(&part->map,logical-1,logical,&last,&old_end)) return false;
+    } else old_end=logical;
+    if (old_begin>=old_end || old_end>s_len) return false;
+    *from=(uint32_t)old_begin; *to=old_end;
+    return true;
 }
 
 size_t book_layout_page_for_offset(size_t off) {
     size_t lo = 0, hi = s_count;
     while (lo + 1 < hi) {
         size_t mid = lo + (hi - lo) / 2;
-        if (s_pages[mid] <= off) lo = mid;
+        if (book_layout_page_start_offset(mid) <= off) lo = mid;
         else hi = mid;
     }
     return lo;
 }
 
-// 画一列：字格居中于列宽，列内自上而下逐字；转 90° 的字走旋转绘制，右上角标点抬高半格。
-// 完整列把余量摊到字间，和横排的两端对齐同一套规则。
-// Draw one column: em boxes are centered across the column pitch and glyphs run downward.
-// Rotated glyphs use the rotated draw and corner marks lift half a cell. A complete column
-// spreads its slack between glyphs, mirroring horizontal justification.
-static void draw_vertical_column(uint8_t* fb, EpdRect rect, int left, int pitch, int lead,
-                                 int px, int indent, uint8_t align, int run_height,
-                                 bool justify) {
-    const int cell_px = line_em_for(px);
-    const int cell = left + (pitch - cell_px) / 2;
-    const int available = rect.height - lead;
-    const size_t line_len = strlen(s_line);
-    int y = rect.y + lead + indent;
-    // 竖排里的居中与右对齐是列内的纵向对齐，和横排的行内对齐一一对应。
-    // Centering and end alignment in vertical setting line the column up vertically, mirroring
-    // their horizontal meaning inside a line.
-    if (align == 1) y += (available - indent - run_height) / 2;
-    else if (align == 2) y += available - indent - run_height;
-    int extra = 0;
-    if (justify) {
-        int glyphs = 0;
-        for (size_t at = 0; at < line_len;) {
-            size_t n = codepoint_size(s_line + at, line_len - at);
-            if (!n) break;
-            ++glyphs;
-            at += n;
-        }
-        int slack = available - indent - run_height;
-        if (glyphs > 1 && slack > 0) extra = slack / (glyphs - 1);
-    }
-    reading_guide_span_t guide = {.start = INT_MAX, .end = INT_MIN, .vertical = true};
-    ttf_glyph_observer_t guide_observer = {record_reading_guide_glyph, &guide};
-    // 直接观察实际落笔，避免字体引擎放弃两端对齐后仍画出目标宽度。
-    // Observe actual pens, including cases where the font engine declines justification.
-    const ttf_glyph_observer_t *observer = s_reading_line && s_reading_line_follow_text
-        ? &guide_observer : &s_glyph_observer;
-    EpdRect guide_area = {0, rect.y, 2, rect.height};
-    if (s_reading_line) {
-        // 阅读线跟着列走，位置在列的右侧：把整页逆时针转 90° 来读这一列，横排的「字下」正落在这里。
-        // 原先画在列中线上（cell + px/2），等于穿字而过，看上去就是错乱。
-        // 上下位置滑杆在竖排里横着移动这条线；再往里就压字了，所以夹在字格右边。
-        // The guide follows the column and runs down its right side: turn the page 90° counter-clockwise
-        // to read the column as a horizontal line and the horizontal "under the glyphs" lands here. It
-        // used to sit on the column's centre line, straight through the glyphs. The offset slider moves
-        // it sideways; it is clamped to the right of the glyph cell so it can never bite into the text.
-        const int cell_left = left + (pitch - cell_px) / 2;
-        int guide_x = left + pitch - 2 + s_reading_line_offset;
-        if (guide_x < cell_left + cell_px + 1) guide_x = cell_left + cell_px + 1;
-        guide_area.x = guide_x;
-        if (!s_reading_line_follow_text) draw_reading_guide(fb, guide_area, guide);
-    }
-    ttf_draw_set_runs(s_line_run_count ? s_line_runs : NULL, s_line_run_count);
-    (void)ttf_draw_text_px_vertical_observed(fb, cell, y, px, s_line, s_tracking_px + extra, 0, 15, observer);
-    if (s_reading_line && s_reading_line_follow_text) draw_reading_guide(fb, guide_area, guide);
-    // 画完把游标还回去：页面其它文字、界面和状态栏都按系统字体走。
-    // Hand the cursor back: every other page, the UI and the status bar use the system face.
-    ttf_draw_set_runs(NULL, 0);
-    ttf_font_select(TTF_FONT_SLOT_SYSTEM);
-}
-
-// 竖排绘制：与 build_vertical 走同样的折列与页界，只是这里落笔。
-// Vertical drawing: the same column walk and page boundaries as build_vertical, inking as it goes.
-static void draw_vertical_page(uint8_t* fb, size_t page, EpdRect rect) {
-    size_t off = book_layout_page_text_start_offset(page);
-    size_t end = page + 1 < s_count ? s_pages[page + 1] : s_len;
-    int64_t used = page == s_lead_page && s_chapter_lead_width < (unsigned)rect.width
-        ? (int64_t)s_chapter_lead_width : 0;
-    uint32_t img_at = s_page_img_start ? s_page_img_start[page] : 0;
-    const uint32_t img_end = s_page_img_start ? s_page_img_start[page + 1] : 0;
-    if (s_idle_draw && s_idle_draw->started) {
-        off=s_idle_draw->offset;used=s_idle_draw->used;img_at=s_idle_draw->image_at;
-    }
-    while (off < end) {
-        size_t visible = skip_image_spacing(off);
-        if (visible != off) { off = visible; continue; }
-        const blk_t* image_block = block_at(off);
-        if (image_block && image_block->image >= 0 && off == image_block->offset) {
-            // 插图独占一页，位置由调用方按整页图绘制；记录只用于识别这一页。
-            // The illustration owns its page and the caller draws it whole; the record only marks
-            // the page.
-            while (img_at < img_end && s_images[img_at].image != image_block->image) ++img_at;
-            if (img_at < img_end) ++img_at;
-            off = image_block->offset + image_block->len;
-            if (off < end && s_text[off] == '\n') ++off;
-            continue;
-        }
-        int lead = page == s_lead_page ? (int)s_lead_height : 0;
-        size_t next;
-        size_t line_start = off, line_end = off;
-        bool paragraph_end, heading;
-        int px, run_height, indent, margin_before, margin_after;
-        uint8_t align;
-        if (!take_line(off, rect.height - lead, 0, &next, &paragraph_end, &px, &heading,
-                       &run_height, &indent, &align, &margin_before, &margin_after,
-                       &line_start, &line_end)) {
-            if (s_idle_draw) s_idle_draw->failed = true;
-            if (s_glyph_out) s_glyph_out->overflow = true;
-            return;
-        }
-        int pitch = vertical_column_pitch(off, px);
-        int leading = used ? margin_before : 0;
-        if (used + leading + pitch > rect.width) { ttf_font_select(TTF_FONT_SLOT_SYSTEM); return; }
-        used += leading;
-        if (s_line[0]) {
-            const blk_t* block = block_at(off);
-            bool final_column = paragraph_end || next >= s_len ||
-                (block && next >= block->offset + block->len);
-            int left = rect.x + rect.width - (int)used - pitch;
-            s_glyph_line_h = 0;
-            begin_glyph_line(line_start, line_end);
-            draw_vertical_column(fb, rect, left, pitch, lead,
-                                 px, indent, align, run_height,
-                                 !heading && !align &&
-                                 (!final_column || run_height > rect.height - lead - indent));
-        } else {
-            ttf_font_select(TTF_FONT_SLOT_SYSTEM);
-        }
-        used += pitch;
-        if (paragraph_end) used += gap_for(pitch, heading) + margin_after;
-        off = next;
-        if (s_idle_draw && off < end) {
-            s_idle_draw->offset=off;s_idle_draw->used=used;s_idle_draw->image_at=img_at;
-            s_idle_draw->started=true;s_idle_draw->complete=false;
-            return;
-        }
-    }
-}
-
-static void draw_page_impl(uint8_t* fb, size_t page, EpdRect rect, int px) {
-    if (!fb || page >= s_count || px != s_px || rect.width != s_rect.width ||
-        rect.height != s_rect.height || rect.x < 0 || rect.y < 0 ||
-        rect.x > INT_MAX - rect.width || rect.y > INT_MAX - rect.height) return;
-    // 预绘的是下一页，不能覆盖当前页的点击表；两页各记一张。
-    // Prefetch draws the next page, so it must not overwrite the current page's hit table;
-    // each page gets its own.
-    if (s_idle_draw == NULL) {
-        s_link_hit_count = 0;
-        s_link_hit_page = page;
-        s_link_hit_generation = s_generation;
-        s_link_hits_out = s_link_hits;
-        s_link_hits_out_count = &s_link_hit_count;
-    } else {
-        // 预绘从游标续画：只有第一片才清表，后续片继续往里追加。
-        // A prefetch resumes from its cursor: only the first slice clears the table and later
-        // slices keep appending.
-        if (!s_idle_draw->started) {
-            s_link_hit_count_next = 0;
-            s_link_hit_page_next = page;
-            s_link_hit_generation_next = s_generation;
-        }
-        s_link_hits_out = s_link_hits_next;
-        s_link_hits_out_count = &s_link_hit_count_next;
-    }
-    // 走回退路径的"整页插图"没有图片记录：这里没有文字可画，那张图由调用方绘制，直接返回。
-    // 有记录时说明图片已经流进正文，文字和图一起排。
-    // A whole-page image from the fallback path has no record: there is no text to draw here and
-    // the caller draws that image, so return. With records the image flowed into the page and the
-    // text lays out alongside it.
-    if (book_layout_page_image(page) >= 0 && book_layout_page_image_count(page) == 0) return;
-    if (s_vertical) { draw_vertical_page(fb, page, rect); return; }
-    const int lead_y = book_layout_chapter_lead_y(page);
-    size_t off = lead_y ? s_pages[page] : book_layout_page_text_start_offset(page);
-    size_t end = page + 1 < s_count ? s_pages[page + 1] : s_len;
-    int64_t used = page == s_lead_page && !lead_y ? s_lead_height : 0;
-    int64_t pending_gap = 0;
-    // 本页插图按出现顺序排在池里，游标走到哪个块就用哪条记录，不必再查表。
-    // This page's images sit in the pool in encounter order, so the walk just consumes them in
-    // turn instead of looking each one up.
-    uint32_t img_at = s_page_img_start ? s_page_img_start[page] : 0;
-    const uint32_t img_end = s_page_img_start ? s_page_img_start[page + 1] : 0;
-    if (s_idle_draw && s_idle_draw->started) {
-        off=s_idle_draw->offset;used=s_idle_draw->used;img_at=s_idle_draw->image_at;
-        pending_gap=s_idle_draw->gap;
-    }
-    while (off < end) {
-        if (lead_y && off >= s_lead_start && off < s_lead_skip) {
-            used = lead_y + s_lead_height;
-            pending_gap = 0;
-            off = s_lead_skip;
-            continue;
-        }
-        size_t visible = skip_image_spacing(off);
-        if (visible != off) { off = visible; continue; }
-        const blk_t* image_block = block_at(off);
-        if (image_block && image_block->image >= 0 && off == image_block->offset) {
-            while (img_at < img_end && s_images[img_at].image != image_block->image) ++img_at;
-            if (img_at < img_end) {
-                const layout_image_t* rec = &s_images[img_at++];
-                used = (int64_t)rec->y + rec->height + s_px / 2;
-            }
-            pending_gap = 0;
-            off = image_block->offset + image_block->len;
-            if (off < end && s_text[off] == '\n') ++off;
-            continue;
-        }
-        size_t next;
-        size_t line_start = off, line_end = off;
-        bool paragraph_end, heading;
-        int line_px, line_width, indent, margin_before, margin_after;
-        uint8_t align;
-        if (!take_line(off, s_rect.width, right_slack(), &next, &paragraph_end, &line_px, &heading,
-                       &line_width, &indent, &align, &margin_before, &margin_after,
-                       &line_start, &line_end)) {
-            if (s_idle_draw) s_idle_draw->failed = true;
-            if (s_glyph_out) s_glyph_out->overflow = true;
-            return;
-        }
-        slot_select_for(off);
-        int line_em = line_em_for(line_px);
-        int line_height = line_height_for(line_px);
-        // 与分页同一判定：页底只要求字身高度放得下，行盒尾随行距可以悬出正文底。
-        // Same test as pagination: only the glyph body height must fit at the page bottom; the line
-        // box's trailing leading may hang below the body.
-        int leading = used ? margin_before : 0;
-        if (used + leading + line_em > rect.height) { ttf_font_select(TTF_FONT_SLOT_SYSTEM); return; }
-        int64_t gap = pending_gap;
-        int64_t room = (int64_t)rect.height - used - leading - line_em;
-        // 段距落在页底时压缩到剩余空间，不把下一段首行推到下一页。
-        // A paragraph gap that lands at the page bottom shrinks to the space left instead of
-        // pushing the next paragraph's first line over.
-        if (gap > room) gap = room;
-        used += gap + leading;
-        pending_gap = 0;
-        if (s_line[0]) {
-            reading_guide_span_t guide = {.start = INT_MAX, .end = INT_MIN};
-            ttf_glyph_observer_t guide_observer = {record_reading_guide_glyph, &guide};
-            const ttf_glyph_observer_t *observer = s_reading_line && s_reading_line_follow_text
-                ? &guide_observer : &s_glyph_observer;
-            int guide_y = rect.y + (int)used + line_em + (line_height - line_em) / 2 +
-                          s_reading_line_offset;
-            if (guide_y > rect.y + rect.height - 2) guide_y = rect.y + rect.height - 2;
-            EpdRect guide_area = {rect.x, guide_y, rect.width, 2};
-            if (s_reading_line && !s_reading_line_follow_text) draw_reading_guide(fb, guide_area, guide);
-            int x = rect.x + indent;
-            int available = rect.width - indent;
-            if (align == 1) x += (available - line_width) / 2;
-            else if (align == 2) x += available - line_width;
-            // 行基线整行共用，取行首那一段的字体，免得同一行上下浮动。
-            // The baseline is shared by the whole line, so take it from the span the line
-            // starts in and keep the line from floating.
-            int baseline = rect.y + (int)used + ttf_em_ascender_px(line_px);
-            int hhea_desc = line_px - ttf_ascender_px(line_px);
-            int ink_bottom = baseline + (hhea_desc > 0 ? hhea_desc : 0);
-            if (ink_bottom < rect.y + (int)used + line_em) ink_bottom = rect.y + (int)used + line_em;
-            const blk_t *line_block = block_at(off);
-            bool final_line = paragraph_end || next >= s_len ||
-                (line_block && next >= line_block->offset + line_block->len);
-            // 绘制按 run 换字体：行宽、字距、两端对齐的算法一个字没动，只有取字形的槽跟着走。
-            // Drawing follows the runs: width, tracking and justification math are untouched,
-            // only the slot each glyph comes from changes.
-            ttf_draw_set_runs(s_line_run_count ? s_line_runs : NULL, s_line_run_count);
-            s_glyph_line_y = rect.y + (int)used;
-            s_glyph_line_h = line_em;
-            begin_glyph_line(line_start, line_end);
-            int justify_target = 0;
-            if (!heading && !align && (!final_line || line_width > available)) {
-                // 完整正文行对齐到统一右边界；悬挂标点最多使用少量右侧留白。
-                // Justify complete body lines; a hanging closer may use a small part of the right margin.
-                int slack = right_slack();
-                int hang = slack > 4 ? line_px / 3 : 0;
-                if (hang > slack - 4) hang = slack > 4 ? slack - 4 : 0;
-                justify_target = line_width > available ? available + hang : available;
-            }
-            // 位置上移或页底裁剪可能落进字格，画线后补回这一行，避免盖浅原有笔画；不重复记字形。
-            // An offset or bottom clamp may enter glyph cells; repaint that row over the guide without recording it twice.
-            bool follow = s_reading_line && s_reading_line_follow_text;
-            unsigned passes = follow && guide_y < ink_bottom ? 2 : 1;
-            for (unsigned pass = 0; pass < passes; ++pass) {
-                if (justify_target)
-                    ttf_draw_text_px_fitted_observed(fb, x, baseline, line_px, s_line, s_tracking_px,
-                                                   justify_target, 0, 15, observer);
-                else if (s_tracking_px && !heading)
-                    ttf_draw_text_px_spaced_observed(fb, x, baseline, line_px, s_line, s_tracking_px, 0, 15, observer);
-                else
-                    ttf_draw_text_px_observed(fb, x, baseline, line_px, s_line, EPD_DRAW_ALIGN_LEFT, 0, 15, observer);
-                if (follow && !pass) draw_reading_guide(fb, guide_area, guide);
-                observer = NULL;
-            }
-            // 画完把游标还回去：页面其它文字、界面和状态栏都按系统字体走。
-            // Hand the cursor back: every other page, the UI and the status bar use the system
-            // face.
-            ttf_draw_set_runs(NULL, 0);
-            ttf_font_select(TTF_FONT_SLOT_SYSTEM);
-        } else {
-            ttf_font_select(TTF_FONT_SLOT_SYSTEM);
-        }
-        used += line_height;
-        if (paragraph_end) pending_gap = gap_for(line_height, heading) + margin_after;
-        off = next;
-        if (s_idle_draw && off < end) {
-            s_idle_draw->offset=off;s_idle_draw->used=used;s_idle_draw->image_at=img_at;
-            s_idle_draw->gap=pending_gap;
-            s_idle_draw->started=true;s_idle_draw->complete=false;
-            return;
-        }
-    }
-}
-
 void book_layout_set_weak_antialias(bool weak) { s_weak_antialias = weak; }
 
 void book_layout_draw_page(uint8_t *fb, size_t page, EpdRect rect, int px) {
-    if (!fb || page >= s_count || px != s_px || rect.width != s_rect.width ||
+    if (!fb || !book_layout_page_ready(page) || px != s_px || rect.width != s_rect.width ||
         rect.height != s_rect.height || rect.x < 0 || rect.y < 0 ||
         rect.x > INT_MAX - rect.width || rect.y > INT_MAX - rect.height) return;
     glyph_map_t *map = &s_glyph_maps[s_idle_draw ? 1 : 0];
@@ -1659,7 +3360,7 @@ void book_layout_draw_page(uint8_t *fb, size_t page, EpdRect rect, int px) {
     s_glyph_out = map;
     const uint32_t failures_before = ttf_font_draw_failures();
     const bool prior_weak = ttf_swap_weak_antialias(s_weak_antialias);
-    draw_page_impl(fb, page, rect, px);
+    (void)draw_native_text(fb,page,rect,s_idle_draw);
     ttf_swap_weak_antialias(prior_weak);
     // 预绘片段若发生缺字，标记游标失败并由调用方作废整帧，避免把残缺预绘直接翻上屏。
     // Mark a prefetch slice failed if any glyph failed to draw so callers discard the incomplete frame.
@@ -1669,7 +3370,7 @@ void book_layout_draw_page(uint8_t *fb, size_t page, EpdRect rect, int px) {
 }
 
 int book_layout_draw_slice(uint8_t *fb,size_t page,EpdRect rect,int px,book_layout_draw_cursor_t *cursor) {
-    if(!cursor||!fb||s_idle_draw||page>=s_count||px!=s_px||rect.width!=s_rect.width||rect.height!=s_rect.height)return -1;
+    if(!cursor||!fb||s_idle_draw||!book_layout_page_ready(page)||px!=s_px||rect.width!=s_rect.width||rect.height!=s_rect.height)return -1;
     if(!cursor->generation){cursor->generation=s_generation;cursor->page=page;}
     if(cursor->generation!=s_generation||cursor->page!=page||cursor->failed)return -1;
     if(cursor->complete)return 1;
@@ -1681,21 +3382,21 @@ int book_layout_draw_slice(uint8_t *fb,size_t page,EpdRect rect,int px,book_layo
     return cursor->failed?-1:cursor->complete?1:0;
 }
 
-
 void book_layout_visit_allocations(void (*visit)(void *context, const void *allocation), void *context) {
     if (!visit) return;
-    visit(context, s_pages);
-    visit(context, s_line);
+    // 阅读 Arena 和储备已登记在账本；这里只枚举未登记的直接堆分配。
+    // Arena blocks and the replay bank are already in the ledger; visit only untracked heap allocations.
     visit(context, s_images);
-    visit(context, s_page_img_start);
     visit(context, s_glyph_maps[0].glyphs);
     visit(context, s_glyph_maps[1].glyphs);
 }
 
 #if CONFIG_READER_PERF && CONFIG_READER_MEMORY
 void book_layout_memory_stats(reader_memory_stats_t *stats) {
-    stats->layout = reader_memory_owned(s_pages) + reader_memory_owned(s_line) +
-        reader_memory_owned(s_images) + reader_memory_owned(s_page_img_start) +
+    stats->layout=reader_memory_owned(s_images) +
         reader_memory_owned(s_glyph_maps[0].glyphs) + reader_memory_owned(s_glyph_maps[1].glyphs);
+    for (unsigned i=0;i<(s_native_parts?s_native_parts:1u);++i)
+        stats->layout += s_native[i].chapter.storage.committed;
+    stats->layout += s_bounded_view.storage.committed;
 }
 #endif

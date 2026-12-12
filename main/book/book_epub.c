@@ -11,17 +11,40 @@
  * Allow shared IDs only for ordinary CSS manifest items because chapters load styles by path; all other manifest IDs remain unique.
  * ZIP 尾部截断时仍须读取容器、清单并定位全部正文条目。缺目录的恢复书在开书时准备正文目录，避免首次切章时整书扫描；大书的正文目录与恢复 ZIP 索引分开缓存。
  * After a truncated ZIP tail, still read the container and manifest and resolve all spine entries. Prepare missing TOCs for recovered books during open to avoid a full scan on chapter jumps; cache large body TOCs separately from the rebuilt ZIP index.
- * 为兼容图片较多的大 EPUB 扩大清单容量，章节仍保持有界。
- * The manifest capacity grows for image-rich EPUBs while chapter allocation remains bounded.
- * 目录兼容 EPUB 3 的 type/role 标记和无标记单导航；正文编号题头优先并写入索引。
- * Navigation accepts EPUB 3 type/role markers and an unmarked nav; numbered body headings take priority and are cached.
+ * 当中央目录完整时可跳过无效清单或脊柱项；容器或 OPF 损坏时仅从包内安全路径恢复正文。重复 ID 和资源上限仍严格。
+ * With an intact central directory, skip invalid manifest and spine items and recover broken packages from safe archive paths only. Duplicate IDs and resource limits remain strict.
+ * 原因：无关坏项不应阻止打开其它有效正文；没有中央目录时不能用猜测替换声明的 spine。
+ * Rationale: Unrelated bad items must not block valid content; without a central directory, do not guess the declared spine.
+ * OCF 声明仅允许还原内存中的 IDPF/Adobe 字体；受保护正文不得打开或经应急脊柱绕过。
+ * OCF declarations permit only in-memory IDPF/Adobe font restoration; never open protected body text or bypass it via the emergency spine.
+ * 原因：只有字体混淆属于格式兼容，其余算法不解密。
+ * Rationale: Font obfuscation is format compatibility; all other protection remains unsupported.
+ * 原书正文可在分片读取上限内超过旧整章物化限额；漫画、普通整条目物化和包元数据保留旧限额。
+ * Sliced body text may exceed the flat allocation limit; comics, whole-entry allocation and package metadata keep the old cap.
+ * 原因：不再用旧整章分配预算拒绝可流式载入的文本，目录与图片内存合同不变。
+ * Rationale: Do not reject streamable prose on the flat allocation budget; metadata and image memory policies do not change.
+ * 目录严格按 NAV、NCX、HTML、spine 的优先级，不用正文题头覆写原书条目，不过滤书前或书末。
+ * TOC precedence is NAV, NCX, HTML, then spine; never overwrite authored entries with body headings or hide front/back matter.
+ * 原因：有效作者目录定义可跳转的位置和层级；正文检测只作兜底。
+ * Rationale: A valid authored TOC defines order and hierarchy; body detection is fallback only.
  */
 #include "../ui/ui_locale.h"
-#include "book_epub.h"
+#include "book_source_internal.h"
 #include "../diagnostics/reader_memory.h"
+#include "../diagnostics/reader_perf.h"
+#include "../reader_engine/re_arena.h"
+#include "../reader_engine/re_css_lex.h"
+#include "../reader_engine/re_doc.h"
+#include "../reader_engine/re_font_obfuscation.h"
+#include "../reader_engine/re_html.h"
+#include "../reader_engine/re_html_entity.h"
+#include "../reader_engine/re_legacy_text.h"
+#include "../reader_engine/re_woff1.h"
+#include "../reader_engine/re_zip.h"
+#include "../reader_engine/re_toc.h"
 #include "book_cover.h"
 #include "book_index_cache.h"
-#include "zip_reader.h"
+#include "../reader_engine/re_zip_archive.h"
 #include "ttf_font.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -35,17 +58,18 @@
 
 #define EPUB_MANIFEST_MAX 8192
 #define EPUB_CHAPTER_MAX 8192
-#define EPUB_NAV_MAX 8192
+#define EPUB_NAV_MAX RE_TOC_MAX_ENTRIES
 #define EPUB_BODY_SCAN_LARGE_THRESHOLD 256U
 #define EPUB_XML_DEPTH 64
-#define EPUB_PATH_CAP 512
+#define EPUB_PATH_CAP RE_ZIP_PATH_CAP
 #define EPUB_ID_CAP 128
 #define EPUB_TITLE_CAP 160
-#define EPUB_ENTRY_MAX (4u * 1024u * 1024u)
-// 索引载荷格式随标题/锚点池化而变：旧缓存里的定长字段读不出指针，必须整体失效。
-// The index payload changed with the title/anchor pooling: fixed fields in an old cache cannot be
-// turned back into pointers, so every older cache has to lapse.
-#define EPUB_CACHE_VERSION 16u
+#define EPUB_SPINE_STREAM_MAX RE_ZIP_OUTPUT_MAX
+// 新载荷只记录源坐标、层级和字符串，不保存指针、运行时布尔值或前缀预览。
+// The new payload stores coordinates, levels and strings, never pointers, runtime booleans or prefix previews.
+// 容错目录标题由统一 DOM 投影；重建旧索引而非混用两种标题语义。
+// Tolerant TOC labels now come from the shared DOM; rebuild rather than mixing the two label policies.
+#define EPUB_CACHE_VERSION 20u
 #define EPUB_META_CACHE_VERSION 2u
 #define EPUB_BODY_CACHE_VERSION 1u
 #define EPUB_CSS_MAX (256u * 1024u)
@@ -94,17 +118,17 @@ typedef struct {
     bool titled; ///< 已从目录命名 / Named from navigation
     bool nav_titled; ///< 正式 NCX/NAV 指向本章 / Linked by the authored navigation
     bool heading_checked; ///< 缺目录标题时已检查正文 / Body checked for a missing navigation label
-    bool toc_visible; ///< 目录选择结果，打开目录时计算 / Visibility calculated when opening the TOC
 } chapter_t;
 typedef struct {
     uint16_t chapter;
-    bool valid, visible;
+    uint8_t level; ///< 层级，自零起 / Zero-based depth
+    uint8_t valid; ///< 解析候选位是否有效 / Validity of candidate while parsing
     uint32_t source_offset; ///< XHTML 起始标签偏移；没有时为 UINT32_MAX / Source tag offset or UINT32_MAX
     const char* title;
     const char* anchor;
 } nav_entry_t;
 struct book_epub {
-    zip_reader_t *zip; ///< ZIP 所有权 / ZIP ownership
+    re_zip_archive_t *zip; ///< ZIP 所有权 / ZIP ownership
     chapter_t *chapters; ///< 按实际章节数分配的 PSRAM 表 / PSRAM table sized to actual spine
     size_t count; ///< 章节数 / Chapter count
     size_t chapter_capacity;
@@ -112,14 +136,16 @@ struct book_epub {
     char source_path[EPUB_PATH_CAP]; ///< 目录缓存来源 / Source for navigation caches
     bool comic; ///< OPF 明确标记为漫画 / Explicit comic classification in OPF
     bool recovered; ///< 恢复书不能使用普通 EPUB 元数据缓存 / Recovery cannot use the regular EPUB metadata cache
+    bool emergency_spine; ///< 无可信 OPF 的应急目录不持久化 / Never persist an emergency spine without a trustworthy package
     bool headings_dirty; ///< 标题需要写回 / Titles need caching
     bool navigation_ready; ///< 本次打开已筛选目录 / Navigation prepared for this open
-    size_t navigation_count; ///< 可见目录条数 / Visible navigation entries
     nav_entry_t *navigation; ///< 独立于 spine 的 NCX/NAV 目录 / Authored TOC, independent of spine
-    uint16_t *visible_index; ///< 可见目录位置直接映射 / Direct index for visible navigation
-    size_t authored_count;
+    size_t authored_count; ///< 独立目录条目数，也包括正文兜底 / Independent TOC entries, including a body fallback
     size_t navigation_capacity;
     bool body_scanned; ///< 正文编号标题已检查并缓存 / Numbered body headings already indexed
+    uint8_t *protection; ///< 按 ZIP 下标存放保护方式，只有声明存在时分配 / Protection by ZIP index, allocated only when declared
+    re_font_keys_t font_keys; ///< 当前包的字体密钥 / Font keys for this package
+    uint8_t obfuscation_methods; ///< 实际声明的字体混淆方式 / Declared font obfuscation methods
     epub_face_t *faces; ///< 书内字体表 / Embedded faces
     size_t face_count, face_capacity;
     bool fonts_scanned; ///< 已按文件名扫过包里的字体 / Font files already scanned by name
@@ -140,20 +166,33 @@ typedef struct {
     uint8_t comic;
 } epub_cache_payload_t;
 typedef struct {
+    uint32_t zip_index, offset;
+    uint8_t flags, reserved[3];
+} epub_chapter_disk_t;
+typedef struct {
+    uint32_t source_offset;
+    uint16_t chapter;
+    uint8_t level, reserved;
+} epub_nav_disk_t;
+enum { EPUB_CACHE_TITLED = 1u, EPUB_CACHE_NAV_TITLED = 2u, EPUB_CACHE_HEADING_CHECKED = 4u };
+typedef struct {
     char title[256];
     char author[160];
 } epub_meta_cache_payload_t;
 typedef struct {
     char id[EPUB_ID_CAP]; ///< manifest 标识 / Manifest identifier
     int zip_index; ///< 借用 ZIP 条目名称，不为每个项目保存 512 字节路径 / Borrow ZIP name
-    bool nav, ncx, html, stylesheet; ///< 媒体用途 / Media roles
+    bool nav, ncx, html, stylesheet, invalid; ///< 媒体用途 / Media roles
 } item_t;
 typedef struct { const char *p; size_t n; } span_t;
 typedef enum { XML_OPEN, XML_CLOSE, XML_TEXT } xml_kind_t;
+enum { PALM_CUT_BEFORE=1, PALM_CUT_AFTER=2, PALM_RECORD_IMAGE=4, PALM_FILEPOS=8 };
 typedef struct {
     xml_kind_t kind; ///< token 类型 / Token kind
     span_t name, attrs, text; ///< 输入借用片段 / Borrowed input spans
     size_t depth; ///< 当前元素深度 / Current element depth
+    uint32_t filepos; ///< 原始 Palm 字节位置 / Raw Palm byte position
+    bool palm_link; ///< 单一有效 filepos / Sole valid filepos
     bool empty, cdata; ///< 自闭合及原文段 / Self-closing and literal text
 } token_t;
 typedef struct {
@@ -161,7 +200,8 @@ typedef struct {
     span_t stack[EPUB_XML_DEPTH]; ///< 嵌套名称 / Nested names
     size_t depth; ///< 当前嵌套 / Current nesting
     size_t roots; ///< 根节点数 / Root element count
-    bool failed; ///< 解析错误 / Parse error
+    bool failed, proof; ///< 解析错误及受限正文验证 / Parse error and restricted prose proof
+    uint8_t palm_cut; ///< 仅 MOBI6 物理章节边界 / Physical MOBI6 chapter boundaries only
 } xml_t;
 static void *psram(size_t n);
 static void navigation_prepare(book_epub_t *book);
@@ -230,7 +270,7 @@ static void text_pool_free(book_epub_t* book) {
 // replaced.
 static bool cache_write_text(FILE* cache, const char* text) {
     size_t len = text != NULL ? strlen(text) : 0;
-    if (len > EPUB_TITLE_CAP) len = EPUB_TITLE_CAP;
+    if (len >= EPUB_TITLE_CAP) return false;
     uint16_t n = (uint16_t)len;
     return fwrite(&n, sizeof(n), 1, cache) == 1 &&
            (len == 0 || fwrite(text, 1, len, cache) == len);
@@ -238,11 +278,12 @@ static bool cache_write_text(FILE* cache, const char* text) {
 
 static bool cache_read_text(book_epub_t* book, FILE* cache, const char** out) {
     uint16_t n = 0;
-    if (fread(&n, sizeof(n), 1, cache) != 1 || n > EPUB_TITLE_CAP) return false;
+    if (fread(&n, sizeof(n), 1, cache) != 1 || n >= EPUB_TITLE_CAP) return false;
     char buf[EPUB_TITLE_CAP];
     if (n != 0 && fread(buf, 1, n, cache) != n) return false;
+    if (memchr(buf, 0, n)) return false;
     buf[n] = 0;
-    *out = text_intern(book, buf, n);
+    *out = n ? text_blocks_intern(&book->text_blocks, &book->text_last, buf, n) : "";
     return *out != NULL;
 }
 
@@ -255,21 +296,21 @@ static bool epub_cache_load(const char* source, book_epub_t* book) {
     bool ok = fread(&payload, 1, sizeof(payload), cache) == sizeof(payload) &&
         payload.count > 0 && payload.count <= EPUB_CHAPTER_MAX &&
         payload.authored_count <= EPUB_NAV_MAX && payload.body_scanned <= 1 && payload.comic <= 1;
-    // 结构体里的标题现在是指针，不能整块落盘：先读元数据，再按同样的顺序把字符串接回池里。
-    // The entry's title is a pointer now and cannot be dumped as a block: read the metadata, then
-    // rebind each string into the pool in the same order.
     if (ok) {
         book->chapters = psram(payload.count * sizeof(*book->chapters));
         ok = book->chapters != NULL;
         if (ok) book->chapter_capacity = payload.count;
     }
     for (size_t i = 0; ok && i < payload.count; ++i) {
-        chapter_t entry;
-        ok = fread(&entry, sizeof(entry), 1, cache) == 1;
+        epub_chapter_disk_t disk;
+        ok = fread(&disk, sizeof(disk), 1, cache) == 1 &&
+             disk.zip_index < re_zip_entry_count(book->zip) && !(disk.flags & ~7u) &&
+             !disk.reserved[0] && !disk.reserved[1] && !disk.reserved[2];
         if (!ok) break;
-        entry.title = entry.heading_preview = NULL;
-        entry.heading_probed = false;
-        book->chapters[i] = entry;
+        book->chapters[i] = (chapter_t){ .zip_index = (int)disk.zip_index, .offset = disk.offset,
+            .titled = (disk.flags & EPUB_CACHE_TITLED) != 0,
+            .nav_titled = (disk.flags & EPUB_CACHE_NAV_TITLED) != 0,
+            .heading_checked = (disk.flags & EPUB_CACHE_HEADING_CHECKED) != 0 };
         ok = cache_read_text(book, cache, &book->chapters[i].title);
     }
     if (ok && payload.authored_count) {
@@ -277,31 +318,36 @@ static bool epub_cache_load(const char* source, book_epub_t* book) {
         ok = book->navigation != NULL;
     }
     for (size_t i = 0; ok && i < payload.authored_count; ++i) {
-        nav_entry_t entry;
-        ok = fread(&entry, sizeof(entry), 1, cache) == 1;
+        epub_nav_disk_t disk;
+        ok = fread(&disk, sizeof(disk), 1, cache) == 1 && !disk.reserved;
         if (!ok) break;
-        entry.title = NULL;
-        entry.anchor = NULL;
-        book->navigation[i] = entry;
+        book->navigation[i] = (nav_entry_t){ .chapter = disk.chapter, .level = disk.level,
+            .source_offset = disk.source_offset, .valid = 1 };
         ok = cache_read_text(book, cache, &book->navigation[i].title) &&
              cache_read_text(book, cache, &book->navigation[i].anchor);
     }
-    if (ok) ok = fgetc(cache) == EOF;
+    if (ok) ok = fgetc(cache) == EOF && !ferror(cache);
     fclose(cache);
     uint32_t previous = 0;
     for (size_t i = 0; ok && i < payload.count; ++i) {
-        chapter_t* chapter = &book->chapters[i];
-        ok = chapter->zip_index >= 0 && zip_entry_name(book->zip, chapter->zip_index) &&
-            chapter->offset >= previous && chapter->offset <= payload.total &&
-            chapter->title != NULL;
-        previous = chapter->offset;
+        chapter_t *chapter = &book->chapters[i];
+        size_t bytes = re_zip_entry_size(book->zip, chapter->zip_index);
+        ok = chapter->offset == previous && bytes <= (payload.comic ? BOOK_EPUB_FLAT_CHAPTER_LIMIT : EPUB_SPINE_STREAM_MAX) &&
+             bytes <= UINT32_MAX - previous &&
+             (!chapter->nav_titled || chapter->titled);
+        if (ok) previous += (uint32_t)bytes;
     }
+    if (ok) ok = previous == payload.total;
     for (size_t i = 0; ok && i < payload.authored_count; ++i) {
         nav_entry_t *entry = &book->navigation[i];
-        ok = entry->chapter < payload.count &&
-             (entry->source_offset == UINT32_MAX ||
-              entry->source_offset < zip_entry_size(book->zip, book->chapters[entry->chapter].zip_index)) &&
-             entry->title != NULL && entry->anchor != NULL;
+        bool group = entry->chapter == UINT16_MAX;
+        ok = entry->valid == 1 && entry->level < RE_TOC_LEVELS &&
+             (i ? entry->level <= book->navigation[i - 1].level + 1u : entry->level == 0) &&
+             entry->title && entry->anchor &&
+             (group ? entry->title[0] && entry->source_offset == UINT32_MAX && !entry->anchor[0] &&
+                      i + 1 < payload.authored_count && book->navigation[i + 1].level > entry->level :
+                      entry->chapter < payload.count && (entry->source_offset == UINT32_MAX ||
+                      entry->source_offset < re_zip_entry_size(book->zip, book->chapters[entry->chapter].zip_index)));
     }
     if (!ok) {
         // 损坏或写入中断的索引必须释放两张表；随后才重建正文目录。
@@ -314,11 +360,14 @@ static bool epub_cache_load(const char* source, book_epub_t* book) {
     book->count = payload.count; book->total = payload.total; book->authored_count = payload.authored_count;
     book->navigation_capacity = payload.authored_count;
     book->body_scanned = payload.body_scanned != 0;
+    book->navigation_ready = book->authored_count || book->body_scanned;
     book->comic = payload.comic != 0;
     return true;
 }
 
 static void epub_cache_save(const char* source, const book_epub_t* book) {
+    if (book->protection) return;
+    if (book->emergency_spine) return;
     char path[112], temp[120]; book_index_cache_header_t key;
     if (!book_index_cache_prepare(source, "epub", EPUB_CACHE_VERSION, path, sizeof(path), &key)) return;
     FILE* cache = book_index_cache_open_write(path, &key, temp, sizeof(temp));
@@ -328,19 +377,18 @@ static void epub_cache_save(const char* source, const book_epub_t* book) {
                                     .body_scanned = book->body_scanned ? 1 : 0, .comic = book->comic};
     bool ok = fwrite(&payload, 1, sizeof(payload), cache) == sizeof(payload);
     for (size_t i = 0; ok && i < book->count; ++i) {
-        chapter_t entry = book->chapters[i];
-        entry.title = entry.heading_preview = NULL;
-        entry.heading_probed = false;
-        ok = fwrite(&entry, sizeof(entry), 1, cache) == 1 &&
-             cache_write_text(cache, book->chapters[i].title);
+        const chapter_t *entry = &book->chapters[i];
+        epub_chapter_disk_t disk = { .zip_index = (uint32_t)entry->zip_index, .offset = entry->offset,
+            .flags = (entry->titled ? EPUB_CACHE_TITLED : 0) |
+                     (entry->nav_titled ? EPUB_CACHE_NAV_TITLED : 0) |
+                     (entry->heading_checked ? EPUB_CACHE_HEADING_CHECKED : 0) };
+        ok = fwrite(&disk, sizeof(disk), 1, cache) == 1 && cache_write_text(cache, entry->title);
     }
     for (size_t i = 0; ok && i < book->authored_count; ++i) {
-        nav_entry_t entry = book->navigation[i];
-        entry.title = NULL;
-        entry.anchor = NULL;
-        ok = fwrite(&entry, sizeof(entry), 1, cache) == 1 &&
-             cache_write_text(cache, book->navigation[i].title) &&
-             cache_write_text(cache, book->navigation[i].anchor);
+        const nav_entry_t *entry = &book->navigation[i];
+        epub_nav_disk_t disk = { .source_offset = entry->source_offset, .chapter = entry->chapter, .level = entry->level };
+        ok = fwrite(&disk, sizeof(disk), 1, cache) == 1 && cache_write_text(cache, entry->title) &&
+             cache_write_text(cache, entry->anchor);
     }
     (void)book_index_cache_finish_write(cache, temp, path, ok);
 }
@@ -374,31 +422,6 @@ static const char *find_end(const char *p, const char *end, const char *marker) 
 }
 static bool space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
 static bool name_char(char c) { return !space(c) && c != '/' && c != '>' && c != '=' && c != '<' && c != '\'' && c != '"'; }
-static size_t utf8_encode(uint32_t cp, char out[4]) {
-    if (cp < 0x80) { out[0] = (char)cp; return 1; }
-    if (cp < 0x800) { out[0] = 0xc0 | (cp >> 6); out[1] = 0x80 | (cp & 63); return 2; }
-    if (cp < 0x10000) { out[0] = 0xe0 | (cp >> 12); out[1] = 0x80 | ((cp >> 6) & 63); out[2] = 0x80 | (cp & 63); return 3; }
-    out[0] = 0xf0 | (cp >> 18); out[1] = 0x80 | ((cp >> 12) & 63); out[2] = 0x80 | ((cp >> 6) & 63); out[3] = 0x80 | (cp & 63); return 4;
-}
-static size_t utf8_read(const char *p, size_t n, uint32_t *cp) {
-    unsigned char a = (unsigned char)p[0];
-    if (a < 0x80) { *cp = a; return 1; }
-    size_t count = a >= 0xc2 && a <= 0xdf ? 2 : a >= 0xe0 && a <= 0xef ? 3 : a >= 0xf0 && a <= 0xf4 ? 4 : 0;
-    if (!count || count > n) return 0;
-    uint32_t value = a & (0x7f >> count);
-    for (size_t i = 1; i < count; ++i) {
-        unsigned char b = (unsigned char)p[i]; if ((b & 0xc0) != 0x80) return 0;
-        value = (value << 6) | (b & 63);
-    }
-    if ((count == 2 && value < 0x80) || (count == 3 && value < 0x800) || (count == 4 && value < 0x10000) || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) return 0;
-    *cp = value; return count;
-}
-static int hex(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
 static bool entity(span_t s, uint32_t *cp) {
     if (equal(s, "amp")) *cp = '&';
     else if (equal(s, "lt")) *cp = '<';
@@ -412,8 +435,8 @@ static bool entity(span_t s, uint32_t *cp) {
         if (i == s.n) return false;
         uint32_t value = 0;
         for (; i < s.n; ++i) {
-            int digit = hex(s.p[i]); if (digit < 0 || (unsigned)digit >= base || value > (0x10ffffu - (unsigned)digit) / base) return false;
-            value = value * base + (unsigned)digit;
+            unsigned digit = re_legacy_hex((unsigned char)s.p[i]); if (digit >= base || value > (0x10ffffu - digit) / base) return false;
+            value = value * base + digit;
         }
         if (!value || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) return false;
         *cp = value;
@@ -429,43 +452,42 @@ static bool decode(span_t s, char *out, size_t cap, bool label, bool literal) {
             size_t end = i + 1; while (end < s.n && s.p[end] != ';' && end - i < 20) ++end;
             if (end == s.n || s.p[end] != ';' || !entity((span_t){s.p + i + 1, end - i - 1}, &cp)) return false;
             n = end - i + 1;
-        } else { n = utf8_read(s.p + i, s.n - i, &cp); if (!n) return false; }
+        } else { n = re_utf8_read_scalar(s.p + i, s.n - i, &cp); if (!n) return false; }
         i += n;
         if (!cp || (cp < 32 && cp != '\n' && cp != '\r' && cp != '\t')) return false;
         if (label && (cp == 160 || cp == ' ' || cp == '\t' || cp == '\n' || cp == '\r')) {
             if (!used || out[used - 1] == ' ') continue;
             cp = ' ';
         }
-        char bytes[4]; size_t bytes_n = utf8_encode(cp, bytes);
+        char bytes[4]; size_t bytes_n = re_utf8_encode_scalar(cp, bytes);
         if (full || used + bytes_n >= cap) { if (!label) return false; full = true; continue; }
         memcpy(out + used, bytes, bytes_n); used += bytes_n; out[used] = 0;
     }
     return true;
 }
 static bool attr_next(span_t attrs, size_t *offset, span_t *name, span_t *value) {
-    size_t i = *offset; while (i < attrs.n && space(attrs.p[i])) ++i;
-    if (i == attrs.n) { *offset = i; return false; }
-    size_t start = i; while (i < attrs.n && name_char(attrs.p[i])) ++i;
-    if (i == start) { *offset = SIZE_MAX; return false; }
-    *name = (span_t){attrs.p + start, i - start};
-    while (i < attrs.n && space(attrs.p[i])) ++i;
-    if (i == attrs.n || attrs.p[i++] != '=') { *offset = SIZE_MAX; return false; }
-    while (i < attrs.n && space(attrs.p[i])) ++i;
-    if (i == attrs.n || (attrs.p[i] != '\'' && attrs.p[i] != '"')) { *offset = SIZE_MAX; return false; }
-    char quote = attrs.p[i++]; start = i;
-    while (i < attrs.n && attrs.p[i] != quote) { if (attrs.p[i] == '<') { *offset = SIZE_MAX; return false; } ++i; }
-    if (i == attrs.n) { *offset = SIZE_MAX; return false; }
-    *value = (span_t){attrs.p + start, i - start}; *offset = i + 1; return true;
+    if (*offset==attrs.n) return false;
+    const char *at=attrs.p+*offset;
+    re_markup_attr_t attr;
+    re_markup_result_t result=re_markup_attr_next(&at,attrs.p+attrs.n,RE_MARKUP_XML,&attr);
+    *offset=result==RE_MARKUP_INVALID?SIZE_MAX:(size_t)(at-attrs.p);
+    if (result!=RE_MARKUP_ATTR) return false;
+    *name=(span_t){attr.name,attr.name_len};
+    *value=(span_t){attr.value,attr.value_len};
+    return true;
 }
-static bool attribute(token_t t, const char *wanted, char *out, size_t cap) {
+static bool attribute_match(token_t t, const char *wanted, char *out, size_t cap, bool local) {
     size_t offset = 0; span_t name, value; bool found = false; out[0] = 0;
-    while (attr_next(t.attrs, &offset, &name, &value)) if (equal(name, wanted)) {
+    while (attr_next(t.attrs, &offset, &name, &value)) if (local ? local_name(name, wanted) : equal(name, wanted)) {
         if (found || !decode(value, out, cap, false, false)) return false;
         found = true;
     }
     return offset != SIZE_MAX;
 }
-static bool xml_next(xml_t *xml, token_t *t) {
+static bool attribute(token_t t, const char *wanted, char *out, size_t cap) {
+    return attribute_match(t, wanted, out, cap, false);
+}
+static bool xml_next_part(xml_t *xml, token_t *t, bool final) {
     memset(t, 0, sizeof(*t));
     while (xml->p < xml->end && !xml->failed) {
         const char *p = xml->p;
@@ -477,11 +499,20 @@ static bool xml_next(xml_t *xml, token_t *t) {
             }
             t->kind = XML_TEXT; t->text = (span_t){start, (size_t)(p - start)}; t->depth = xml->depth; xml->p = p; return true;
         }
-        if (begins(p, xml->end, "<!--") || begins(p, xml->end, "<?")) {
-            bool comment = p[1] == '!'; const char *marker = comment ? "-->" : "?>";
-            const char *end = find_end(p + (comment ? 4 : 2), xml->end, marker);
+        if (begins(p,xml->end,"<!--")) {
+            const char *end=re_markup_find_end(p+4,xml->end,true);
+            if (end==xml->end) break;
+            // 正文证明只接受两种解析器会同样跳过的无嵌套标记。
+            // Prove prose only when both parsers ignore the same unambiguous markup.
+            if (xml->proof && memchr(p+4,'<',(size_t)(end-p-4))) { xml->failed=true;break; }
+            xml->p=end+1;continue;
+        }
+        if (begins(p,xml->end,"<?")) {
+            const char *end=find_end(p+2,xml->end,"?>");
             if (!end) break;
-            xml->p = end + strlen(marker); continue;
+            if (xml->proof && (!begins(p,end,"<?xml ") || memchr(p+2,'<',(size_t)(end-p-2)) ||
+                memchr(p+2,'>',(size_t)(end-p-2)))) { xml->failed=true;break; }
+            xml->p=end+2;continue;
         }
         if (begins(p, xml->end, "<![CDATA[")) {
             if (!xml->depth) break;
@@ -489,6 +520,11 @@ static bool xml_next(xml_t *xml, token_t *t) {
             t->kind = XML_TEXT; t->cdata = true; t->text = (span_t){p + 9, (size_t)(end - p - 9)}; t->depth = xml->depth; xml->p = end + 3; return true;
         }
         if (begins(p, xml->end, "<!DOCTYPE")) {
+            if (xml->proof) {
+                if (!begins(p,xml->end,"<!DOCTYPE html>")) break;
+                xml->p=p+sizeof("<!DOCTYPE html>")-1;
+                continue;
+            }
             // 跳过声明但从不读取外部 DTD；内部实体也不展开。/ Skip declarations without loading external DTDs or expanding internal entities.
             int brackets = 0; char quote = 0; p += 9;
             while (p < xml->end) {
@@ -506,39 +542,41 @@ static bool xml_next(xml_t *xml, token_t *t) {
         const char *name = p; while (p < xml->end && name_char(*p)) ++p;
         if (p == name) break;
         t->name = (span_t){name, (size_t)(p - name)};
-        const char *attrs = p; char quote = 0;
-        while (p < xml->end) {
-            if (quote) { if (*p == quote) quote = 0; }
-            else if (*p == '\'' || *p == '"') quote = *p;
-            else if (*p == '>') break;
-            ++p;
-        }
-        if (p == xml->end || quote) break;
+        const char *attrs=p;
+        p=re_markup_find_end(p,xml->end,false);
+        if (p==xml->end) break;
         const char *end = p; while (end > attrs && space(end[-1])) --end;
-        if (end > attrs && end[-1] == '/') { t->empty = true; --end; }
+        const bool record=!closing && (xml->palm_cut&PALM_RECORD_IMAGE) && equal(t->name,"img");
+        if (record) t->empty=true;
+        else if (end > attrs && end[-1] == '/') { t->empty = true; --end; }
         t->attrs = (span_t){attrs, (size_t)(end - attrs)};
-        size_t at = 0; span_t an, av; while (attr_next(t->attrs, &at, &an, &av)) {}
-        if (at == SIZE_MAX) break;
+        t->palm_link=!closing && !t->empty && (xml->palm_cut&PALM_FILEPOS) && equal(t->name,"a") &&
+            re_html_filepos(t->attrs.p,t->attrs.n,&t->filepos);
+        if (!record && !t->palm_link) {
+            size_t at = 0; span_t an, av; while (attr_next(t->attrs, &at, &an, &av)) {}
+            if (at == SIZE_MAX) break;
+        }
         if (closing) {
-            if (t->empty || !xml->depth || t->attrs.n) {
-                bool only_space = !t->empty && xml->depth;
-                for (size_t i = 0; i < t->attrs.n; ++i) if (!space(t->attrs.p[i])) only_space = false;
-                if (!only_space) break;
+            if (t->empty || t->attrs.n || (!xml->depth && !(xml->palm_cut&PALM_CUT_BEFORE))) break;
+            t->kind = XML_CLOSE; t->depth = xml->depth;
+            if (xml->depth) {
+                span_t top = xml->stack[xml->depth - 1];
+                if (top.n != t->name.n || memcmp(top.p, t->name.p, top.n)) break;
+                --xml->depth;
             }
-            span_t top = xml->stack[xml->depth - 1];
-            if (top.n != t->name.n || memcmp(top.p, t->name.p, top.n)) break;
-            t->kind = XML_CLOSE; t->depth = xml->depth; --xml->depth;
         } else {
             if (xml->depth == EPUB_XML_DEPTH) break;
-            if (!xml->depth && ++xml->roots != 1) break;
+            if (!xml->depth && ++xml->roots!=1 && !(xml->palm_cut&PALM_CUT_BEFORE)) break;
             t->kind = XML_OPEN; t->depth = xml->depth + 1;
             if (!t->empty) xml->stack[xml->depth++] = t->name;
         }
         xml->p = p + 1; return true;
     }
-    if (xml->p != xml->end || xml->depth || xml->roots != 1) xml->failed = true;
+    if (final && (xml->p != xml->end || (xml->depth && !(xml->palm_cut&PALM_CUT_AFTER)) ||
+        (xml->roots!=1 && !(xml->palm_cut&PALM_CUT_BEFORE)))) xml->failed = true;
     return false;
 }
+static bool xml_next(xml_t *xml, token_t *t) { return xml_next_part(xml,t,true); }
 static void xml_reader(xml_t *xml, const char *text, size_t n) {
     memset(xml, 0, sizeof(*xml)); xml->p = text; xml->end = text + n;
     if (memchr(text, 0, n)) xml->failed = true;
@@ -548,60 +586,143 @@ static void xml_reader(xml_t *xml, const char *text, size_t n) {
 /* ---- ZIP 路径及内容 / ZIP paths and content ---- */
 
 static bool resolve_path(const char *base, const char *href, char out[EPUB_PATH_CAP]) {
-    char decoded[EPUB_PATH_CAP]; size_t used = 0;
-    for (size_t i = 0; href[i] && href[i] != '#'; ++i) {
-        unsigned char c = (unsigned char)href[i];
-        if (c == '%') {
-            if (!href[i + 1] || !href[i + 2]) return false;
-            int a = hex(href[i + 1]), b = hex(href[i + 2]); if (a < 0 || b < 0) return false;
-            c = (unsigned char)((a << 4) | b); i += 2;
-        }
-        if (c < 32 || c == 127 || c == '\\' || c == '?' || used + 1 >= sizeof(decoded)) return false;
-        decoded[used++] = (char)c;
-    }
-    decoded[used] = 0;
-    if (!used) {
-        if (href[0] != '#' || !base[0] || strlen(base) >= EPUB_PATH_CAP) return false;
-        strcpy(out, base); return true;
-    }
-    if (decoded[0] == '/') return false;
-    // 按 URI 协议名语法拦截外部地址；其余冒号保留为 ZIP 文件名的一部分。
-    // Reject URI scheme syntax, preserving other colons as literal ZIP name bytes.
-    bool scheme = isalpha((unsigned char)decoded[0]) != 0;
-    for (size_t i = 0; decoded[i] && decoded[i] != '/'; ++i) {
-        unsigned char c = (unsigned char)decoded[i];
-        if (c == ':' && scheme) return false;
-        if (!isalnum(c) && c != '+' && c != '-' && c != '.') scheme = false;
-    }
-    size_t length = 0;
-    const char *slash = strrchr(base, '/'); if (slash) length = (size_t)(slash - base);
-    if (length >= EPUB_PATH_CAP) return false;
-    memcpy(out, base, length);
-    for (size_t i = 0; decoded[i];) {
-        size_t start = i; while (decoded[i] && decoded[i] != '/') ++i;
-        size_t n = i - start; if (decoded[i]) ++i;
-        if (!n || (n == 1 && decoded[start] == '.')) continue;
-        if (n == 2 && decoded[start] == '.' && decoded[start + 1] == '.') {
-            if (!length) return false;
-            while (length && out[length - 1] != '/') --length;
-            if (length) --length;
-            continue;
-        }
-        if (length + (length != 0) + n >= EPUB_PATH_CAP) return false;
-        if (length) out[length++] = '/';
-        memcpy(out + length, decoded + start, n); length += n;
-    }
-    out[length] = 0; return length != 0;
+    return re_zip_path_resolve(base, href, out);
 }
-static esp_err_t load_entry(book_epub_t *book, int index, char **out, size_t *len) {
-    *out = NULL; *len = 0;
-    if (index < 0) return ESP_ERR_NOT_FOUND;
-    size_t n = zip_entry_size(book->zip, index); if (n > EPUB_ENTRY_MAX) return ESP_ERR_INVALID_SIZE;
-    char *text = psram(n + 1); if (!text) return ESP_ERR_NO_MEM;
-    esp_err_t err = zip_extract(book->zip, index, text, n);
-    if (err != ESP_OK) { free(text); return err; }
-    text[n] = 0; *out = text; *len = n; return ESP_OK;
+enum { EPUB_BAD_RESOURCE_PATH=-2 };
+static int epub_resource_index(book_epub_t *book,size_t i,const char *href) {
+    const char *base=re_zip_entry_name(book->zip,book->chapters[i].zip_index);
+    char path[EPUB_PATH_CAP];
+    return base && resolve_path(base,href,path)?re_zip_find_compat(book->zip,path):EPUB_BAD_RESOURCE_PATH;
 }
+
+static re_font_method_t protection_at(const book_epub_t *book, int index) {
+    return book->protection && index >= 0 && (size_t)index < re_zip_entry_count(book->zip)
+        ? (re_font_method_t)book->protection[index] : RE_FONT_PLAIN;
+}
+// 文本和位图共用同一个只读归档加载入口，但保持各自预算和终止字节规则。
+// Text and raster bytes use one read-only archive loader while retaining their own limits and termination rules.
+static __attribute__((noinline)) esp_err_t load_entry_bytes(book_epub_t *book,int index,char **out,size_t *len,
+    size_t limit,bool text) {
+    *out=NULL; *len=0;
+    if (index<0) return ESP_ERR_NOT_FOUND;
+    if (protection_at(book,index)!=RE_FONT_PLAIN) return RE_ERR_DRM_PROTECTED;
+    const size_t n=re_zip_entry_size(book->zip,index);
+    if (n>limit || (!text && !n)) return ESP_ERR_INVALID_SIZE;
+    char *data=psram(n+text);
+    if (!data) return ESP_ERR_NO_MEM;
+    const esp_err_t err=re_zip_extract(book->zip,index,data,n);
+    if (err!=ESP_OK) { free(data); return err; }
+    if (text) data[n]=0;
+    *out=data; *len=n;
+    return ESP_OK;
+}
+static esp_err_t load_entry(book_epub_t *book,int index,char **out,size_t *len) {
+    return load_entry_bytes(book,index,out,len,BOOK_EPUB_FLAT_CHAPTER_LIMIT,true);
+}
+// OCF 路径相对于包根；只标记独立的 EncryptedData 资源，不读取或解密 KeyInfo。
+// OCF URIs are package-relative; mark only top-level EncryptedData resources and never process KeyInfo.
+static esp_err_t protection_read(book_epub_t *book) {
+    int metadata = re_zip_find(book->zip, "META-INF/encryption.xml");
+    if (metadata < 0) return ESP_OK;
+    char *text; size_t len;
+    esp_err_t err = load_entry(book, metadata, &text, &len);
+    if (err != ESP_OK) return err;
+    size_t count = re_zip_entry_count(book->zip);
+    book->protection = psram(count);
+    if (!book->protection) { free(text); return ESP_ERR_NO_MEM; }
+    memset(book->protection, 0, count);
+    xml_t xml; xml_reader(&xml, text, len);
+    token_t t;
+    bool root = false, data = false, cipher = false;
+    re_font_method_t method = RE_FONT_PLAIN;
+    int target = -1;
+    while (xml_next(&xml, &t)) {
+        if (t.kind == XML_OPEN && t.depth == 1) {
+            root = local_name(t.name, "encryption");
+        } else if (root && t.kind == XML_OPEN && t.depth == 2 && local_name(t.name, "EncryptedData")) {
+            if (t.empty) { xml.failed = true; break; }
+            data = true; method = RE_FONT_PLAIN; target = -1;
+        } else if (data && t.depth == 3 && t.kind == XML_OPEN && local_name(t.name, "EncryptionMethod")) {
+            char algorithm[256];
+            if (method || !attribute(t, "Algorithm", algorithm, sizeof(algorithm)) || !algorithm[0]) {
+                xml.failed = true; break;
+            }
+            method = !strcmp(algorithm, "http://www.idpf.org/2008/embedding") ? RE_FONT_IDPF :
+                     !strcmp(algorithm, "http://ns.adobe.com/pdf/enc#RC") ? RE_FONT_ADOBE : RE_FONT_PROTECTED;
+        } else if (data && t.depth == 3 && local_name(t.name, "CipherData")) {
+            cipher = t.kind == XML_OPEN && !t.empty;
+        } else if (data && cipher && t.depth == 4 && t.kind == XML_OPEN && local_name(t.name, "CipherReference")) {
+            char uri[EPUB_PATH_CAP], path[EPUB_PATH_CAP];
+            if (target >= 0 || !attribute(t, "URI", uri, sizeof(uri)) || strpbrk(uri, "#?") ||
+                !resolve_path("", uri, path)) { xml.failed = true; break; }
+            target = re_zip_find_compat(book->zip, path);
+            // 无法确认资源身份时，不让加密声明在别名冲突或内存不足时悄悄失效。
+            // When identity cannot be established, do not silently lose protection on ambiguous aliases or OOM.
+            if (target < 0 || target == metadata || book->protection[target]) { xml.failed = true; break; }
+        } else if (data && t.kind == XML_CLOSE && t.depth == 2) {
+            if (target < 0) { xml.failed = true; break; }
+            if (method == RE_FONT_PLAIN) method = RE_FONT_PROTECTED;
+            book->protection[target] = (uint8_t)method;
+            if (method == RE_FONT_IDPF || method == RE_FONT_ADOBE)
+                book->obfuscation_methods |= (uint8_t)(1u << method);
+            data = false;
+        }
+    }
+    free(text);
+    return root && !xml.failed ? ESP_OK : ESP_ERR_INVALID_ARG;
+}
+
+static void identifier_strip_space(char *id) {
+    char *out = id;
+    for (const char *p = id; *p; ++p) if (!space(*p)) *out++ = *p;
+    *out = 0;
+}
+
+// IDPF 仅取 package 选定的标识；老 Adobe 书也允许明确的独立 UUID 标识。
+// IDPF uses only the package-selected identifier; older Adobe books can declare a separate explicit UUID.
+static void package_font_keys(book_epub_t *book, const char *text, size_t len) {
+    xml_t xml; xml_reader(&xml, text, len);
+    token_t t;
+    char unique[EPUB_ID_CAP] = {0}, identifier[1024] = {0};
+    bool want_idpf = (book->obfuscation_methods & (1u << RE_FONT_IDPF)) != 0;
+    bool want_adobe = (book->obfuscation_methods & (1u << RE_FONT_ADOBE)) != 0;
+    bool reading = false, chosen = false, uuid_scheme = false, value_ok = true;
+    bool seen_unique = false, adobe_unique = false, adobe_ambiguous = false;
+    re_font_keys_t keys = {0};
+    while (xml_next(&xml, &t)) {
+        if (t.kind == XML_OPEN && t.depth == 1 && local_name(t.name, "package")) {
+            if (!attribute(t, "unique-identifier", unique, sizeof(unique))) unique[0] = 0;
+        } else if (t.kind == XML_OPEN && t.depth == 3 && local_name(xml.stack[1], "metadata") &&
+                   local_name(t.name, "identifier")) {
+            char id[EPUB_ID_CAP], scheme[16];
+            chosen = unique[0] && attribute(t, "id", id, sizeof(id)) && !strcmp(unique, id);
+            uuid_scheme = want_adobe && attribute_match(t, "scheme", scheme, sizeof(scheme), true) && !strcasecmp(scheme, "UUID");
+            if (chosen && seen_unique) return;
+            if (chosen) seen_unique = true;
+            value_ok = true; identifier[0] = 0; reading = !t.empty && (chosen || want_adobe);
+        } else if (reading && t.kind == XML_TEXT && t.depth == 3) {
+            if (value_ok) value_ok = decode(t.text, identifier, sizeof(identifier), false, t.cdata);
+        } else if (reading && t.kind == XML_OPEN && t.depth > 3) {
+            value_ok = false;
+        } else if (reading && t.kind == XML_CLOSE && t.depth == 3) {
+            reading = false;
+            if (!value_ok) continue;
+            identifier_strip_space(identifier);
+            if (chosen && want_idpf) re_font_idpf_key(&keys, identifier);
+            if (want_adobe && (chosen || uuid_scheme || !strncasecmp(identifier, "urn:uuid:", 9))) {
+                re_font_keys_t candidate = {0};
+                if (!re_font_adobe_key(&candidate, identifier)) continue;
+                if (chosen || !keys.has_adobe) {
+                    memcpy(keys.adobe, candidate.adobe, sizeof(keys.adobe));
+                    keys.has_adobe = true; adobe_unique = chosen;
+                } else if (memcmp(keys.adobe, candidate.adobe, sizeof(keys.adobe))) adobe_ambiguous = true;
+            }
+        }
+    }
+    if (adobe_ambiguous && !adobe_unique) keys.has_adobe = false;
+    if (!xml.failed) book->font_keys = keys;
+}
+
 static bool word(const char *list, const char *needle) {
     size_t n = strlen(needle);
     while (*list) {
@@ -612,7 +733,7 @@ static bool word(const char *list, const char *needle) {
     return false;
 }
 static esp_err_t container_path(book_epub_t *book, char out[EPUB_PATH_CAP]) {
-    char *text; size_t len; esp_err_t err = load_entry(book, zip_find(book->zip, "META-INF/container.xml"), &text, &len);
+    char *text; size_t len; esp_err_t err = load_entry(book, re_zip_find_compat(book->zip, "META-INF/container.xml"), &text, &len);
     if (err != ESP_OK) return err;
     xml_t xml; xml_reader(&xml, text, len); token_t t; bool found = false, root = false;
     while (xml_next(&xml, &t)) if (t.kind == XML_OPEN) {
@@ -656,27 +777,38 @@ static size_t package_child_count(const char *text, size_t len,
     }
     return xml.failed ? 0 : count;
 }
-static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB_PATH_CAP], char nav[EPUB_PATH_CAP]) {
-    char *text; size_t len; esp_err_t err = load_entry(book, zip_find(book->zip, opf), &text, &len);
-    if (err != ESP_OK) return err;
+static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB_PATH_CAP],
+                               char nav[EPUB_PATH_CAP], char guide[EPUB_PATH_CAP],
+                               bool *recoverable) {
+    char *text; size_t len; esp_err_t err = load_entry(book, re_zip_find_compat(book->zip, opf), &text, &len);
+    *recoverable = false;
+    if (err != ESP_OK) {
+        *recoverable = err == ESP_ERR_NOT_FOUND || err == ESP_ERR_INVALID_CRC;
+        return err;
+    }
+    if (book->obfuscation_methods) package_font_keys(book, text, len);
     size_t manifest_capacity = package_child_count(text, len, "manifest", "item");
     size_t chapter_capacity = package_child_count(text, len, "spine", "itemref");
-    if (!manifest_capacity || manifest_capacity > EPUB_MANIFEST_MAX ||
-        !chapter_capacity || chapter_capacity > EPUB_CHAPTER_MAX) {
+    if (manifest_capacity > EPUB_MANIFEST_MAX || chapter_capacity > EPUB_CHAPTER_MAX) {
         free(text); return ESP_ERR_INVALID_SIZE;
     }
-    item_t *items = psram(manifest_capacity * sizeof(*items));
+    if (!manifest_capacity || !chapter_capacity) {
+        *recoverable = true;
+        free(text); return ESP_ERR_INVALID_ARG;
+    }
+    re_arena_t scratch;
+    re_arena_init(&scratch, RE_ARENA_BLOCK_SMALL, RE_ARENA_CHAPTER_BUDGET, RE_ARENA_READER_RESERVE);
+    item_t *items = re_arena_alloc(&scratch, manifest_capacity * sizeof(*items));
     size_t slot_count = 16;
     while (slot_count < manifest_capacity * 2) slot_count *= 2;
-    uint16_t *slots = psram(slot_count * sizeof(*slots));
+    uint16_t *slots = re_arena_calloc(&scratch, slot_count, sizeof(*slots));
     book->chapters = psram(chapter_capacity * sizeof(*book->chapters));
     if (!items || !slots || !book->chapters) {
-        free(items); free(slots); free(text); return ESP_ERR_NO_MEM;
+        re_arena_reset(&scratch); free(text); return ESP_ERR_NO_MEM;
     }
-    memset(slots, 0, slot_count * sizeof(*slots));
     memset(book->chapters, 0, chapter_capacity * sizeof(*book->chapters));
     book->chapter_capacity = chapter_capacity;
-    size_t count = 0, manifest_depth = 0; bool root = false;
+    size_t count = 0, manifest_depth = 0, skipped_manifest = 0, skipped_spine = 0; bool root = false;
     xml_t xml; xml_reader(&xml, text, len); token_t t;
     while (xml_next(&xml, &t)) {
         if (t.kind == XML_OPEN && t.depth == 1 && local_name(t.name, "package")) root = true;
@@ -701,315 +833,519 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
         item_t *item = &items[count]; memset(item, 0, sizeof(*item));
         char href[EPUB_PATH_CAP], media[80], properties[256];
         char resolved[EPUB_PATH_CAP];
-        if (!attribute(t, "id", item->id, sizeof(item->id)) || !attribute(t, "href", href, sizeof(href)) ||
-            !attribute(t, "media-type", media, sizeof(media)) ||
-            !attribute(t, "properties", properties, sizeof(properties)) ||
-            !item->id[0] || !href[0] || !resolve_path(opf, href, resolved)) { err = ESP_ERR_INVALID_ARG; break; }
-        item->nav = word(properties, "nav");
-        item->stylesheet = !item->nav && !strcmp(media, "text/css");
+        bool id_ok = attribute(t, "id", item->id, sizeof(item->id)) && item->id[0];
+        bool fields_ok = attribute(t, "href", href, sizeof(href)) && href[0] &&
+            attribute(t, "media-type", media, sizeof(media)) &&
+            attribute(t, "properties", properties, sizeof(properties)) && resolve_path(opf, href, resolved);
+        if (!id_ok || !fields_ok) {
+            if (book->recovered) { err = ESP_ERR_INVALID_ARG; break; }
+            ++skipped_manifest;
+            if (!id_ok) continue;
+            item->invalid = true;
+        } else {
+            item->nav = word(properties, "nav");
+            item->stylesheet = !item->nav && !strcmp(media, "text/css");
+            item->ncx = !strcmp(media, "application/x-dtbncx+xml");
+            item->html = !strcmp(media, "application/xhtml+xml") || !strcmp(media, "text/html");
+        }
         int previous = item_find(items, slots, slot_count - 1, item->id);
         if (previous >= 0) {
-            // 只忽略重复的样式表索引项；正文仍按各自的 ZIP 路径加载 CSS。
-            // Skip only the repeated stylesheet index entry; chapters still load CSS by each ZIP path.
+            // 坏 href 也保留 ID 占位，不能把冲突伪装成单个无关坏项。
+            // Reserve even a bad href's ID; a collision must not masquerade as one unrelated broken item.
             if (item->stylesheet && items[previous].stylesheet) continue;
             err = ESP_ERR_INVALID_ARG; break;
         }
-        item->zip_index = zip_find(book->zip, resolved);
-        item->ncx = !strcmp(media, "application/x-dtbncx+xml");
-        item->html = !strcmp(media, "application/xhtml+xml") || !strcmp(media, "text/html");
+        item->zip_index = fields_ok ? re_zip_find_compat(book->zip, resolved) : -1;
         size_t slot = item_hash(item->id) & (slot_count - 1);
         while (slots[slot]) slot = (slot + 1) & (slot_count - 1);
         slots[slot] = (uint16_t)(++count);
     }
-    if (xml.failed || !root || !count) err = ESP_ERR_INVALID_ARG;
+    if (err == ESP_OK && (xml.failed || !root || !count)) {
+        err = ESP_ERR_INVALID_ARG;
+        *recoverable = true;
+    }
     if (err == ESP_OK) {
+        const char *html_toc = NULL;
         for (size_t i = 0; i < count; ++i) {
-            const char *name = zip_entry_name(book->zip, items[i].zip_index);
-            if (!nav[0] && items[i].nav && name) strcpy(nav, name);
-            if (!ncx[0] && items[i].ncx && name) strcpy(ncx, name);
+            const char *name = re_zip_entry_name(book->zip, items[i].zip_index);
+            if (!nav[0] && items[i].nav && name && strlen(name) < EPUB_PATH_CAP) strcpy(nav, name);
+            if (!ncx[0] && items[i].ncx && name && strlen(name) < EPUB_PATH_CAP) strcpy(ncx, name);
+            if (!html_toc && items[i].html && !items[i].nav && name) {
+                const char *base = re_zip_path_basename(name);
+                static const char *const labels[] = {"toc.xhtml", "toc.html", "toc.htm",
+                                                     "contents.xhtml", "contents.html", "contents.htm"};
+                for (size_t j = 0; j < sizeof(labels) / sizeof(labels[0]); ++j)
+                    if (!strcasecmp(base, labels[j])) { html_toc = name; break; }
+            }
         }
         xml_reader(&xml, text, len); size_t spine_depth = 0; bool seen_spine = false;
         while (xml_next(&xml, &t)) {
+            if (!guide[0] && t.kind == XML_OPEN && t.depth == 3 &&
+                local_name(xml.stack[1], "guide") && local_name(t.name, "reference")) {
+                char type[80], href[EPUB_PATH_CAP], resolved[EPUB_PATH_CAP];
+                if (attribute(t, "type", type, sizeof(type)) && word(type, "toc") &&
+                    attribute(t, "href", href, sizeof(href)) && resolve_path(opf, href, resolved) &&
+                    re_zip_find_compat(book->zip, resolved) >= 0) strcpy(guide, resolved);
+            }
             if (t.kind == XML_OPEN && local_name(t.name, "spine")) {
                 if (seen_spine) { err = ESP_ERR_INVALID_ARG; break; }
                 seen_spine = true; spine_depth = t.depth; char toc[EPUB_ID_CAP];
-                if (!attribute(t, "toc", toc, sizeof(toc))) { err = ESP_ERR_INVALID_ARG; break; }
+                if (!attribute(t, "toc", toc, sizeof(toc))) {
+                    if (book->recovered) { err = ESP_ERR_INVALID_ARG; break; }
+                    continue;
+                }
                 int index = item_find(items, slots, slot_count - 1, toc);
-                const char *name = index >= 0 ? zip_entry_name(book->zip, items[index].zip_index) : NULL;
-                if (name && items[index].ncx) strcpy(ncx, name);
+                const char *name = index >= 0 ? re_zip_entry_name(book->zip, items[index].zip_index) : NULL;
+                if (name && items[index].ncx && strlen(name) < EPUB_PATH_CAP) strcpy(ncx, name);
             }
             if (t.kind == XML_CLOSE && t.depth == spine_depth) spine_depth = 0;
             if (t.kind != XML_OPEN || !spine_depth || t.depth != spine_depth + 1 || !local_name(t.name, "itemref")) continue;
             if (book->count == book->chapter_capacity) { err = ESP_ERR_INVALID_SIZE; break; }
-            char id[EPUB_ID_CAP]; if (!attribute(t, "idref", id, sizeof(id))) { err = ESP_ERR_INVALID_ARG; break; }
-            int item_index = item_find(items, slots, slot_count - 1, id);
-            if (item_index < 0 || !items[item_index].html) { err = ESP_ERR_NOT_SUPPORTED; break; }
-            int entry = items[item_index].zip_index;
-            if (entry < 0) { err = ESP_ERR_NOT_FOUND; break; }
-            size_t bytes = zip_entry_size(book->zip, entry);
-            if (bytes > EPUB_ENTRY_MAX || bytes > UINT32_MAX - book->total) { err = ESP_ERR_INVALID_SIZE; break; }
+            char id[EPUB_ID_CAP];
+            bool id_ok = attribute(t, "idref", id, sizeof(id)) && id[0];
+            int item_index = id_ok ? item_find(items, slots, slot_count - 1, id) : -1;
+            int entry = item_index >= 0 ? items[item_index].zip_index : -1;
+            if (protection_at(book, entry) != RE_FONT_PLAIN) { err = RE_ERR_DRM_PROTECTED; break; }
+            if (item_index >= 0 && !items[item_index].invalid && !items[item_index].html) {
+                err = ESP_ERR_NOT_SUPPORTED; break;
+            }
+            if (entry < 0) {
+                if (book->recovered) { err = ESP_ERR_NOT_FOUND; break; }
+                ++skipped_spine;
+                continue;
+            }
+            size_t bytes = re_zip_entry_size(book->zip, entry);
+            if (bytes > (book->comic ? BOOK_EPUB_FLAT_CHAPTER_LIMIT : EPUB_SPINE_STREAM_MAX) ||
+                bytes > UINT32_MAX - book->total) { err = ESP_ERR_INVALID_SIZE; break; }
             chapter_t *chapter = &book->chapters[book->count]; chapter->zip_index = entry; chapter->offset = book->total;
             char fallback[EPUB_TITLE_CAP];
             snprintf(fallback, sizeof(fallback), ui_tr("第 %u 节"), (unsigned)book->count + 1);
             chapter->title = text_intern_cap(book, fallback, sizeof(fallback));
             book->total += (uint32_t)bytes; ++book->count;
         }
-        if (xml.failed || !book->count) err = ESP_ERR_INVALID_ARG;
+        if (!guide[0] && html_toc && strlen(html_toc) < EPUB_PATH_CAP) strcpy(guide, html_toc);
+        if (err == ESP_OK && (xml.failed || !book->count)) {
+            err = ESP_ERR_INVALID_ARG;
+            *recoverable = true;
+        }
     }
-    free(slots); free(items); free(text); return err;
+    if (skipped_manifest || skipped_spine)
+        ESP_LOGW(TAG, "EPUB package: skipped %u invalid manifest items and %u unresolved spine items",
+                 (unsigned)skipped_manifest, (unsigned)skipped_spine);
+    re_arena_reset(&scratch); free(text); return err;
+}
+
+/* ---- EPUB 包恢复 / EPUB package recovery ---- */
+
+static bool path_suffix(const char *path, const char *suffix) {
+    size_t len = strlen(path), tail = strlen(suffix);
+    return len >= tail && !strcasecmp(path + len - tail, suffix);
+}
+
+// 应急扫描只接受可作为包内文件访问的路径，不把可疑名称当作内容来源。
+// Emergency scanning accepts only safe archive member names, never suspicious paths as content sources.
+static bool package_member_path(const char *name) {
+    char resolved[EPUB_PATH_CAP];
+    return strlen(name) < EPUB_PATH_CAP && re_zip_path_normalize(name, false, resolved);
+}
+
+static bool find_package_file(book_epub_t *book, char opf[EPUB_PATH_CAP]) {
+    for (size_t i = 0; i < re_zip_entry_count(book->zip); ++i) {
+        const char *name = re_zip_entry_name(book->zip, (int)i);
+        if (path_suffix(name, ".opf") && package_member_path(name)) {
+            strcpy(opf, name);
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool has_epub_mimetype(book_epub_t *book) {
+    static const char mime[] = "application/epub+zip";
+    char contents[sizeof(mime) - 1];
+    int index = re_zip_find(book->zip, "mimetype");
+    return index >= 0 && re_zip_entry_size(book->zip, index) == sizeof(contents) &&
+        re_zip_extract(book->zip, index, contents, sizeof(contents)) == ESP_OK &&
+        !memcmp(contents, mime, sizeof(contents));
+}
+
+typedef struct {
+    const char *name; ///< 借用 ZIP 路径 / Borrowed ZIP path
+    int index; ///< ZIP 条目编号 / ZIP entry number
+} emergency_entry_t;
+
+static int emergency_compare(const void *a, const void *b) {
+    return re_zip_natural_compare(((const emergency_entry_t *)a)->name, ((const emergency_entry_t *)b)->name);
+}
+
+static bool emergency_body_path(const char *name) {
+    return (path_suffix(name, ".xhtml") || path_suffix(name, ".html") || path_suffix(name, ".htm")) &&
+        package_member_path(name);
+}
+
+static esp_err_t build_emergency_spine(book_epub_t *book) {
+    const size_t total = re_zip_entry_count(book->zip);
+    size_t count = 0;
+    // 按安全正文条目数申请排序表，不让大量插图挤掉应急开书空间。
+    // Size the sort table by safe body entries so illustration-heavy archives can still recover.
+    for (size_t i = 0; i < total; ++i) count += emergency_body_path(re_zip_entry_name(book->zip, (int)i));
+    if (!count) return ESP_ERR_NOT_FOUND;
+    if (count > EPUB_CHAPTER_MAX) return ESP_ERR_INVALID_SIZE;
+    re_arena_t scratch;
+    re_arena_init(&scratch, RE_ARENA_BLOCK_SMALL, RE_ARENA_CHAPTER_BUDGET, RE_ARENA_READER_RESERVE);
+    emergency_entry_t *entries = re_arena_alloc(&scratch, count * sizeof(*entries));
+    if (!entries) return ESP_ERR_NO_MEM;
+    for (size_t i = 0, n = 0; i < total; ++i) {
+        const char *name = re_zip_entry_name(book->zip, (int)i);
+        if (emergency_body_path(name)) entries[n++] = (emergency_entry_t){name, (int)i};
+    }
+    esp_err_t err;
+    qsort(entries, count, sizeof(*entries), emergency_compare);
+
+    // 旧包解析失败可能已分配部分章表；应急顺序从零开始，不覆写原书。
+    // A failed package parse may own a partial spine; restart from zero without changing the book.
+    free(book->chapters);
+    text_pool_free(book);
+    book->chapters = psram(count * sizeof(*book->chapters));
+    book->count = book->total = book->chapter_capacity = 0;
+    book->comic = false;
+    if (!book->chapters) { err = ESP_ERR_NO_MEM; goto done; }
+    book->chapter_capacity = count;
+    memset(book->chapters, 0, count * sizeof(*book->chapters));
+    for (size_t i = 0; i < count; ++i) {
+        if (protection_at(book, entries[i].index) != RE_FONT_PLAIN) { err = RE_ERR_DRM_PROTECTED; goto done; }
+        size_t bytes = re_zip_entry_size(book->zip, entries[i].index);
+        if (bytes > EPUB_SPINE_STREAM_MAX || bytes > UINT32_MAX - book->total) { err = ESP_ERR_INVALID_SIZE; goto done; }
+        chapter_t *chapter = &book->chapters[i];
+        chapter->zip_index = entries[i].index;
+        chapter->offset = book->total;
+        char fallback[EPUB_TITLE_CAP];
+        snprintf(fallback, sizeof(fallback), ui_tr("第 %u 节"), (unsigned)i + 1);
+        chapter->title = text_intern_cap(book, fallback, sizeof(fallback));
+        book->total += (uint32_t)bytes;
+        ++book->count;
+    }
+    book->emergency_spine = true;
+    err = ESP_OK;
+    ESP_LOGW(TAG, "EPUB package unavailable; using %u HTML entries in filename order", (unsigned)count);
+done:
+    re_arena_reset(&scratch);
+    return err;
+}
+
+static esp_err_t package_open(book_epub_t *book, char opf[EPUB_PATH_CAP],
+                              char ncx[EPUB_PATH_CAP], char nav[EPUB_PATH_CAP], char guide[EPUB_PATH_CAP]) {
+    esp_err_t err = container_path(book, opf);
+    if (err != ESP_ERR_NO_MEM && err != RE_ERR_DRM_PROTECTED && !book->recovered &&
+        (err != ESP_OK || re_zip_find_compat(book->zip, opf) < 0)) {
+        opf[0] = 0;
+        if (find_package_file(book, opf)) err = ESP_OK;
+        else if (has_epub_mimetype(book)) return build_emergency_spine(book);
+        else if (err == ESP_OK) err = ESP_ERR_NOT_FOUND;
+    }
+    if (err != ESP_OK) return err;
+    int index = re_zip_find_compat(book->zip, opf);
+    const char *stored = re_zip_entry_name(book->zip, index);
+    if (stored && strlen(stored) < EPUB_PATH_CAP) strcpy(opf, stored);
+    bool recoverable;
+    err = package_parse(book, opf, ncx, nav, guide, &recoverable);
+    if (err != ESP_OK && recoverable && !book->recovered && (opf[0] || has_epub_mimetype(book))) {
+        ncx[0] = nav[0] = guide[0] = 0;
+        err = build_emergency_spine(book);
+    }
+    return err;
 }
 
 /* ---- NCX 与 EPUB 3 导航 / NCX and EPUB 3 navigation ---- */
 
-static bool front_matter_title(const char *title);
-static void assign_title(book_epub_t *book, const int16_t *chapter_by_zip,
-                         const char *base, const char *href,
-                         char title[EPUB_TITLE_CAP], size_t slot) {
-    size_t n = strlen(title); while (n && title[n - 1] == ' ') title[--n] = 0;
-    if (!n || !href[0] || slot >= EPUB_NAV_MAX) return;
-    char path[EPUB_PATH_CAP]; if (!resolve_path(base, href, path)) return;
-    int index = zip_find(book->zip, path); if (index < 0) return;
-    size_t first = chapter_by_zip ?
-        (chapter_by_zip[index] >= 0 ? (size_t)chapter_by_zip[index] : book->count) : 0;
-    for (size_t i = first; i < book->count; ++i) if (book->chapters[i].zip_index == index) {
-        nav_entry_t *entry = &book->navigation[slot];
-        // href 不带 # 时锚点不会被写；指针字段必须先清空，否则留下的是野指针。
-        // An href without a # leaves the anchor unwritten; a pointer field has to start null or
-        // it stays wild.
-        entry->title = NULL;
-        entry->anchor = "";
-        const char *fragment = strchr(href, '#');
-        entry->chapter = (uint16_t)i;
-        entry->title = text_intern_cap(book, title, EPUB_TITLE_CAP);
-        if (fragment && fragment[1]) {
-            char anchor[EPUB_ID_CAP];
-            size_t used = 0;
-            for (const char *p = fragment + 1; *p && used + 1 < sizeof(anchor); ++p) {
-                if (*p == '%' && p[1] && p[2]) {
-                    int a = hex(p[1]), b = hex(p[2]);
-                    if (a >= 0 && b >= 0) { anchor[used++] = (char)((a << 4) | b); p += 2; continue; }
-                }
-                anchor[used++] = *p;
-            }
-            anchor[used] = 0;
-            entry->anchor = text_intern_cap(book, anchor, sizeof(anchor));
-        }
-        entry->valid = true;
-        if (!book->chapters[i].titled ||
-            (front_matter_title(book->chapters[i].title) && !front_matter_title(title))) {
-            book->chapters[i].title = text_intern_cap(book, title, EPUB_TITLE_CAP);
-            book->chapters[i].titled = true;
-            book->chapters[i].nav_titled = true;
-        }
-        return;
-    }
-}
+typedef enum { TOC_NAV, TOC_NCX, TOC_HTML, TOC_NAV_UNMARKED } toc_format_t;
+
 typedef struct {
-    size_t depth, label_depth; ///< 节点与标签深度 / Node and label depths
-    size_t slot;
-    char href[EPUB_PATH_CAP]; ///< 内容目标 / Content target
-    char title[EPUB_TITLE_CAP]; ///< 当前节点标题 / Current node title
+    size_t depth, label_depth, slot;
+    bool label_seen, descendant;
+    char href[EPUB_PATH_CAP];
+    char title[EPUB_TITLE_CAP];
 } nav_node_t;
+
+typedef struct {
+    text_block_t *head, *tail;
+    size_t slots, targets;
+    int16_t *chapter_by_zip;
+} nav_builder_t;
+
 static bool nav_is_toc(token_t t) {
     char value[128];
-    if (!attribute(t, "epub:type", value, sizeof(value))) return false;
-    if (word(value, "toc")) return true;
-    if (!attribute(t, "type", value, sizeof(value))) return false;
-    if (word(value, "toc")) return true;
-    if (!attribute(t, "role", value, sizeof(value))) return false;
-    return word(value, "doc-toc");
+    if (attribute_match(t, "type", value, sizeof(value), true) && word(value, "toc")) return true;
+    return attribute(t, "role", value, sizeof(value)) && word(value, "doc-toc");
 }
-static esp_err_t navigation_parse(book_epub_t *book, const char *path, bool ncx) {
-    char *text; size_t len; esp_err_t err = load_entry(book, zip_find(book->zip, path), &text, &len);
-    if (err != ESP_OK) return err;
-    if (ncx && !book->navigation) {
-        // NCX 的节点数可先数出，避免大书目录反复扩容时同时占住新旧两块 PSRAM。
-        // Count NCX nodes first to avoid holding old and new PSRAM arrays during growth.
-        xml_t scan; token_t node; size_t expected = 0;
-        xml_reader(&scan, text, len);
-        while (xml_next(&scan, &node))
-            if (node.kind == XML_OPEN && local_name(node.name, "navPoint") && ++expected > EPUB_NAV_MAX) break;
-        if (!scan.failed && expected && expected <= EPUB_NAV_MAX) {
-            book->navigation = psram(expected * sizeof(*book->navigation));
-            if (book->navigation) {
-                book->navigation_capacity = expected;
-                // 标题和锚点现在是指针：没被显式写过的条目必须是空指针而不是野指针。
-                // Titles and anchors are pointers now, so entries that never get written must be
-                // null rather than wild.
-                memset(book->navigation, 0, expected * sizeof(*book->navigation));
-            }
+
+static bool nav_unmarked(token_t t) {
+    char value[128];
+    return attribute_match(t, "type", value, sizeof(value), true) && !value[0] &&
+           attribute(t, "role", value, sizeof(value)) && !value[0];
+}
+
+static esp_err_t nav_add(book_epub_t *book, nav_builder_t *draft, nav_node_t *node,
+                         size_t depth, size_t level) {
+    if (draft->slots == EPUB_NAV_MAX) return ESP_ERR_INVALID_SIZE;
+    if (!nav_reserve(book, draft->slots + 1)) return ESP_ERR_NO_MEM;
+    *node = (nav_node_t){ .depth = depth, .slot = draft->slots++ };
+    // 解析期保留真实深度，压缩无效父节点之后才限定为六层。/ Retain the raw depth until invalid parents are removed, then cap it to six levels.
+    book->navigation[node->slot] = (nav_entry_t){ .chapter = UINT16_MAX,
+        .source_offset = UINT32_MAX, .level = (uint8_t)level };
+    return ESP_OK;
+}
+
+static esp_err_t nav_finish(book_epub_t *book, nav_builder_t *draft, const char *path,
+                            nav_node_t *node, bool *has_target) {
+    size_t n = strlen(node->title);
+    while (n && node->title[n - 1] == ' ') node->title[--n] = 0;
+    *has_target = node->descendant;
+    if (!n) return ESP_OK;
+    int chapter = -1;
+    char fragment[EPUB_ID_CAP] = "";
+    if (node->href[0]) {
+        char resolved[EPUB_PATH_CAP];
+        if (!resolve_path(path, node->href, resolved)) return ESP_OK;
+        int index = re_zip_find_compat(book->zip, resolved);
+        if (index < 0 || (chapter = draft->chapter_by_zip[index]) < 0) return ESP_OK;
+        const char *hash = strchr(node->href, '#');
+        if (hash && !re_legacy_fragment_id(hash+1,fragment,sizeof(fragment),false)) return ESP_OK;
+    } else if (!node->descendant) return ESP_OK;
+    nav_entry_t *entry = &book->navigation[node->slot];
+    entry->title = text_blocks_intern(&draft->head, &draft->tail, node->title, n);
+    entry->anchor = fragment[0] ? text_blocks_intern(&draft->head, &draft->tail, fragment, strlen(fragment)) : "";
+    if (!entry->title || !entry->anchor) return ESP_ERR_NO_MEM;
+    entry->valid = 1;
+    if (chapter >= 0) {
+        entry->chapter = (uint16_t)chapter;
+        ++draft->targets;
+        *has_target = true;
+    }
+    return ESP_OK;
+}
+
+static void nav_commit(book_epub_t *book, nav_builder_t *draft) {
+    uint8_t effective[EPUB_XML_DEPTH + 1] = {0};
+    size_t write = 0;
+    for (size_t i = 0; i < draft->slots; ++i) {
+        nav_entry_t entry = book->navigation[i];
+        size_t raw = entry.level;
+        uint8_t shown = effective[raw];
+        effective[raw + 1] = shown + entry.valid;
+        if (!entry.valid) continue;
+        entry.level = re_toc_bound_level(shown);
+        // 第六层的纯分组无法再显示子级，不保留不可点击的空节点；其可跳项仍保留。
+        // A sixth-level pure group cannot display children; omit that inert row, retaining its destinations.
+        if (entry.chapter == UINT16_MAX && entry.level == RE_TOC_LEVELS - 1) continue;
+        book->navigation[write++] = entry;
+        if (entry.chapter == UINT16_MAX) continue;
+        chapter_t *chapter = &book->chapters[entry.chapter];
+        if (!chapter->nav_titled) {
+            chapter->title = entry.title;
+            chapter->titled = chapter->nav_titled = true;
         }
     }
-    bool explicit_toc = false;
-    if (!ncx) {
-        xml_t scan; token_t candidate;
-        xml_reader(&scan, text, len);
-        while (xml_next(&scan, &candidate))
-            if (candidate.kind == XML_OPEN && local_name(candidate.name, "nav") && nav_is_toc(candidate))
-                explicit_toc = true;
-        if (scan.failed) { free(text); return ESP_ERR_INVALID_ARG; }
+    book->authored_count = write;
+    book->navigation_ready = true;
+    if (book->text_last) book->text_last->next = draft->head;
+    else book->text_blocks = draft->head;
+    if (draft->tail) book->text_last = draft->tail;
+    draft->head = draft->tail = NULL;
+}
+
+// 拒绝其它 nav/pageList；只有选中的目录范围内才收集链接。/ Collect links only in the selected TOC scope, not landmarks, other navs or page lists.
+static esp_err_t nav_parse_xml(book_epub_t *book, nav_builder_t *draft, nav_node_t *nodes,
+                               const char *path, const char *text, size_t len, toc_format_t format) {
+    xml_t xml; xml_reader(&xml, text, len);
+    token_t t;
+    size_t count = 0, scope = 0, candidate_count = 0, expected = 0;
+    bool ncx = format == TOC_NCX;
+    const char *scope_name = ncx ? "navMap" : "nav";
+    // 预分配 NCX 的定长记录，使大目录不需要同时持有两份大表。/ Pre-size NCX so a large TOC need not hold two large tables at once.
+    if (ncx || format == TOC_NAV_UNMARKED) {
+        while (xml_next(&xml, &t)) if (t.kind == XML_OPEN) {
+            if (ncx && local_name(t.name, "navPoint") && ++expected > EPUB_NAV_MAX) return ESP_ERR_INVALID_SIZE;
+            if (!ncx && local_name(t.name, "nav") && nav_unmarked(t)) ++candidate_count;
+        }
+        if (xml.failed) return ESP_ERR_INVALID_ARG;
+        if (!ncx && candidate_count != 1) return ESP_ERR_NOT_FOUND;
+        if (ncx && expected && !nav_reserve(book, expected)) return ESP_ERR_NO_MEM;
+        xml_reader(&xml, text, len);
     }
-    nav_node_t *nodes = psram(sizeof(*nodes) * EPUB_XML_DEPTH);
-    if (!nodes) { free(text); return ESP_ERR_NO_MEM; }
-    size_t zip_count = zip_entry_count(book->zip);
-    int16_t *chapter_by_zip = psram(zip_count * sizeof(*chapter_by_zip));
-    if (chapter_by_zip) {
-        memset(chapter_by_zip, 0xff, zip_count * sizeof(*chapter_by_zip));
-        for (size_t i = 0; i < book->count; ++i)
-            if (chapter_by_zip[book->chapters[i].zip_index] < 0)
-                chapter_by_zip[book->chapters[i].zip_index] = (int16_t)i;
-    }
-    // Keep the TOC rollback bitmap in PSRAM: this call runs under the UI task.
-    // 目录回退位图放在 PSRAM，避免和界面事件栈叠加。
-    unsigned char *previously_titled = psram(EPUB_CHAPTER_MAX / 8);
-    if (!previously_titled) {
-        free(chapter_by_zip); free(nodes); free(text);
-        return ESP_ERR_NO_MEM;
-    }
-    memset(previously_titled, 0, EPUB_CHAPTER_MAX / 8);
-    for (size_t i = 0; i < book->count; ++i) if (book->chapters[i].titled) previously_titled[i / 8] |= (unsigned char)(1u << (i % 8));
-    size_t original_count = book->authored_count;
-    size_t count = 0, toc_depth = 0; bool fallback_used = false;
-    xml_t xml; xml_reader(&xml, text, len); token_t t;
+    bool selected = false;
     while (xml_next(&xml, &t)) {
-        if (!ncx && t.kind == XML_OPEN && local_name(t.name, "nav")) {
-            if (!t.empty && (nav_is_toc(t) || (!explicit_toc && !fallback_used))) {
-                toc_depth = t.depth;
-                if (!explicit_toc) fallback_used = true;
-            }
+        if (t.kind == XML_OPEN && !selected && !t.empty && local_name(t.name, scope_name) &&
+            (ncx || (format == TOC_NAV && nav_is_toc(t)) || (format == TOC_NAV_UNMARKED && nav_unmarked(t)))) {
+            scope = t.depth;
+            selected = true;
+            continue;
         }
-        if (!ncx && t.kind == XML_CLOSE && t.depth == toc_depth) toc_depth = 0;
-        bool node_open = t.kind == XML_OPEN && (ncx ? local_name(t.name, "navPoint") : toc_depth && local_name(t.name, "a"));
-        if (node_open) {
-            if (count == EPUB_XML_DEPTH || book->authored_count == EPUB_NAV_MAX) { xml.failed = true; break; }
-            if (!nav_reserve(book, book->authored_count + 1)) { err = ESP_ERR_NO_MEM; break; }
-            nav_node_t *node = &nodes[count++]; memset(node, 0, sizeof(*node)); node->depth = t.depth;
-            node->slot = book->authored_count++;
-            memset(&book->navigation[node->slot], 0, sizeof(*book->navigation));
-            book->navigation[node->slot].source_offset = UINT32_MAX;
-            if (!ncx) { node->label_depth = t.depth; if (!attribute(t, "href", node->href, sizeof(node->href))) { xml.failed = true; break; } }
-            if (t.empty) --count;
+        if (format != TOC_HTML && !scope) continue;
+        if (t.kind == XML_CLOSE && t.depth == scope) { scope = 0; continue; }
+        bool li = !ncx && local_name(t.name, "li");
+        bool anchor = !ncx && local_name(t.name, "a");
+        bool point = ncx && local_name(t.name, "navPoint");
+        if (t.kind == XML_OPEN && !t.empty && (point || li || (anchor && !count))) {
+            if (count == EPUB_XML_DEPTH) return ESP_ERR_INVALID_SIZE;
+            nav_node_t *child = &nodes[count];
+            esp_err_t err = nav_add(book, draft, child, t.depth, count);
+            if (err != ESP_OK) return err;
+            ++count;
+            if (anchor) {
+                child->label_depth = t.depth; child->label_seen = true;
+                if (!attribute(t, "href", child->href, sizeof(child->href))) child->href[0] = 0;
+            }
             continue;
         }
         if (!count) continue;
         nav_node_t *node = &nodes[count - 1];
-        if (ncx && t.kind == XML_OPEN && local_name(t.name, "navLabel")) node->label_depth = t.depth;
-        if (t.kind == XML_TEXT && node->label_depth && !decode(t.text, node->title, sizeof(node->title), true, t.cdata)) { xml.failed = true; break; }
-        if (ncx && t.kind == XML_OPEN && local_name(t.name, "content")) {
-            if (!attribute(t, "src", node->href, sizeof(node->href))) { xml.failed = true; break; }
-            assign_title(book, chapter_by_zip, path, node->href, node->title, node->slot);
+        if (t.kind == XML_OPEN && !t.empty && !node->label_seen &&
+            (ncx ? local_name(t.name, "navLabel") : (anchor || local_name(t.name, "span")))) {
+            node->label_seen = true;
+            node->label_depth = t.depth;
+            if (anchor && !attribute(t, "href", node->href, sizeof(node->href))) node->href[0] = 0;
+        } else if (ncx && t.kind == XML_OPEN && local_name(t.name, "content")) {
+            if (!attribute(t, "src", node->href, sizeof(node->href))) node->href[0] = 0;
         }
+        if (t.kind == XML_TEXT && node->label_depth &&
+            !decode(t.text, node->title, sizeof(node->title), true, t.cdata)) return ESP_ERR_INVALID_ARG;
         if (t.kind == XML_CLOSE && t.depth == node->label_depth) node->label_depth = 0;
         if (t.kind == XML_CLOSE && t.depth == node->depth) {
-            assign_title(book, chapter_by_zip, path, node->href, node->title, node->slot); --count;
+            bool target;
+            esp_err_t err = nav_finish(book, draft, path, node, &target);
+            if (err != ESP_OK) return err;
+            --count;
+            if (count && target) nodes[count - 1].descendant = true;
         }
     }
-    if (xml.failed) {
-        err = ESP_ERR_INVALID_ARG;
-        book->authored_count = original_count;
-        // 损坏目录不留下部分命名，确保备用目录可完整接管。/ A broken TOC leaves no partial labels so fallback navigation can take over fully.
-        for (size_t i = 0; i < book->count; ++i) if (!(previously_titled[i / 8] & (1u << (i % 8)))) {
-            book->chapters[i].titled = false;
-            book->chapters[i].nav_titled = false;
-            char fallback[EPUB_TITLE_CAP];
-            snprintf(fallback, sizeof(fallback), ui_tr("第 %u 节"), (unsigned)i + 1);
-            book->chapters[i].title = text_intern_cap(book, fallback, sizeof(fallback));
+    if (xml.failed) return ESP_ERR_INVALID_ARG;
+    return draft->targets ? ESP_OK : ESP_ERR_NOT_FOUND;
+}
+
+static bool nav_label_break(unsigned tag) {
+    return (tag >= RE_TAG_H1 && tag <= RE_TAG_H6) || tag == RE_TAG_BR || tag == RE_TAG_HR ||
+           tag == RE_TAG_P || tag == RE_TAG_DIV || tag == RE_TAG_LI || tag == RE_TAG_TR ||
+           tag == RE_TAG_BLOCKQUOTE;
+}
+
+typedef struct {
+    char *out;
+    size_t cap, used;
+    bool gap, clipped;
+} epub_label_t;
+
+static bool epub_label_append(epub_label_t *label, const re_dom_t *dom, uint32_t id) {
+    const re_node_t *node = re_dom_node(dom, id);
+    const char *text = re_dom_text(dom, id);
+    for (size_t i = 0; i < node->text_len;) {
+        uint32_t cp;
+        size_t n = re_utf8_read_scalar(text + i, node->text_len - i, &cp);
+        if (!n || (cp < 32 && !space((char)cp))) return false;
+        if (cp == 160 || (cp < 128 && space((char)cp))) label->gap = label->used != 0;
+        else {
+            if (n + label->gap >= label->cap - label->used) { label->clipped = true; break; }
+            if (label->gap) label->out[label->used++] = ' ';
+            memcpy(label->out + label->used, text + i, n);
+            label->used += n;
+            label->out[label->used] = 0;
+            label->gap = false;
+        }
+        i += n;
+    }
+    return true;
+}
+
+// 按子树顺序向前，标记返回途中结束的块；隐藏节点及其子树只占一个步进。
+// Walk a subtree in order and flag blocks closed while ascending; a hidden subtree takes one step.
+static uint32_t epub_label_next(const re_dom_t *dom, const re_node_t *node, uint32_t root, bool *boundary) {
+    if (!(node->flags & RE_NODE_HIDDEN) && node->first_child) return node->first_child;
+    for (;;) {
+        if (!(node->flags & RE_NODE_HIDDEN) && nav_label_break(node->tag)) *boundary = true;
+        if (node->next_sibling || node->parent == root) return node->next_sibling;
+        node = re_dom_node(dom, node->parent);
+    }
+}
+
+// 目录内联标记不断词，块与换行形成空白。/ Inline TOC markup keeps words together; blocks and breaks add whitespace.
+static bool nav_html_label(const re_dom_t *dom, uint32_t anchor, char out[EPUB_TITLE_CAP]) {
+    epub_label_t label = {.out = out, .cap = EPUB_TITLE_CAP};
+    for (uint32_t id = re_dom_node(dom, anchor)->first_child; id && !label.clipped;) {
+        const re_node_t *node = re_dom_node(dom, id);
+        bool boundary = false;
+        if (!(node->flags & RE_NODE_HIDDEN)) {
+            boundary = nav_label_break(node->tag);
+            if (boundary) label.gap = label.used != 0;
+            if (node->tag == RE_TAG_TEXT && !epub_label_append(&label, dom, id)) return false;
+        }
+        id = epub_label_next(dom, node, anchor, &boundary);
+        if (boundary) label.gap = label.used != 0;
+    }
+    return label.used != 0;
+}
+
+// 旧 EPUB 的 guide 可指向非 XML HTML；使用已封装的容错 DOM，不发布坏 XML 的半棵目录。
+// A legacy guide may point to non-XML HTML; use the sealed tolerant DOM, never a partial XML directory.
+static esp_err_t nav_parse_legacy_html(book_epub_t *book, nav_builder_t *draft, nav_node_t *node,
+                                       const char *path, const char *text, size_t len, re_arena_t *scratch) {
+    re_html_t *parser = re_html_begin(scratch, RE_FRAGMENT_HTML_DETECT);
+    if (!parser) return ESP_ERR_NO_MEM;
+    re_dom_t *dom = NULL;
+    esp_err_t err = re_html_feed(parser, (const uint8_t *)text, len);
+    if (err == ESP_OK) err = re_html_finish(parser, &dom);
+    if (err != ESP_OK) return err;
+    uint32_t count = re_dom_count(dom);
+    for (uint32_t id = 1; id < count; ++id) {
+        const re_node_t *entry = re_dom_node(dom, id);
+        if (entry->tag != RE_TAG_A || (entry->flags & RE_NODE_HIDDEN)) continue;
+        const char *href = re_dom_attr(dom, id, "href");
+        if (!href || !*href || strlen(href) >= EPUB_PATH_CAP) continue;
+        err = nav_add(book, draft, node, 0, 0);
+        if (err != ESP_OK) break;
+        if (!nav_html_label(dom, id, node->title)) continue;
+        strcpy(node->href, href);
+        bool target;
+        err = nav_finish(book, draft, path, node, &target);
+        if (err != ESP_OK) break;
+    }
+    return err == ESP_OK && !draft->targets ? ESP_ERR_NOT_FOUND : err;
+}
+
+static esp_err_t navigation_parse(book_epub_t *book, const char *path, toc_format_t format) {
+    int index = re_zip_find_compat(book->zip, path);
+    char *text; size_t len;
+    esp_err_t err = load_entry(book, index, &text, &len);
+    if (err != ESP_OK) return err;
+    const char *stored = re_zip_entry_name(book->zip, index);
+    if (stored) path = stored;
+    re_arena_t scratch;
+    re_arena_init(&scratch, RE_ARENA_BLOCK_SMALL, RE_ARENA_CHAPTER_BUDGET, RE_ARENA_READER_RESERVE);
+    nav_builder_t draft = {0};
+    size_t count = re_zip_entry_count(book->zip);
+    draft.chapter_by_zip = re_arena_alloc(&scratch, count * sizeof(*draft.chapter_by_zip));
+    nav_node_t *nodes = re_arena_alloc(&scratch, EPUB_XML_DEPTH * sizeof(*nodes));
+    if (!nodes || !draft.chapter_by_zip) err = ESP_ERR_NO_MEM;
+    else {
+        memset(draft.chapter_by_zip, 0xff, count * sizeof(*draft.chapter_by_zip));
+        for (size_t i = book->count; i; --i) draft.chapter_by_zip[book->chapters[i - 1].zip_index] = (int16_t)(i - 1);
+        err = nav_parse_xml(book, &draft, nodes, path, text, len, format);
+        if (err == ESP_ERR_INVALID_ARG && format == TOC_HTML) {
+            text_blocks_free(&draft.head, &draft.tail);
+            draft.slots = draft.targets = 0;
+            err = nav_parse_legacy_html(book, &draft, nodes, path, text, len, &scratch);
         }
     }
-    if (err == ESP_OK) {
-        size_t write = original_count;
-        for (size_t i = original_count; i < book->authored_count; ++i)
-            if (book->navigation[i].valid) book->navigation[write++] = book->navigation[i];
-        book->authored_count = write;
+    if (err == ESP_OK) nav_commit(book, &draft);
+    else {
+        free(book->navigation);
+        book->navigation = NULL;
+        book->navigation_capacity = 0;
     }
-    free(previously_titled); free(chapter_by_zip); free(nodes); free(text); return err;
+    text_blocks_free(&draft.head, &draft.tail);
+    re_arena_reset(&scratch);
+    free(text);
+    return err;
 }
-
-// 统计正式目录覆盖的正文文件；不完整 NCX 不能仅凭首条有效项屏蔽更完整的 NAV。
-// Count distinct spine files referenced by an authored directory. A short NCX must not
-// suppress a more complete EPUB 3 NAV just because its first entry was valid.
-static size_t navigation_coverage(const book_epub_t *book) {
-    uint8_t *covered = psram(EPUB_CHAPTER_MAX / 8);
-    if (!covered) return 0;
-    memset(covered, 0, EPUB_CHAPTER_MAX / 8);
-    size_t count = 0;
-    for (size_t i = 0; i < book->authored_count; ++i) {
-        const nav_entry_t *entry = &book->navigation[i];
-        if (!entry->valid || entry->chapter >= book->count) continue;
-        size_t chapter = entry->chapter;
-        uint8_t bit = (uint8_t)(1u << (chapter % 8));
-        if (!(covered[chapter / 8] & bit)) {
-            covered[chapter / 8] |= bit;
-            ++count;
-        }
-    }
-    free(covered);
-    return count;
-}
-
-static size_t navigation_entries_for_chapter(const nav_entry_t *items, size_t count,
-                                             uint16_t chapter) {
-    size_t found = 0;
-    for (size_t i = 0; i < count; ++i)
-        if (items[i].valid && items[i].chapter == chapter) ++found;
-    return found;
-}
-
-static bool navigation_same_target(const nav_entry_t *a, const nav_entry_t *b,
-                                   size_t a_chapter_entries, size_t b_chapter_entries) {
-    if (a->chapter != b->chapter) return false;
-    if (!strcmp(a->anchor, b->anchor)) return true;
-    // 若某格式没有锚点，而两边在该文件都只有一条，视作相同章节。
-    // One format may omit a fragment for a file containing just one chapter.
-    return (!a->anchor[0] || !b->anchor[0]) &&
-           a_chapter_entries == 1 && b_chapter_entries == 1;
-}
-
-// NAV 提供基本顺序，再按正文顺序插入仅见于 NCX 的目标。
-// NAV supplies the book's reading order; retain NCX-only targets in spine order.
-static void navigation_merge(book_epub_t *book, book_epub_t *nav_book) {
-    nav_entry_t *ncx = book->navigation;
-    size_t ncx_count = book->authored_count;
-    book->navigation = nav_book->navigation;
-    book->authored_count = nav_book->authored_count;
-    book->navigation_capacity = nav_book->navigation_capacity;
-    nav_book->navigation = NULL;
-    nav_book->authored_count = nav_book->navigation_capacity = 0;
-    for (size_t i = 0; i < ncx_count && book->authored_count < EPUB_NAV_MAX; ++i) {
-        const nav_entry_t *candidate = &ncx[i];
-        if (!candidate->valid) continue;
-        size_t ncx_entries = navigation_entries_for_chapter(ncx, ncx_count, candidate->chapter);
-        size_t nav_entries = navigation_entries_for_chapter(book->navigation,
-                                                            book->authored_count, candidate->chapter);
-        bool duplicate = false;
-        for (size_t j = 0; j < book->authored_count; ++j) {
-            if (navigation_same_target(candidate, &book->navigation[j], ncx_entries, nav_entries)) {
-                book->navigation[j] = *candidate;
-                duplicate = true;
-                break;
-            }
-        }
-        if (duplicate) continue;
-        if (!nav_reserve(book, book->authored_count + 1)) {
-            // 内存不足时保留原 NCX，避免用残缺的合并结果替换它。
-            // Keep the original NCX if the union cannot fit in memory.
-            free(book->navigation);
-            book->navigation = ncx;
-            book->authored_count = ncx_count;
-            book->navigation_capacity = ncx_count;
-            return;
-        }
-        size_t at = 0;
-        while (at < book->authored_count && book->navigation[at].chapter <= candidate->chapter) ++at;
-        memmove(book->navigation + at + 1, book->navigation + at,
-                (book->authored_count - at) * sizeof(*book->navigation));
-        book->navigation[at] = *candidate;
-        ++book->authored_count;
-    }
-    free(ncx);
-}
-
-/* ---- 后端公共接口 / Backend public interface ---- */
 
 // ZIP 恢复载荷变化时递增版本；与普通 EPUB 元数据缓存隔离。
 // Bump when the ZIP recovery payload changes; separate from the normal EPUB metadata cache.
@@ -1030,7 +1366,7 @@ static FILE *epub_recovery_cache_open(void *ctx) {
     return cache->ready && !cache->skip_read ? book_index_cache_open_read(cache->path, &cache->key) : NULL;
 }
 
-static void epub_recovery_cache_save(const epub_recovery_cache_t *cache, const zip_reader_t *zip) {
+static void epub_recovery_cache_save(const epub_recovery_cache_t *cache, const re_zip_archive_t *zip) {
     char path[112], temp[120];
     book_index_cache_header_t key;
     if (!cache->ready || !book_index_cache_prepare(cache->source, EPUB_RECOVERY_CACHE_TAG,
@@ -1038,7 +1374,7 @@ static void epub_recovery_cache_save(const epub_recovery_cache_t *cache, const z
         key.modified != cache->key.modified || key.path_hash != cache->key.path_hash) return;
     FILE *file = book_index_cache_open_write(path, &key, temp, sizeof(temp));
     if (!file) return;
-    bool ok = zip_write_epub_recovery_cache(zip, file);
+    bool ok = re_zip_write_epub_recovery_cache(zip, file);
     (void)book_index_cache_finish_write(file, temp, path, ok);
 }
 
@@ -1048,54 +1384,31 @@ static esp_err_t epub_open_attempt(const char *path, book_epub_t **out, bool ski
     // 内嵌字体默认开启；读设置是阅读页的事，这里只给默认值。
     // Embedded faces are on by default; reading the setting is the reader page's job.
     book->fonts_enabled = true;
-    char (*paths)[EPUB_PATH_CAP] = psram(3 * EPUB_PATH_CAP);
+    char (*paths)[EPUB_PATH_CAP] = psram(4 * EPUB_PATH_CAP);
     if (!paths) { free(book); return ESP_ERR_NO_MEM; }
-    memset(paths, 0, 3 * EPUB_PATH_CAP);
-    char *opf = paths[0], *ncx = paths[1], *nav = paths[2];
+    memset(paths, 0, 4 * EPUB_PATH_CAP);
+    char *opf = paths[0], *ncx = paths[1], *nav = paths[2], *guide = paths[3];
     epub_recovery_cache_t cache = { .source = path, .skip_read = skip_recovery_cache };
-    zip_epub_open_mode_t mode;
-    esp_err_t err = zip_open_epub(path, &book->zip, &mode, epub_recovery_cache_open, &cache);
+    re_zip_epub_open_mode_t mode;
+    esp_err_t err = re_zip_open_epub(path, &book->zip, &mode, epub_recovery_cache_open, &cache);
     if (err == ESP_OK) {
-        book->recovered = mode != ZIP_EPUB_STRICT;
+        book->recovered = mode != RE_ZIP_EPUB_STRICT;
         if (strlen(path) < sizeof(book->source_path)) strcpy(book->source_path, path);
     }
-    if (err == ESP_OK && mode == ZIP_EPUB_STRICT && epub_cache_load(path, book)) {
+    if (err == ESP_OK) err = protection_read(book);
+    // 有保护声明的书须重新核对 OPF 与 spine，不从采样索引信任旧的解码状态。
+    // Recheck the OPF and spine when protection is declared; a sampled index cannot vouch for old decoding state.
+    if (err == ESP_OK && mode == RE_ZIP_EPUB_STRICT && !book->protection && epub_cache_load(path, book)) {
         free(paths);
         *out = book;
         return ESP_OK;
     }
-    if (err == ESP_OK) err = container_path(book, opf);
-    if (err == ESP_OK) err = package_parse(book, opf, ncx, nav);
+    if (err == ESP_OK) err = package_open(book, opf, ncx, nav, guide);
     if (err == ESP_OK) {
-        // NCX 有缺项时补入 NAV 的有效目标；两者都不可用时按 spine 生成备用目录。
-        // Complete a partial NCX from NAV; spine remains the fallback.
-        if (ncx[0]) (void)navigation_parse(book, ncx, true);
-        if (nav[0] && !book->authored_count) (void)navigation_parse(book, nav, false);
-        // 小书也核对同一正文文件内的多个锚点；大书仅在 NCX 缺正文文件时额外解析 NAV。
-        // Check intra-file anchors for small books; avoid a second full TOC parse on large complete books.
-        else if (nav[0] && (book->count <= 256 || navigation_coverage(book) < book->count)) {
-            book_epub_t *nav_book = psram(sizeof(*nav_book));
-            if (nav_book) {
-                memset(nav_book, 0, sizeof(*nav_book));
-                nav_book->zip = book->zip;
-                nav_book->chapters = book->chapters;
-                nav_book->count = book->count;
-                // 标题要写进主书的池：nav_book 合并之后就被丢掉，它自己池里的字符串会跟着悬空。
-                // Titles go into the main book's pool: nav_book is dropped right after the merge
-                // and strings in a pool of its own would dangle with it.
-                nav_book->text_blocks = book->text_blocks;
-                nav_book->text_last = book->text_last;
-                esp_err_t nav_err = navigation_parse(nav_book, nav, false);
-                if (nav_err == ESP_OK && nav_book->authored_count)
-                    navigation_merge(book, nav_book);
-                // 解析可能推进了池的尾块，两个指针都要还回主书。
-                // Parsing may have advanced the pool's tail, so both pointers go back.
-                book->text_blocks = nav_book->text_blocks;
-                book->text_last = nav_book->text_last;
-                free(nav_book->navigation);
-                free(nav_book);
-            }
-        }
+        if (nav[0]) (void)navigation_parse(book, nav, TOC_NAV);
+        if (!book->authored_count && ncx[0]) (void)navigation_parse(book, ncx, TOC_NCX);
+        if (!book->authored_count && guide[0]) (void)navigation_parse(book, guide, TOC_HTML);
+        if (!book->authored_count && nav[0]) (void)navigation_parse(book, nav, TOC_NAV_UNMARKED);
         if (book->navigation) {
             if (!book->authored_count) { free(book->navigation); book->navigation = NULL; book->navigation_capacity = 0; }
             else {
@@ -1104,14 +1417,14 @@ static esp_err_t epub_open_attempt(const char *path, book_epub_t **out, bool ski
                 if (compact) { book->navigation = compact; book->navigation_capacity = book->authored_count; }
             }
         }
-        if (mode == ZIP_EPUB_STRICT) epub_cache_save(path, book);
-        else if (mode == ZIP_EPUB_REBUILT) epub_recovery_cache_save(&cache, book->zip);
+        if (mode == RE_ZIP_EPUB_STRICT) epub_cache_save(path, book);
+        else if (mode == RE_ZIP_EPUB_REBUILT) epub_recovery_cache_save(&cache, book->zip);
     }
     free(paths);
     if (err != ESP_OK) {
         // 源文件中段的改动若未触发采样失效，容器或清单读取失败后也重扫一次。
         // If a middle edit escaped the samples, retry once when container or package reading fails.
-        *retry = mode == ZIP_EPUB_CACHED && err != ESP_ERR_NO_MEM;
+        *retry = mode == RE_ZIP_EPUB_CACHED && err != ESP_ERR_NO_MEM;
         book_epub_close(book);
         return err;
     }
@@ -1139,14 +1452,19 @@ void book_epub_close(book_epub_t *book) {
     // book would read the previous one's glyphs.
     if (book->face_count) ttf_font_close_embedded();
     text_pool_free(book);
-    zip_close(book->zip); free(book->css_cache); free(book->visible_index); free(book->navigation);
-    free(book->chapters); free(book->faces); free(book);
+    re_zip_close(book->zip); free(book->css_cache); free(book->navigation);
+    free(book->chapters); free(book->faces); free(book->protection); free(book);
 }
 // 书内字体装在全局字体槽里，换书由阅读页自己收尾；缺省的 close 也还回去。
 // Embedded faces live in global font slots; the reader page closes the old book first, and
 // the default close hands them back as well.
 void book_epub_set_fonts_enabled(book_epub_t *book, bool on) {
     if (book) book->fonts_enabled = on;
+}
+const char *book_epub_font_family(const book_epub_t *book,unsigned slot) {
+    if (!book || !book->fonts_enabled || !slot || slot>=TTF_FONT_SLOTS) return NULL;
+    for (size_t i=0;i<book->face_count;++i) if (book->faces[i].slot==slot) return book->faces[i].family;
+    return NULL;
 }
 bool book_epub_is_comic(const book_epub_t *book) { return book && book->comic; }
 size_t book_epub_chapter_count(const book_epub_t *book) { return book ? book->count : 0; }
@@ -1155,25 +1473,28 @@ size_t book_epub_chapter_count(const book_epub_t *book) { return book ? book->co
 static bool chapter_heading_text(const html_text_t *text, char title[EPUB_TITLE_CAP]) {
     size_t used = 0;
     for (size_t i = text->heading_first; i < text->heading_end; ++i) {
-        const blk_t *block = &text->blocks[i];
-        if (block->image >= 0 || !block->len) continue;
-        if (!used && block->offset >= 65536u) break;
-        const char *label = text->utf8 + block->offset;
+        const html_slice_block_t *span=&text->slice_blocks[i];
+        if (span->end_flags&HTML_SLICE_IMAGE) continue;
+        const size_t offset=span->start;
+        const size_t len=html_span_end(span)-offset;
+        if (!len) continue;
+        if (!used && offset>=65536u) break;
+        const char *label=text->utf8+offset;
         if (used && used + 1 >= EPUB_TITLE_CAP - 1) break;
         size_t room = EPUB_TITLE_CAP - 1 - used - (used != 0);
-        size_t n = block->len < room ? block->len : room;
-        while (n < block->len && n && ((unsigned char)label[n] & 0xc0) == 0x80) --n;
+        size_t n = len < room ? len : room;
+        while (n < len && n && ((unsigned char)label[n] & 0xc0) == 0x80) --n;
         if (!n) break;
         if (used) title[used++] = ' ';
         memcpy(title + used, label, n);
         used += n;
-        if (n < block->len) break;
+        if (n < len) break;
     }
     title[used] = 0;
     return used != 0;
 }
 
-static void chapter_heading_from_blocks(book_epub_t *book, size_t i, const html_text_t *text) {
+static void chapter_heading_from_projection(book_epub_t *book, size_t i, const html_text_t *text) {
     chapter_t *chapter = &book->chapters[i];
     if (chapter->titled || chapter->heading_checked) return;
     chapter->heading_checked = true;
@@ -1193,22 +1514,21 @@ static void chapter_heading(book_epub_t *book, size_t i) {
     chapter_t *chapter = &book->chapters[i];
     if (chapter->titled || chapter->heading_checked || chapter->heading_probed) return;
     chapter->heading_probed = true;
-    size_t size = zip_entry_size(book->zip, chapter->zip_index);
-    if (!size || size > EPUB_ENTRY_MAX) return;
-    size_t prefix = size < 65536u ? size : 65536u;
+    size_t size = re_zip_entry_size(book->zip, chapter->zip_index);
+    if (!size || size > EPUB_SPINE_STREAM_MAX) return;
+    size_t prefix = size < RE_HTML_HEADING_PREFIX_MAX ? size : RE_HTML_HEADING_PREFIX_MAX;
     char *html = psram(prefix);
     if (!html) return;
-    esp_err_t err = prefix == size ? zip_extract(book->zip, chapter->zip_index, html, prefix)
-                                   : zip_extract_prefix(book->zip, chapter->zip_index, html, prefix);
-    html_text_t text = {0};
-    if (err == ESP_OK && html_to_heading_prefix(html, prefix, &text) == ESP_OK) {
-        if (prefix == size) chapter_heading_from_blocks(book, i, &text);
-        else {
-            char title[EPUB_TITLE_CAP];
-            if (chapter_heading_text(&text, title)) chapter->heading_preview = text_intern_cap(book, title, EPUB_TITLE_CAP);
-        }
+    esp_err_t err = prefix == size ? re_zip_extract(book->zip, chapter->zip_index, html, prefix)
+                                   : re_zip_extract_prefix(book->zip, chapter->zip_index, html, prefix);
+    char title[EPUB_TITLE_CAP];
+    if (err == ESP_OK && re_html_heading_prefix((const uint8_t *)html, prefix, title, sizeof(title)) == ESP_OK && title[0]) {
+        const char *stored = text_intern_cap(book, title, EPUB_TITLE_CAP);
+        if (stored && prefix == size) {
+            chapter->title = stored;
+            chapter->heading_checked = chapter->titled = book->headings_dirty = true;
+        } else if (stored) chapter->heading_preview = stored;
     }
-    html_text_free(&text);
     free(html);
 }
 
@@ -1241,8 +1561,7 @@ static bool front_matter_title(const char *title) {
 }
 
 static bool front_matter_path(const char *path) {
-    const char *name = strrchr(path, '/');
-    name = name ? name + 1 : path;
+    const char *name = re_zip_path_basename(path);
     static const char *const names[] = {
         "cover", "front", "titlepage", "copyright", "publisher", "imprint",
         "colophon", "bookinfo", "authorinfo", "metadata", "toc.", "nav.", "contents.", NULL
@@ -1250,12 +1569,6 @@ static bool front_matter_path(const char *path) {
     for (int i = 0; names[i]; ++i)
         if (!strncasecmp(name, names[i], strlen(names[i]))) return true;
     return false;
-}
-
-static bool numbered_chapter_title(const char *title) {
-    if (!strncasecmp(title, "Chapter", 7)) return true;
-    return !strncmp(title, "第", strlen("第")) &&
-           (strstr(title, "章") || strstr(title, "节"));
 }
 
 typedef struct {
@@ -1290,14 +1603,14 @@ static bool explicit_chapter_title(const char *title, bool heading_tag) {
         p += *p == ' ' || *p == '\t' ? 1 : 3;
     unsigned digits = 0;
     while (*p && digits < 12) {
-        uint32_t cp; size_t n = utf8_read(p, strlen(p), &cp);
+        uint32_t cp; size_t n = re_utf8_read_scalar(p, strlen(p), &cp);
         if (!n || !chinese_number(cp)) break;
         p += n; ++digits;
     }
     if (!digits) return false;
     while (*p == ' ' || *p == '\t' || !strncmp(p, "　", 3))
         p += *p == ' ' || *p == '\t' ? 1 : 3;
-    uint32_t unit; size_t n = utf8_read(p, strlen(p), &unit);
+    uint32_t unit; size_t n = re_utf8_read_scalar(p, strlen(p), &unit);
     if (!n || (unit != 0x7ae0 && unit != 0x8282 && unit != 0x5377 &&
                unit != 0x56de && unit != 0x7bc7 && unit != 0x90e8 && unit != 0x96c6)) return false;
     p += n;
@@ -1328,14 +1641,6 @@ static bool pagination_numbered_title(const char *title, bool heading_tag) {
     return false;
 }
 
-static bool block_title(const html_text_t *text, size_t i, char title[EPUB_TITLE_CAP]) {
-    const blk_t *block = &text->blocks[i];
-    if (block->image >= 0 || !block->len || block->len >= EPUB_TITLE_CAP) return false;
-    memcpy(title, text->utf8 + block->offset, block->len);
-    title[block->len] = 0;
-    return true;
-}
-
 static bool authored_body_title(const book_epub_t *book, size_t chapter, const char *title,
                                 size_t first, size_t last) {
     for (size_t i = first; i < last; ++i) {
@@ -1344,65 +1649,6 @@ static bool authored_body_title(const book_epub_t *book, size_t chapter, const c
             !strcmp(entry->title, title)) return true;
     }
     return false;
-}
-
-// 连续的目录条目没有正文；副题可以紧跟章名，图片也可以位于正文开头。
-// A list of TOC labels has no following body; allow a subtitle or illustration before chapter text.
-static bool body_follows(const html_text_t *text, size_t i) {
-    for (size_t j = i + 1; j < text->count && j - i <= 32; ++j) {
-        const blk_t *block = &text->blocks[j];
-        if (block->auxiliary || block->linked) return false;
-        if (block->image >= 0) continue;
-        char title[EPUB_TITLE_CAP];
-        bool short_text = block_title(text, j, title);
-        if (short_text && (front_matter_title(title) ||
-            pagination_numbered_title(title, block->heading_level != 0))) return false;
-        if (block->heading_level) continue;
-        // 空白段不算正文；其余长度不作限制，兼容短诗及很短的章节。
-        // Ignore whitespace-only blocks without imposing a minimum prose length.
-        const char *p = text->utf8 + block->offset;
-        for (size_t k = 0; k < block->len; ++k)
-            if (!space(p[k]) && p[k] != '\f') return true;
-    }
-    return false;
-}
-
-static void chapter_breaks_prepare(book_epub_t *book, size_t chapter, html_text_t *text) {
-    const char *path = zip_entry_name(book->zip, book->chapters[chapter].zip_index);
-    if (front_matter_path(path)) return;
-    size_t first = book->authored_count, last = 0;
-    for (size_t i = 0; i < book->authored_count; ++i) {
-        if (!book->navigation[i].valid || book->navigation[i].chapter != chapter) continue;
-        if (first == book->authored_count) first = i;
-        last = i + 1;
-    }
-    uint8_t main_level = 0;
-    for (size_t i = 0; i < text->count; ++i) {
-        const blk_t *block = &text->blocks[i]; char title[EPUB_TITLE_CAP];
-        if (block->linked || block->auxiliary || !block->heading_level || block->heading_level > 2 ||
-            !block_title(text, i, title) || front_matter_title(title) || !body_follows(text, i)) continue;
-        if (!main_level || block->heading_level < main_level) main_level = block->heading_level;
-    }
-    bool auxiliary_section = false;
-    for (size_t i = 0; i < text->count; ++i) {
-        blk_t *block = &text->blocks[i]; char title[EPUB_TITLE_CAP];
-        if (!block_title(text, i, title)) continue;
-        if (block->heading_level && !block->auxiliary && front_matter_title(title)) auxiliary_section = true;
-        if (block->linked || block->auxiliary || front_matter_title(title) || !body_follows(text, i)) continue;
-        bool numbered = pagination_numbered_title(title, block->heading_level != 0);
-        bool primary = main_level && block->heading_level == main_level;
-        // 介绍/目录后的普通编号列表不能仅靠文字脱离书前区；正式正文题头可开始新章。
-        // A numbered list after front matter cannot escape it by label alone; a body heading can.
-        if (auxiliary_section && !block->heading_level) continue;
-        bool authored = !numbered && authored_body_title(book, chapter, title, first, last);
-        // 章号和章名分成相邻两块时只在章号前分页，避免把题头拆成两页。
-        // A chapter number followed by its title needs one break, not two title-only pages.
-        if (!numbered && i && text->blocks[i - 1].chapter_start) continue;
-        if (numbered || authored || (primary && !last)) {
-            block->chapter_start = true;
-            auxiliary_section = false;
-        }
-    }
 }
 
 static bool auxiliary_xml(token_t t) {
@@ -1450,9 +1696,8 @@ static bool body_heading_add(body_headings_t *found, size_t chapter, size_t sour
 
 static bool body_headings_scan(book_epub_t *book, body_headings_t *found) {
     for (size_t chapter = 0; chapter < book->count; ++chapter) {
-        const char *chapter_path = zip_entry_name(book->zip, book->chapters[chapter].zip_index);
-        const char *name = strrchr(chapter_path, '/');
-        name = name ? name + 1 : chapter_path;
+        const char *chapter_path = re_zip_entry_name(book->zip, book->chapters[chapter].zip_index);
+        const char *name = re_zip_path_basename(chapter_path);
         if (front_matter_path(name)) continue;
         char *html = NULL; size_t length = 0;
         if (load_entry(book, book->chapters[chapter].zip_index, &html, &length) != ESP_OK) return false;
@@ -1535,8 +1780,8 @@ static uint32_t body_headings_spine_crc(const book_epub_t *book) {
     uint32_t crc = MZ_CRC32_INIT;
     for (size_t i = 0; i < book->count; ++i) {
         int index = book->chapters[i].zip_index;
-        const char *name = zip_entry_name(book->zip, index);
-        uint32_t info[] = {(uint32_t)zip_entry_size(book->zip, index), zip_entry_crc32(book->zip, index)};
+        const char *name = re_zip_entry_name(book->zip, index);
+        uint32_t info[] = {(uint32_t)re_zip_entry_size(book->zip, index), re_zip_entry_crc32(book->zip, index)};
         crc = (uint32_t)mz_crc32(crc, (const uint8_t *)info, sizeof(info));
         crc = (uint32_t)mz_crc32(crc, (const uint8_t *)name, strlen(name) + 1u);
     }
@@ -1560,7 +1805,7 @@ static bool body_headings_cache_read(const book_epub_t *book, body_headings_t *f
         if (!body_cache_io(f, fields, sizeof(fields), &crc, false)) return false;
         uint32_t chapter = fields[0], offset = fields[1], length = fields[2];
         if (chapter < previous || chapter >= book->count ||
-            offset >= zip_entry_size(book->zip, book->chapters[chapter].zip_index) ||
+            offset >= re_zip_entry_size(book->zip, book->chapters[chapter].zip_index) ||
             !length || length >= sizeof(title) || !body_cache_io(f, title, length, &crc, false) ||
             memchr(title, 0, length)) return false;
         title[length] = 0;
@@ -1613,149 +1858,86 @@ static bool body_headings_load(book_epub_t *book, body_headings_t *found) {
 }
 
 static void body_headings_prepare(book_epub_t *book) {
-    if (book->body_scanned) return;
-    // 大书已有正式目录时不在第一次绘制阅读页前解压数千章；当前章节仍按需加载。
-    // With a large authored TOC, do not inflate thousands of chapters before the first page.
-    if (book->count > EPUB_BODY_SCAN_LARGE_THRESHOLD && book->authored_count) return;
+    if (book->body_scanned || book->authored_count) return;
+    book->body_scanned = true;
+    if (book->count > EPUB_BODY_SCAN_LARGE_THRESHOLD && !book->recovered) return;
     body_headings_t found = {0};
-    if (!body_headings_load(book, &found)) {
-        body_headings_free(&found);
-        return;
-    }
+    if (!body_headings_load(book, &found)) { body_headings_free(&found); return; }
+    size_t represented = 0;
     for (size_t i = 0; i < found.count; ++i) {
         nav_entry_t *entry = &found.items[i];
-        chapter_t *chapter = &book->chapters[entry->chapter];
         if (i && found.items[i - 1].chapter == entry->chapter) continue;
+        ++represented;
+        chapter_t *chapter = &book->chapters[entry->chapter];
         chapter->title = text_intern_cap(book, entry->title, EPUB_TITLE_CAP);
         chapter->titled = true;
         chapter->heading_checked = true;
     }
-    size_t authored_visible = 0;
-    for (size_t i = 0; i < book->authored_count; ++i)
-        if (book->navigation[i].valid && !front_matter_title(book->navigation[i].title)) ++authored_visible;
-    bool authored_matches_body = authored_visible == found.count && authored_visible != 0;
-    size_t matched = 0;
-    for (size_t i = 0; authored_matches_body && i < book->authored_count; ++i) {
-        const nav_entry_t *entry = &book->navigation[i];
-        if (!entry->valid || front_matter_title(entry->title)) continue;
-        authored_matches_body = entry->chapter == found.items[matched].chapter &&
-                                !strcmp(entry->title, found.items[matched].title);
-        ++matched;
-    }
-    size_t reference = authored_visible ? authored_visible : book->count;
-    bool prefer_body = found.count &&
-        (found.count >= 2 || reference <= 1) &&
-        found.count * 4 >= reference * 3 && !authored_matches_body;
-    if (prefer_body) {
-        free(book->navigation);
-        book->navigation = found.items;
-        book->authored_count = found.count;
-        book->navigation_capacity = found.capacity;
-        found.items = NULL;
-        // 池跟着条目一起交给主书：条目的标题指着这些块，池留在这里被释放就全悬空了。
-        // The pool goes with the entries: their titles point into these blocks, and freeing the
-        // pool here would dangle every one of them.
-        if (found.text_blocks != NULL) {
-            if (book->text_last != NULL) book->text_last->next = found.text_blocks;
-            else book->text_blocks = found.text_blocks;
-            book->text_last = found.text_last;
-            found.text_blocks = NULL;
-            found.text_last = NULL;
+    // 正文题头可以细分 spine，但不能删掉未识别的扉页、序言或书末。/ Body headings may subdivide the spine but must not remove unmatched front or back matter.
+    size_t total = found.count + book->count - represented;
+    if (found.count && total <= EPUB_NAV_MAX) {
+        if (total > found.capacity) {
+            nav_entry_t *grown = heap_caps_realloc(found.items, total * sizeof(*found.items),
+                                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!grown) { body_headings_free(&found); return; }
+            found.items = grown; found.capacity = total;
         }
-    } else if (book->authored_count && found.count) {
-        unsigned char used[EPUB_NAV_MAX / 8] = {0};
-        for (size_t j = 0; j < found.count; ++j) {
-            for (size_t i = 0; i < book->authored_count; ++i) {
-                nav_entry_t *entry = &book->navigation[i];
-                if (entry->chapter != found.items[j].chapter ||
-                    front_matter_title(entry->title) || used[i / 8] & (1u << (i % 8))) continue;
-                if (strcmp(entry->title, found.items[j].title)) {
-                    entry->title = text_intern_cap(book, found.items[j].title, EPUB_TITLE_CAP);
-                    entry->source_offset = found.items[j].source_offset;
-                    entry->anchor = text_intern_cap(book, "", EPUB_ID_CAP);
-                }
-                used[i / 8] |= (unsigned char)(1u << (i % 8));
-                break;
+        size_t read = found.count, write = total;
+        for (size_t i = book->count; i; --i) {
+            size_t chapter = i - 1;
+            if (read && found.items[read - 1].chapter == chapter) {
+                do { found.items[--write] = found.items[--read]; }
+                while (read && found.items[read - 1].chapter == chapter);
+            } else {
+                found.items[--write] = (nav_entry_t){ .chapter = (uint16_t)chapter, .valid = 1,
+                    .source_offset = UINT32_MAX, .title = "", .anchor = "" };
             }
         }
+        book->navigation = found.items;
+        book->authored_count = total;
+        book->navigation_capacity = found.capacity;
+        found.items = NULL;
+        if (book->text_last) book->text_last->next = found.text_blocks;
+        else book->text_blocks = found.text_blocks;
+        book->text_last = found.text_last;
+        found.text_blocks = found.text_last = NULL;
     }
     body_headings_free(&found);
-    book->body_scanned = true;
     if (!book->recovered && book->source_path[0]) epub_cache_save(book->source_path, book);
 }
 
 static void navigation_prepare(book_epub_t *book) {
     if (!book || book->navigation_ready) return;
     body_headings_prepare(book);
-    bool authored = book->authored_count != 0;
-    size_t capacity = authored ? book->authored_count : book->count;
-    book->visible_index = psram(capacity * sizeof(*book->visible_index));
-    if (authored) {
-        for (size_t i = 0; i < book->authored_count; ++i) {
-            nav_entry_t *entry = &book->navigation[i];
-            entry->visible = entry->valid && !front_matter_title(entry->title);
-            if (entry->visible) {
-                if (book->visible_index) book->visible_index[book->navigation_count] = (uint16_t)i;
-                ++book->navigation_count;
-            }
-        }
-        book->navigation_ready = true;
-        return;
-    }
-    bool reached_chapters = false;
-    for (size_t i = 0; i < book->count; ++i) {
-        chapter_t *chapter = &book->chapters[i];
-        // 无正式目录时仅检查书前少量正文题头，避免打开大 EPUB 时解压全部章节。
-        // With no authored TOC, inspect only early headings instead of inflating every chapter.
-        if (!authored && !reached_chapters && i < 6 && !chapter->titled) chapter_heading(book, i);
-        const char *label = chapter_display_title(chapter);
-        bool front = front_matter_title(label) ||
-                     (!chapter->titled && !chapter->heading_preview && front_matter_path(zip_entry_name(book->zip, chapter->zip_index)));
-        chapter->toc_visible = !front;
-        if (chapter->toc_visible) {
-            if (book->visible_index) book->visible_index[book->navigation_count] = (uint16_t)i;
-            ++book->navigation_count;
-        }
-        if (!front && numbered_chapter_title(label)) reached_chapters = true;
-    }
     book->navigation_ready = true;
 }
 
 size_t book_epub_navigation_count(book_epub_t *book) {
     navigation_prepare(book);
-    return book ? book->navigation_count : 0;
+    return book ? (book->authored_count ? book->authored_count : book->count) : 0;
 }
 
 size_t book_epub_navigation_chapter(book_epub_t *book, size_t position) {
-    navigation_prepare(book);
-    if (!book || position >= book->navigation_count) return SIZE_MAX;
-    if (book->visible_index) {
-        size_t index = book->visible_index[position];
-        return book->authored_count ? book->navigation[index].chapter : index;
-    }
-    if (book->authored_count) {
-        for (size_t i = 0; i < book->authored_count; ++i)
-            if (book->navigation[i].visible && position-- == 0) return book->navigation[i].chapter;
-        return SIZE_MAX;
-    }
-    for (size_t i = 0; i < book->count; ++i)
-        if (book->chapters[i].toc_visible && position-- == 0) return i;
-    return SIZE_MAX;
+    if (position >= book_epub_navigation_count(book)) return SIZE_MAX;
+    if (!book->authored_count) return position;
+    uint16_t chapter = book->navigation[position].chapter;
+    return chapter == UINT16_MAX ? SIZE_MAX : chapter;
 }
 
-static nav_entry_t *navigation_entry(book_epub_t *book, size_t position) {
+static const nav_entry_t *navigation_entry(book_epub_t *book, size_t position) {
     navigation_prepare(book);
-    if (!book || !book->authored_count || position >= book->navigation_count) return NULL;
-    if (book->visible_index) return &book->navigation[book->visible_index[position]];
-    for (size_t i = 0; i < book->authored_count; ++i)
-        if (book->navigation[i].visible && position-- == 0) return &book->navigation[i];
-    return NULL;
+    return book && position < book->authored_count ? &book->navigation[position] : NULL;
+}
+
+uint8_t book_epub_navigation_level(book_epub_t *book, size_t position) {
+    const nav_entry_t *entry = navigation_entry(book, position);
+    return entry ? entry->level : 0;
 }
 
 esp_err_t book_epub_navigation_title(book_epub_t *book, size_t position, char *buf, size_t cap) {
     if (!buf || !cap) return ESP_ERR_INVALID_ARG;
-    nav_entry_t *entry = navigation_entry(book, position);
-    if (!entry) {
+    const nav_entry_t *entry = navigation_entry(book, position);
+    if (!entry || !entry->title[0]) {
         size_t chapter = book_epub_navigation_chapter(book, position);
         return chapter == SIZE_MAX ? ESP_ERR_INVALID_ARG : book_epub_chapter_title(book, chapter, buf, cap);
     }
@@ -1769,10 +1951,16 @@ esp_err_t book_epub_navigation_title_cached(book_epub_t *book, size_t position, 
     if (!buf || !cap) return ESP_ERR_INVALID_ARG;
     buf[0] = 0;
     if (!book || !book->navigation_ready) return ESP_ERR_NOT_FOUND;
-    nav_entry_t *entry = navigation_entry(book, position);
-    if (!entry) {
+    const nav_entry_t *entry = navigation_entry(book, position);
+    if (!entry || !entry->title[0]) {
         size_t chapter = book_epub_navigation_chapter(book, position);
-        return chapter == SIZE_MAX ? ESP_ERR_INVALID_ARG : book_epub_chapter_title_cached(book, chapter, buf, cap);
+        if (chapter == SIZE_MAX) return ESP_ERR_INVALID_ARG;
+        const chapter_t *item = &book->chapters[chapter];
+        if (!item->heading_preview) return book_epub_chapter_title_cached(book, chapter, buf, cap);
+        size_t n = strlen(item->heading_preview);
+        if (n >= cap) return ESP_ERR_INVALID_SIZE;
+        memcpy(buf, item->heading_preview, n + 1);
+        return ESP_OK;
     }
     size_t n = strlen(entry->title);
     if (n >= cap) return ESP_ERR_INVALID_SIZE;
@@ -1781,11 +1969,11 @@ esp_err_t book_epub_navigation_title_cached(book_epub_t *book, size_t position, 
 }
 
 const char *book_epub_navigation_anchor(book_epub_t *book, size_t position) {
-    nav_entry_t *entry = navigation_entry(book, position);
+    const nav_entry_t *entry = navigation_entry(book, position);
     return entry && entry->anchor && entry->anchor[0] ? entry->anchor : NULL;
 }
 size_t book_epub_navigation_source_offset(book_epub_t *book, size_t position) {
-    nav_entry_t *entry = navigation_entry(book, position);
+    const nav_entry_t *entry = navigation_entry(book, position);
     return entry && entry->source_offset != UINT32_MAX ? entry->source_offset : SIZE_MAX;
 }
 
@@ -1806,13 +1994,15 @@ esp_err_t book_epub_chapter_title_cached(const book_epub_t *book, size_t i, char
     memcpy(buf, book->chapters[i].title, n + 1);
     return ESP_OK;
 }
+const char *book_epub_chapter_path(const book_epub_t *book,size_t chapter) {
+    return book && chapter<book->count ? re_zip_entry_name(book->zip,book->chapters[chapter].zip_index) : NULL;
+}
 esp_err_t book_epub_chapter_name(book_epub_t *book, size_t i, char *buf, size_t cap) {
     if (!book || i >= book->count || !buf || !cap) return ESP_ERR_INVALID_ARG;
     buf[0] = 0;
-    const char *path = zip_entry_name(book->zip, book->chapters[i].zip_index);
+    const char *path = re_zip_entry_name(book->zip, book->chapters[i].zip_index);
     if (!path) return ESP_ERR_NOT_FOUND;
-    const char *base = strrchr(path, '/');
-    base = base ? base + 1 : path;
+    const char *base = re_zip_path_basename(path);
     size_t n = strlen(base);
     if (n >= cap) return ESP_ERR_INVALID_SIZE;
     memcpy(buf, base, n + 1);
@@ -1837,10 +2027,7 @@ static bool font_entry_name(const char* name) {
 }
 
 static void font_stem_of(const char* name, char out[EPUB_FACE_NAME_CAP]) {
-    const char* base = name;
-    for (const char* p = name; *p; ++p) {
-        if (*p == '/') base = p + 1;
-    }
+    const char* base = re_zip_path_basename(name);
     size_t n = strlen(base);
     for (size_t i = 0; i < n; ++i) {
         if (base[i] == '.') { n = i; break; }
@@ -1855,7 +2042,10 @@ static void font_stem_of(const char* name, char out[EPUB_FACE_NAME_CAP]) {
 // the scan runs first.
 static void face_add(book_epub_t* book, const char* family, const char* path, int zip_index) {
     if (!family[0] || !path[0] || book->face_count >= EPUB_FACE_MAX) return;
-    size_t size = zip_entry_size(book->zip, zip_index);
+    re_font_method_t method = protection_at(book, zip_index);
+    if (method == RE_FONT_PROTECTED || (method == RE_FONT_IDPF && !book->font_keys.has_idpf) ||
+        (method == RE_FONT_ADOBE && !book->font_keys.has_adobe)) return;
+    size_t size = re_zip_entry_size(book->zip, zip_index);
     if (size < 64 || size > EPUB_FACE_SIZE_MAX) return;
     for (size_t i = 0; i < book->face_count; ++i) {
         if (!strcasecmp(book->faces[i].family, family)) return;
@@ -1884,9 +2074,9 @@ static void face_add(book_epub_t* book, const char* family, const char* path, in
 // file name filters first and stb's initialisation rejects impostors at load time.
 static void epub_scan_faces(book_epub_t* book) {
     book->fonts_scanned = true;
-    size_t n = zip_entry_count(book->zip);
+    size_t n = re_zip_entry_count(book->zip);
     for (size_t i = 0; i < n; ++i) {
-        const char* name = zip_entry_name(book->zip, i);
+        const char* name = re_zip_entry_name(book->zip, i);
         if (name == NULL || !font_entry_name(name)) continue;
         char stem[EPUB_FACE_NAME_CAP];
         font_stem_of(name, stem);
@@ -1918,11 +2108,35 @@ static void epub_load_face(book_epub_t* book, epub_face_t* face) {
     if (!epub_face_has_room(face, heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT))) return;
     uint8_t* data = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (data == NULL) return;
-    esp_err_t err = zip_extract(book->zip, face->zip_index, data, size);
+    esp_err_t err = re_zip_extract(book->zip, face->zip_index, data, size);
     if (err != ESP_OK) {
         heap_caps_free(data);
         face->failed = err != ESP_ERR_NO_MEM;
         return;
+    }
+    if (!re_font_unwrap(&book->font_keys, protection_at(book, face->zip_index), data, size)) {
+        heap_caps_free(data);
+        face->failed = true;
+        return;
+    }
+    if (!memcmp(data, "wOFF", 4)) {
+        size_t expanded;
+        err = re_woff1_size(data, size, EPUB_FACE_SIZE_MAX, &expanded);
+        uint8_t *sfnt = NULL;
+        if (err == ESP_OK) {
+            size_t available = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (available >= expanded + EPUB_FACE_RESERVE + RE_WOFF1_WORK_BUDGET)
+                sfnt = heap_caps_malloc(expanded, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            err = sfnt ? re_woff1_unpack(data, size, sfnt, expanded, EPUB_FACE_RESERVE) : ESP_ERR_NO_MEM;
+        }
+        heap_caps_free(data);
+        if (err != ESP_OK) {
+            if (sfnt) heap_caps_free(sfnt);
+            face->failed = err != ESP_ERR_NO_MEM;
+            return;
+        }
+        data = sfnt;
+        size = expanded;
     }
     int slot = ttf_font_open_mem(data, size, face->family);
     if (slot <= 0) {
@@ -2015,6 +2229,14 @@ static void epub_admit_faces(const epub_font_plan_t* plan, size_t resident) {
     }
 }
 
+static void epub_bind_faces(void *ctx,uint8_t slots[HTML_FONT_CANDIDATE_MASK+1u]) {
+    const epub_font_plan_t *plan=ctx;
+    size_t resident=0;
+    for (size_t i=0;i<plan->book->face_count;++i) resident+=plan->book->faces[i].slot!=0;
+    epub_admit_faces(plan,resident);
+    for (size_t i=0;i<plan->book->face_count;++i) slots[i+1u]=plan->book->faces[i].slot;
+}
+
 static uint8_t epub_face_slot(void* ctx, const char* family, size_t len) {
     const epub_font_plan_t* plan = ctx;
     uint8_t id = epub_face_id(ctx, family, len);
@@ -2102,7 +2324,7 @@ static void css_add_faces(book_epub_t* book, const char* css_path, const char* c
         if (!css_declaration(open + 1, shut, "src", sc->src, sizeof(sc->src))) continue;
         if (!css_first_url(sc->src, sc->url, sizeof(sc->url))) continue;   // 只有 local(...)，不是内嵌字体
         if (!resolve_path(css_path, sc->url, sc->path)) continue;
-        int index = zip_find(book->zip, sc->path);
+        int index = re_zip_find_compat(book->zip, sc->path);
         if (index >= 0) face_add(book, sc->family, sc->path, index);
     }
     free(sc);
@@ -2119,13 +2341,21 @@ typedef struct {
     char path[EPUB_PATH_CAP];
 } css_link_scratch_t;
 
+static size_t path_depth(const char *path) {
+    char canonical[EPUB_PATH_CAP];
+    size_t depth = 0;
+    if (path && re_zip_path_normalize(path, false, canonical))
+        for (const char *p = canonical; *p; ++p) if (*p == '/') ++depth;
+    return depth;
+}
+
 // 合并样式前将 url 相对样式表解析，再编码为相对正文的路径，不能误用正文目录。
 // Resolve stylesheet URLs before merging, then encode paths relative to the chapter.
 static char *css_rebase_urls(const char *css, size_t len, const char *base,
                              const char *chapter, size_t cap, size_t *out_len) {
     char *out = psram(cap), *paths = psram(2 * EPUB_PATH_CAP);
     if (!out || !paths) { free(out); free(paths); return NULL; }
-    size_t used = 0, i = 0;
+    size_t used = 0, i = 0, depth = path_depth(chapter);
     char quote = 0;
     bool comment = false;
     while (i < len) {
@@ -2145,13 +2375,12 @@ static char *css_rebase_urls(const char *css, size_t len, const char *base,
                 memcpy(paths, css + start, n); paths[n] = 0;
                 if (resolve_path(base, paths, paths + EPUB_PATH_CAP)) {
                     const char *resolved = paths + EPUB_PATH_CAP;
-                    size_t need = 7;
-                    for (const char *p = chapter; *p; ++p) if (*p == '/') need += 3;
+                    size_t need = 7 + 3 * depth;
                     for (const unsigned char *p = (const unsigned char *)resolved; *p; ++p)
                         need += *p <= 32 || *p == '%' || *p == '\'' || *p == '"' || *p == '#' ? 3 : 1;
                     if (need > cap - used) goto fail;
                     memcpy(out + used, "url('", 5); used += 5;
-                    for (const char *p = chapter; *p; ++p) if (*p == '/') {
+                    for (size_t d = 0; d < depth; ++d) {
                         memcpy(out + used, "../", 3); used += 3;
                     }
                     static const char digits[] = "0123456789ABCDEF";
@@ -2183,52 +2412,28 @@ fail:
     free(paths); free(out); return NULL;
 }
 
-static size_t path_depth(const char *path) {
-    size_t depth = 0;
-    for (const char *p = path; p && *p; ++p) if (*p == '/') ++depth;
-    return depth;
-}
-
-// 跳到下一个 <link 标签并返回有效本地样式的 ZIP 下标；无匹配返回 -1。
-// Advance to the next <link> tag and return a valid local stylesheet ZIP index, or -1 when done.
-static int css_next_link(book_epub_t *book, const char *chapter_path,
-                         const char **cursor, const char *end, css_link_scratch_t *sc) {
-    const char *at = *cursor;
-    while (at < end) {
-        const char *tag = memchr(at, '<', (size_t)(end - at));
-        if (!tag || tag + 5 > end) break;
-        if (strncasecmp(tag, "<link", 5) != 0) { at = tag + 1; continue; }
-        const char *close = memchr(tag + 5, '>', (size_t)(end - tag - 5));
-        if (!close) break;
-        at = close + 1;
-        const char *attrs_end = close;
-        while (attrs_end > tag + 5 && space(attrs_end[-1])) --attrs_end;
-        if (attrs_end > tag + 5 && attrs_end[-1] == '/') --attrs_end;
-        token_t t = {.attrs = {tag + 5, (size_t)(attrs_end - tag - 5)}};
-        if (attribute(t, "rel", sc->rel, sizeof(sc->rel)) &&
-            attribute(t, "href", sc->href, sizeof(sc->href)) &&
-            attribute(t, "type", sc->type, sizeof(sc->type)) && sc->href[0] &&
-            (word(sc->rel, "stylesheet") || !strcasecmp(sc->type, "text/css")) &&
-            resolve_path(chapter_path, sc->href, sc->path)) {
-            int index = zip_find(book->zip, sc->path);
-            size_t n = index >= 0 ? zip_entry_size(book->zip, index) : 0;
-            if (n && n <= EPUB_CSS_FILE_MAX) { *cursor = at; return index; }
-        }
-    }
-    *cursor = end;
-    return -1;
+static int css_link_index(book_epub_t *book,const char *path,const char *begin,const char *end,css_link_scratch_t *sc) {
+    while (end>begin && space(end[-1])) --end;
+    if (end>begin && end[-1]=='/') --end;
+    token_t t={.attrs={begin,(size_t)(end-begin)}};
+    if (!attribute(t,"rel",sc->rel,sizeof(sc->rel)) || !attribute(t,"href",sc->href,sizeof(sc->href)) ||
+        !attribute(t,"type",sc->type,sizeof(sc->type)) || !sc->href[0] ||
+        (!word(sc->rel,"stylesheet") && strcasecmp(sc->type,"text/css")) || !resolve_path(path,sc->href,sc->path)) return -1;
+    const int index=re_zip_find_compat(book->zip,sc->path);
+    const size_t n=index>=0?re_zip_entry_size(book->zip,index):0;
+    return n && n<=EPUB_CSS_FILE_MAX?index:-1;
 }
 
 static bool css_append_entry(book_epub_t *book, int index, const char *chapter_path,
                              char **css, size_t *css_len) {
-    const char *css_path = zip_entry_name(book->zip, index);
-    size_t n = zip_entry_size(book->zip, index);
-    if (!css_path || !n || n > EPUB_CSS_FILE_MAX) return true;
+    const char *css_path = re_zip_entry_name(book->zip, index);
+    size_t n = re_zip_entry_size(book->zip, index);
+    if (!css_path || !n || n > EPUB_CSS_FILE_MAX || protection_at(book, index) != RE_FONT_PLAIN) return true;
     if (*css_len >= EPUB_CSS_MAX || n >= EPUB_CSS_MAX - *css_len) return false;
     char *next = heap_caps_realloc(*css, *css_len + n + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!next) return false;
     *css = next;
-    if (zip_extract(book->zip, index, *css + *css_len, n) != ESP_OK) return false;
+    if (re_zip_extract(book->zip, index, *css + *css_len, n) != ESP_OK) return false;
     css_add_faces(book, css_path, *css + *css_len, n);
     size_t rebased_len = 0;
     char *rebased = css_rebase_urls(*css + *css_len, n, css_path,
@@ -2249,44 +2454,22 @@ static bool css_append_entry(book_epub_t *book, int index, const char *chapter_p
 // Load bounded in-book stylesheets; oversized CSS never blocks chapter text, and matching stylesheet
 // sequences at the same directory depth reuse the cross-chapter cache. The same pass records @font-face
 // entries because the stylesheet is already in hand.
-static char *chapter_css(book_epub_t *book, const char *chapter_path,
-                         const char *html, size_t len, size_t *css_len, bool *borrowed) {
-    *css_len = 0;
-    *borrowed = false;
+static char *chapter_css(book_epub_t *book,const char *chapter_path,const int *links,size_t link_count,
+    size_t *css_len,bool *borrowed) {
     if (!book->fonts_scanned) epub_scan_faces(book);
-    css_link_scratch_t *sc = heap_caps_malloc(sizeof(*sc), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (sc == NULL) return NULL;
-    int links[EPUB_CSS_CACHE_LINKS_MAX];
-    size_t link_count = 0;
-    bool overflow = false;
-    const char *at = html, *end = html + len;
-    int index;
-    while ((index = css_next_link(book, chapter_path, &at, end, sc)) >= 0) {
-        if (link_count < EPUB_CSS_CACHE_LINKS_MAX) links[link_count++] = index;
-        else { overflow = true; break; }
-    }
-    if (!link_count && !overflow) { free(sc); return NULL; }
-    const size_t depth = path_depth(chapter_path);
-    if (!overflow && book->css_cache && book->css_cache_depth == depth &&
-        book->css_cache_link_count == link_count &&
-        !memcmp(book->css_cache_links, links, link_count * sizeof(links[0]))) {
-        free(sc);
-        *css_len = book->css_cache_len;
-        *borrowed = true;
+    if (!link_count) return NULL;
+    const size_t depth=path_depth(chapter_path);
+    if (book->css_cache && book->css_cache_depth==depth && book->css_cache_link_count==link_count &&
+        !memcmp(book->css_cache_links,links,link_count*sizeof(links[0]))) {
+        *css_len=book->css_cache_len;
+        *borrowed=true;
         return book->css_cache;
     }
-    char *css = NULL;
-    bool complete = !overflow;
-    if (!overflow) {
-        for (size_t k = 0; k < link_count; ++k) {
-            if (!css_append_entry(book, links[k], chapter_path, &css, css_len)) complete = false;
-        }
-    } else {
-        at = html;
-        while ((index = css_next_link(book, chapter_path, &at, end, sc)) >= 0)
-            (void)css_append_entry(book, index, chapter_path, &css, css_len);
+    char *css=NULL;
+    bool complete=link_count<=EPUB_CSS_CACHE_LINKS_MAX;
+    for (size_t k=0;k<link_count;++k) {
+        if (!css_append_entry(book,links[k],chapter_path,&css,css_len)) complete=false;
     }
-    free(sc);
     if (complete && css && *css_len > 0 && *css_len <= EPUB_CSS_CACHE_MAX) {
         free(book->css_cache);
         book->css_cache = css;
@@ -2300,16 +2483,691 @@ static char *chapter_css(book_epub_t *book, const char *chapter_path,
     return css;
 }
 
-esp_err_t book_epub_load_target(book_epub_t *book, size_t i, const char *anchor,
-                                size_t source_offset, size_t *anchor_offset, html_text_t *out) {
+/* ---- XHTML 的有界旧书位验证 / Bounded XHTML legacy-position verification ---- */
+
+typedef enum {
+    PROSE_INVALID, PROSE_HTML, PROSE_HEAD, PROSE_TITLE, PROSE_META, PROSE_BODY, PROSE_DIV,
+    PROSE_BLOCK, PROSE_INLINE, PROSE_BREAK, PROSE_STYLE, PROSE_LINK, PROSE_IMAGE,
+} prose_tag_t;
+
+typedef struct {
+    html_prose_size_t text;
+    const char *expected;
+    book_epub_t *book;
+    const re_doc_t *record_source;
+    uint32_t palm_start,palm_end;
+    size_t fragment, css_bytes, image_bytes;
+    span_t anchor;
+    size_t source, landing, start, link_start, link_source, href_len, expected_len;
+    book_epub_prose_site_fn site;
+    void *site_ctx;
+    char href[HTML_LINK_HREF_MAX];
+    uint8_t sheet_count, image_count;
+    const book_prose_windows_t *windows;
+    const book_prose_headings_t *headings;
+    char *title;
+    re_legacy_fold_t fold;
+    bool in_anchor, note_link, filepos_link, identity, cp1252, kf8;
+} prose_projection_t;
+
+static prose_tag_t prose_tag(span_t name, uint8_t *heading) {
+    static const char *const tags[] = {"html", "head", "title", "meta", "body", "div", "p"};
+    static const char *const inline_tags[] = {"span", "em", "strong", "b", "i", "u", "s", "small", "sub", "sup", "a"};
+    for (unsigned i = 0; i < sizeof(tags) / sizeof(*tags); ++i)
+        if (equal(name, tags[i])) return (prose_tag_t)(PROSE_HTML + i);
+    if (name.n == 2 && name.p[0] == 'h' && name.p[1] >= '1' && name.p[1] <= '6') {
+        *heading = (uint8_t)(name.p[1] - '0');
+        return PROSE_BLOCK;
+    }
+    if (equal(name, "br")) return PROSE_BREAK;
+    if (equal(name, "style")) return PROSE_STYLE;
+    if (equal(name,"link")) return PROSE_LINK;
+    if (equal(name,"img")) return PROSE_IMAGE;
+    for (unsigned i = 0; i < sizeof(inline_tags) / sizeof(*inline_tags); ++i)
+        if (equal(name, inline_tags[i])) return PROSE_INLINE;
+    return PROSE_INVALID;
+}
+
+static bool prose_tag_allowed(prose_tag_t tag, prose_tag_t parent, bool empty,bool linked_image) {
+    switch (tag) {
+    case PROSE_HTML: return !parent && !empty;
+    case PROSE_HEAD: case PROSE_BODY: return parent == PROSE_HTML && !empty;
+    case PROSE_LINK: case PROSE_META: return parent==PROSE_HEAD && empty;
+    case PROSE_TITLE: case PROSE_STYLE: return parent==PROSE_HEAD && !empty;
+    case PROSE_DIV: case PROSE_BLOCK: return parent == PROSE_BODY || parent == PROSE_DIV;
+    case PROSE_IMAGE: return empty && parent>=PROSE_BODY && (parent<=PROSE_BLOCK || (parent==PROSE_INLINE && linked_image));
+    case PROSE_BREAK: case PROSE_INLINE:
+        return (tag != PROSE_BREAK || empty) && parent >= PROSE_BODY && parent <= PROSE_INLINE;
+    default: return false;
+    }
+}
+
+// 只证明不改变正文投影的展示属性。禁实体、转义、注释和 at-rule，避免两种词法解释不同的声明边界。
+// Prove presentation-only properties. Exclude entities, escapes, comments and at-rules so both lexers agree on declaration boundaries.
+static bool prose_css_declarations(const char *at,const char *end) {
+    static const char *const safe[]={"color","text-align","text-indent","text-decoration","font-style",
+        "font-weight","font-size","line-height","margin-top","margin-bottom"};
+    re_css_property_token_t prop;
+    while (re_css_decl_next(&at,end,true,&prop)) {
+        unsigned i=0;
+        while (i<sizeof(safe)/sizeof(*safe) && !re_css_eq(prop.name,safe[i])) ++i;
+        if (i==sizeof(safe)/sizeof(*safe)) return false;
+    }
+    return true;
+}
+
+static bool prose_paint_css(span_t css,bool sheet) {
+    const char *at=css.p,*end=at+css.n;
+    for (const char *p=at;p<end;++p)
+        if (strchr("&\\/@\"'()[]",*p) || (!sheet && (*p=='{' || *p=='}'))) return false;
+    if (!sheet) return prose_css_declarations(at,end);
+    re_css_rule_token_t rule;
+    while (re_css_rule_next(&at,end,true,&rule)) {
+        const char *start=rule.body.ptr,*last=start+rule.body.len;
+        if (memchr(rule.prefix.ptr,'}',rule.prefix.len) || memchr(start,'{',rule.body.len) ||
+            !prose_css_declarations(start,last)) return false;
+    }
+    return true;
+}
+
+typedef struct { char *at; size_t left; } prose_input_t;
+static esp_err_t read_prose_prefix(void *ctx,const uint8_t *data,size_t len) {
+    prose_input_t *input=ctx;
+    if (len>input->left) len=input->left;
+    memcpy(input->at,data,len);
+    input->at+=len; input->left-=len;
+    return ESP_OK;
+}
+
+static bool raster_signature(const uint8_t *bytes,size_t n,bool *png);
+// 只核验本包中的完整样式及栅格资源，不构造旧 CSS 缓存或预解码图片。
+// Verify complete in-package style and raster bytes without populating the legacy CSS cache or decoding pixels.
+static bool prose_resource(prose_projection_t *proof,int index,bool image) {
+    size_t *used=image?&proof->image_bytes:&proof->css_bytes;
+    const size_t remaining=(image?2u*1024u*1024u:EPUB_CSS_MAX)-*used;
+    const size_t cap=image?512u*1024u:EPUB_CSS_FILE_MAX;
+    const size_t limit=remaining<cap?remaining:cap;
+    if (image) {
+        const size_t len=re_zip_entry_size(proof->book->zip,index);
+        if (!len || len>limit || protection_at(proof->book,index)!=RE_FONT_PLAIN) return false;
+        char prefix[12];
+        prose_input_t head={prefix,sizeof(prefix)};
+        bool png;
+        // 不保留整张图，但完整流仍必须校验长度与 CRC。/ Keep only the signature, but require full stream length and CRC validation.
+        if (re_zip_extract_stream(proof->book->zip,index,read_prose_prefix,&head)!=ESP_OK ||
+            !raster_signature((const uint8_t *)prefix,sizeof(prefix)-head.left,&png)) return false;
+        *used+=len;
+        return true;
+    }
+    char *bytes;
+    size_t len;
+    if (load_entry_bytes(proof->book,index,&bytes,&len,limit,true)!=ESP_OK) return false;
+    const bool valid=prose_paint_css((span_t){bytes,len},true);
+    free(bytes);
+    *used+=len;
+    return valid;
+}
+
+typedef enum { PROSE_COMIC_ATTRS=-1, PROSE_PLAIN_ATTRS, PROSE_AUTHORED_ATTRS, PROSE_NOTE_ATTRS } prose_attr_policy_t;
+
+static bool prose_attrs(token_t t, prose_tag_t tag, span_t *id, span_t *href,prose_attr_policy_t policy) {
+    size_t at = 0;
+    span_t name, value;
+    bool type=false;
+    while (attr_next(t.attrs, &at, &name, &value)) {
+        if (memchr(value.p, '\f', value.n)) return false;
+        if (tag==PROSE_LINK) {
+            if (equal(name,"href") && !href->p) *href=value;
+            else if (equal(name,"rel") && equal(value,"stylesheet") && !id->p) *id=value;
+            else if (equal(name,"type") && equal(value,"text/css") && !type) type=true;
+            else return false;
+        } else if (tag==PROSE_IMAGE) {
+            if (equal(name,"src") && !href->p) *href=value;
+            else if (!equal(name,"alt") && (policy==PROSE_COMIC_ATTRS || (!equal(name,"width") && !equal(name,"height")))) return false;
+        } else if (equal(name, "id") || equal(name, "xml:id") || equal(name, "name")) {
+            if (id->p || tag < PROSE_BODY || !value.n || value.n > HTML_ANCHOR_ID_MAX ||
+                re_legacy_auxiliary_label(value.p, value.n)) return false;
+            *id = value;
+        } else if (equal(name, "href") && equal(t.name, "a")) {
+            if (href->p) return false;
+            *href = value;
+        } else if (equal(name, "class")) {
+            if (re_legacy_auxiliary_label(value.p, value.n)) return false;
+        } else if (policy==PROSE_NOTE_ATTRS && equal(t.name,"a") &&
+                   ((equal(name,"epub:type") && equal(value,"noteref")) ||
+                    (equal(name,"role") && equal(value,"doc-noteref")))) {
+            continue;
+        } else if (policy>=PROSE_AUTHORED_ATTRS && equal(name,"style") && tag>=PROSE_BODY && tag<=PROSE_INLINE) {
+            if (!prose_paint_css(value,false)) return false;
+        } else if (equal(name, "lang") || equal(name, "xml:lang") ||
+                   (tag==PROSE_STYLE && equal(name,"type") && equal(value,"text/css")) ||
+                   (tag == PROSE_HTML && (equal(name, "xmlns") || begins(name.p, name.p + name.n, "xmlns:"))) ||
+                   (tag == PROSE_META && equal(name, "charset"))) {
+            continue;
+        } else return false;
+    }
+    return at!=SIZE_MAX && (tag!=PROSE_LINK || (id->p && href->p)) && (tag!=PROSE_IMAGE || href->n);
+}
+
+static bool prose_heading(const book_epub_t *book,size_t fragment,const char *title) {
+    return pagination_numbered_title(title,false) || authored_body_title(book,fragment,title,0,book->authored_count);
+}
+
+static bool prose_block(prose_projection_t *p,uint32_t flags) {
+    html_prose_size_t *out = &p->text;
+    p->fold.pending = false;
+    if (!p->fold.active) return true;
+    if (out->count == HTML_TEXT_MAX_BLOCKS) return false;
+    const size_t n=out->len-p->start;
+    // 在已证明的块边界拒绝旧章题，不再回头扫描整份投影。/ Reject legacy titles at proven block boundaries, without rescanning the full projection.
+    if (p->title && n<EPUB_TITLE_CAP) {
+        if (p->expected) memcpy(p->title,p->expected+p->start,n);
+        p->title[n]=0;
+        if (p->book) {
+            if (prose_heading(p->book,p->fragment,p->title)) return false;
+        } else {
+            const uint32_t hash=re_legacy_hash(2166136261u,p->title,n);
+            for (unsigned i=0;i<p->headings->count;++i) if (hash==p->headings->hashes[i]) return false;
+        }
+    }
+    if (p->windows && !p->windows->block(p->windows->ctx,(uint32_t)p->start,(uint32_t)out->len|flags)) return false;
+    ++out->count;
+    p->fold.active = false;
+    return true;
+}
+
+static bool prose_text(prose_projection_t *p,span_t s,size_t consumed,const char **tail,bool marker) {
+    const bool cp1252=p->cp1252 && !marker;
+    html_prose_size_t *out = &p->text;
+    for (size_t at = 0; at < s.n;) {
+        uint32_t cp;
+        const size_t n=re_legacy_scalar_next(s.p+at,s.n-at,tail!=NULL,cp1252,&cp);
+        if (n==SIZE_MAX) { *tail=s.p+at; return true; }
+        if (!n) return false;
+        if (n==1 && cp1252) cp=re_html_cp1252((uint8_t)cp);
+        at += n;
+        const bool active=p->fold.active;
+        char scalar[5];
+        size_t prefix;
+        const size_t bytes=re_legacy_fold_scalar(&p->fold,out->count!=0,cp,scalar,&prefix);
+        if (!bytes) continue;
+        // 原地写出预检不得越过已读范围，历史证明仍使用同一折叠规则。/ Preflight enforces the in-place frontier; historical proof uses the same folding rules.
+        const size_t next=out->len+bytes;
+        if ((!p->cp1252 && next>consumed+at) ||
+            (p->expected && (next>p->expected_len || memcmp(p->expected+out->len,scalar,bytes)))) return false;
+        if (!active) p->start=out->len+prefix;
+        if (p->windows) {
+            if (next>RE_LEGACY_BODY_BYTES || !p->windows->append(p->windows->ctx,scalar,bytes)) return false;
+            if (p->title && next-p->start<EPUB_TITLE_CAP) {
+                const size_t text_start=active?0:prefix;
+                memcpy(p->title+out->len+text_start-p->start,scalar+text_start,bytes-text_start);
+            }
+        }
+        out->len=next;
+    }
+    return true;
+}
+
+static bool prose_string_room(const prose_projection_t *p, size_t length) {
+    return length <= HTML_STRING_MAX - p->text.strings_len;
+}
+
+static bool prose_close_anchor(prose_projection_t *p) {
+    html_prose_size_t *out = &p->text;
+    p->in_anchor = false;
+    size_t n = p->href_len;
+    p->href_len = 0;
+    if (!n) return true;
+    if (out->len <= p->link_start) return !p->identity;
+    if (out->link_count == HTML_LINK_MAX || !prose_string_room(p,n)) return false;
+    if (p->site && !p->site(p->site_ctx,p->filepos_link?BOOK_EPUB_SITE_FILEPOS:BOOK_EPUB_SITE_LINK,p->link_source,p->href,n,p->link_start,out->len)) return false;
+    ++out->link_count;
+    out->strings_len += n;
+    return true;
+}
+
+// Palm 只放行可验证的本章片段或记录落点；EPUB 还可引用包内真实条目。
+// Palm admits only provable local fragments or record positions; EPUB also permits exact package entries.
+// 包内路径使用与脚注相同的相对解析器；不以归一/大小写别名代替目录里的实际资源。
+// Use the same relative resolver as the footnote path; normalized aliases must not stand in for actual entry names.
+static bool prose_href(const prose_projection_t *p,span_t href) {
+    char uri[HTML_LINK_HREF_MAX],path[EPUB_PATH_CAP];
+    if (href.n>=sizeof(uri) || memchr(href.p,'&',href.n)) return false;
+    memcpy(uri,href.p,href.n); uri[href.n]=0;
+    const char *hash=strchr(uri,'#');
+    if (hash && !re_legacy_fragment_id(hash+1,path,HTML_ANCHOR_ID_MAX,true)) return false;
+    if (hash==uri) return true;
+    book_epub_t *book=p->book;
+    if (!book) return p->kf8 && !hash && begins(href.p,href.p+href.n,"kindle:pos:fid:") && p->text.link_count<32;
+    const char *base=re_zip_entry_name(book->zip,book->chapters[p->fragment].zip_index);
+    if (!base || !resolve_path(base,uri,path)) return false;
+    const int index=re_zip_find(book->zip,path);
+    return index>=0 && protection_at(book,index)==RE_FONT_PLAIN;
+}
+
+typedef struct {
+    xml_t xml;
+    char (*names)[6];
+    int resources[64];
+    uint32_t targets[8];
+    unsigned targets_used;
+    size_t resources_used;
+    uint8_t roles[EPUB_XML_DEPTH+1];
+    uint8_t tail;
+    bool head,body;
+} prose_walk_t;
+
+static bool prose_queue(prose_projection_t *p,prose_walk_t *w,span_t name,bool image) {
+    char href[EPUB_PATH_CAP];
+    if (!p->book || !name.n || name.n>=sizeof(href) || memchr(name.p,'&',name.n) ||
+        w->resources_used==sizeof(w->resources)/sizeof(w->resources[0])) return false;
+    memcpy(href,name.p,name.n); href[name.n]=0;
+    const int index=epub_resource_index(p->book,p->fragment,href);
+    if (index<0) return false;
+    // 回调期间只记条目下标；源流校验后再读取 CSS 或图片，不重入归档。/ Queue indices; read CSS and art only after source verification, without reentering the archive.
+    w->resources[w->resources_used++]=image?~index:index;
+    return true;
+}
+
+static bool prose_walk(prose_projection_t *p,prose_walk_t *walk,const char *source,size_t base,bool final) {
+    const bool comic=p->book && p->book->comic;
+    xml_t *xml=&walk->xml;
+    for (;;) {
+        const char *before = xml->p;
+        const bool in_style=walk->roles[xml->depth]==PROSE_STYLE;
+        token_t t;
+        bool have = xml_next_part(xml,&t,final);
+        const char *at = !have ? xml->p : t.kind == XML_TEXT ? t.text.p : t.name.p - (t.kind == XML_OPEN ? 1 : 2);
+        if (xml->failed || (in_style && before!=at)) return false;
+        if (!have) break;
+        const size_t raw=base+(size_t)(at-source);
+        if (t.kind == XML_TEXT) {
+            if (t.cdata) return false;
+            const bool partial=!final && xml->p==xml->end;
+            if (in_style) {
+                if (partial) { xml->p=at; break; }
+                if (!prose_paint_css(t.text,true)) return false;
+            } else if (!walk->tail && walk->roles[t.depth] >= PROSE_BODY) {
+                if (!prose_text(p,t.text,raw,partial?&xml->p:NULL,false)) return false;
+                if (partial) break;
+            } else if (walk->roles[t.depth] != PROSE_TITLE) {
+                for (size_t i = 0; i < t.text.n; ++i) if (!space(t.text.p[i])) return false;
+            }
+            continue;
+        }
+        // 旧词法要求 `/` 紧邻 `>`；不猜测空元素之后的段落和链接范围。
+        // The historical lexer requires `/` immediately before `>`; do not infer following scopes for other spellings.
+        uint8_t heading = 0;
+        prose_tag_t tag = prose_tag(t.name, &heading);
+        const bool record_image=tag==PROSE_IMAGE && p->record_source;
+        if (t.empty && !record_image && xml->p[-2]!='/') return false;
+        // 在真实 MOBI6 切口处，旧正文只投影本段；缺失的外壳不产字、不产节点。
+        // MOBI6 projects each actual cut independently; missing envelope tags add neither text nor nodes.
+        if (xml->palm_cut&PALM_CUT_BEFORE) {
+            if (!t.depth) {
+                if (walk->roles[1]==PROSE_HTML || (walk->tail && (walk->tail!=PROSE_BODY || tag!=PROSE_HTML)) ||
+                    (tag!=PROSE_BODY && tag!=PROSE_HTML)) return false;
+                walk->tail=(uint8_t)tag;
+                continue;
+            }
+            if (t.kind==XML_OPEN && t.depth==1) {
+                if (walk->roles[1]==PROSE_HTML) return false;
+                if (tag!=PROSE_HTML) walk->roles[0]=PROSE_BODY;
+            }
+        }
+        if (walk->tail) return false;
+        if ((xml->palm_cut&PALM_CUT_AFTER) && t.empty && equal(t.name,"mbp:pagebreak")) {
+            if (t.attrs.n) return false;
+            walk->tail=PROSE_BREAK;
+            tag=PROSE_BREAK;
+        }
+        if (!tag || ((tag==PROSE_STYLE || tag==PROSE_LINK || tag==PROSE_IMAGE) &&
+            (!p->identity || (!p->book && !record_image))) ||
+            (t.kind == XML_OPEN && !prose_tag_allowed(tag,walk->roles[t.depth-1],t.empty,p->windows && p->href_len))) return false;
+        if (t.kind==XML_OPEN && (tag==PROSE_STYLE || tag==PROSE_LINK) && ++p->sheet_count>32) return false;
+        if (t.kind == XML_OPEN) {
+            if (tag == PROSE_HEAD) { if (walk->head || walk->body) return false; walk->head = true; }
+            if (tag == PROSE_BODY) { if (walk->body) return false; walk->body = true; }
+            if (!t.empty) {
+                walk->roles[t.depth]=(uint8_t)tag;
+                if (walk->names) {
+                    if (t.name.n>sizeof(*walk->names)) return false;
+                    char *name=walk->names[t.depth-1];
+                    memcpy(name,t.name.p,t.name.n);
+                    xml->stack[t.depth-1].p=name;
+                }
+            }
+        }
+        // 记录锚点插在段标记之前；有未结束的段外正文时，会落在换行符的另一侧。
+        // Record anchors precede the opening tag, so loose preceding text would land before the block separator.
+        if (!p->book && p->identity && t.kind==XML_OPEN && tag==PROSE_BLOCK && p->fold.active) return false;
+        if ((tag == PROSE_BLOCK || tag == PROSE_DIV || tag == PROSE_BREAK) && !prose_block(p,0)) return false;
+        if (p->identity && heading) return false;
+        const bool anchor_tag = tag == PROSE_INLINE && equal(t.name, "a");
+        if (t.kind != XML_OPEN) {
+            if (anchor_tag && !prose_close_anchor(p)) return false;
+            continue;
+        }
+        span_t id = {0}, href = {0};
+        // 漫画只验证无自定义尺寸的独立原图，不把旧整页图的规则套到作者排版上。
+        // Prove only a standalone comic raster without authored sizing; do not apply the full-page art policy to markup.
+        if (comic && (tag==PROSE_LINK || tag==PROSE_STYLE)) return false;
+        const prose_attr_policy_t attrs=comic?PROSE_COMIC_ATTRS:p->book && p->identity && !p->expected?PROSE_NOTE_ATTRS:
+            p->identity?PROSE_AUTHORED_ATTRS:PROSE_PLAIN_ATTRS;
+        char uri[RE_LEGACY_MOBI_LINK_CAP];
+        if (t.palm_link) {
+            unsigned i=0;
+            while (i<walk->targets_used && walk->targets[i]!=t.filepos) ++i;
+            if (i==walk->targets_used) {
+                if (i==sizeof(walk->targets)/sizeof(*walk->targets)) return false;
+                walk->targets[walk->targets_used++]=t.filepos;
+            }
+            href=(span_t){uri,re_legacy_mobi_link_uri(uri,t.filepos,t.filepos>=p->palm_start && t.filepos<p->palm_end)};
+        } else if (!record_image && !prose_attrs(t,tag,&id,&href,attrs)) return false;
+        if (tag==PROSE_LINK) {
+            if (!prose_queue(p,walk,href,false)) return false;
+            continue;
+        }
+        if (tag == PROSE_HEAD || tag == PROSE_TITLE || tag == PROSE_META || tag == PROSE_STYLE) continue;
+        if (tag==PROSE_IMAGE) {
+            // 栅格图沿用独立的 U+FFFC 块；图链只在能核对热区范围的窗口路径中接收。
+            // Keep the raster's U+FFFC block; admit linked art only in the window path that proves hit bounds.
+            if ((p->in_anchor && (!p->windows || !p->href_len || p->note_link)) || ++p->image_count>32 || !prose_block(p,0)) return false;
+            const size_t start=p->text.len+(p->text.count!=0);
+            char uri[RE_LEGACY_RECORD_URI_CAP];
+            int record=-1;
+            if (record_image) {
+                record=re_html_image_record(p->record_source,t.attrs.p,t.attrs.n,uri);
+                if (record<0) return false;
+                href=(span_t){uri,strlen(uri)};
+            }
+            if (p->expected || p->windows) {
+                if (record>=0) {
+                    if (walk->resources_used==sizeof(walk->resources)/sizeof(walk->resources[0])) return false;
+                    walk->resources[walk->resources_used++]=record;
+                } else if (!prose_queue(p,walk,href,true)) return false;
+                if (!p->site || !p->site(p->site_ctx,BOOK_EPUB_SITE_IMAGE,raw,href.p,href.n,start,start+3)) return false;
+            }
+            if (raw==p->source) p->landing=start;
+            if (!prose_text(p,(span_t){"\xef\xbf\xbc",3},base+(size_t)(xml->p-source)-3,NULL,true) || !prose_block(p,HTML_SLICE_IMAGE)) return false;
+            continue;
+        }
+        const size_t off = p->text.len + (!p->fold.active && p->text.count != 0);
+        if (anchor_tag) {
+            if (p->in_anchor || (href.n && (t.empty || (p->expected && !p->site))) ||
+                (p->identity && href.p && !t.palm_link && !prose_href(p,href))) return false;
+            p->in_anchor = !t.empty;
+            p->filepos_link=t.palm_link;
+            // 只有保留原标签文字的脚注可直接沿用坐标；旧图标会生成正文中不存在的字节。
+            // Authored note labels retain their coordinates; legacy icons can synthesize bytes absent from the body.
+            p->note_link = p->windows && href.n && re_legacy_image_noteref(t.attrs.p,t.attrs.p+t.attrs.n,href.p,href.n);
+            p->link_start = off;
+            p->link_source = raw;
+            p->href_len = href.n < sizeof(p->href) ? href.n : sizeof(p->href);
+            // 滑动窗回收已读标签；只有请求站点证明的调用者需要保留 href。
+            // The rolling window discards consumed tags; only a site proof needs to retain the href.
+            if (p->site && p->href_len) memcpy(p->href,href.p,p->href_len);
+        }
+        // Palm 旧流程把目标 ID 插在源标签前：仅对段标签开始证明等价。
+        // The old Palm path inserts a synthetic ID before the source tag. Prove equality at paragraph starts only.
+        if (!p->book && p->identity && id.n &&
+            (begins(id.p,id.p+id.n,"mobi-") || begins(id.p,id.p+id.n,"kf8-"))) return false;
+        if (((p->book || !p->identity || tag==PROSE_BLOCK) && raw==p->source) ||
+            (id.n && id.n==p->anchor.n && !memcmp(id.p,p->anchor.p,id.n))) {
+            if ((p->expected || p->identity) && p->landing != SIZE_MAX) return false;
+            p->landing = off;
+        }
+        if (id.n) {
+            if (p->site && !p->site(p->site_ctx,BOOK_EPUB_SITE_ID,raw,id.p,id.n,off,off)) return false;
+            if (p->text.anchor_count == HTML_ANCHOR_MAX || !prose_string_room(p,id.n)) return false;
+            ++p->text.anchor_count;
+            p->text.strings_len += id.n;
+        }
+    }
+    if (!final) return true;
+    if (xml->depth && (walk->roles[1]!=PROSE_HTML || xml->depth>2 ||
+        (xml->depth==2 && walk->roles[2]!=PROSE_BODY))) return false;
+    return (walk->body || walk->roles[0]==PROSE_BODY) && prose_block(p,0);
+}
+
+#ifdef MOGO_EPUB_TEST_PROSE
+static bool prose_read(prose_projection_t *p,const char *source,size_t len) {
+    prose_walk_t walk={0};
+    xml_reader(&walk.xml,source,len);
+    walk.xml.proof=true;
+    return prose_walk(p,&walk,source,0,true);
+}
+
+bool book_epub_verify_prose_bytes(const char *source,size_t len,const char *expected,size_t bytes,
+    const char *id,size_t source_offset,size_t *landing) {
+    if (!source || !expected || !bytes || (id && (!*id || source_offset!=SIZE_MAX))) return false;
+    const bool exact=id || source_offset!=SIZE_MAX;
+    prose_projection_t proof={.expected=expected,.expected_len=bytes,.anchor={id,id?strlen(id):0},
+        .source=source_offset,.landing=SIZE_MAX};
+    if (!prose_read(&proof,source,len) || proof.text.len!=bytes ||
+        (exact && proof.landing>=bytes)) return false;
+    if (landing) *landing=exact?proof.landing:0;
+    return true;
+}
+#endif
+
+// 保留不完整标记与字符尾部，不物化章源。/ Retain incomplete markup and scalar tails, without materializing chapter source.
+#define PROSE_WINDOW_MAX (48u*1024u)
+typedef struct {
+    prose_projection_t *proof;
+    prose_walk_t walk;
+    html_window_t window;
+    size_t base,left;
+    esp_err_t rejected;
+} prose_stream_t;
+
+static esp_err_t prose_window(void *ctx,const char *data,size_t len,bool final,size_t *used) {
+    prose_stream_t *s=ctx;
+    if (!s->base && !final && len<3) return ESP_OK;
+    xml_t *xml=&s->walk.xml;
+    xml->p=data; xml->end=data+len;
+    if (!s->base && begins(xml->p,xml->end,"\xef\xbb\xbf")) {
+        // Windows-1252 中相同的三字节是正文，不声明 UTF-8 身份。/ Those three bytes are text in Windows-1252, not a UTF-8 BOM.
+        if (s->proof->cp1252) return ESP_ERR_NOT_SUPPORTED;
+        xml->p+=3;
+    }
+    if (!prose_walk(s->proof,&s->walk,data,s->base,final)) return ESP_ERR_NOT_SUPPORTED;
+    *used=(size_t)(xml->p-data);
+    s->base+=*used;
+    return ESP_OK;
+}
+
+static esp_err_t feed_prose(void *ctx,const uint8_t *data,size_t len) {
+    prose_stream_t *s=ctx;
+    if (len>s->left) return ESP_ERR_INVALID_SIZE;
+    s->left-=len;
+    if (!s->rejected) {
+        s->rejected=memchr(data,0,len)?ESP_ERR_NOT_SUPPORTED:
+            html_window_push(&s->window,data,len,PROSE_WINDOW_MAX,prose_window,s);
+        if (s->rejected==ESP_ERR_INVALID_SIZE) s->rejected=ESP_ERR_NOT_SUPPORTED;
+    }
+    // 文法拒绝后仍读完，让传输错误或损坏 CRC 优先返回。/ Drain grammar rejections so transport errors or a corrupt CRC still win.
+    return ESP_OK;
+}
+
+static esp_err_t end_prose(void *ctx) {
+    prose_stream_t *s=ctx;
+    if (s->left) return ESP_ERR_INVALID_SIZE;
+    if (s->rejected) return s->rejected;
+    return html_window_push(&s->window,NULL,0,PROSE_WINDOW_MAX,prose_window,s);
+}
+
+// 仅证明明确段首，不将标签、实体或字符内部的旧位置近似成跳转。
+// Prove real paragraph starts; never approximate interior tags, entities or characters as jumps.
+static esp_err_t __attribute__((cold)) prose_filepos_target(const re_doc_t *doc,uint32_t absolute) {
+    char uri[RE_LEGACY_MOBI_LINK_CAP];
+    re_legacy_mobi_link_uri(uri,absolute,false);
+    size_t fragment;
+    uint32_t offset,node;
+    if (!re_doc_link_target(doc,uri,&fragment,&offset)) return ESP_ERR_NOT_SUPPORTED;
+    re_arena_t target;
+    re_arena_init(&target,RE_ARENA_BLOCK_SMALL,RE_ARENA_CHAPTER_BUDGET,RE_ARENA_READER_RESERVE);
+    re_html_slice_t slice={0};
+    esp_err_t err=re_html_find_slice(doc,fragment,NULL,offset,&target,&slice,&node);
+    if (err==ESP_OK) {
+        const re_node_t *p=re_dom_node(slice.dom,node);
+        if (p->tag!=RE_TAG_P || p->flags&(RE_NODE_HIDDEN|RE_NODE_TAIL_OPEN) || !p->first_child)
+            err=ESP_ERR_NOT_SUPPORTED;
+    }
+    re_arena_reset(&target);
+    return err==ESP_ERR_NOT_FOUND?ESP_ERR_NOT_SUPPORTED:err;
+}
+
+static esp_err_t __attribute__((cold)) stream_prose(const re_doc_t *doc,size_t fragment,prose_projection_t *proof) {
+    const re_doc_ops_t *ops=doc->ops;
+    const size_t count=ops->count(doc->state);
+    if (fragment>=count || doc->hybrid) return ESP_ERR_NOT_SUPPORTED;
+    const book_prose_windows_t *windows=proof->windows;
+    char title[EPUB_TITLE_CAP];
+    book_epub_t *book=doc->format==RE_DOC_EPUB?doc->state:NULL;
+    if (book) {
+        if (fragment>=book->count || (windows && book->comic)) return ESP_ERR_NOT_SUPPORTED;
+        if ((windows || proof->expected) && !front_matter_path(re_zip_entry_name(book->zip,book->chapters[fragment].zip_index)))
+            proof->title=title;
+    } else {
+        if (doc->format!=RE_DOC_MOBI6 && doc->format!=RE_DOC_KF8) return ESP_ERR_NOT_SUPPORTED;
+        proof->kf8=doc->format==RE_DOC_KF8;
+        proof->cp1252=ops->kind(doc->state)==RE_FRAGMENT_HTML_CP1252;
+        if (proof->headings && proof->headings->count) proof->title=title;
+    }
+    proof->book=book;
+    if (doc->format==RE_DOC_MOBI6 && ops->verify_image_record) proof->record_source=doc;
+    proof->fragment=fragment;
+    proof->identity=true;
+    const uint32_t start=ops->offset(doc->state,fragment);
+    const uint32_t end=fragment+1<count?ops->offset(doc->state,fragment+1):ops->total(doc->state);
+    const bool large=proof->windows || (!proof->expected && !proof->anchor.n && proof->source==SIZE_MAX);
+    if (end<=start || end-start>(large?RE_LEGACY_BODY_BYTES:BOOK_PROSE_IDENTITY_BYTES)) return ESP_ERR_NOT_SUPPORTED;
+    char names[EPUB_XML_DEPTH][6];
+    prose_stream_t input={.proof=proof,.walk.names=names,.walk.xml.proof=true,.left=end-start};
+    if (doc->format==RE_DOC_MOBI6) {
+        input.walk.xml.palm_cut=(fragment?PALM_CUT_BEFORE:0)|(fragment+1<count?PALM_CUT_AFTER:0)|
+            (proof->record_source?PALM_RECORD_IMAGE:0)|(windows?PALM_FILEPOS:0);
+        proof->palm_start=start;proof->palm_end=end;
+    }
+    esp_err_t err;
+    if (proof->windows) {
+        const re_html_slice_input_t observer={feed_prose,end_prose,&input};
+        err=re_html_walk_observed(doc,fragment,&observer,proof->windows->visit,proof->windows->ctx);
+    } else {
+        err=ops->stream(doc->state,fragment,feed_prose,&input);
+        if (err==ESP_OK) err=end_prose(&input);
+    }
+    free(input.window.data);
+    for (unsigned i=0;err==ESP_OK && i<input.walk.targets_used;++i) err=prose_filepos_target(doc,input.walk.targets[i]);
+    for (size_t i=0;err==ESP_OK && i<input.walk.resources_used;++i) {
+        const int entry=input.walk.resources[i];
+        if (!book) err=ops->verify_image_record(doc->state,(unsigned)entry,&proof->image_bytes);
+        else if (!prose_resource(proof,entry<0?~entry:entry,entry<0)) err=ESP_ERR_NOT_SUPPORTED;
+    }
+    return err;
+}
+
+esp_err_t book_walk_prose(const re_doc_t *doc,size_t fragment,const book_prose_windows_t *windows) {
+    prose_projection_t proof={.source=SIZE_MAX,.landing=SIZE_MAX,.windows=windows,
+        .headings=windows->headings,.site=windows->site,.site_ctx=windows->ctx};
+    return stream_prose(doc,fragment,&proof);
+}
+
+esp_err_t book_verify_prose(const re_doc_t *doc,size_t fragment,const char *id,
+    size_t source,size_t *landing,const char *expected,size_t bytes,book_epub_prose_site_fn site,void *ctx,const book_prose_headings_t *headings) {
+    const size_t id_len=id?strlen(id):0;
+    if (id_len>HTML_ANCHOR_ID_MAX) return ESP_ERR_NOT_FOUND;
+    prose_projection_t proof={.anchor={id,id_len},.source=source,.landing=SIZE_MAX,
+        .expected=expected,.expected_len=bytes,.site=site,.site_ctx=ctx,.headings=headings};
+    const esp_err_t err=stream_prose(doc,fragment,&proof);
+    if (err!=ESP_OK) return err;
+    if ((expected && proof.text.len!=bytes) ||
+        (proof.book && proof.book->comic && (proof.image_count!=1 || proof.text.len!=3))) return ESP_ERR_NOT_SUPPORTED;
+    if (landing) {
+        if (!id && source==SIZE_MAX) proof.landing=proof.text.len;
+        else if (proof.landing>=proof.text.len) return ESP_ERR_NOT_FOUND;
+        *landing=proof.landing;
+    }
+    return ESP_OK;
+}
+
+// 样式预读只复制旧规则需要的标签与内嵌样式，不保留正文。两个扫描器各保留自己的词法尾部。
+// The styling prepass copies only historical link tags and inline sheets, never body markup. Each lexer retains its own suffix.
+#define EPUB_STYLE_TOKEN_MAX (64u*1024u)
+typedef struct {
+    book_epub_t *book;
+    size_t chapter;
+    const char *path;
+    html_styles_t sheet;
+    html_window_t link;
+    css_link_scratch_t *scratch;
+    int *links;
+    size_t count,cap;
+    esp_err_t rejected;
+} epub_chapter_read_t;
+
+static esp_err_t link_window(void *ctx,const char *data,size_t len,bool final,size_t *used) {
+    (void)final;
+    epub_chapter_read_t *r=ctx;
+    const char *at=data,*end=data+len;
+    while (at<end) {
+        const char *p=memchr(at,'<',(size_t)(end-at));
+        at=p?p:end;
+        if (end-at<5) break;
+        if (strncasecmp(at,"<link",5)) { ++at; continue; }
+        const char *close=memchr(at+5,'>',(size_t)(end-at-5));
+        if (!close) break;
+        if (!r->scratch) {
+            r->scratch=psram(sizeof(*r->scratch));
+            if (!r->scratch) return ESP_ERR_NO_MEM;
+        }
+        int index=css_link_index(r->book,r->path,at+5,close,r->scratch);
+        at=close+1;
+        if (index<0) continue;
+        if (r->count==r->cap) {
+            const size_t cap=r->cap?r->cap*2u:16u;
+            int *links=heap_caps_realloc(r->links,cap*sizeof(*links),MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!links) return ESP_ERR_NO_MEM;
+            r->links=links; r->cap=cap;
+        }
+        r->links[r->count++]=index;
+    }
+    *used=(size_t)(at-data);
+    return ESP_OK;
+}
+
+static esp_err_t feed_chapter_styles(void *ctx,const uint8_t *data,size_t len) {
+    epub_chapter_read_t *r=ctx;
+    if (r->rejected==ESP_OK)
+        r->rejected=html_styles_feed(&r->sheet,data,len);
+    if (r->rejected==ESP_OK && data)
+        r->rejected=html_window_push(&r->link,data,len,EPUB_STYLE_TOKEN_MAX,link_window,r);
+    return ESP_OK;
+}
+
+static esp_err_t replay_epub_chapter(void *ctx,re_doc_sink_fn sink,void *out) {
+    epub_chapter_read_t *r=ctx;
+    return book_epub_stream(r->book,r->chapter,sink,out);
+}
+
+esp_err_t book_epub_load_projection(book_epub_t *book, size_t i, const char *anchor,
+                                size_t source_offset, size_t *anchor_offset, html_text_t *out,html_body_output_t output) {
     if (!out) return ESP_ERR_INVALID_ARG;
     memset(out, 0, sizeof(*out)); if (!book || i >= book->count) return ESP_ERR_INVALID_ARG;
-    char *text; size_t len; esp_err_t err = load_entry(book, book->chapters[i].zip_index, &text, &len);
-    if (err != ESP_OK) return err;
-    size_t css_len = 0;
-    bool css_borrowed = false;
-    char *css = chapter_css(book, zip_entry_name(book->zip, book->chapters[i].zip_index),
-                            text, len, &css_len, &css_borrowed);
+    const int index=book->chapters[i].zip_index;
+    if (re_zip_entry_size(book->zip,index)>BOOK_EPUB_FLAT_CHAPTER_LIMIT) return ESP_ERR_INVALID_SIZE;
+    if (anchor_offset) *anchor_offset=0;
+    epub_chapter_read_t r={.book=book,.chapter=i,.path=re_zip_entry_name(book->zip,index)};
+    esp_err_t err=replay_epub_chapter(&r,feed_chapter_styles,&r);
+    if (err==ESP_OK) { feed_chapter_styles(&r,NULL,0); err=r.rejected; }
+    free(r.sheet.window.data);
+    free(r.link.data);
+    free(r.scratch);
+    if (err!=ESP_OK) goto done;
+    size_t css_len=0;
+    bool css_borrowed=false;
+    char *css=chapter_css(book,r.path,r.links,r.count,&css_len,&css_borrowed);
     epub_font_plan_t plan = {.book = book};
     html_font_map_t fonts = {.resolve = epub_face_slot, .ctx = &plan};
     bool use_fonts = book->fonts_enabled && book->face_count != 0;
@@ -2317,40 +3175,32 @@ esp_err_t book_epub_load_target(book_epub_t *book, size_t i, const char *anchor,
     if (use_fonts) {
         for (size_t j = 0; j < book->face_count; ++j) if (book->faces[j].slot) ++resident;
     }
-    // 槽满时不会装入新字体，直接用实际槽解析，不因未使用的字体重放章节。
-    // Full slots cannot admit another face; resolve immediately even if unused faces remain registered.
+    // 槽满时不会装入新字体，直接用实际槽解析，不分配待绑定候选。
+    // Full slots cannot admit another face; use resident slots directly without staging candidates.
     if (use_fonts && resident < TTF_FONT_SLOTS - 1u) {
         for (size_t j = 0; j < book->face_count; ++j) {
             const epub_face_t* face = &book->faces[j];
             if (!face->slot && !face->failed) {
                 fonts.resolve = epub_face_id;
                 fonts.observe = epub_note_faces;
+                fonts.bind = epub_bind_faces;
                 break;
             }
         }
     }
-    err = html_to_blocks_with_css_target(text, len, css, css_len,
-                                         use_fonts ? &fonts : NULL,
-                                         anchor, source_offset, anchor_offset, out);
-    if (err == ESP_OK && plan.seen) {
-        epub_admit_faces(&plan, resident);
-        for (size_t j = 0; j < book->face_count; ++j) {
-            if (!plan.order[j] || !book->faces[j].slot) continue;
-            fonts.resolve = epub_face_slot;
-            fonts.observe = NULL;
-            // 样式重放只分配实际槽的 run；失败时保留首遍正文与链接。
-            // Replay allocates only resolved runs; on failure keep the first pass's text and links.
-            (void)html_text_resolve_fonts(text, len, css, css_len, &fonts, out);
-            break;
-        }
-    }
+    err=html_read_flow(replay_epub_chapter,&r,r.sheet.saved,r.sheet.len,css,css_len,
+        use_fonts?&fonts:NULL,anchor,source_offset,anchor_offset,out,output);
     if (!css_borrowed) free(css);
-    free(text);
-    if (err == ESP_OK) {
-        chapter_heading_from_blocks(book, i, out);
-        chapter_breaks_prepare(book, i, out);
-    }
+done:
+    free(r.links);
+    free(r.sheet.saved);
+    if (err==ESP_OK) chapter_heading_from_projection(book,i,out);
     return err;
+}
+
+esp_err_t book_epub_load_target(book_epub_t *book, size_t i, const char *anchor,
+                                size_t source_offset, size_t *anchor_offset, html_text_t *out) {
+    return book_epub_load_projection(book,i,anchor,source_offset,anchor_offset,out,HTML_BODY_FLOW);
 }
 esp_err_t book_epub_load_anchor(book_epub_t *book, size_t i, const char *anchor,
                                 size_t *anchor_offset, html_text_t *out) {
@@ -2360,89 +3210,33 @@ esp_err_t book_epub_load(book_epub_t *book, size_t i, html_text_t *out) {
     return book_epub_load_anchor(book, i, NULL, NULL, out);
 }
 
-#define EPUB_NOTE_MAX_BYTES (512u * 1024u)
-#define EPUB_NOTE_PSRAM_RESERVE (1024u * 1024u)
-
-esp_err_t book_epub_resolve_note(book_epub_t *book, size_t current_chapter,
-                                 const char *href, size_t href_len, char *out, size_t cap) {
-    if (out && cap) out[0] = 0;
-    if (!book || current_chapter >= book->count || !href || !href_len || !out || cap < 5u) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    const char *hash = memchr(href, '#', href_len);
-    if (!hash || hash == href || hash + 1 >= href + href_len) return ESP_ERR_NOT_FOUND;
-    // 仅还原路径中的 &amp;，保留 %XX 交由 resolve_path 统一做安全路径校验。
-    // Unescape &amp; in the path only and let resolve_path handle %XX and traversal/scheme checks.
-    char raw_path[EPUB_PATH_CAP];
-    size_t raw_path_len = 0;
-    size_t src_path_len = (size_t)(hash - href);
-    for (size_t i = 0; i < src_path_len; ++i) {
-        char c = href[i];
-        if (c == '&' && i + 5 <= src_path_len && !memcmp(href + i, "&amp;", 5)) {
-            c = '&';
-            i += 4;
-        }
-        if (raw_path_len + 1 >= sizeof(raw_path)) return ESP_ERR_INVALID_ARG;
-        raw_path[raw_path_len++] = c;
-    }
-    raw_path[raw_path_len] = 0;
-    char frag[128];
-    size_t frag_len = 0;
-    if (!html_text_decode_uri(hash + 1, href_len - (size_t)(hash + 1 - href),
-                              frag, sizeof(frag), &frag_len) || !frag_len) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    char resolved[EPUB_PATH_CAP];
-    int cur_zip = book->chapters[current_chapter].zip_index;
-    const char *base = zip_entry_name(book->zip, cur_zip);
-    if (!base || !resolve_path(base, raw_path, resolved)) return ESP_ERR_NOT_FOUND;
-    int entry = zip_find(book->zip, resolved);
-    if (entry < 0 || entry == cur_zip) return ESP_ERR_NOT_FOUND;
-    size_t entry_size = zip_entry_size(book->zip, entry);
-    if (!entry_size || entry_size > EPUB_NOTE_MAX_BYTES) return ESP_ERR_INVALID_SIZE;
-    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < EPUB_NOTE_PSRAM_RESERVE) return ESP_ERR_NO_MEM;
-
-    char *html = NULL;
-    size_t html_len = 0;
-    esp_err_t err = load_entry(book, entry, &html, &html_len);
-    if (err != ESP_OK) return err;
-    html_text_t tmp = {0};
-    err = html_to_blocks_with_css_target(html, html_len, NULL, 0, NULL, NULL, SIZE_MAX, NULL, &tmp);
-    free(html);
-    if (err != ESP_OK) return err;
-    size_t anchor_off = SIZE_MAX;
-    bool ok = html_text_find_anchor(&tmp, frag, frag_len, &anchor_off) &&
-              html_text_extract_note(tmp.utf8, tmp.len, tmp.blocks, tmp.count, anchor_off, out, cap);
-    html_text_free(&tmp);
-    return ok ? ESP_OK : ESP_ERR_NOT_FOUND;
+static bool raster_signature(const uint8_t *bytes,size_t n,bool *png) {
+    *png=n>=8 && !memcmp(bytes,"\x89PNG\r\n\x1a\n",8);
+    return *png || (n>=3 && bytes[0]==0xff && bytes[1]==0xd8 && bytes[2]==0xff) ||
+        (n>=12 && !memcmp(bytes,"RIFF",4) && !memcmp(bytes+8,"WEBP",4));
 }
+
 esp_err_t book_epub_image(book_epub_t *book, size_t chapter, const char *src,
                           uint8_t **data, size_t *size, bool *png) {
     if (!book || chapter >= book->count || !src || !data || !size || !png) return ESP_ERR_INVALID_ARG;
     *data = NULL; *size = 0; *png = false;
-    char path[EPUB_PATH_CAP];
-    if (!resolve_path(zip_entry_name(book->zip, book->chapters[chapter].zip_index), src, path)) return ESP_ERR_INVALID_ARG;
-    int entry = zip_find(book->zip, path);
-    if (entry < 0) return ESP_ERR_NOT_FOUND;
-    size_t n = zip_entry_size(book->zip, entry);
-    if (!n || n > ZIP_OUTPUT_MAX) return ESP_ERR_INVALID_SIZE;
-    uint8_t *image = psram(n);
-    if (!image) return ESP_ERR_NO_MEM;
-    esp_err_t err = zip_extract(book->zip, entry, image, n);
-    if (err != ESP_OK) { free(image); return err; }
-    bool is_png = n >= 8 && !memcmp(image, "\x89PNG\r\n\x1a\n", 8);
-    bool is_jpeg = n >= 3 && image[0] == 0xff && image[1] == 0xd8 && image[2] == 0xff;
-    bool is_webp = n >= 12 && !memcmp(image, "RIFF", 4) && !memcmp(image + 8, "WEBP", 4);
-    if (!is_png && !is_jpeg && !is_webp) {
+    int entry=epub_resource_index(book,chapter,src);
+    if (entry==EPUB_BAD_RESOURCE_PATH) return ESP_ERR_INVALID_ARG;
+    size_t n;
+    char *image;
+    esp_err_t err=load_entry_bytes(book,entry,&image,&n,RE_ZIP_OUTPUT_MAX,false);
+    if (err!=ESP_OK) return err;
+    bool is_png;
+    if (!raster_signature((const uint8_t *)image,n,&is_png)) {
         // SVG 单图包装可引用 JPEG/PNG/静态 WebP，解析一层后复用有界解码器。
         // Resolve one SVG wrapper reference to JPEG/PNG/static WebP through the bounded decoder.
         char nested[EPUB_PATH_CAP] = {0};
         for (size_t i = 0; i + 4 < n && !nested[0]; ++i) {
             if (strncasecmp((const char *)image + i, "href", 4)) continue;
             size_t p = i + 4;
-            while (p < n && (image[p] == ' ' || image[p] == '\t' || image[p] == '\r' || image[p] == '\n')) ++p;
+            while (p < n && space(image[p])) ++p;
             if (p >= n || image[p++] != '=') continue;
-            while (p < n && (image[p] == ' ' || image[p] == '\t' || image[p] == '\r' || image[p] == '\n')) ++p;
+            while (p < n && space(image[p])) ++p;
             if (p >= n || (image[p] != '\'' && image[p] != '"')) continue;
             uint8_t quote = image[p++]; size_t start = p;
             while (p < n && image[p] != quote) ++p;
@@ -2450,24 +3244,16 @@ esp_err_t book_epub_image(book_epub_t *book, size_t chapter, const char *src,
             if (!length || length >= sizeof(nested)) continue;
             char href[EPUB_PATH_CAP] = {0};
             if (!decode((span_t){(const char *)image + start, length}, href, sizeof(href), false, false) ||
-                !resolve_path(path, href, nested)) nested[0] = 0;
+                !resolve_path(re_zip_entry_name(book->zip, entry), href, nested)) nested[0] = 0;
         }
         free(image); image = NULL;
         if (!nested[0]) return ESP_ERR_NOT_SUPPORTED;
-        entry = zip_find(book->zip, nested);
-        n = entry >= 0 ? zip_entry_size(book->zip, entry) : 0;
-        if (entry < 0) return ESP_ERR_NOT_FOUND;
-        if (!n || n > ZIP_OUTPUT_MAX) return ESP_ERR_INVALID_SIZE;
-        image = psram(n);
-        if (!image) return ESP_ERR_NO_MEM;
-        err = zip_extract(book->zip, entry, image, n);
-        if (err != ESP_OK) { free(image); return err; }
-        is_png = n >= 8 && !memcmp(image, "\x89PNG\r\n\x1a\n", 8);
-        is_jpeg = n >= 3 && image[0] == 0xff && image[1] == 0xd8 && image[2] == 0xff;
-        is_webp = n >= 12 && !memcmp(image, "RIFF", 4) && !memcmp(image + 8, "WEBP", 4);
-        if (!is_png && !is_jpeg && !is_webp) { free(image); return ESP_ERR_NOT_SUPPORTED; }
+        entry=re_zip_find_compat(book->zip,nested);
+        err=load_entry_bytes(book,entry,&image,&n,RE_ZIP_OUTPUT_MAX,false);
+        if (err!=ESP_OK) return err;
+        if (!raster_signature((const uint8_t *)image,n,&is_png)) { free(image); return ESP_ERR_NOT_SUPPORTED; }
     }
-    *data = image; *size = n; *png = is_png;
+    *data=(uint8_t *)image; *size=n; *png=is_png;
     return ESP_OK;
 }
 uint32_t book_epub_total_bytes(const book_epub_t *book) { return book ? book->total : 0; }
@@ -2524,11 +3310,12 @@ esp_err_t book_epub_metadata(const char *path, char *title, size_t title_cap, ch
     if (!scratch) { free(book); return ESP_ERR_NO_MEM; }
     memset(scratch, 0, sizeof(*scratch));
     memset(book, 0, sizeof(*book));
-    esp_err_t err = zip_open(path, &book->zip);
+    esp_err_t err = re_zip_open(path, &book->zip);
+    if (err == ESP_OK) err = protection_read(book);
 
     if (err == ESP_OK) err = container_path(book, scratch->opf);
     char *text = NULL; size_t len = 0;
-    if (err == ESP_OK) err = load_entry(book, zip_find(book->zip, scratch->opf), &text, &len);
+    if (err == ESP_OK) err = load_entry(book, re_zip_find_compat(book->zip, scratch->opf), &text, &len);
     if (err == ESP_OK) {
         token_t t; xml_reader(&scratch->xml, text, len);
         // 只读元数据中的对应元素；空 creator 后的出版者或简介不是作者。/ Only consume the matching metadata element, never a sibling after an empty creator.
@@ -2569,11 +3356,12 @@ esp_err_t book_epub_cover_bounded(const char *path, uint8_t **data, size_t *size
     if (!scratch) { free(book); return ESP_ERR_NO_MEM; }
     memset(scratch, 0, sizeof(*scratch));
     memset(book, 0, sizeof(*book));
-    esp_err_t err = zip_open(path, &book->zip);
+    esp_err_t err = re_zip_open(path, &book->zip);
+    if (err == ESP_OK) err = protection_read(book);
 
     if (err == ESP_OK) err = container_path(book, scratch->opf);
     char *xml_text = NULL; size_t xml_len = 0;
-    if (err == ESP_OK) err = load_entry(book, zip_find(book->zip, scratch->opf), &xml_text, &xml_len);
+    if (err == ESP_OK) err = load_entry(book, re_zip_find_compat(book->zip, scratch->opf), &xml_text, &xml_len);
     if (err == ESP_OK) {
 
         bool cover_png = false;
@@ -2600,37 +3388,28 @@ esp_err_t book_epub_cover_bounded(const char *path, uint8_t **data, size_t *size
         }
         if (!scratch->cover_path[0]) err = ESP_ERR_NOT_FOUND;
         else {
-            int index = zip_find(book->zip, scratch->cover_path);
-            size_t bytes = zip_entry_size(book->zip, index);
-            if (index < 0) err = ESP_ERR_NOT_FOUND;
-            else if (!bytes || bytes > ZIP_OUTPUT_MAX || bytes > budget) err = ESP_ERR_INVALID_SIZE;
-            else {
-                uint8_t *image = psram(bytes);
-                if (!image) err = ESP_ERR_NO_MEM;
-                else {
-                    err = zip_extract(book->zip, index, image, bytes);
-                    if (err == ESP_OK) { *data = image; *size = bytes; *is_png = cover_png; }
-                    else free(image);
-                }
-            }
+            int index = re_zip_find_compat(book->zip, scratch->cover_path);
+            char *image;
+            err=load_entry_bytes(book,index,&image,size,budget<RE_ZIP_OUTPUT_MAX?budget:RE_ZIP_OUTPUT_MAX,false);
+            if (err==ESP_OK) { *data=(uint8_t *)image; *is_png=cover_png; }
         }
     }
     free(scratch); free(xml_text); book_epub_close(book); return err;
 }
 
 esp_err_t book_epub_cover(const char *path, uint8_t **data, size_t *size, bool *is_png) {
-    return book_epub_cover_bounded(path, data, size, is_png, ZIP_OUTPUT_MAX);
+    return book_epub_cover_bounded(path, data, size, is_png, RE_ZIP_OUTPUT_MAX);
 }
 
 esp_err_t book_epub_image_dimensions(book_epub_t *book, size_t chapter, const char *src, unsigned *width, unsigned *height) {
     if (!book || chapter >= book->count || !src || !width || !height) return ESP_ERR_INVALID_ARG;
     *width = *height = 0;
-    char path[EPUB_PATH_CAP];
-    if (!resolve_path(zip_entry_name(book->zip, book->chapters[chapter].zip_index), src, path)) return ESP_ERR_INVALID_ARG;
-    int entry = zip_find(book->zip, path);
+    int entry=epub_resource_index(book,chapter,src);
+    if (entry==EPUB_BAD_RESOURCE_PATH) return ESP_ERR_INVALID_ARG;
     if (entry < 0) return ESP_ERR_NOT_FOUND;
-    size_t full_size = zip_entry_size(book->zip, entry);
-    if (!full_size || full_size > ZIP_OUTPUT_MAX) return ESP_ERR_INVALID_SIZE;
+    if (protection_at(book, entry) != RE_FONT_PLAIN) return RE_ERR_DRM_PROTECTED;
+    size_t full_size = re_zip_entry_size(book->zip, entry);
+    if (!full_size || full_size > RE_ZIP_OUTPUT_MAX) return ESP_ERR_INVALID_SIZE;
     // 先探测前 1 KiB（覆盖 PNG/WebP 与绝大多数 JPEG）；仅当 JPEG 帧头更晚时升级到 64 KiB，
     // 其余晚帧头与 SVG 包装仍走完整读取回退。
     // Probe the first 1 KiB first (covers PNG/WebP and most JPEGs); escalate to 64 KiB only for
@@ -2641,7 +3420,7 @@ esp_err_t book_epub_image_dimensions(book_epub_t *book, size_t chapter, const ch
         size_t size = full_size < probe_caps[pass] ? full_size : probe_caps[pass];
         uint8_t *header = psram(size);
         if (!header) return ESP_ERR_NO_MEM;
-        err = zip_extract_prefix(book->zip, entry, header, size);
+        err = re_zip_extract_prefix(book->zip, entry, header, size);
         bool retry_jpeg = false;
         if (err == ESP_OK) {
             bool png = size >= 8 && !memcmp(header, "\x89PNG\r\n\x1a\n", 8);
@@ -2656,8 +3435,7 @@ esp_err_t book_epub_image_dimensions(book_epub_t *book, size_t chapter, const ch
         if (err != ESP_ERR_NOT_SUPPORTED || !retry_jpeg) break;
     }
     if (err == ESP_ERR_NOT_SUPPORTED) {
-        // 头部不足或 SVG 包装时，复用插图读取路径；缓存到块中，避免每页重复读取。
-        // For a late frame header or SVG wrapper, reuse image loading; callers cache dimensions in blocks.
+        // 头部不足或 SVG 包装时，复用插图读取路径。/ For a late frame header or SVG wrapper, reuse image loading.
         uint8_t *image = NULL; size_t bytes = 0; bool png = false;
         err = book_epub_image(book, chapter, src, &image, &bytes, &png);
         if (err == ESP_OK && (!book_image_dimensions(image, bytes, png, width, height) || !*width || !*height)) {
@@ -2673,12 +3451,40 @@ esp_err_t book_epub_image_dimensions(book_epub_t *book, size_t chapter, const ch
 void book_epub_memory_stats(const book_epub_t *book, reader_source_memory_stats_t *stats) {
     if (!book) return;
     stats->epub_state = reader_memory_owned(book);
-    stats->epub_index = reader_memory_owned(book->chapters) + reader_memory_owned(book->navigation) +
-        reader_memory_owned(book->visible_index);
-    stats->epub_faces = reader_memory_owned(book->faces);
+    stats->epub_index = reader_memory_owned(book->chapters) + reader_memory_owned(book->navigation);
+    stats->epub_faces = reader_memory_owned(book->faces) + reader_memory_owned(book->protection);
     stats->epub_text = reader_memory_owned(book->css_cache);
     for (const text_block_t *block = book->text_blocks; block; block = block->next)
         stats->epub_text += reader_memory_owned(block);
-    zip_reader_memory_stats(book->zip, stats);
+    re_zip_archive_memory_stats(book->zip, stats);
 }
 #endif
+
+re_fragment_kind_t book_epub_fragment_kind(const book_epub_t *book) {
+    (void)book;
+    return RE_FRAGMENT_HTML_DETECT;
+}
+
+esp_err_t book_epub_stream(book_epub_t *book, size_t i, re_doc_sink_fn sink, void *ctx) {
+    if (!book || i >= book->count || !sink) return ESP_ERR_INVALID_ARG;
+    int index = book->chapters[i].zip_index;
+    if (index < 0) return ESP_ERR_NOT_FOUND;
+    if (protection_at(book, index) != RE_FONT_PLAIN) return RE_ERR_DRM_PROTECTED;
+    return re_zip_extract_stream(book->zip, index, sink, ctx);
+}
+
+size_t book_epub_resource_size(book_epub_t *book,size_t i,const char *href) {
+    if (!book || i>=book->count || !href || !*href) return SIZE_MAX;
+    int index=epub_resource_index(book,i,href);
+    return index<0?SIZE_MAX:re_zip_entry_size(book->zip,index);
+}
+
+esp_err_t book_epub_resource(book_epub_t *book, size_t i, const char *href, size_t limit,
+                              re_doc_sink_fn sink, void *ctx) {
+    if (!book || i >= book->count || !href || !*href || !limit || !sink) return ESP_ERR_INVALID_ARG;
+    int index=epub_resource_index(book,i,href);
+    if (index < 0) return ESP_ERR_NOT_FOUND;
+    if (protection_at(book, index) != RE_FONT_PLAIN) return RE_ERR_DRM_PROTECTED;
+    if (re_zip_entry_size(book->zip, index) > limit) return ESP_ERR_INVALID_SIZE;
+    return re_zip_extract_stream(book->zip, index, sink, ctx);
+}

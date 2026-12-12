@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """中文：使用真实字体、图标与阅读面板绘制生成设计预览。/ English: Render actual reader sheets, glyphs and icons for design review."""
 import argparse
-import platform
 import re
 import subprocess
 import tempfile
@@ -11,9 +10,11 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 import reader_title_style_preview as host
 from run_reader_baseline import toolchain
+from reader_native_layout_test_support import native_layout_flags, native_layout_units
 
 ROOT = Path(__file__).resolve().parents[1]
 BOOK = ROOT / 'main/apps/app_book.c'
+TYPOGRAPHY = BOOK.with_name('reader_typography_ui.c')
 KIT = ROOT / 'main/ui/ui_kit.c'
 
 
@@ -77,8 +78,9 @@ static int app_settings_book_title_style(void){return 3;}
 static bool app_settings_book_fonts(void){return true;}
 static app_book_antialias_t app_settings_book_antialias(void){return APP_BOOK_AA_STANDARD;}
 static struct {struct {char path[32];} book;} s_reader_session = {{"/sdcard/books/preview.txt"}};
-static struct {unsigned count;} s_highlights;
-static bool s_highlights_loaded;
+typedef struct {unsigned count;} mock_highlight_view_t;
+static const mock_highlight_view_t *reader_annotations_view(void){return NULL;}
+#define book_highlights_t mock_highlight_view_t
 static bool book_is_epub_comic(void){return false;}
 static unsigned guide_style;
 static bool guide_follow;
@@ -123,34 +125,41 @@ static const char *ui_reader_bg_settings_summary(char *buf,size_t cap){snprintf(
 '''
     code += host.enum_block(BOOK, 'READER_PANEL_NONE', 'reader_panel_t')
     code += host.enum_block(ROOT / 'main/settings/settings.h', 'APP_BOOK_TITLE_STYLE_EMBLEM', 'app_book_title_style_t')
-    code += host.string_table(BOOK, 's_title_style_names')
-    code += host.function('reader_title_style_name', BOOK) + '\n'
+    code += re.search(r'^#define APP_BOOK_WEIGHT_FINE_MAX .*', (ROOT / 'main/settings/settings.h').read_text(), re.M)[0] + '\n'
+    code += host.string_table(host.CONTROLS, 's_title_style_names')
+    code += host.function('reader_title_style_name', host.CONTROLS) + '\n'
     code += 'static reader_panel_t s_reader_panel;\n'
-    code += 'static bool s_presets_loaded, s_presets_card_mounted;\n'
-    code += 'static int s_presets_store;\n'
-    code += 'static unsigned reader_preset_used_count(const void *store){(void)store;return 0;}\n'
+    code += 'static bool reader_presets_has_saved(void){return false;}\n'
     code += 'static void ui_reader_presets_draw_entry(uint8_t *fb,int top,bool has_saved_presets){(void)fb;(void)top;(void)has_saved_presets;}\n'
     for name in ('s_rule_follow', 's_rule_offset_up', 's_rule_offset_reset', 's_rule_offset_down'):
-        code += re.search(r'^static const EpdRect ' + name + r' = .*;', BOOK.read_text(), re.M)[0] + '\n'
+        code += re.search(r'^const EpdRect ' + name + r' = .*;', TYPOGRAPHY.read_text(), re.M)[0] + '\n'
     for name in ('s_font_card', 's_weight_card', 's_title_style_card', 's_layout_card', 's_bookfont_card', 's_rule_card', 's_antialias_card'):
-        code += re.search(r'^#define ' + name + r' .*', BOOK.read_text(), re.M)[0] + '\n'
+        code += re.search(r'^#define ' + name + r' .*', TYPOGRAPHY.with_suffix('.h').read_text(), re.M)[0] + '\n'
+    for name in ('draw_reader_tool_icon','reader_controls_chapter_bar_title','reader_controls_chapter_bar_paint','reader_controls_toolbar_paint'):
+        code += host.function(name, host.CONTROLS) + '\n'
+    code += re.search(r'typedef struct \{[^}]*\} reader_typography_t;', TYPOGRAPHY.with_suffix('.h').read_text(), re.S)[0] + '\n'
+    typography_names = ('reader_ui_extra','reader_font_top','reader_font_card','reader_slider_rect',
+                        'reader_panel_text_vc','reader_panel_text','draw_pill_slider','draw_reader_size_slider',
+                        'draw_reading_font_name','draw_font_pair','reader_weight_value','rule_style_rect',
+                        'reader_typography_paint','reader_typography_rule_paint', 'reader_weight_rect',
+                        'reader_typography_weight_paint','indent_choice_rect','indent_adjust_rect',
+                        'reader_typography_indent_paint','reader_typography_indent_nudge_paint')
     for name in ('reader_tools_area', 'tool_rect', 'reader_chapter_bar_rect', 'reader_chapter_jump_rect',
                  'reader_more_rows', 'reader_more_top', 'reader_more_rect', 'reader_ui_extra', 'reader_font_top',
                  'reader_font_card', 'reader_slider_rect', 'reader_panel_text_vc', 'reader_panel_text', 'draw_sheet', 'reader_sheet_back_rect', 'draw_sheet_back',
                  'draw_pill_slider', 'draw_reader_size_slider', 'draw_reading_font_name', 'draw_font_pair', 'reader_weight_value',
-                 'draw_reading_switch', 'draw_font_settings', 'rule_style_rect', 'draw_rule_settings', 'draw_reader_more', 'reading_setting_rect',
-                 'reading_settings_top', 'draw_reading_settings', 'draw_reader_tool_icon',
-                 'draw_reader_chapter_bar_title', 'draw_reader_chapter_bar', 'draw_reader_toolbar'):
-        code += host.function(name, BOOK) + '\n'
+                 'reader_typography_paint', 'draw_font_settings', 'rule_style_rect', 'reader_typography_rule_paint',
+                 'draw_rule_settings', 'reader_weight_rect','reader_typography_weight_paint','draw_weight_settings',
+                 'indent_choice_rect','indent_adjust_rect','reader_typography_indent_paint','reader_typography_indent_nudge_paint',
+                 'draw_reader_more', 'reading_setting_rect',
+                 'reading_settings_top', 'draw_reading_settings', 'draw_reader_chapter_bar', 'draw_reader_toolbar'):
+        code += host.function(name, TYPOGRAPHY if name in typography_names else BOOK) + '\n'
     code += re.sub(r'^#include[^\n]*\n', '', (ROOT / 'main/ui/ui_reader_settings.c').read_text(), flags=re.M)
     settings = ROOT / 'main/settings/settings.h'
     code += host.enum_block(settings, 'APP_READER_KEY_PREV', 'app_reader_key_action_t')
     code += host.enum_block(settings, 'APP_KEY_SINGLE', 'app_key_gesture_t')
     code += r'''
 #define APP_KEY_UP 3
-static unsigned s_key_tab;
-static app_key_gesture_t s_key_gesture;
-static char s_reader_key_error[64];
 static app_reader_key_action_t double_pick=APP_READER_KEY_NONE;
 static app_reader_key_action_t app_settings_key_binding(unsigned key,app_key_gesture_t gesture){
  if(key==1 && gesture==APP_KEY_DOUBLE)return double_pick;
@@ -160,11 +169,20 @@ static app_reader_key_action_t app_settings_key_binding(unsigned key,app_key_ges
 static bool app_settings_reader_volume_turn(void){return false;}
 static bool app_settings_reader_volume_reverse(void){return false;}
 '''
-    code += host.function('reader_key_label', BOOK) + '\n'
-    text = BOOK.read_text()
-    code += text[text.index('#define KEY_SETTINGS_TOP'):text.index('\n}',text.index('static void draw_key_picker'))+2] + '\n'
+    controls = ROOT / 'main/apps/reader_controls_ui.c'
+    header = (ROOT / 'main/apps/reader_controls_ui.h').read_text()
+    code += header[header.index('#define READER_KEY_SETTINGS_TOP'):] + '\n'
+    text = controls.read_text()
+    code += text[text.index('const char *reader_controls_key_label('):] + '\n'
+    key_sheet = controls.with_name('reader_controls_settings.c')
+    key_text = key_sheet.read_text()
+    code += key_text[key_text.index('static struct {\n    unsigned tab;'):key_text.index('void reader_controls_key_begin(')]
+    code += '#define s_key_tab s_keys.tab\n#define s_key_gesture s_keys.gesture\n'
+    for name in ('reader_controls_key_sheet_top','reader_controls_key_sheet_title','reader_controls_key_sheet_paint'):
+        code += host.function(name, key_sheet) + '\n'
+    code += host.function('draw_key_settings', BOOK) + '\n' + host.function('draw_key_picker', BOOK) + '\n'
     # 只模拟预览未覆盖的子面板；展示的面板使用实际绘制。/ Stub only leaf sheets outside this preview; rendered sheets use production paint.
-    for name in ('draw_weight_settings', 'draw_layout_settings', 'draw_font_picker',
+    for name in ('draw_layout_settings', 'draw_font_picker',
                  'draw_reader_stats', 'draw_reader_bookmarks', 'draw_reader_highlights', 'draw_reader_stats_recent', 'draw_turn_settings',
                  'draw_tap_grid', 'draw_chrome_settings', 'draw_chrome_picker',
                  'draw_title_style_picker', 'draw_note_sheet', 'draw_reader_background_sheet', 'draw_reader_presets_sheet'):
@@ -189,14 +207,14 @@ static void background(uint8_t *fb){
  for(int i=0;i<16;++i)ttf_draw_text_px(fb,48,170+i*58,36,lines[i%6],EPD_DRAW_ALIGN_LEFT,0,15);
 }
 static void body_guides(uint8_t *fb,const char *output){
- static const char text[]="阅读，让时间慢下来。\n短句。\n\n    abc   \n每一次阅读，都有新的发现。";
+ static const char text[]="阅读，让时间慢下来。\n短句。\n   \nabc   \n每一次阅读，都有新的发现。";
  EpdRect body={48,176,588,900};
  uint8_t *reference=malloc(684*1216/2);assert(reference);
  for(unsigned vertical=0;vertical<2;++vertical){
   book_layout_set_vertical(vertical);book_layout_set_first_line_indent(2);
   book_layout_set_reading_line_offset(0);
   book_layout_set_spacing(150,50);book_layout_enable_selection(true);
-  assert(book_layout_build(text,strlen(text),body,36));
+  assert(book_layout_build_plain(text,strlen(text),body,36,0,false,NULL));
   memset(reference,255,684*1216/2);book_layout_set_reading_line(0);
   book_layout_draw_page(reference,0,body,36);
   for(unsigned style=1;style<=3;++style)for(unsigned follow=0;follow<2;++follow){
@@ -212,15 +230,19 @@ static void body_guides(uint8_t *fb,const char *output){
      bool row=false,inside=false;
      for(size_t at=0;at<count;++at){
       const book_layout_glyph_t *g=&glyphs[at];
-      int lh=g->height*150/100,gy=g->y+g->height+(lh-g->height)/2;
-      if(y!=gy&&y!=gy+1)continue;
       if((unsigned char)text[g->start]<=0x20)continue;
-      row=true;
-      int first=INT_MAX,last=0;
-      for(size_t i=0;i<count;++i)if(glyphs[i].y==g->y&&(unsigned char)text[glyphs[i].start]>0x20){
-       if(glyphs[i].x<first)first=glyphs[i].x;
-       if(glyphs[i].x+glyphs[i].width>last)last=glyphs[i].x+glyphs[i].width;
+      int first=INT_MAX,last=0,below=0;
+      for(size_t i=0;i<count;++i)if(glyphs[i].y==g->y){
+       const book_layout_glyph_t *cell=&glyphs[i];
+       assert(cell->length<5);char cp[5]={0};memcpy(cp,text+cell->start,cell->length);
+       int descent=0;ttf_measure_line_px(36,cp,NULL,&descent);
+       if(descent>below)below=descent;
+       if(cell->x<first)first=cell->x;
+       if(cell->x+cell->width>last)last=cell->x+cell->width;
       }
+      int gy=g->y+ttf_ascender_px(36)+below;
+      if(y!=gy&&y!=gy+1)continue;
+      row=true;
       if(x>=first&&x<last)inside=true;
      }
      assert(row&&inside);
@@ -233,19 +255,21 @@ static void body_guides(uint8_t *fb,const char *output){
  free(reference);book_layout_free();book_layout_set_vertical(false);
 }
 static void guide_text_ink(uint8_t *fb){
- const char text[]="pgjy\n文字下方";EpdRect body={48,176,588,160};
+ const char text[]="pgjy\npgjy";EpdRect body={48,176,588,160};
  uint8_t *reference=malloc(684*1216/2);assert(reference);
  book_layout_set_first_line_indent(0);
  for(unsigned spacing=110;spacing<=150;spacing+=40){
-  book_layout_set_spacing(spacing,50);assert(book_layout_build(text,strlen(text),body,36));
+  book_layout_set_spacing(spacing,50);assert(book_layout_build_plain(text,strlen(text),body,36,0,false,NULL));
   memset(reference,255,684*1216/2);book_layout_set_reading_line(0);book_layout_draw_page(reference,0,body,36);
   if(spacing==110){
-   // 内置字体 hhea 为 1.448em；110% 行距必须以真实 1em 为基准而非 hhea 盒高。
+   // 使用真实 1em 作为行距下限；仅在实际字形上下界更高时扩展。
+   // Use 1em for minimum line spacing, growing only when actual glyph ink needs room.
    assert(ttf_em_px(48)==33&&ttf_em_ascender_px(48)==29);
    size_t gc=0;const book_layout_glyph_t *gm=book_layout_glyphs(0,&gc);
-   assert(gm&&gc>=6&&gm[0].height==ttf_em_px(36));
-   int row0=gm[0].y,row1=gm[gc-1].y,em36=ttf_em_px(36),lh=em36*110/100;
-   assert(row1-row0==lh+lh*50/100);
+   assert(gm&&gc==8&&gm[0].height==36);
+   int row0=gm[0].y,row1=gm[gc-1].y,lh=ttf_em_px(36)*110/100,above=0,below=0;
+   ttf_measure_line_px(36,"pgjy",&above,&below);
+   assert(row1-row0==(lh>above+below?lh:above+below)+lh*50/100);
   }
   for(unsigned follow=0;follow<2;++follow)for(int offset=-8;offset<=8;offset+=8){
    memset(fb,255,684*1216/2);book_layout_set_reading_line(3);book_layout_set_reading_line_follow_text(follow);
@@ -261,7 +285,7 @@ static void body_antialias(uint8_t *fb,const char *output){
  const EpdRect body={48,36,588,132};const size_t bytes=684*1216/2;
  uint8_t *slice=malloc(bytes);assert(slice);
  book_layout_set_first_line_indent(0);book_layout_set_reading_line(0);
- assert(book_layout_build(text,strlen(text),body,40));
+ assert(book_layout_build_plain(text,strlen(text),body,40,0,false,NULL));
  const size_t pages=book_layout_page_count();const uint32_t generation=book_layout_generation();
  for(int mode=0;mode<3;++mode){
   ttf_set_antialias(mode!=2);book_layout_set_weak_antialias(mode==1);
@@ -284,7 +308,7 @@ static void night_guide_ink(uint8_t *fb){
  ttf_set_antialias(false);book_layout_set_reading_line_monochrome(true);
  book_layout_set_reading_line_offset(0);
  for(unsigned vertical=0;vertical<2;++vertical){
-  book_layout_set_vertical(vertical);assert(book_layout_build(text,strlen(text),body,36));
+  book_layout_set_vertical(vertical);assert(book_layout_build_plain(text,strlen(text),body,36,0,false,NULL));
   memset(reference,255,bytes);book_layout_set_reading_line(0);book_layout_draw_page(reference,0,body,36);
   for(unsigned style=1;style<=3;++style)for(unsigned follow=0;follow<2;++follow){
    book_layout_set_reading_line(style);book_layout_set_reading_line_follow_text(follow);
@@ -318,6 +342,17 @@ int main(int argc,char **argv){
  for(font_scale=100;font_scale<=200;font_scale+=50)for(s_key_tab=0;s_key_tab<4;++s_key_tab){
   s_reader_panel=READER_PANEL_KEY_SETTINGS;background(fb);draw_reader_panel(fb);
   char path[1024];snprintf(path,sizeof(path),"%s/keys-%u-%u.raw",argv[1],s_key_tab,font_scale);save(path,fb);
+ }
+ for(font_scale=100;font_scale<=200;font_scale+=50){
+  background(fb);s_reader_panel=READER_PANEL_WEIGHT_SETTINGS;
+  const int prior_weight=ttf_get_stroke_adjust_fine(),prior_font=ttf_font_selected();
+  draw_reader_panel(fb);
+  assert(ttf_get_stroke_adjust_fine()==prior_weight&&ttf_font_selected()==prior_font);
+  char path[1024];snprintf(path,sizeof(path),"%s/weight-%u.raw",argv[1],font_scale);save(path,fb);
+  background(fb);ui_text_set_system_scale(true);
+  reader_typography_indent_paint(fb,2);reader_typography_indent_nudge_paint(fb,-16,0);
+  ui_text_set_system_scale(false);
+  snprintf(path,sizeof(path),"%s/indent-%u.raw",argv[1],font_scale);save(path,fb);
  }
  s_reader_panel=READER_PANEL_KEY_PICKER;s_key_tab=0;s_key_gesture=APP_KEY_DOUBLE;
  for(font_scale=100;font_scale<=200;font_scale+=100){
@@ -376,6 +411,8 @@ def run(output):
     with tempfile.TemporaryDirectory(prefix='reader-toolbar-') as directory:
         work = Path(directory)
         host.write_shims(work)
+        (work / "esp_err.h").write_text((ROOT / "tools/book_epub_stubs/esp_err.h").read_text())
+        (work / "sdkconfig.h").write_text("#define CONFIG_READER_PERF 0\n#define CONFIG_READER_MEMORY 0\n")
         (work / 'esp_heap_caps.h').write_text((work / 'esp_heap_caps.h').read_text() + '\nvoid *heap_caps_realloc(void *,size_t,int);\n')
         (work / 'miniz.h').write_text('''#pragma once
 #include <stddef.h>
@@ -401,10 +438,9 @@ static inline tinfl_status tinfl_decompress(tinfl_decompressor *s,const unsigned
                             '-Wno-unused-function', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
                             '-I'+str(work), '-I'+str(ROOT/'main'), '-I'+str(ROOT/'main/font'),
                             '-I'+str(ROOT/'main/ui'), '-I'+str(ROOT/'main/settings'), '-I'+str(ROOT/'main/diagnostics')]
-        units = [work/'test.c', work/'assets.c', ROOT/'main/book/book_layout.c', ROOT/'main/book/book_hyphen_en.c'] + [ROOT/'main/font'/name for name in (
+        units = [work/'test.c', work/'assets.c'] + native_layout_units() + [ROOT/'main/font'/name for name in (
             'ttf_font.c', 'ttf_font_source.c', 'ttf_block_cache.c', 'ttf_glyph_cache.c', 'ui_font.c', 'ui_hanzi.c')]
-        linker = '-Wl,-dead_strip' if platform.system() == 'Darwin' else '-Wl,--gc-sections'
-        subprocess.run(flags+list(map(str, units))+[linker, '-lm', '-lz', '-o', str(work/'test')], env=env, check=True)
+        subprocess.run(flags+native_layout_flags()+list(map(str, units))+[ '-lm', '-lz', '-o', str(work/'test')], env=env, check=True)
         subprocess.run([str(work/'test'), str(output), str(ROOT/'main/assets/builtin.ttf')], env=env, check=True)
     for raw in output.glob('*.raw'):
         Image.frombytes('L', (684,1216), raw.read_bytes()).point(lambda v: min(255,v*255//240)).save(raw.with_suffix('.png'))

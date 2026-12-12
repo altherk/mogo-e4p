@@ -6,9 +6,9 @@
  * Per-path internal reading progress, independent of UI and SD.
  *
  * 冻结：文件大小不同不恢复；失败返回调用方并告警，不擦除其他记录。
- * 为无 RTC 的最近阅读排序，v2 使用持久序号；v1 保留续读但排序置零。
+ * 为无 RTC 的最近阅读排序，v2/v3 使用持久序号；v1 保留续读但排序置零。
  * Frozen: do not restore changed file sizes; report and warn on failures, never erase other records.
- * Recent ordering without an RTC uses persistent v2 sequences; v1 retains resume data with order zero.
+ * Recent ordering without an RTC uses persistent v2/v3 sequences; v1 retains resume data with order zero.
  */
 #pragma once
 
@@ -16,6 +16,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "../reader_engine/re_xpointer_wire.h"
 
 /// 调用方须串行化所有进度写入与遗忘；HTTP 退出并 join 后才交回阅读页。
 /// Callers serialize progress writes and forget operations; HTTP stops and joins before returning to reading.
@@ -46,6 +47,8 @@ typedef struct {
     uint8_t pct;
     /// 持久阅读顺序；保留旧字段名，v1 记录读取为 0。/ Persistent reading order; legacy field name, v1 records load as zero.
     uint32_t last_open_s;
+    re_xpointer_t position; ///< v3 结构坐标；与 chapter 对应 / v3 structural position in the same chapter
+    bool has_position; ///< false 保留原字节坐标和 v2 写入 / False retains byte coordinates and v2 writes
 } book_progress_t;
 
 /// 校验版本、完整路径与文件大小后恢复；失败不改 out。/ Restore after version, full-path and size validation; leave out unchanged on failure.

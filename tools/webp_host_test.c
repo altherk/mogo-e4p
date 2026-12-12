@@ -5,7 +5,7 @@
  */
 #include "book_epub.h"
 #include "image_decode.h"
-#include "zip_reader.h"
+#include "../main/reader_engine/re_zip_archive.h"
 #include "esp_heap_caps.h"
 #include "jpeg_decoder.h"
 #include "webp/decode.h"
@@ -147,13 +147,13 @@ static void check_epub(const char *path) {
         }
         test_heap_free(cover);
     } else assert(err == ESP_ERR_NOT_FOUND);
-    zip_reader_t *zip = NULL; assert(zip_open(path, &zip) == ESP_OK);
+    re_zip_archive_t *zip = NULL; assert(re_zip_open(path, &zip) == ESP_OK);
     size_t assets = 0;
-    for (size_t i = 0; i < zip_entry_count(zip); ++i) {
-        const char *name = zip_entry_name(zip, (int)i);
+    for (size_t i = 0; i < re_zip_entry_count(zip); ++i) {
+        const char *name = re_zip_entry_name(zip, (int)i);
         if (!strstr(name, ".webp")) continue;
-        size_t size = zip_entry_size(zip, (int)i);
-        uint8_t *data = malloc(size); assert(data && zip_extract(zip, (int)i, data, size) == ESP_OK);
+        size_t size = re_zip_entry_size(zip, (int)i);
+        uint8_t *data = malloc(size); assert(data && re_zip_extract(zip, (int)i, data, size) == ESP_OK);
         WebPBitstreamFeatures features;
         assert(WebPGetFeatures(data, size, &features) == VP8_STATUS_OK);
         unsigned w = 0, h = 0;
@@ -166,7 +166,7 @@ static void check_epub(const char *path) {
         for (unsigned j = 0; j < 16; ++j) assert(pixels[output_size + j] == 0xa5);
         free(pixels); free(data); ++assets;
     }
-    zip_close(zip);
+    re_zip_close(zip);
     assert(!live);
     printf("EPUB passed: %zu chapters, %zu images, %zu WebP references, %zu WebP assets, cover status=%d, peak=%zu max_block=%zu\n",
         chapters, images, webps, assets, err, peak, max_block);

@@ -47,8 +47,10 @@ def main():
             flags.append("-D__LINUX__")
         flags += ["-I" + str(ROOT / path) for path in includes]
         flags += ["-I" + str(png), "-DPNG_ARM_NEON_OPT=0", "-DPNG_INTEL_SSE_OPT=0"]
-        sources = ["tools/webp_host_test.c", "main/book/book_epub.c", "main/book/zip_reader.c",
-                   "main/book/html_text.c", "main/book/book_index_cache.c",
+        sources = ["tools/webp_host_test.c", "main/book/book_epub.c", "main/reader_engine/re_zip_archive.c", "main/reader_engine/re_zip.c",
+                   "main/reader_engine/re_doc.c", "main/reader_engine/re_dom.c", "main/reader_engine/re_html.c",
+                   "main/reader_engine/re_html_entity.c", "main/reader_engine/re_arena.c", "main/reader_engine/re_font_obfuscation.c", "main/reader_engine/re_woff1.c", "tools/book_epub_stubs/reader_arena_mm.c",
+                   "main/book/html_text.c", "main/reader_engine/re_css_lex.c", "main/reader_engine/re_css_match.c", "main/reader_engine/re_legacy_text.c", "main/reader_engine/re_utf8_scalar.c", "main/book/book_index_cache.c",
                    "main/image/book_image_header.c", "main/image/image_decode.c", "main/image/image_webp.c",
                    "managed_components/espressif__esp_jpeg/tjpgd/tjpgd.c",
                    "components/jpegdec/src/JPEGDEC.cpp", "components/jpegdec/src/jpegdec_shim.cpp"]

@@ -6,7 +6,7 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 flags=(-std=gnu11 -Wall -Wextra -Werror -Wno-deprecated-declarations -g
     -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
     -Itools/read_sync_stubs -Itools/book_storage_stubs -Imain/book -Imain/services
-    tools/read_sync_host_test.c main/services/read_sync_exchange.c)
+    tools/read_sync_host_test.c main/services/read_sync_exchange.c main/reader_engine/re_xpointer_wire.c)
 if [[ $(uname) != Darwin ]]; then flags+=(-lcrypto); fi
 "${CC:-cc}" "${flags[@]}" -o "$work/exchange"
 "$work/exchange" "$work"

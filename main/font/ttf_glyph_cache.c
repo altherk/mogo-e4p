@@ -2,8 +2,8 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：字形位图的哈希与 LRU，保留原有键、预算、淘汰和释放顺序。
- * English: Glyph bitmap hashing and LRU, preserving the original keys, budget, eviction and free order.
+ * 中文：字形位图的哈希与 LRU，沿用原有键、淘汰和释放顺序，预算由调用方指定。
+ * English: Glyph bitmap hashing and LRU, preserving keys, eviction and free order under the supplied budget.
  */
 #include "ttf_glyph_cache.h"
 #include "esp_heap_caps.h"
@@ -78,11 +78,11 @@ static void cache_evict_one(ttf_glyph_cache_t *cache, ttf_glyph_budget_t *budget
 }
 
 bool ttf_glyph_cache_reserve(ttf_glyph_cache_t *cache, ttf_glyph_budget_t *budget,
-                             size_t extra) {
-    while (cache->tail != NULL && budget->bytes + extra > TTF_CACHE_LIMIT) {
+                             size_t extra, size_t limit) {
+    while (cache->tail != NULL && budget->bytes + extra > limit) {
         cache_evict_one(cache, budget);
     }
-    return budget->bytes + extra <= TTF_CACHE_LIMIT;
+    return budget->bytes + extra <= limit;
 }
 
 glyph_entry_t *ttf_glyph_cache_lookup(ttf_glyph_cache_t *cache, uint32_t codepoint,

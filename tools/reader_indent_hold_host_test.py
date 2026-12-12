@@ -59,18 +59,6 @@ static int app_settings_book_line_spacing(void){return 120;}
 static int app_settings_book_paragraph_spacing(void){return 0;}
 static int slider_index(EpdRect r,int x,int n){(void)r;(void)x;(void)n;return 0;}
 #define READER_LAYOUT_SHEET_TOP 420
-#define TITLE_STYLE_SHEET_TOP 405
-#define TITLE_STYLE_VIEW_TOP 501
-#define TITLE_STYLE_VIEW_BOTTOM 1191
-#define APP_BOOK_TITLE_STYLE_COUNT 4
-static EpdRect heading_size_rect(int i){return(EpdRect){214+i*108,76,100,64};}
-static EpdRect title_style_card_rect(int i){return(EpdRect){36,501+i*214,612,206};}
-static int title_style_value,title_size_value=48;
-static uint8_t app_settings_book_title_style(void){return (uint8_t)title_style_value;}
-static void app_settings_set_book_title_style(uint8_t v){title_style_value=v;}
-static uint8_t app_settings_book_title_size(void){return (uint8_t)title_size_value;}
-static void app_settings_set_book_title_size(uint8_t v){title_size_value=v;}
-static app_redraw_t apply_heading_size(int control){(void)control;return APP_REDRAW_PAGE;}
 static app_redraw_t apply_reader_layout(app_ctx_t *ctx,int px,const int margin[MARGIN_COUNT],int line,int para){(void)ctx;(void)px;(void)margin;(void)line;(void)para;assert(false);return APP_REDRAW_NONE;}
 static app_redraw_t apply_reader_typography(app_ctx_t *ctx,int value){(void)ctx;(void)value;assert(false);return APP_REDRAW_NONE;}
 static void invalidate_prep(void){++invalidated;}
@@ -80,11 +68,13 @@ header=(root/'main/ui/ui_gesture.h').read_text()
 unit+=header[header.index('typedef enum {'):header.index('/// 清除状态')]
 for name in ('ui_gesture_reset','emit','ui_gesture_feed_drag','ui_gesture_feed_options','ui_gesture_feed'):
     unit+=function(name,root/'main/ui/ui_gesture.c')+'\n'
-for name in ('reader_sheet_back_rect','indent_choice_rect','indent_adjust_rect','indent_adjust_hit','reader_indent_hold_cancel','draw_indent_adjustments','reader_indent_feedback','reader_indent_present','reader_indent_finish','reader_indent_gesture','reader_indent_hold_tick'):
+for name in ('indent_choice_rect','indent_adjust_rect','indent_adjust_hit','reader_typography_indent_nudge_paint'):
+    unit+=function(name,book.with_name('reader_typography_ui.c'))+'\n'
+for name in ('reader_sheet_back_rect','reader_indent_hold_cancel','draw_indent_adjustments','reader_indent_feedback','reader_indent_present','reader_indent_finish','reader_indent_gesture','reader_indent_hold_tick'):
     unit+=function(name,book)+'\n'
 action=function('reader_panel_action',book)
 a=action.index('    if (s_reader_panel == READER_PANEL_LAYOUT_SETTINGS) {')
-b=action.index('    if (s_reader_panel == READER_PANEL_RULE_SETTINGS)',a)
+b=action.index('    if (s_reader_panel == READER_PANEL_TITLE_STYLE)',a)
 unit+='static app_redraw_t layout_tap(app_ctx_t *ctx,uint16_t x,uint16_t y){\n'+action[a:b]+'return APP_REDRAW_NONE;\n}\n'
 unit+=r'''
 static ui_gesture_t gesture;

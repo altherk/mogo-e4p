@@ -84,7 +84,7 @@ static esp_err_t read_slot(const char *filename, const char *owner, reader_bookm
     reader_bookmarks_unbounded_t header;
     esp_err_t err = ESP_OK;
     if (fread(&header, 1, sizeof(header), f) != sizeof(header)) err = ESP_FAIL;
-    else if (!reader_bookmarks_v3_valid(&header, size) || !card_path(header.path) ||
+    else if (!reader_bookmarks_header_valid(&header, size) || !card_path(header.path) ||
              (owner && strcmp(header.path, owner))) err = ESP_ERR_INVALID_STATE;
     if (err == ESP_OK && book_size) *book_size = header.file_size;
     if (err == ESP_OK && out) {
@@ -94,6 +94,7 @@ static esp_err_t read_slot(const char *filename, const char *owner, reader_bookm
             memcpy(*out, &header, sizeof(header));
             size_t payload = size - sizeof(header);
             if (fread((*out)->entries, 1, payload, f) != payload) err = ESP_FAIL;
+            else if (!reader_bookmarks_record_valid(*out,size)) err=ESP_ERR_INVALID_STATE;
         }
     }
     if (fclose(f)) err = ESP_FAIL;
@@ -141,7 +142,7 @@ static esp_err_t prepare_slot(const char *root, const char *owner, slot_path_t n
 
 esp_err_t book_bookmark_store_save(const reader_bookmarks_unbounded_t *marks) {
     size_t len;
-    if (!marks || !reader_bookmarks_unbounded_size(marks->count, &len) || !reader_bookmarks_v3_valid(marks, len) ||
+    if (!marks || !reader_bookmarks_record_size(marks->magic,marks->count,&len) || !reader_bookmarks_record_valid(marks,len) ||
         !card_path(marks->path)) return ESP_ERR_INVALID_ARG;
     esp_err_t err = ensure_root();
     slot_path_t name, bak, tmp;
@@ -183,8 +184,7 @@ esp_err_t book_bookmark_store_relocate(const char *old_path, const char *new_pat
     memset(marks->path, 0, sizeof(marks->path)); strcpy(marks->path, new_path);
     err = book_bookmark_store_load(new_path, file_size, &dst);
     if (err == ESP_ERR_NOT_FOUND) err = book_bookmark_store_save(marks);
-    else if (err == ESP_OK && (marks->count != dst->count ||
-        memcmp(marks->entries, dst->entries, (size_t)marks->count * sizeof(*marks->entries)))) err = ESP_ERR_INVALID_STATE;
+    else if (err == ESP_OK && !reader_bookmarks_equal(marks,dst)) err = ESP_ERR_INVALID_STATE;
     free(marks); free(dst);
     return err == ESP_OK ? book_bookmark_store_remove(old_path) : err;
 }
@@ -220,7 +220,7 @@ esp_err_t book_bookmark_store_visit(book_bookmark_visit_fn visit, void *context,
         if (err == ESP_OK) {
             slot_path_t expected; size_t size;
             if (!record_path(root, marks->path, backup ? ".bak" : "", expected) || strcmp(file, expected) ||
-                !reader_bookmarks_unbounded_size(marks->count, &size)) err = ESP_ERR_INVALID_STATE;
+                !reader_bookmarks_record_size(marks->magic,marks->count,&size)) err = ESP_ERR_INVALID_STATE;
             else err = visit(marks, size, context);
         }
         if (err == ESP_ERR_INVALID_STATE && bad_slot && cap) snprintf(bad_slot, cap, "%.24s", e->d_name);
@@ -258,7 +258,7 @@ esp_err_t book_bookmark_restore_begin(void) {
 }
 esp_err_t book_bookmark_restore_put(const reader_bookmarks_unbounded_t *marks) {
     slot_path_t file; size_t len; bool duplicate;
-    if (!marks || !reader_bookmarks_unbounded_size(marks->count, &len) || !reader_bookmarks_v3_valid(marks, len) ||
+    if (!marks || !reader_bookmarks_record_size(marks->magic,marks->count,&len) || !reader_bookmarks_record_valid(marks,len) ||
         !record_path(STAGING, marks->path, "", file)) return ESP_ERR_INVALID_ARG;
     if (exists(file, &duplicate) != ESP_OK || duplicate) return ESP_ERR_INVALID_STATE;
     return write_file(file, marks, len);

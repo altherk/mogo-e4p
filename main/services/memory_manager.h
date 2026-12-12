@@ -119,6 +119,9 @@ const char *mm_owner_name(mm_owner_t owner);
 /// 严格使用指定区域；准入按请求大小和 reserve_bytes 预留，不回退到另一块堆。
 /// Use the specified pool strictly, budgeting requested bytes plus reserve_bytes without fallback to another heap.
 void *mm_alloc(mm_owner_t owner, mm_pool_t pool, size_t bytes, size_t alignment, size_t reserve_bytes);
+/// 阅读 PSRAM 块在连续空间不足时可缩到 minimum；总池预留不变，成功才写 actual（调用方须提供）。
+/// A reader PSRAM block may shrink to minimum on fragmentation only; total headroom is unchanged. Writes the required actual output only on success.
+void *mm_alloc_reader_block(size_t preferred, size_t minimum, size_t alignment, size_t reserve_bytes, size_t *actual);
 /// 仅接受账本内的 mm_alloc 指针；调用方仍须保证唯一所有权，释放后不再使用。
 /// Accept only ledger-owned mm_alloc pointers; callers must still maintain unique ownership and never use freed pointers.
 bool mm_free(void *ptr);

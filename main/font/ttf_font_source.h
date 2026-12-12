@@ -10,10 +10,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// glyf+gvar 整表映射的预留与硬顶。/ Reserve and hard cap for whole-table glyf+gvar maps.
+#define TTF_MAP_RESERVE (2560u * 1024u)
+#define TTF_MAP_MAX (5u * 1024u * 1024u)
+
 typedef struct {
     int f_fd; ///< 文件描述符，关闭后为 -1 / File descriptor; -1 after close
     const uint8_t* f_mem; ///< 借用或自有的字体镜像 / Borrowed or owned font image
     uint32_t f_mem_len; ///< 镜像字节数 / Image bytes
+    bool f_packed_builtin; ///< 从内置分块镜像读取，不使用文件句柄 / Read the built-in pack rather than a file handle
     bool f_mem_owned;      ///< f_mem 在堆上、关闭槽位时释放 / f_mem is heap, freed on close
     uint32_t f_file_pos; ///< 文件游标，未知时为 UINT32_MAX / File cursor; UINT32_MAX when unknown
     uint8_t* f_glyf_ram; ///< 槽持有的 glyf 映射 / Slot-owned glyf map

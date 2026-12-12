@@ -44,6 +44,6 @@ typedef pthread_mutex_t portMUX_TYPE;
     subprocess.run([
         "cc", "-std=c11", "-D_POSIX_C_SOURCE=200112L", "-Wall", "-Wextra", "-Werror", "-g",
         "-fsanitize=address,undefined", "-pthread", "-I" + str(work), "-Imain/services",
-        "tools/memory_manager_host_test.c", "main/services/memory_manager.c", "-o", str(binary),
+        "tools/memory_manager_host_test.c", "main/services/memory_manager.c", "main/reader_engine/re_arena.c", "-o", str(binary),
     ], cwd=ROOT, check=True, timeout=60)
     subprocess.run([str(binary)], cwd=ROOT, check=True, timeout=30)

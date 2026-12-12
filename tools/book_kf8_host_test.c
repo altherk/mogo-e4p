@@ -4,7 +4,9 @@
  * English: Include the KF8 backend for raw-record, index and cache checks without exposing firmware test APIs.
  */
 #include "../main/book/book_kf8.c"
+#include "../main/reader_engine/re_html.h"
 #include <assert.h>
+#include "reader_flow_fixture.h"
 #include <unistd.h>
 #include <sys/stat.h>
 
@@ -134,6 +136,29 @@ static void base32_and_css_test(void) {
     puts("PASS: KF8 base32 decoding and comment-safe CSS url() rewriting");
 }
 
+static size_t native_test_count(const void *ctx) { return book_kf8_chapter_count(ctx); }
+static re_fragment_kind_t native_test_kind(const void *ctx) { return book_kf8_fragment_kind(ctx); }
+static esp_err_t native_test_stream(void *ctx,size_t i,re_doc_sink_fn sink,void *arg) {
+    return book_kf8_stream(ctx,i,sink,arg);
+}
+static void long_fragment_anchors(book_kf8_t *book) {
+    assert(book->chapter_count==1 && book->chapters[0].assembled_len>BOOK_KF8_FLAT_CHAPTER_LIMIT);
+    html_text_t legacy={0};
+    assert(book_kf8_load_target(book,0,NULL,SIZE_MAX,NULL,&legacy)==ESP_ERR_INVALID_SIZE && !legacy.utf8);
+    static const re_doc_ops_t ops={.count=native_test_count,.kind=native_test_kind,.stream=native_test_stream};
+    re_doc_t doc={.state=book,.ops=&ops,.format=RE_DOC_KF8};
+    re_arena_t arena={0};
+    re_html_slice_t slice={0};
+    uint32_t node=0;
+    assert(re_html_find_slice(&doc,0,"start",0,&arena,&slice,&node)==ESP_OK && !slice.index);
+    assert(re_dom_find_id(slice.dom,"start",5)==node);
+    re_arena_reset(&arena);
+    assert(re_html_find_slice(&doc,0,"late",0,&arena,&slice,&node)==ESP_OK && slice.index>0);
+    assert(slice.source_end==book->chapters[0].assembled_len && re_dom_source(slice.dom,node)>BOOK_KF8_FLAT_CHAPTER_LIMIT);
+    assert(re_dom_find_id(slice.dom,"late",4)==node);
+    re_arena_reset(&arena);
+}
+
 static void cache_test(book_kf8_t *cold) {
     char path[KF8_PATH_CAP];
     assert(snprintf(path, sizeof(path), "%s.index", cold->path) < (int)sizeof(path));
@@ -166,6 +191,7 @@ static void cache_test(book_kf8_t *cold) {
                cold->total_bytes == hot->total_bytes &&
                index_checksum(cold) == index_checksum(hot));
         for (size_t i = 0; i < cold->nav_count; ++i) {
+            assert(book_kf8_navigation_level(cold, i) == book_kf8_navigation_level(hot, i));
             assert(book_kf8_navigation_chapter(cold, i) == book_kf8_navigation_chapter(hot, i));
             assert(book_kf8_navigation_source_offset(cold, i) == book_kf8_navigation_source_offset(hot, i));
             char ta[KF8_TITLE_CAP], tb[KF8_TITLE_CAP];
@@ -175,6 +201,10 @@ static void cache_test(book_kf8_t *cold) {
         }
         size_t check_n = cold->chapter_count < 6 ? cold->chapter_count : 6;
         for (size_t i = 0; i < check_n; ++i) {
+            if (cold->chapters[i].assembled_len>BOOK_KF8_FLAT_CHAPTER_LIMIT) {
+                long_fragment_anchors(hot);
+                continue;
+            }
             html_text_t a = {0}, b = {0};
             size_t x = 0, y = 0;
             assert(book_kf8_load_target(cold, i, NULL, 0, &x, &a) == ESP_OK);
@@ -189,6 +219,7 @@ static void cache_test(book_kf8_t *cold) {
     cache_write(cold, "/nonexistent/azw3-index", &key);
     puts("PASS: AZW3 cold/hot cache positions and content match; corrupt, truncated, stale and unavailable cache recover");
 }
+
 
 int main(int argc, char **argv) {
     assert(argc >= 2);
@@ -211,7 +242,36 @@ int main(int argc, char **argv) {
     if (err != ESP_OK) fprintf(stderr, "KF8 open error 0x%x for %s\n", (unsigned)err, argv[2]);
     assert(err == ESP_OK && b);
 
-    if (!strcmp(argv[1], "fixture")) {
+    if (!strcmp(argv[1], "html-toc")) {
+        const char *labels[] = {"Preface", "Volume A", "Chapter 1", "Chapter 3"};
+        const uint8_t levels[] = {0, 0, 1, 2};
+        assert(book_kf8_navigation_count(b) == sizeof(levels));
+        for (size_t i = 0; i < sizeof(levels); ++i) {
+            char title[64];
+            size_t ch = book_kf8_navigation_chapter(b, i), off = book_kf8_navigation_source_offset(b, i);
+            assert(book_kf8_navigation_level(b, i) == levels[i]);
+            assert(book_kf8_navigation_title(b, i, title, sizeof(title)) == ESP_OK && !strcmp(title, labels[i]));
+            if (i == 1) { assert(ch == SIZE_MAX && off == SIZE_MAX); continue; }
+            html_text_t text = {0}; size_t target;
+            assert(book_kf8_load_target(b, ch, NULL, off, &target, &text) == ESP_OK);
+            assert(target < text.len && !strncmp(text.utf8 + target, title, strlen(title)));
+            html_text_free(&text);
+        }
+        cache_test(b);
+        puts("PASS: KF8 author HTML TOC with local anchor, cross-fragment links and pure group");
+    } else if (!strcmp(argv[1], "tree")) {
+        const char *titles[] = {"Book A", "Chapter 1", "Nested", "Chapter 2", "Book B", "Chapter 3"};
+        const uint8_t levels[] = {0, 1, 2, 1, 0, 1};
+        assert(book_kf8_navigation_count(b) == sizeof(levels));
+        for (size_t i = 0; i < sizeof(levels); ++i) {
+            char title[64];
+            assert(book_kf8_navigation_level(b, i) == levels[i]);
+            assert(book_kf8_navigation_title(b, i, title, sizeof(title)) == ESP_OK && !strcmp(title, titles[i]));
+            assert((book_kf8_navigation_chapter(b, i) == SIZE_MAX) == (i == 0));
+            assert((book_kf8_navigation_source_offset(b, i) == SIZE_MAX) == (i == 0));
+        }
+        cache_test(b);
+    } else if (!strcmp(argv[1], "fixture")) {
         char title[256], author[160];
         assert(book_kf8_metadata(argv[2], title, sizeof(title), author, sizeof(author)) == ESP_OK);
         assert(!strcmp(title, "Original KF8 Title") && !strcmp(author, "First Author"));
@@ -223,6 +283,7 @@ int main(int argc, char **argv) {
             char ntitle[128];
             assert(book_kf8_navigation_title(b, i, ntitle, sizeof(ntitle)) == ESP_OK);
             assert(!strcmp(ntitle, expected_nav[i]));
+            assert(book_kf8_navigation_level(b, i) == (i == 0 || i == 3 ? 0 : 1));
             size_t ch = book_kf8_navigation_chapter(b, i);
             size_t off = book_kf8_navigation_source_offset(b, i);
             assert(ch < b->chapter_count && off != SIZE_MAX);
@@ -254,7 +315,7 @@ int main(int argc, char **argv) {
             /* CSS .centered applied */
             bool saw_centered = false;
             for (size_t j = 0; j < t.count; ++j) {
-                if (t.blocks[j].align == 1) saw_centered = true;
+                if (fixture_style(&t,j).align == 1) saw_centered = true;
             }
             assert(saw_centered);
             assert(b->css_cache != NULL && b->css_cache_len > 0);
@@ -279,15 +340,16 @@ int main(int argc, char **argv) {
                     html_text_free(&again);
                     saw_note = true;
                 } else if (llen == 3 && !memcmp(ltxt, "[2]", 3)) {
-                    char note[256];
-                    assert(hlen > 8 && !memcmp(href, "kf8-pos:", 8));
-                    assert(book_kf8_resolve_note(b, 1, href, hlen, note, sizeof(note)) == ESP_OK);
-                    assert(!strcmp(note, "Cross-chapter KF8 pos footnote."));
+                    char uri[HTML_LINK_HREF_MAX+1];
+                    size_t part;
+                    uint32_t raw;
+                    assert(hlen>8 && hlen<sizeof(uri) && !memcmp(href,"kf8-pos:",8));
+                    memcpy(uri,href,hlen); uri[hlen]=0;
+                    assert(book_kf8_link_target(b,uri,&part,&raw) && part==2);
                     saw_cross_pos = true;
                 } else if (llen == 3 && !memcmp(ltxt, "[3]", 3)) {
-                    char note[256];
-                    assert(book_kf8_resolve_note(b, 1, href, hlen, note, sizeof(note)) == ESP_OK);
-                    assert(!strcmp(note, "Cross-chapter part HTML footnote."));
+                    const char target[]="part0002.html#part-note";
+                    assert(hlen==sizeof(target)-1u && !memcmp(href,target,hlen));
                     saw_cross_part = true;
                 }
                 /* Cross-chapter link must never leak raw kindle: URIs */
@@ -295,14 +357,11 @@ int main(int argc, char **argv) {
             }
             assert(saw_note && saw_cross_pos && saw_cross_part);
             assert(b->css_cache == css_before_notes);
-            /* Backlink into middle of body paragraph, traversal and out-of-bounds must be rejected */
-            {
-                char note[256];
-                assert(book_kf8_resolve_note(b, 2, "part0001.html#ref1", 18, note, sizeof(note)) == ESP_ERR_NOT_FOUND);
-                assert(book_kf8_resolve_note(b, 1, "../part0002.html#part-note", 26, note, sizeof(note)) == ESP_ERR_NOT_FOUND);
-                assert(book_kf8_resolve_note(b, 1, "kf8-pos:999:0", 13, note, sizeof(note)) == ESP_ERR_NOT_FOUND);
-                assert(book_kf8_resolve_note(b, 2, "kf8-pos:1:55", 12, note, sizeof(note)) == ESP_ERR_NOT_FOUND);
-            }
+            size_t part;
+            uint32_t raw;
+            assert(!book_kf8_compat_part("../part0002.html",&part));
+            assert(!book_kf8_link_target(b,"kf8-pos:999:0",&part,&raw));
+            assert(!book_kf8_link_target(b,"kf8-pos:1:4294967295",&part,&raw));
             /* Verify WebP, late JPEG, and graceful GIF rejection */
             bool saw_webp = false, saw_late = false, saw_gif = false;
             for (size_t k = 0; k < t.image_count; ++k) {
@@ -344,6 +403,10 @@ int main(int argc, char **argv) {
             free(data);
         }
         cache_test(b);
+    } else if (!strcmp(argv[1], "long-fragment")) {
+        long_fragment_anchors(b);
+        cache_test(b);
+        puts("PASS: real >1 MiB unsplittable KF8 skeleton streams into exact DOM slices without a flat buffer");
     } else if (!strcmp(argv[1], "oversize") || !strcmp(argv[1], "fallback")) {
         assert(b->chapter_count > 1);
         size_t total_paras = 0;

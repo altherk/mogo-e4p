@@ -3,11 +3,13 @@
 English: Select a working sanitizer toolchain and save reader regression results.
 """
 import argparse
+import locale
 import json
 import os
 from pathlib import Path
 import platform
 import shlex
+import selectors
 import shutil
 import signal
 import subprocess
@@ -66,6 +68,21 @@ SUITES = {
     "memory_manager": [sys.executable, "tools/memory_manager_host_test.py"],
     "memory_inventory": [sys.executable, "tools/memory_inventory_host_test.py"],
     "memory_ui": [sys.executable, "tools/memory_ui_host_test.py"],
+    "reader_engine_torture": [sys.executable, "tools/reader_engine_torture_test.py"],
+    "reader_native_compat_note": [sys.executable, "tools/reader_native_gallery_host_test.py", "--compat-note"],
+    "reader_admitted_replay": [sys.executable, "tools/reader_native_gallery_host_test.py", "--admitted-replay"],
+    "reader_epub_identity_links": [sys.executable, "tools/reader_native_gallery_host_test.py", "--identity-links"],
+    "reader_palm_identity": [sys.executable, "tools/reader_native_gallery_host_test.py", "--palm-identity"],
+    "reader_epub_identity": [sys.executable, "tools/reader_native_gallery_host_test.py", "--identity"],
+    "reader_native_gallery": [sys.executable, "tools/reader_native_gallery_host_test.py"],
+    "reader_dense_admission": [sys.executable, "tools/reader_native_gallery_host_test.py", "--dense-admission"],
+    "reader_slice_reflow": [sys.executable, "tools/reader_native_gallery_host_test.py", "--slice-reflow"],
+    "reader_cold_history": [sys.executable, "tools/reader_native_gallery_host_test.py", "--cold-history"],
+    "reader_fragmented_layout": [sys.executable, "tools/reader_native_gallery_host_test.py", "--fragmented-layout"],
+    "reader_palmdoc_pressure": [sys.executable, "tools/reader_native_gallery_host_test.py", "--palmdoc-pressure"],
+    "reader_art_pressure": [sys.executable, "tools/reader_native_gallery_host_test.py", "--art-pressure"],
+    "reader_authored_art_pressure": [sys.executable, "tools/reader_native_gallery_host_test.py", "--authored-art-pressure"],
+    "reader_hybrid_pressure": [sys.executable, "tools/reader_native_gallery_host_test.py", "--hybrid-pressure"],
     "source_memory": [sys.executable, "tools/reader_source_memory_host_test.py"],
     "mobi": [sys.executable, "tools/test_book_mobi.py"],
     "azw3": [sys.executable, "tools/test_book_kf8.py"],
@@ -156,12 +173,14 @@ SUITES = {
     "glyph_cache": [sys.executable, "tools/ttf_glyph_cache_host_test.py"],
     "glyph_retry": [sys.executable, "tools/ui_glyph_retry_host_test.py"],
     "font_read_recovery": [sys.executable, "tools/ttf_read_recovery_host_test.py"],
+    "builtin_font": [sys.executable, "tools/builtin_font_host_test.py"],
     "ui_hanzi": [sys.executable, "tools/ui_hanzi_host_test.py"],
     "images": [sys.executable, "tools/reader_images_host_test.py"],
     "packed_fill": [sys.executable, "tools/packed_fill_host_test.py"],
     "webp": [sys.executable, "tools/webp_host_test.py"],
     "settings_scroll": [sys.executable, "tools/settings_scroll_host_test.py"],
     "settings_view": ["bash", "tools/run_reader_settings_host_tests.sh"],
+    "reader_chrome": [sys.executable, "tools/reader_chrome_host_test.py"],
     "reader_lines": [sys.executable, "tools/reader_toolbar_preview.py"],
     "tap_grid": [sys.executable, "tools/reader_tap_grid_host_test.py"],
     "tap_grid_ui": [sys.executable, "tools/reader_tap_grid_preview.py"],
@@ -203,20 +222,35 @@ SUITES = {
 
 
 def run(command, env, timeout):
-    # 超时结束整组子进程，避免遗留编译器或测试。/ Stop the process group on timeout so compilers and tests cannot linger.
-    start = time.monotonic()
+    # 总时限可选；无输出达到 30 秒始终停止整组并保留已经收到的字节。
+    # In addition to the wall limit, always stop the group after 30 idle seconds and retain its output.
+    start = last = time.monotonic()
+    chunks = []
     with subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True,
-                          start_new_session=True) as process:
-        try:
-            output, _ = process.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            output, _ = process.communicate()
-            return {"exit_code": 124, "seconds": time.monotonic() - start,
-                    "output": output + "\nTIMEOUT\n"}
-    return {"exit_code": process.returncode, "seconds": time.monotonic() - start,
-            "output": output}
+                          stderr=subprocess.STDOUT, start_new_session=True) as process:
+        with selectors.DefaultSelector() as ready:
+            ready.register(process.stdout, selectors.EVENT_READ)
+            try:
+                while True:
+                    remaining = min(start + timeout, last + 30) - time.monotonic()
+                    if remaining <= 0 or not ready.select(remaining):
+                        raise subprocess.TimeoutExpired(command, timeout)
+                    data = os.read(process.stdout.fileno(), 65536)
+                    if not data:
+                        break
+                    chunks.append(data)
+                    last = time.monotonic()
+                code = process.wait(timeout=max(0, min(start + timeout, last + 30) - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                tail, _ = process.communicate()
+                chunks.extend((tail, b"\nTIMEOUT\n"))
+                code = 124
+    return {"exit_code": code, "seconds": time.monotonic() - start,
+            "output": b"".join(chunks).decode(locale.getpreferredencoding(False), errors="replace")}
 
 
 def toolchain(folder):
@@ -238,10 +272,11 @@ def toolchain(folder):
     compiler[0] = shutil.which(compiler[0]) or compiler[0]
     source, binary = folder / "probe.c", folder / "probe"
     source.write_text("int main(void) { return 0; }\n")
+    deadline = time.monotonic() + 10
     result = run(compiler + ["-fsanitize=address,undefined", str(source),
-                            "-o", str(binary)], env, 30)
+                            "-o", str(binary)], env, 10)
     if result["exit_code"] == 0:
-        result = run([str(binary)], env, 10)
+        result = run([str(binary)], env, max(0, deadline - time.monotonic()))
     if result["exit_code"]:
         raise RuntimeError("Sanitizer compiler/runtime probe failed:\n" + result["output"])
     # 源码切片夹具没有翻译单元的 include；共享默认语言契约，不修改其断言。
@@ -264,7 +299,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suites", nargs="*", choices=tuple(SUITES))
     parser.add_argument("--output", type=Path, default=ROOT / "build/reader-baseline")
-    parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument("--timeout", type=int, default=180, help="wall time per suite, with a fixed 30-second idle limit")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="reader-cc-") as directory:

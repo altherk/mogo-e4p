@@ -59,19 +59,28 @@ for name in ("is_junk_name", "is_ttf_name", "font_stem", "font_item_cmp", "catal
              "catalog_alloc", "ttf_font_scan", "ttf_font_count", "ttf_font_item"):
     unit += function(name) + "\n"
 book = (ROOT / "main/apps/app_book.c").read_text()
-unit += re.search(r"^#define BOOK_FONT_PAGE .*", book, re.M)[0] + "\n"
+picker = (ROOT / "main/apps/reader_font_picker.c").read_text()
+unit += re.search(r"^#define BOOK_FONT_PAGE .*", picker, re.M)[0] + "\n"
+for field in ("s_font_page", "s_font_picker_page_pending"):
+    unit += re.search(r"^static \w+ " + field + r";", picker, re.M)[0] + "\n"
 unit += r'''
 typedef struct{int x,y,width,height;}EpdRect;
 typedef struct{int unused;}app_ctx_t;
 enum{APP_REDRAW_NONE,APP_REDRAW_PAGE,READER_PANEL_FONT_PICKER,READER_PANEL_FONT_SETTINGS};
-static int s_reader_panel,s_font_page,scale=100;
+static int s_reader_panel,scale=100;
+static char active_path[TTF_FONT_PATH_MAX] = "builtin";
+static const char *ttf_font_path(void){return active_path;}
 static const ttf_font_item_t *selected;
 static int app_settings_system_font_size(void){return scale;}
 static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
 static int select_reading_font_item(app_ctx_t *ctx,const ttf_font_item_t *item){(void)ctx;selected=item;return APP_REDRAW_PAGE;}
 '''
+typography = (ROOT / "main/apps/reader_typography_ui.c").read_text()
 for name in ("reader_sheet_back_rect", "reader_font_picker_top", "reader_font_pick_rect"):
-    unit += function(name, book) + "\n"
+    unit += function(name, book if name == "reader_sheet_back_rect" else typography) + "\n"
+for name in ("font_picker_page_count", "reader_font_picker_begin", "reader_font_picker_turn",
+             "reader_font_picker_take_refresh", "reader_font_picker_hit"):
+    unit += function(name, picker) + "\n"
 choose = re.search(r"    if \(s_reader_panel == READER_PANEL_FONT_PICKER\) \{[\s\S]*?\n    \}", book)[0]
 unit += "static int reader_choose(int x,int y){app_ctx_t *ctx=NULL;" + choose + "return APP_REDRAW_NONE;}\n"
 unit += r'''
@@ -93,12 +102,29 @@ int main(int argc,char **argv){
   assert(strstr(item->path,i<100?argv[1]:argv[2])==item->path);
  }
  assert(!ttf_font_item(-1)&&!ttf_font_item(513));
- for(scale=100;scale<=200;scale+=10)for(int i=0;i<513;++i){
-  s_reader_panel=READER_PANEL_FONT_PICKER;s_font_page=i/BOOK_FONT_PAGE;selected=NULL;
-  EpdRect r=reader_font_pick_rect(i%BOOK_FONT_PAGE);
-  assert(reader_choose(r.x+r.width/2,r.y+r.height/2)==APP_REDRAW_PAGE);
-  assert(selected==ttf_font_item(i));
+ for(scale=100;scale<=200;scale+=10){
+  reader_font_picker_begin();
+  assert(!reader_font_picker_turn(false) && !reader_font_picker_take_refresh());
+  for(int i=0;i<513;++i){
+   if(i && i%BOOK_FONT_PAGE==0){
+    assert(reader_font_picker_turn(true) && reader_font_picker_take_refresh());
+    assert(!reader_font_picker_take_refresh());
+   }
+   s_reader_panel=READER_PANEL_FONT_PICKER;selected=NULL;
+   EpdRect r=reader_font_pick_rect(i%BOOK_FONT_PAGE);
+   assert(reader_choose(r.x+r.width/2,r.y+r.height/2)==APP_REDRAW_PAGE);
+   assert(selected==ttf_font_item(i));
+  }
+  assert(!reader_font_picker_turn(true) && !reader_font_picker_take_refresh());
  }
+ snprintf(active_path,sizeof(active_path),"%s",ttf_font_item(505)->path);
+ assert(reader_font_picker_turn(false));
+ reader_font_picker_begin();
+ assert(!reader_font_picker_take_refresh());
+ EpdRect active=reader_font_pick_rect(505%BOOK_FONT_PAGE);
+ assert(reader_font_picker_hit(active.x+active.width/2,active.y+active.height/2)==ttf_font_item(505));
+ assert(reader_font_picker_turn(false) && reader_font_picker_take_refresh());
+ assert(reader_font_picker_hit(active.x+active.width/2,active.y+active.height/2)==ttf_font_item(496));
  for(scale=100;scale<=200;scale+=10){
   s_reader_panel=READER_PANEL_FONT_PICKER;selected=NULL;
   EpdRect back=reader_sheet_back_rect(reader_font_picker_top());

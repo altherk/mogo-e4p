@@ -30,6 +30,14 @@ static app_redraw_t turn_page(app_ctx_t *ctx,int dir){(void)ctx;++turn_calls;las
 static EpdRect reader_grid_tap_area(void){return (EpdRect){0,140,684,944};}
 static EpdRect body_rect(void){return (EpdRect){36,160,612,900};}
 static int reader_image_slots(int page){(void)page;return image_slots;}
+static struct {struct {unsigned count;} links;} s_reader_controller;
+enum {READER_JUMP_RETURN};
+static EpdRect reader_return_link_rect(void){return (EpdRect){600,1000,50,40};}
+static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
+static bool reader_structural_land(app_ctx_t *ctx,int intent,const void *target){
+ (void)ctx;(void)intent;(void)target;assert(0);return false;
+}
+static bool reader_follow_native_link(app_ctx_t *ctx,int x,int y){(void)ctx;(void)x;(void)y;return false;}
 static int book_layout_link_at(size_t page,int x,int y){(void)page;(void)x;(void)y;return -1;}
 static bool note_open_link(int link){(void)link;return false;}
 static EpdRect book_layout_image_rect(void){return (EpdRect){0,0,684,1216};}
@@ -55,8 +63,9 @@ action = function('action_at', book)
 start = action.index('    if (s_view == READING) {')
 end = action.index('    if (s_view == SHELF) {', start)
 branch = action[start:end]
-unit += 'static app_redraw_t reading_tap(app_ctx_t *ctx,uint16_t x,uint16_t y){\n' + branch
-unit += '    return APP_REDRAW_NONE;\n}\n'
+# 测试完整产品点击分支。/ Exercise the full device tap branch.
+unit += '#define ESP_PLATFORM\nstatic app_redraw_t reading_tap(app_ctx_t *ctx,uint16_t x,uint16_t y){\n' + branch
+unit += '    return APP_REDRAW_NONE;\n}\n#undef ESP_PLATFORM\n'
 
 unit += r'''
 static void reset(void){

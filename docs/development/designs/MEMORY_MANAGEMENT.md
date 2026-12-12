@@ -14,6 +14,9 @@ Lock bookmarks request a 32 KiB PSRAM encoding buffer only when writing the rebu
 首页书目、封面索引和头像、迷你书库发布模型和封面键、阅读词典显示结果、天气视图和工作结果放入 PSRAM 的静态区。它们不是可一键回收的堆缓存；任务、发布和取消的所有权不变。DMA、缓存关闭路径及任务栈不随这些对象迁移。
 Home book entries, cover metadata and avatar pixels, the published mini-library model and cover keys, the reader dictionary display result, and the weather view and worker result live in static PSRAM. They are not evictable heap caches; task, publication and cancellation ownership is unchanged. DMA, cache-off paths and task stacks are not moved with this data.
 
+标准固件只嵌入无损打包的内置 TTF；原始目录、度量和 `loca` 常驻只读段，字框查询不解压轮廓。界面与阅读各有一个固定 8 KiB 输出块和独立 ROM 解码工作区，界面另有 ≤1.2 KiB 的单字形工作区。S31 链接产物合计约 39 KiB 静态 PSRAM，不计入可回收堆缓存；不会整表展开，也不会在渲染回调中为解压申请内存。字体和位图原有分配及回收不变，卡上/书内字体不使用这两个解码块。
+Standard firmware embeds only a lossless built-in TTF pack. The original directory, metrics and `loca` are read-only; bounds queries do not inflate outlines. UI and reader each have one fixed 8 KiB output block and independent ROM decoder scratch; UI also has a ≤1.2 KiB one-glyph workspace. This totals about 39 KiB of static PSRAM in the S31 link, not evictable heap. Rendering neither expands a complete table nor allocates decode scratch. Existing font/bitmap allocation and eviction still apply; SD and embedded book faces do not use these decode blocks.
+
 ## 自动刷新 / Automatic refresh
 
 - 天气任务栈和响应缓冲、自动 OTA 清单任务创建共用高峰准入；天气响应缓冲计入网络账本。取得已知分配后，先归还名额，再请求无线；不持有名额等待 DNS/TLS/响应。SDK 分配仍未预留。/ Weather stack/response and automatic OTA task creation share startup admission; the weather body is tracked as network memory. Release the slot before radio acquisition and DNS/TLS/I/O; SDK allocations remain unreserved.
@@ -70,6 +73,15 @@ A fixed 64-entry ledger records pointers, requested sizes, pools and owners with
 已迁移的阅读预绘使用 `MM_OWNER_READER`、PSRAM、16字节对齐，准入保留 1MiB 余量；失败保留原有不预绘回退。OTA 的 `memory_available` 复用区域空闲与连续块检查，保留原阈值；容量检查不预占后续下载或 TLS 的峰值。
 Migrated reader prefetch uses `MM_OWNER_READER`, PSRAM, 16-byte alignment and a 1MiB admission reserve, retaining its no-prefetch fallback on failure. OTA shares free/contiguous-capacity checks at its existing thresholds; these checks do not reserve a later download or TLS peak.
 
+阅读引擎的 Arena 使用 `MM_OWNER_READER` 的 PSRAM 账本。普通块首选 32/64 KiB；总量仍能满足首选块和保留量时，才允许为碎片化堆领取较小的块。该块必须容纳本次请求，通常至少 8 KiB（池余量小于此值时以其为限）。单池计入实际取得的字节（含块头）。专用连续块及常规 `mm_alloc` 仍按原大小准入。EPUB 的清单/目录解析暂存按 4 MiB 池限制及 768 KiB 保留量准入。借用交还后整池归还，不回退片内堆，也不通过只读访问者重复计数。
+Reader-engine arenas use the `MM_OWNER_READER` PSRAM ledger. Regular blocks prefer 32/64 KiB; fragmented heaps may grant a smaller block only when total free space still covers the preferred block and reserve. The granted block must fit the request and is normally at least 8 KiB, capped by the remaining arena budget. The arena counts bytes granted, including headers. Dedicated contiguous blocks and ordinary `mm_alloc` still require the original size. EPUB manifest/TOC scratch uses a 4 MiB arena cap and 768 KiB reserve. Release blocks after all borrows return; never fall back to internal memory or recount them through visitors.
+
+正常排版保留 768 KiB。已验证旧字节的借用正文若因普通排版内存不足，可单次改用原生页索引重放；此路径保留至少 512 KiB PSRAM，不物化作者书源，也不保留全章渲染命令。章索引 Arena 上限 192 KiB，当前页复制及临时页各自上限 96 KiB；另有固定行列工作区。封页、事件坐标和图片度量仍按同一引擎校验，重放失败不替换已有页。不改变清单、目录、预绘等其他客户的保留量。
+Normal layout reserves 768 KiB. On normal layout OOM, verified borrowed text can retry once with the native page index; this path preserves a 512 KiB PSRAM floor, never reads authored source, and does not retain whole-chapter paint commands. The chapter index arena is capped at 192 KiB, current-page cloning and temporary-page construction at 96 KiB each, plus bounded line/column scratch. Page sealing, event offsets and image measurements use the same engine. Failed replay leaves the existing page intact. Manifest, TOC, prefetch and other clients keep their original reserves.
+
+小型兼容投影（正文不超过 48 KiB、块数不超过 128）在会话内正常排版成功后，可在仍保留 768 KiB 余量时登记一笔 256 KiB PSRAM 储备。普通和低水位新申请都失败时，有界页索引可以从这笔已登记分配借用 8 KiB 整槽；原页与候选页各有独立借用，耗尽时撤销候选。开书时不预占，储备未能准入不阻断当前页；离开会话时归还。账本只计一次基址，布局盘点不重复枚举已登记容量。
+After a small compatibility projection (at most 48 KiB of text and 128 blocks) lays out under normal admission, its session may register a 256 KiB PSRAM bank while preserving the 768 KiB floor. If both tiers reject fresh grants, bounded index replay can borrow whole 8 KiB slots from that admitted allocation. The live and candidate pages hold separate loans; exhaustion rolls back the candidate. Opening does not reserve it, admission failure does not affect the current page, and closing the session releases it. The ledger counts the bank once; layout inventory does not recount registered capacity.
+
 `mm_get_snapshot` 保留线程安全的账本快照；`memory_inventory_snapshot` 只由 UI 任务在安全边界调用。资源模块以只读访问者交付仍持有的分配基址，统一按实际所在堆及分配容量汇总；排除静态资源、借用别名和已登记预绘帧。回调不得分配、阻塞、读文件或改变所有权。字体与布局使用无等待的阅读绘制锁，繁忙时标记“繁忙项稍后重试”；头像、封面和锁屏图结果在各自发布锁内盘点，已转交的结果不再归属原模块。采样不停止任务或清理缓存。
 `mm_get_snapshot` retains its thread-safe ledger contract; only the UI task calls `memory_inventory_snapshot` at a safety boundary. Read-only visitors expose live allocation bases, summed by actual heap and allocated capacity, excluding static data, borrowed aliases and already-tracked prefetch frames. Callbacks must not allocate, block, read files or change ownership. Fonts/layout use a nonblocking reader draw lock and report busy resources as partial. Avatar, cover and lock-image results are visited under their publication locks; transferred results leave their former owners. Sampling never stops workers or evicts caches.
 
@@ -96,7 +108,7 @@ Any task may request cleanup; only the UI loop advances `mm_tick`. Quick control
 | --- | --- |
 | `app_lifecycle_memory_clean` | USB 存储或 OTA 忙时返回 PARTIAL。/ Return PARTIAL during USB storage or a busy OTA operation. |
 | `reader_prefetch_trim` | 尝试绘制锁，不等待；繁忙时返回 PARTIAL并保留共享字体。成功时丢弃目标与帧，保留任务和锁供重建。/ Try the draw lock without waiting; retain shared fonts when busy. Otherwise discard the target/frame and retain the worker/locks for reuse. |
-| `ttf_font_cache_clear_all` | 清空全部字体槽的字形位图，并真正释放文件块/run缓冲；保留字体来源、装载信息和阅读状态。/ Clear all slots' glyphs and free file block/run buffers, retaining faces and reading state. |
+| `ttf_font_cache_clear_all` | 清空全部字体槽的字形位图（共享上限通常为 320 KiB，大字库准入后为 1 MiB），释放文件块/run 缓冲及流式扩展字框（含暂存槽，每槽最多 80 KiB）；保留字体来源、装载信息和阅读状态。/ Clear glyphs (shared cap 320 KiB, or 1 MiB for admitted large fonts) and release file block/run buffers and streamed bounds (up to 80 KiB per slot, including the stashed face), retaining faces and reading state. |
 | `ui_font_cache_clear` | 释放 UI 字形位图和槽数组；内置字体元数据保留，下次绘制按需重建。/ Free UI glyph bitmaps and their slot array, retaining built-in face metadata for lazy reconstruction. |
 
 清理不停止 Wi-Fi、4G 或 BLE，不删除书籍、进度、设置或 TF 缓存，不强拆仍由后台文件任务及驱动持有的资源。`storage_jobs_quiesce` 继续只负责原有生命周期交还，不纳入手动清理，以免清理后让封面或选图服务长期暂停。

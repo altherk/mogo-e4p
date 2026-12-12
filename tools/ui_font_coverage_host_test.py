@@ -74,11 +74,18 @@ def has_glyph(codepoint):
 
 
 source = (root / "main/apps/app_book.c").read_text(encoding="utf-8")
-first = source.index("static const char *reader_key_label(")
+first = source.index("static void draw_turn_settings(")
+tap_controls = (root / "main/apps/reader_controls_settings.c").read_text(encoding="utf-8")
+key_controls = (root / "main/apps/reader_controls_ui.c").read_text(encoding="utf-8")
+keys = key_controls[key_controls.index("const char *reader_controls_key_label("):]
 last = source.index("static void draw_font_picker(", first)
 # Covers the reading sheet, its explanations, and the horizontal/vertical page
 # diagrams. Dynamic book text and user font names intentionally use other paths.
-section = source[first:last] + (root / "main/ui/ui_reader_settings.c").read_text(encoding="utf-8") + (root / "main/ui/ui_reader_tap_grid.c").read_text(encoding="utf-8")
+section = source[first:last] + tap_controls + keys + (root / "main/ui/ui_reader_settings.c").read_text(encoding="utf-8") + (root / "main/ui/ui_reader_tap_grid.c").read_text(encoding="utf-8")
+# 样式面板及笔记编辑器的错误也使用系统字形。/ Style-sheet and note-editor errors also use system glyphs.
+section += (root / "main/apps/reader_font_picker.c").read_text(encoding="utf-8")
+section += (root / "main/apps/reader_style_settings.c").read_text(encoding="utf-8")
+section += (root / "main/apps/reader_annotations.c").read_text(encoding="utf-8")
 labels = re.findall(r'"([^"\n]*)"', section)
 labels.append(ast.literal_eval(re.search(r'^static const char s_landscape_turn_notice\[\] = (".+");$',
                                          source, re.M).group(1)))

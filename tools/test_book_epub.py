@@ -5,18 +5,35 @@
 冻结：仅测试，不写产品构建。/ Frozen: Tests only, no product build writes.
 """
 from pathlib import Path
+import hashlib
+import uuid
 import struct
 import os
 import subprocess
 import tempfile
 import zipfile
+import zlib
 
 from test_zip_reader import empty_stored_size_quirk
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def make_large_book(path, chapters=5000):
+def invalid_entry_crc(path, *names):
+    """只破坏 CRC 记录，保持原压缩载荷。/ Change CRC records while retaining the compressed payload."""
+    bad = bytearray(path.read_bytes())
+    with zipfile.ZipFile(path) as archive:
+        central = archive.start_dir
+        for item in archive.infolist():
+            assert bad[central:central + 4] == b'PK\x01\x02'
+            if item.filename in names:
+                struct.pack_into('<I', bad, item.header_offset + 14, item.CRC ^ 1)
+                struct.pack_into('<I', bad, central + 16, item.CRC ^ 1)
+            central += 46 + sum(struct.unpack_from('<HHH', bad, central + 28))
+    return bad
+
+
+def make_large_book(path, chapters=5000, first_page=None):
     """Original small chapters exercise a larger spine without shipping copyrighted books."""
     items = ''.join(f'<item id="c{i}" href="text/ch{i}.xhtml" media-type="application/xhtml+xml"/>'
                     for i in range(1, chapters + 1))
@@ -36,8 +53,9 @@ def make_large_book(path, chapters=5000):
         archive.writestr('OPS/toc.ncx', '<ncx><navMap>' + points + '</navMap></ncx>')
         for i in range(1, chapters + 1):
             title = '终点' if i == chapters else '记录'
-            archive.writestr(f'OPS/text/ch{i}.xhtml',
-                             f'<html><body><h1>第{i}章 {title}</h1><p>正文 {i}</p></body></html>')
+            page = first_page if i == 1 and first_page is not None else (
+                f'<html><body><h1>第{i}章 {title}</h1><p>正文 {i}</p></body></html>')
+            archive.writestr(f'OPS/text/ch{i}.xhtml', page)
 
 
 def make_book(path, change=None, directory_quirk=False):
@@ -66,6 +84,135 @@ def make_book(path, change=None, directory_quirk=False):
         path.write_bytes(empty_stored_size_quirk(path.read_bytes(), 'META-INF/'))
 
 
+
+IDPF_OBFUSCATION = 'http://www.idpf.org/2008/embedding'
+ADOBE_OBFUSCATION = 'http://ns.adobe.com/pdf/enc#RC'
+DRM_ALGORITHM = 'http://www.w3.org/2001/04/xmlenc#aes128-cbc'
+
+
+def encryption_xml(*entries):
+    records = ''.join(f'<e:EncryptedData><e:EncryptionMethod Algorithm="{algorithm}"/>'
+                      f'<e:CipherData><e:CipherReference URI="{uri}"/></e:CipherData></e:EncryptedData>'
+                      for algorithm, uri in entries)
+    return ('<encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" '
+            'xmlns:e="http://www.w3.org/2001/04/xmlenc#">' + records + '</encryption>')
+
+
+def obfuscated_font(plain, key, limit):
+    return bytes(b ^ key[i % len(key)] if i < limit else b for i, b in enumerate(plain))
+
+
+def woff_fixture(files):
+    # 不带真实字形的原创建档夹具；独立计算目录和校验和。
+    # Original archive fixture with no glyphs; compute the directory and checksums independently.
+    head = bytes.fromhex('00010000 00010000 00000000 5f0f3cf5') + bytes(38)
+    name = bytes(range(15)) * 20
+    def pad(blob):
+        return blob + bytes(-len(blob) % 4)
+    def checksum(blob):
+        return sum(x[0] for x in struct.iter_unpack('>I', pad(blob))) & 0xffffffff
+    comp = zlib.compress(name, 9)
+    idx = (struct.pack('>4sIIII', b'head', 84, len(head), len(head), checksum(head)) +
+           struct.pack('>4sIIII', b'name', 84 + len(pad(head)), len(comp), len(name), checksum(name)))
+    sections = pad(head) + pad(comp)
+    n = 44 + len(idx) + len(sections)
+    woff = struct.pack('>4sIIHHIHHIIIII', b'wOFF', 0x00010000, n, 2, 0,
+                       44 + len(pad(head)) + len(pad(name)), 1, 0, 0, 0, 0, 0, 0) + idx + sections
+    key = hashlib.sha1(b'epub-woff').digest()
+    files['OPS/pkg/book.opf'] = files['OPS/pkg/book.opf'].replace('<package>',
+        '<package unique-identifier="book"><metadata><identifier id="book">epub-woff</identifier></metadata>')
+    files['OPS/fonts/Wrapped.woff'] = obfuscated_font(woff, key, 1040)
+    broken = bytearray(woff)
+    broken[84 + len(pad(head))] ^= 255
+    files['OPS/fonts/BrokenWoff.woff'] = broken
+    files['META-INF/encryption.xml'] = encryption_xml((IDPF_OBFUSCATION, 'OPS/fonts/Wrapped.woff'))
+    files['OPS/text/part 1&x.xhtml'] = ('<html><head><style>'
+        '@font-face{font-family:Wrapped;src:url("../fonts/Wrapped.woff") format("woff")}'
+        '</style></head><body><p style="font-family:Wrapped">Wrapped text</p>'
+        '<p style="font-family:BrokenWoff">Fallback text</p></body></html>')
+
+
+def font_protection_fixture(files, no_key=False):
+    # 多块 SHA-1、二次填充、XML 空白、实体与非 ASCII 字符均由独立 Python 夹具生成。
+    # Independent Python oracle covers several SHA-1 blocks, extra padding, XML whitespace, entities and UTF-8.
+    selected = 'x' * 115 + '&卷'
+    ed = uuid.UUID('f25ad62c-e135-4b52-ab86-efd7a57c9144')
+    files['OPS/pkg/book.opf'] = files['OPS/pkg/book.opf'].replace('<package>',
+        '<package xmlns:dc="http://purl.org/dc/elements/1.1/" '
+        'xmlns:legacy="http://www.idpf.org/2007/opf" unique-identifier="picked"><metadata>'
+        '<dc:identifier id="other">Wrong first ID</dc:identifier>'
+        '<dc:identifier legacy:scheme="UUID">' + str(ed).upper() + '</dc:identifier>'
+        '<dc:identifier id="' + ('absent' if no_key else 'picked') + '">\n' + selected[:58] +
+        ' \t&#xD;' + selected[58:].replace('&', '&amp;') + '</dc:identifier></metadata>')
+    fonts = [('Idpf', 1301, IDPF_OBFUSCATION, hashlib.sha1(selected.encode()).digest(), 1040),
+             ('Adobe', 1117, ADOBE_OBFUSCATION, ed.bytes, 1024),
+             ('Short', 80, IDPF_OBFUSCATION, hashlib.sha1(selected.encode()).digest(), 1040),
+             ('Locked', 128, DRM_ALGORITHM, b'\x10', 128)]
+    declarations = []
+    paragraphs = []
+    for face, length, method, key, limit in fonts:
+        name = f'{face} Font.ttf'
+        plain = b'\0\1\0\0' + bytes((i * 29 + 11) & 255 for i in range(length - 4))
+        files[f'OPS/fonts/{name}'] = obfuscated_font(plain, key, limit)
+        declarations.append((method, 'OPS/FONTS/' + name.replace(' ', '%20')))
+        paragraphs.append(f'<p style="font-family:\'{face} Font\'">{face} text</p>')
+    files['META-INF/encryption.xml'] = encryption_xml(*declarations)
+    files['OPS/text/part 1&x.xhtml'] = '<html><body>' + ''.join(paragraphs) + '</body></html>'
+
+
+
+def tree_fixture(files, kind='nav'):
+    nav = 'OPS/toc/nav.xhtml'
+    ncx = 'OPS/toc/book.ncx'
+    opf = 'OPS/pkg/book.opf'
+    a = '../text/part%201%26x.xhtml'
+    b = '../text/part%202%26x.xhtml'
+    c = '../text/part%203%26x.xhtml'
+    files['OPS/text/part 1&x.xhtml'] = '<html><body><p id="one">序言正文</p><p id="extra">附记正文</p></body></html>'
+    files['OPS/text/part 2&x.xhtml'] = '<html><body><p id="two">章内正文</p></body></html>'
+    links = (f'<li><span>卷一</span><ol><li><a href="{a}#one">序言</a><ol>'
+             f'<li><a href="{a}#%65xtra">附记</a></li></ol></li>'
+             f'<li><a href="{b}#two">第二章</a></li></ol></li>'
+             f'<li><a href="{c}">后记</a></li>')
+    def point(title, href, children=''):
+        content = f'<content src="{href}"/>' if href else ''
+        return f'<navPoint><navLabel><text>{title}</text></navLabel>{content}{children}</navPoint>'
+    if kind == 'nav':
+        files[nav] = ('<html><body><nav epub:type="landmarks">' +
+                      f'<a href="{c}">不应出现</a></nav><nav epub:type="toc"><ol>' + links + '</ol></nav></body></html>')
+    elif kind == 'ncx':
+        files[nav] = '<html><body><nav epub:type="toc"><ol><li>broken'
+        files[ncx] = ('<ncx><pageList>' + point('页码', a) + '</pageList><navMap>' +
+                      point('卷一', None, point('序言', a + '#one', point('附记', a + '#extra')) +
+                            point('第二章', b + '#two')) + point('后记', c) + '</navMap></ncx>')
+    elif kind in ('guide', 'legacy', 'legacy_markup', 'spine_html'):
+        files.pop(ncx)
+        if kind == 'spine_html':
+            files[opf] = files[opf].replace('</manifest>',
+                '<item id="htmltoc" href="../toc/Contents.HTML" media-type="text/html"/></manifest>')
+            files['OPS/toc/Contents.HTML'] = '<html><body><ol>' + links + '</ol></body></html>'
+        else:
+            files[opf] = files[opf].replace('</package>',
+              '<guide><reference type="toc" href="../toc/localtable.html#contents"/></guide></package>')
+            files['OPS/toc/localtable.html'] = ('<html><body><ol>' + links + '</ol></body></html>' if kind == 'guide' else
+                 f'<html><body><ol><li><a href="{a}#one">序言</a><li><a href="{a}#extra">附记</a>'
+                 f'<li><a href="{b}#two">第二章</a><li><a href="{c}">后记</a>')
+        if kind == 'legacy_markup':
+            files['OPS/toc/localtable.html'] = (
+                f'<html><head><script>"<a href={a}>Wrong</a>"</script></head><body><ol>'
+                f'<li><a href={a}#one>序<b>言</b><span hidden>Wrong</span></a>'
+                f'<li><a href={a}#%65xtra>附&#x8BB0;</a>'
+                f'<li><a href=https://example.invalid>External</a>'
+                f'<li><a hidden href={b}>Hidden</a>'
+                f'<li><a href={b}#two>第二<!-- comment -->章</a>'
+                f'<li><a href={c}>后<br>记</a>')
+        files[nav] = '<html><body><nav epub:type="landmarks"><ol>' + links + '</ol></nav></body></html>'
+    elif kind == 'deep':
+        for i in range(8):
+            links = f'<li><a href="{a}">L{7-i}</a><ol>' + links + '</ol></li>'
+        files[nav] = '<html><body><nav epub:type="toc"><ol>' + links + '</ol></nav></body></html>'
+
+
 def test_recovered_toc_cache():
     # 仅重定向宿主构建的挂载路径，使用真实索引缓存读写。
     # Relocate only the mount in the host build; exercise the real cache I/O.
@@ -84,26 +231,36 @@ def test_recovered_toc_cache():
         # Count actual ZIP calls in the host translation unit only, never in the firmware.
         epub_source = work / 'book_epub.c'
         epub_source.write_text(r'''
-#include "zip_reader.h"
+#include "reader_engine/re_zip_archive.h"
 size_t heading_prefix_calls, heading_full_calls, heading_prefix_bytes;
-static esp_err_t count_prefix(zip_reader_t *zip, int index, void *dst, size_t cap) {
+static esp_err_t count_prefix(re_zip_archive_t *zip, int index, void *dst, size_t cap) {
     ++heading_prefix_calls; heading_prefix_bytes += cap;
-    return zip_extract_prefix(zip, index, dst, cap);
+    return re_zip_extract_prefix(zip, index, dst, cap);
 }
-static esp_err_t count_full(zip_reader_t *zip, int index, void *dst, size_t cap) {
+static esp_err_t count_full(re_zip_archive_t *zip, int index, void *dst, size_t cap) {
     ++heading_full_calls;
-    return zip_extract(zip, index, dst, cap);
+    return re_zip_extract(zip, index, dst, cap);
 }
-#define zip_extract_prefix count_prefix
-#define zip_extract count_full
+#define re_zip_extract_prefix count_prefix
+#define re_zip_extract count_full
 ''' + (ROOT / 'main/book/book_epub.c').read_text())
         exe = work / 'test'
         subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined',
                         '-DMOGO_EPUB_TEST_HEADING_IO',
                         '-I' + str(ROOT / 'tools/book_epub_stubs'), '-I' + str(ROOT / 'tools/zip_host_stubs'),
-                        '-I' + str(ROOT / 'main/book'), str(ROOT / 'tools/book_epub_host_test.c'),
-                        str(epub_source), str(ROOT / 'main/book/zip_reader.c'),
-                        str(ROOT / 'main/book/html_text.c'), str(cache_source),
+                        '-I' + str(ROOT / 'main'), '-I' + str(ROOT / 'main/book'),
+                        str(ROOT / 'tools/book_epub_host_test.c'),
+                        str(epub_source), str(ROOT / 'main/reader_engine/re_zip_archive.c'),
+                        str(ROOT / 'main/reader_engine/re_zip.c'),
+                        str(ROOT / 'main/reader_engine/re_arena.c'),
+                        str(ROOT / 'main/reader_engine/re_doc.c'),
+                        str(ROOT / 'main/reader_engine/re_dom.c'),
+                        str(ROOT / 'main/reader_engine/re_html.c'),
+                        str(ROOT / 'main/reader_engine/re_html_entity.c'),
+                        str(ROOT / 'main/reader_engine/re_font_obfuscation.c'),
+                        str(ROOT / 'main/reader_engine/re_woff1.c'),
+                        str(ROOT / 'tools/book_epub_stubs/reader_arena_mm.c'),
+                        str(ROOT / 'main/book/html_text.c'), str(ROOT / 'main/reader_engine/re_css_lex.c'), str(ROOT / 'main/reader_engine/re_css_match.c'), str(ROOT / 'main/reader_engine/re_legacy_text.c'), str(ROOT / 'main/reader_engine/re_utf8_scalar.c'), str(cache_source),
                         str(ROOT / 'main/image/book_image_header.c'), '-lz', '-o', str(exe)], check=True)
         book = mount / 'no-epub-toc.epub'
         names = [f'c{i}.xhtml' for i in range(258)]
@@ -126,6 +283,28 @@ static esp_err_t count_full(zip_reader_t *zip, int index, void *dst, size_t cap)
         def run(action):
             subprocess.run([str(exe), '--recovered-toc', str(book), action], check=True)
 
+
+        tree = mount / 'good_tree_nav.epub'
+        make_book(tree, tree_fixture)
+        subprocess.run([str(exe), '--tree-cache', str(tree)], check=True)
+        tree_cache, = index.glob('*-epub.bin')
+        snapshot = tree_cache.read_bytes()
+        header, payload, chapter_record = 32, 16, 12
+        chapters, _, entries, _, _ = struct.unpack_from('<IIIBB', snapshot, header)
+        assert chapters == 4 and entries == 5
+        first_entry = header + payload
+        for _ in range(chapters):
+            first_entry += chapter_record + 2 + struct.unpack_from('<H', snapshot, first_entry + chapter_record)[0]
+        # 错误层级及损坏的累计章节偏移都必须重建，不能被当作原书数据。
+        # Reject corrupt hierarchy and inconsistent cumulative chapter offsets; rebuild from the book.
+        for offset, value in [(first_entry + 6, 5), (header + payload + 4, 7)]:
+            corrupt = bytearray(snapshot)
+            assert corrupt[offset] == 0
+            corrupt[offset] = value
+            tree_cache.write_bytes(corrupt)
+            subprocess.run([str(exe), '--tree-cache', str(tree)], check=True)
+            assert tree_cache.read_bytes() == snapshot
+        tree_cache.unlink()
         run('open')
         assert list(index.glob('*-epub-rzip.bin'))
         body, = index.glob('*-epub-body.bin')
@@ -167,6 +346,12 @@ static esp_err_t count_full(zip_reader_t *zip, int index, void *dst, size_t cap)
                 z.writestr(f'h{i}.xhtml', page)
         subprocess.run([str(exe), '--cold-headings', str(cold)], check=True)
 
+        # 破坏短章和长章尾部校验值，不改变前缀或压缩长度。
+        # Break both short and long chapter CRCs without changing their prefixes or compressed lengths.
+        crc = mount / 'cold-headings-bad-crc.epub'
+        crc.write_bytes(invalid_entry_crc(cold, 'h1.xhtml', 'h3.xhtml'))
+        subprocess.run([str(exe), '--cold-heading-crc', str(crc)], check=True)
+
 
 
 def main():
@@ -175,11 +360,24 @@ def main():
         work = Path(temp)
         exe = work / 'test'
         subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined',
-                        '-DMOGO_EPUB_TEST_HEAP_BUDGET',
+                        '-DMOGO_EPUB_TEST_HEAP_BUDGET', '-DMOGO_EPUB_TEST_PROSE',
                         '-I' + str(ROOT / 'tools/book_epub_stubs'), '-I' + str(ROOT / 'tools/zip_host_stubs'),
-                        '-I' + str(ROOT / 'main/book'), str(ROOT / 'tools/book_epub_host_test.c'),
-                        str(ROOT / 'main/book/book_epub.c'), str(ROOT / 'main/book/zip_reader.c'),
-                        str(ROOT / 'main/book/html_text.c'), str(ROOT / 'main/book/book_index_cache.c'),
+                        '-I' + str(ROOT / 'main'), '-I' + str(ROOT / 'main/book'),
+                        str(ROOT / 'tools/book_epub_host_test.c'),
+                        str(ROOT / 'main/book/book_epub.c'), str(ROOT / 'main/reader_engine/re_zip_archive.c'),
+                        str(ROOT / 'main/reader_engine/re_zip.c'),
+                        str(ROOT / 'main/reader_engine/re_arena.c'),
+                        str(ROOT / 'main/reader_engine/re_doc.c'),
+                        str(ROOT / 'main/reader_engine/re_dom.c'),
+                        str(ROOT / 'main/reader_engine/re_position_map.c'),
+                        str(ROOT / 'main/reader_engine/re_xpointer.c'),
+                        str(ROOT / 'main/reader_engine/re_xpointer_wire.c'),
+                        str(ROOT / 'main/reader_engine/re_html.c'),
+                        str(ROOT / 'main/reader_engine/re_html_entity.c'),
+                        str(ROOT / 'main/reader_engine/re_font_obfuscation.c'),
+                        str(ROOT / 'main/reader_engine/re_woff1.c'),
+                        str(ROOT / 'tools/book_epub_stubs/reader_arena_mm.c'),
+                        str(ROOT / 'main/book/html_text.c'), str(ROOT / 'main/reader_engine/re_css_lex.c'), str(ROOT / 'main/reader_engine/re_css_match.c'), str(ROOT / 'main/reader_engine/re_legacy_text.c'), str(ROOT / 'main/reader_engine/re_utf8_scalar.c'), str(ROOT / 'main/book/book_index_cache.c'),
                         str(ROOT / 'main/image/book_image_header.c'),
                         '-lz', '-o', str(exe)], check=True)
         cases = []
@@ -191,6 +389,60 @@ def main():
             return lambda files: files.__setitem__('OPS/pkg/book.opf', files['OPS/pkg/book.opf'].replace(old, new))
 
         case('good_paths')
+        for nav_format in ('nav', 'ncx', 'guide', 'legacy', 'legacy_markup', 'spine_html', 'deep'):
+            case('good_tree_' + nav_format, lambda files, kind=nav_format: tree_fixture(files, kind))
+
+        prose = ('\ufeff<?xml version="1.0"?><!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml">'
+                 '<head><meta charset="utf-8"/><title>Metadata</title></head><body id="body">'
+                 '<div><h1>章名<br/>第二行<br/></h1><p/>before<!-- comment --> <p class="main">'
+                 ' A &nbsp; <strong> 中&#x1F4D6;</strong>&amp;&mdash; <a name="first"/>'
+                 'the <span id="target">anchor</span><br/><br/>last</p><h4>Other</h4>  끝</div></body></html>')
+        for postfix, src in (
+            ('native_identity', '<html><body><p>A &amp; 中&#x1F4D6;</p><p id="target">Second.</p></body></html>'),
+            ('standard', prose),
+            ('empty', '<html><body><p id="target"> &nbsp; </p></body></html>'),
+            ('long', '<html><body><p id="target">' + '语句 &amp; 结束。 ' * 14500 + '</p></body></html>'),
+            ('fallback_auxiliary', prose.replace('class="main"', 'class="main doc-toc"')),
+            ('fallback_style', prose.replace('class="main"', 'style="text-align:right"')),
+            ('fallback_comment_style', prose.replace('<!-- comment -->', '<!-- <style>p{text-align:center}</style> -->')),
+            ('fallback_nested_block', prose.replace('<strong> 中&#x1F4D6;</strong>', '<strong><p>nested</p></strong>')),
+            ('link', prose.replace('<span id="target">anchor</span>', '<a href="#first" id="target">anchor</a>')),
+            ('block_links', '<html><body><p><a href="#target">link<br/>whole</a></p>'
+                            '<p id="target"><a href="#target"> </a> mixed <a href="a&amp;b#target">right</a></p></body></html>'),
+            ('long_link', '<html><body><p><a href="#target">' + '长链接 &amp; 长链接。' * 200 + '</a></p>'
+                          '<p id="target">Done</p></body></html>'),
+            ('fallback_nested_link', '<html><body><p><a href="#target">outer<a href="#target">nested</a></a></p>'
+                                     '<p id="target">Done</p></body></html>'),
+            ('fallback_slash_space', prose.replace('</strong>', '</strong><span/  >')),
+            ('fallback_cdata', prose.replace('>anchor<', '><![CDATA[anchor]]><')),
+        ):
+            case('good_prose_' + postfix, lambda files, src=src: files.__setitem__('OPS/text/part 1&x.xhtml', src))
+
+        for kind in ('valid', 'crc'):
+            case('good_note_' + kind, lambda files: files.__setitem__('OPS/notes.xhtml',
+                '<html><body><p id="n">[1] verified note</p></body></html>'))
+            if kind == 'crc':
+                cases[-1].write_bytes(invalid_entry_crc(cases[-1], 'OPS/notes.xhtml'))
+
+        case('good_protection_fonts', font_protection_fixture)
+        case('good_protection_missing_idpf', lambda f: font_protection_fixture(f, no_key=True))
+
+        def protect(files, *entries):
+            files['META-INF/encryption.xml'] = encryption_xml(*entries)
+
+        part2 = 'OPS/text/part%202%26x.xhtml'
+        case('drm_spine', lambda f: protect(f, (DRM_ALGORITHM, part2)))
+        case('drm_spine_with_font_method', lambda f: protect(f, (IDPF_OBFUSCATION, part2)))
+        case('drm_spine_implicit_method', lambda f: f.__setitem__('META-INF/encryption.xml',
+            encryption_xml((DRM_ALGORITHM, part2)).replace(f'<e:EncryptionMethod Algorithm="{DRM_ALGORITHM}"/>', '')))
+
+        case('drm_container', lambda f: protect(f, (DRM_ALGORITHM, 'META-INF/container.xml')))
+        case('drm_package', lambda f: protect(f, (DRM_ALGORITHM, 'OPS/pkg/book.opf')))
+        case('drm_emergency_spine', lambda f: (f.pop('OPS/pkg/book.opf'), protect(f, (DRM_ALGORITHM, part2))))
+        case('bad_protection_duplicate', lambda f: protect(f, (DRM_ALGORITHM, part2), (IDPF_OBFUSCATION, part2)))
+        case('bad_protection_bad_xml', lambda f: f.__setitem__('META-INF/encryption.xml', '<encryption>'))
+        case('bad_protection_unsafe_uri', lambda f: protect(f, (DRM_ALGORITHM, '../' + part2)))
+
 
         def ncx_last(files):
             files.pop('OPS/toc/nav.xhtml')
@@ -485,6 +737,7 @@ def main():
             )
             for i, chunk in enumerate(chunks, 1):
                 files[f'OPS/text/part {i}&x.xhtml'] = prefix + chunk + '</body></html>'
+        case('good_woff1', woff_fixture)
         case('good_used_book_faces', used_book_faces)
         def font_review_runs(files):
             files['OPS/styles/book.css'] = (
@@ -533,25 +786,66 @@ def main():
                 '<h1>大标题</h1><p class="prose">正文</p><p class="verse">诗句</p></body></html>')
         case('good_font_review_budget', font_review_budget)
         case('good_font_review_budget_gated', lambda files: font_review_budget(files, gated=True))
-        case('bad_escape', replace_opf('../text/part%201%26x.xhtml#start', '../../../escape.xhtml'))
-        case('bad_url', replace_opf('../text/part%201%26x.xhtml#start', 'https://example.org/a.xhtml'))
+        # 仍拒绝这些资源引用，只允许对剩余有效正文开书。
+        # These resource references still fail; the remaining valid spine can now open.
         for name, href in (
+                ('escape', '../../../escape.xhtml'),
+                ('url', 'https://example.org/a.xhtml'),
                 ('encoded_scheme', 'https%3a//example.org/a.xhtml'),
                 ('file_scheme', 'file:///tmp/a.xhtml'),
                 ('data_scheme', 'data:text/plain,hello'),
                 ('drive', 'C:/a.xhtml'),
                 ('absolute', '/a.xhtml'),
                 ('network', '//example.org/a.xhtml'),
-                ('encoded_escape', '%2e%2e/%2e%2e/%2e%2e/a.xhtml')):
-            case('bad_' + name, replace_opf('../text/part%201%26x.xhtml#start', href))
-        case('bad_percent', replace_opf('../text/part%201%26x.xhtml#start', '../text/%XX.xhtml'))
+                ('encoded_escape', '%2e%2e/%2e%2e/%2e%2e/a.xhtml'),
+                ('backslash_escape', r'..\..\..\a.xhtml'),
+                ('dot_scheme', './https%3a//example.org/a.xhtml'),
+                ('percent', '../text/%XX.xhtml'),
+                ('too_long', '../text/' + 'a' * 512 + '.xhtml')):
+            case('good_skip_manifest_' + name, replace_opf('../text/part%201%26x.xhtml#start', href))
+        case('good_skip_spine_missingref', replace_opf('idref="c2"', 'idref="missing"'))
+        case('good_skip_spine_noidref', replace_opf('<itemref idref="c2"/>', '<itemref/>'))
+        case('good_skip_spine_missing_entry', lambda f: f.pop('OPS/text/part 2&x.xhtml'))
+        case('good_skip_extra_manifest', replace_opf('</manifest>',
+             '<item id="unneeded" href="../../../outside.png" media-type="image/png"/></manifest>'))
         case('bad_duplicate', replace_opf('id="c2"', 'id="c1"'))
-        case('bad_missingref', replace_opf('idref="c2"', 'idref="missing"'))
-        case('bad_nul', replace_opf('</package>', '\0</package>'))
-        case('bad_xml', replace_opf('</manifest>', '</wrong>'))
-        case('bad_multiroot', replace_opf('</package>', '</package><extra/>'))
         case('bad_spine_limit', replace_opf('<itemref idref="c1"/>', '<itemref idref="c1"/>' * 8193))
-        case('bad_container', lambda f: f.__setitem__('META-INF/container.xml', '<container><rootfile full-path="../../escape.opf"/></container>'))
+        for name, change in (
+                ('missing', lambda f: f.pop('META-INF/container.xml')),
+                ('invalid', lambda f: f.__setitem__('META-INF/container.xml', '<container>')),
+                ('traversal', lambda f: f.__setitem__('META-INF/container.xml',
+                 '<container><rootfile full-path="../../escape.opf"/></container>')),
+                ('wrong_path', lambda f: f.__setitem__('META-INF/container.xml',
+                 '<container><rootfile full-path="OPS/missing.opf"/></container>'))):
+            case('good_package_' + name, change)
+
+        def emergency(files, reason):
+            files.clear()
+            if reason == 'nul':
+                files['OPS/book.opf'] = '<package>\0</package>'
+            elif reason == 'xml':
+                files['OPS/book.opf'] = '<package><manifest></wrong>'
+            elif reason == 'multiroot':
+                files['OPS/book.opf'] = '<package/><package/>'
+            for name, label in (('part10.xhtml', 'TEN'), ('part2.htm', 'TWO'),
+                                ('part1.html', 'ONE'), ('../escape.html', 'WRONG'),
+                                ('OPS/../../escape2.htm', 'WRONG AGAIN'),
+                                ('https://example.org/remote.xhtml', 'EXTERNAL')):
+                files[name] = f'<html><body><p>{label}</p></body></html>'
+
+        def compatible_paths(files):
+            files[r'meta-inf\CONTAINER.XML'] = files.pop('META-INF/container.xml')
+            files[r'ops\pkg\tmp\..\BOOK.OPF'] = files.pop('OPS/pkg/book.opf').replace(
+                '../text/part%202%26x.xhtml', r'..\Text\.\Part 2%26x.xhtml')
+            part = files.pop('OPS/text/part 1&x.xhtml')
+            files[r'ops\TEXT\.\PART%201%26x.XHTML'] = part.replace(
+                '正文 1 &amp; safe', '正文 1 &amp; safe<img src="../images/../Images/pixel.PNG"/>')
+            files[r'ops\text\part 2&x.xhtml'] = files.pop('OPS/text/part 2&x.xhtml')
+            files[r'OPS\Images\pixel.png'] = b'\x89PNG\r\n\x1a\n'
+
+        case('good_zip_path_aliases', compatible_paths)
+        for reason in ('missing', 'nul', 'xml', 'multiroot'):
+            case('good_emergency_spine_' + reason, lambda files, why=reason: emergency(files, why))
         subprocess.run([str(exe)] + [str(p) for p in sorted((ROOT / 'build/book-fixtures/books').glob('*.epub'))] + [str(p) for p in cases], check=True)
 
         large = work / 'long_5000.epub'
@@ -560,8 +854,17 @@ def main():
         subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined',
                         '-I' + str(ROOT / 'tools/book_epub_stubs'), '-I' + str(ROOT / 'tools/zip_host_stubs'),
                         '-I' + str(ROOT / 'main/book'), str(ROOT / 'tools/book_epub_large_host_test.c'),
-                        str(ROOT / 'main/book/book_epub.c'), str(ROOT / 'main/book/zip_reader.c'),
-                        str(ROOT / 'main/book/html_text.c'), str(ROOT / 'main/book/book_index_cache.c'),
+                        str(ROOT / 'main/book/book_epub.c'), str(ROOT / 'main/reader_engine/re_zip_archive.c'),
+                        str(ROOT / 'main/reader_engine/re_zip.c'),
+                        str(ROOT / 'main/reader_engine/re_arena.c'),
+                        str(ROOT / 'main/reader_engine/re_doc.c'),
+                        str(ROOT / 'main/reader_engine/re_dom.c'),
+                        str(ROOT / 'main/reader_engine/re_html.c'),
+                        str(ROOT / 'main/reader_engine/re_html_entity.c'),
+                        str(ROOT / 'main/reader_engine/re_font_obfuscation.c'),
+                        str(ROOT / 'main/reader_engine/re_woff1.c'),
+                        str(ROOT / 'tools/book_epub_stubs/reader_arena_mm.c'),
+                        str(ROOT / 'main/book/html_text.c'), str(ROOT / 'main/reader_engine/re_css_lex.c'), str(ROOT / 'main/reader_engine/re_css_match.c'), str(ROOT / 'main/reader_engine/re_legacy_text.c'), str(ROOT / 'main/reader_engine/re_utf8_scalar.c'), str(ROOT / 'main/book/book_index_cache.c'),
                         str(ROOT / 'main/image/book_image_header.c'),
                         '-lz', '-o', str(large_exe)], check=True)
         subprocess.run([str(large_exe), str(large)], check=True)

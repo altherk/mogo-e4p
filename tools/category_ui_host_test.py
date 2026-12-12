@@ -10,6 +10,7 @@ from pathlib import Path
 from PIL import Image
 import reader_title_style_preview as host
 from run_reader_baseline import toolchain
+from reader_progress_test_code import checkpoint_types
 
 ROOT = Path(__file__).resolve().parents[1]
 KIT = ROOT / "main/ui/ui_kit.c"
@@ -23,15 +24,16 @@ def adapter():
         '#include "ui_shelf_notepad.h"',
         'enum { UI_NOTEPAD_ROWS = 10, UI_NOTEPAD_INK_STEPS = 3 };\n'
         'void ui_notepad_line(uint8_t *,int,bool,bool,bool,bool,const char *,const char *,unsigned);')
-    code = notepad + r'''
-typedef enum { SHELF, MANAGE, BULK, CATEGORIES, EDIT, SEARCH, IMPORT, HIGHLIGHT_NOTE, PRESET_RENAME } book_view_t;
+    code = notepad + checkpoint_types() + r'''
+typedef enum { SHELF, MANAGE, BULK, CATEGORIES, EDIT, SEARCH, IMPORT, HIGHLIGHT_NOTE, PRESET_RENAME, OPENING } book_view_t;
 typedef book_shelf_entry_t shelf_entry_t;
 static book_category_ui_t s_category_ui;
 static book_shelf_categories_t s_shelf_categories;
 static book_collection_t s_collection;
 static uint32_t s_collection_bound_generation,s_collection_backup_revision,s_store_revision;
 static book_collection_t s_legacy_collection;
-static bool s_folder_ready=true,s_shelf_cache_valid,s_save_failed,physical;
+static bool s_folder_ready=true,s_shelf_cache_valid,physical;
+static reader_checkpoint_t s_checkpoint;
 static book_folder_plan_t s_folder_preview;
 static struct {struct {char path[288];}book;} s_reader_session;
 static const char *s_folder_old,*s_folder_next;
@@ -311,8 +313,10 @@ static unsigned opened_books,requested_nav;
 void ui_nav_request(app_ctx_t *ctx,int tab){(void)ctx;requested_nav=(unsigned)tab+1;}
 static char s_message[128],s_shelf_warning[128],s_manage_message[128],s_open_error[128];
 static void draw_open_error(uint8_t *fb){(void)fb;assert(false);}
+static EpdRect open_error_button(void){assert(false);return (EpdRect){0};}
+static app_redraw_t reader_open_cancel(app_ctx_t *ctx){(void)ctx;assert(false);return APP_REDRAW_NONE;}
 static app_redraw_t open_error_gesture(const ui_gesture_event_t *ev){(void)ev;assert(false);return APP_REDRAW_NONE;}
-static bool s_save_failed,s_batch_confirm,s_file_removed,s_delete_confirm,s_clear_confirm;
+static bool s_batch_confirm,s_file_removed,s_delete_confirm,s_clear_confirm;
 enum { APP_READER_TAP_GRID=1 };
 static int app_settings_reader_tap_mode(void){return 0;}
 static EpdRect reader_area(void){return (EpdRect){0};}
@@ -364,7 +368,8 @@ static app_redraw_t reader_landscape_notice_gesture(app_ctx_t *ctx,const ui_gest
 static EpdRect reader_chapter_bar_rect(void){assert(false);return (EpdRect){0};}
 static int s_reader_panel;
 static int s_reader_slider=-1;
-static int64_t s_stats_activity_ms,s_shake_touch_ms;
+static int64_t s_stats_activity_ms;
+static void reader_motion_touch(int64_t now_ms) {(void)now_ms;}
 static app_redraw_t reader_slider_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev,bool *handled){
     (void)ctx;(void)ev;*handled=false;return APP_REDRAW_NONE;
 }

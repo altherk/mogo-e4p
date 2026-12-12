@@ -20,14 +20,14 @@ UNIT = r'''
 #include <sys/stat.h>
 #include <unistd.h>
 static const char *root;
-static unsigned io_count, writes;
+static unsigned io_count, writes, renames, overwrites;
 static bool fail_write, fail_rename;
 static void mapped(const char *p,char out[1024]){assert(!strncmp(p,"/sdcard",7));assert(snprintf(out,1024,"%s%s",root,p+7)<1024);}
-static FILE *mapped_open(const char *p,const char *m){++io_count;char out[1024];mapped(p,out);if(strchr(m,'w')){++writes;if(fail_write)return NULL;}return fopen(out,m);}
+static FILE *mapped_open(const char *p,const char *m){++io_count;char out[1024];mapped(p,out);if(strchr(m,'w')||strchr(m,'+')){++writes;if(strchr(m,'+'))++overwrites;if(fail_write)return NULL;}return fopen(out,m);}
 static int mapped_stat(const char *p,struct stat *s){++io_count;char out[1024];mapped(p,out);return stat(out,s);}
 static int mapped_mkdir(const char *p,mode_t mode){++io_count;char out[1024];mapped(p,out);return mkdir(out,mode);}
 static int mapped_remove(const char *p){++io_count;char out[1024];mapped(p,out);return remove(out);}
-static int mapped_rename(const char *p,const char *q){++io_count;char a[1024],b[1024];mapped(p,a);mapped(q,b);if(fail_rename){errno=EIO;return -1;}return rename(a,b);}
+static int mapped_rename(const char *p,const char *q){++io_count;++renames;char a[1024],b[1024];mapped(p,a);mapped(q,b);if(fail_rename){errno=EIO;return -1;}return rename(a,b);}
 #define fopen mapped_open
 #define stat(p,s) mapped_stat(p,s)
 #define mkdir mapped_mkdir
@@ -47,15 +47,15 @@ static const char *const lines[]={
  "夜色中的城市终于安静了下来。", "书页之间夹着一片金黄的落叶。", "他在山顶终于看见第一缕阳光。"
 };
 static html_text_t text;
-static blk_t paragraphs[16];
+static html_slice_block_t paragraphs[16];
 static char body[8192];
 static void fixture(void){
  body[0]=0;
- for(unsigned i=0;i<sizeof(lines)/sizeof(lines[0]);++i){size_t off=strlen(body);strcat(body,lines[i]);strcat(body,"\n");paragraphs[i]=(blk_t){.offset=off,.len=strlen(lines[i]),.image=-1};}
- text=(html_text_t){.utf8=body,.len=strlen(body),.blocks=paragraphs,.count=sizeof(lines)/sizeof(lines[0])};
+ for(unsigned i=0;i<sizeof(lines)/sizeof(lines[0]);++i){size_t off=strlen(body);strcat(body,lines[i]);strcat(body,"\n");paragraphs[i]=(html_slice_block_t){(uint32_t)off,(uint32_t)(off+strlen(lines[i]))};}
+ text=(html_text_t){.utf8=body,.len=strlen(body),.slice_blocks=paragraphs,.count=sizeof(lines)/sizeof(lines[0])};
 }
 static void touch_book(const char *source){char p[1024];mapped(source,p);FILE *f=fopen(p,"wb");assert(f);fputs("original fixture",f);assert(!fclose(f));}
-static void page(unsigned i,bool forward){unsigned count=io_count;book_excerpt_observe(&text,0,paragraphs[i].offset,i+1<text.count?paragraphs[i+1].offset:text.len,forward);assert(io_count==count);}
+static void page(unsigned i,bool forward){unsigned count=io_count;book_excerpt_observe(&text,0,paragraphs[i].start,i+1<text.count?paragraphs[i+1].start:text.len,forward);assert(io_count==count);}
 static void expect(const char *wanted){char out[BOOK_EXCERPT_CAP];assert(book_excerpt_load(book,out)&&!strcmp(out,wanted));}
 static void disk_expect(const char *wanted){book_excerpt_reset();expect(wanted);book_excerpt_begin(book);}
 static void fresh(void){
@@ -78,15 +78,15 @@ static void cadence(void){
  page(3,false);page(4,true);page(3,false);page(4,true);expect(lines[4]);assert(s_value.pages==1);
  page(8,false);expect(lines[4]);assert(s_value.pages==0);
  // 跳转后的已读范围不能覆盖中间未显示的正文。/ A jump must not make skipped paragraphs eligible.
- for(unsigned i=0;i<4;++i){book_excerpt_observe(&text,i+1,paragraphs[8].offset,text.len,true);}
+ for(unsigned i=0;i<4;++i){book_excerpt_observe(&text,i+1,paragraphs[8].start,text.len,true);}
  expect(lines[8]);
  puts("PASS: four forward pages, cross-chapter cadence, persisted partial intervals, reopen/redraw stability and jump isolation");
 }
 static void reflow(void){
  fresh();
- book_excerpt_observe(&text,0,0,paragraphs[4].offset,false);expect(lines[3]);
+ book_excerpt_observe(&text,0,0,paragraphs[4].start,false);expect(lines[3]);
  // 放大字号后，旧大页内的新分页仍须按实际翻页累计。/ Count actual turns after a large page reflows into smaller pages.
- book_excerpt_observe(&text,0,0,paragraphs[1].offset,false);expect(lines[3]);
+ book_excerpt_observe(&text,0,0,paragraphs[1].start,false);expect(lines[3]);
  for(unsigned i=1;i<4;++i){
   page(i,true);expect(lines[3]);
   for(unsigned j=0;j<3;++j)page(i,false);
@@ -96,15 +96,15 @@ static void reflow(void){
  // 缩小字号露出完整句子后，无书摘状态可立即选句。/ Expanding the displayed range can reveal the first complete sentence.
  fresh();book_excerpt_observe(&text,0,0,3,false);
  char out[BOOK_EXCERPT_CAP];assert(!book_excerpt_load(book,out));
- book_excerpt_observe(&text,0,0,paragraphs[1].offset,false);expect(lines[0]);
+ book_excerpt_observe(&text,0,0,paragraphs[1].start,false);expect(lines[0]);
  puts("PASS: reflow preserves real forward cadence across redraws/reopens and can reveal the first excerpt");
 }
 static void clipped_periods(void){
  char *const samples[]={"After waiting 3.14 seconds, they left.","He saved 12345.678 dollars."};
  for(unsigned blocks=0;blocks<2;++blocks)for(unsigned i=0;i<2;++i){
   fresh();char *body=samples[i];size_t len=strlen(body),split=(size_t)(strchr(body,'.')-body)+1;
-  blk_t paragraph={.offset=0,.len=len,.image=-1};
-  html_text_t value={.utf8=body,.len=len,.blocks=blocks?&paragraph:NULL,.count=blocks};
+  html_slice_block_t paragraph={0,(uint32_t)len};
+  html_text_t value={.utf8=body,.len=len,.slice_blocks=blocks?&paragraph:NULL,.count=blocks};
   book_excerpt_observe(&value,0,0,split,false);
   char out[BOOK_EXCERPT_CAP];assert(!book_excerpt_load(book,out));
   book_excerpt_observe(&value,0,split,len,true);expect(body);
@@ -115,10 +115,25 @@ static void clipped_periods(void){
  // 没有后续字节的真实结尾仍有效，且不需要终止 NUL。/ A genuine text end remains valid without a trailing NUL.
  fresh();const char *ending="A clear sentence ends here.";size_t len=strlen(ending);char *exact=malloc(len);assert(exact);memcpy(exact,ending,len);
  value=(html_text_t){.utf8=exact,.len=len};book_excerpt_observe(&value,0,0,len,false);expect(ending);free(exact);
- fresh();char blocked[]="A clear sentence ends here.123";blk_t paragraph={.offset=0,.len=len,.image=-1};
- value=(html_text_t){.utf8=blocked,.len=strlen(blocked),.blocks=&paragraph,.count=1};
+ fresh();char blocked[]="A clear sentence ends here.123";html_slice_block_t paragraph={0,(uint32_t)len};
+ value=(html_text_t){.utf8=blocked,.len=strlen(blocked),.slice_blocks=&paragraph,.count=1};
  book_excerpt_observe(&value,0,0,len,false);expect(ending);
  puts("PASS: clipped decimal periods stay incomplete while real sentence, paragraph and buffer endings remain eligible");
+}
+static void sliced(void){
+ fresh();
+ const char *first="The opening sentence is complete.";
+ html_text_t page={.utf8=(char *)first,.len=strlen(first)};
+ book_excerpt_observe_slice(&page,0,0,0,page.len,0,(uint32_t)page.len,false);
+ expect(first);
+ const char *last="The last sentence is complete.";
+ page=(html_text_t){.utf8=(char *)last,.len=strlen(last)};
+ for (uint32_t i=1;i<=BOOK_EXCERPT_INTERVAL;++i) {
+  book_excerpt_observe_slice(&page,0,2*i,0,page.len,100*i,100*i+(uint32_t)page.len,true);
+  book_excerpt_observe_slice(&page,0,2*i,0,page.len,100*i,100*i+(uint32_t)page.len,true);
+  if(i<BOOK_EXCERPT_INTERVAL) {assert(s_value.pages==i);expect(first);}
+ }
+ expect(last);
 }
 static void boundaries(void){
  fresh();
@@ -134,9 +149,14 @@ static void boundaries(void){
  char only[128];snprintf(only,sizeof(only),"%s",lines[0]);html_text_t duplicate={.utf8=only,.len=strlen(only)};
  for(unsigned i=1;i<=7;++i)book_excerpt_observe(&duplicate,i,0,duplicate.len,true);
  expect(lines[0]);assert(s_value.pages==BOOK_EXCERPT_INTERVAL);
- book_excerpt_observe(&text,8,paragraphs[4].offset,paragraphs[5].offset,true);expect(lines[4]);
- fresh();fixture();paragraphs[0].heading=true;paragraphs[1].auxiliary=true;paragraphs[2].linked=true;paragraphs[3].image=0;
- book_excerpt_observe(&text,0,0,paragraphs[5].offset,false);expect(lines[4]);fixture();
+ book_excerpt_observe(&text,8,paragraphs[4].start,paragraphs[5].start,true);expect(lines[4]);
+ fresh();fixture();for(unsigned k=0;k<3;++k)paragraphs[k].end_flags|=HTML_SLICE_SKIP;paragraphs[3].end_flags|=HTML_SLICE_IMAGE;
+ book_excerpt_observe(&text,0,0,paragraphs[5].start,false);expect(lines[4]);
+ html_slice_block_t bounds[5];
+ for(size_t i=0;i<5;++i)bounds[i]=(html_slice_block_t){(uint32_t)paragraphs[i].start,
+   (uint32_t)(html_span_end(&paragraphs[i]))|(i<3?HTML_SLICE_SKIP:i==3?HTML_SLICE_IMAGE:0)};
+ const html_text_t compact={.utf8=text.utf8,.len=text.len,.count=5,.slice_blocks=bounds};
+ fresh();book_excerpt_observe(&compact,0,0,paragraphs[5].start,false);expect(lines[4]);fixture();
  fresh();char notices[1024];snprintf(notices,sizeof(notices),"Copyright all rights reserved.\n本书版权归原作者所有。\n%s",lines[1]);
  value=(html_text_t){.utf8=notices,.len=strlen(notices)};book_excerpt_observe(&value,0,0,value.len,false);expect(lines[1]);
  fresh();char invalid[]="\xc0\xaf" "broken ending.\nAn intact sentence.";value=(html_text_t){.utf8=invalid,.len=sizeof(invalid)-1};
@@ -166,9 +186,19 @@ static void boundaries(void){
 static void storage(void){
  fresh();page(0,false);assert(book_excerpt_flush(book));for(unsigned i=1;i<=4;++i)page(i,true);expect(lines[4]);
  fail_write=true;assert(!book_excerpt_flush(book));fail_write=false;expect(lines[4]);assert(s_dirty);assert(book_excerpt_flush(book));disk_expect(lines[4]);
- for(unsigned i=5;i<=8;++i)page(i,true);expect(lines[8]);fail_rename=true;assert(!book_excerpt_flush(book));fail_rename=false;
- // 写入目标失败时，最近已校验副本仍然可读。/ A failed replacement retains the last checked copy.
- disk_expect(lines[4]);
+ for(unsigned i=5;i<=8;++i)page(i,true);expect(lines[8]);
+ unsigned replacements=renames, reused=overwrites;
+ fail_write=true;assert(!book_excerpt_flush(book)&&s_dirty);fail_write=false;
+ assert(overwrites==reused+1&&renames==replacements);disk_expect(lines[4]);
+ for(unsigned i=5;i<=8;++i)page(i,true);fail_rename=true;assert(book_excerpt_flush(book));fail_rename=false;
+ assert(overwrites==reused+2&&renames==replacements);disk_expect(lines[8]);
+ // 截断刚写入的备用副本；短文件走临时路径，即使换名失败也不伤上一次书摘。
+ // Tear the new copy. A short file takes the staging path and a failed rename preserves the previous excerpt.
+ char torn[160],local[1024];book_index_cache_header_t torn_key;
+ assert(book_index_cache_prepare(book,s_tags[s_slot],2,torn,sizeof(torn),&torn_key));mapped(torn,local);
+ assert(!truncate(local,sizeof(torn_key)+7));disk_expect(lines[4]);
+ for(unsigned i=5;i<=8;++i)page(i,true);fail_rename=true;assert(!book_excerpt_flush(book));fail_rename=false;
+ assert(renames==replacements+1);disk_expect(lines[4]);
  for(unsigned i=5;i<=8;++i)page(i,true);assert(book_excerpt_flush(book));expect(lines[8]);
  char path[160],mapped_path[1024];book_index_cache_header_t key;assert(book_index_cache_prepare(book,s_tags[s_slot],2,path,sizeof(path),&key));mapped(path,mapped_path);
  FILE *file=fopen(mapped_path,"r+b");assert(file);assert(!fseek(file,sizeof(key)+sizeof(uint32_t),SEEK_SET));fputc(0xff,file);fclose(file);disk_expect(lines[4]);
@@ -180,16 +210,39 @@ static void storage(void){
  book_excerpt_begin("/flash/book.txt");page(0,false);assert(!book_excerpt_load(NULL,out));assert(!book_excerpt_load(book,NULL));
  puts("PASS: deferred IO, alternate-copy write/rename/corruption recovery, legacy migration, book isolation and changed-source invalidation");
 }
-int main(int argc,char **argv){assert(argc==2);root=argv[1];touch_book(book);fixture();cadence();reflow();clipped_periods();boundaries();storage();}
+typedef struct {char *bytes;size_t length;unsigned reads;char buffer[32768+5];} bounded_excerpt_t;
+static const char *read_excerpt_window(const void *ctx,size_t a,size_t b) {
+ bounded_excerpt_t *w=(bounded_excerpt_t *)ctx;
+ assert(a>0&&a<b&&b<=w->length&&b-a<=sizeof(w->buffer));
+ ++w->reads;memcpy(w->buffer,w->bytes+a,b-a);return w->buffer;
+}
+static void bounded_source(void) {
+ fresh();bounded_excerpt_t w={0};
+ const size_t prefix=48*1024;
+ w.length=prefix+strlen(lines[0]);w.bytes=malloc(w.length);assert(w.bytes);
+ memset(w.bytes,' ',prefix);w.bytes[prefix-1]='\n';memcpy(w.bytes+prefix,lines[0],strlen(lines[0]));
+ const book_excerpt_source_t source={.context=&w,.length=w.length,.window=read_excerpt_window};
+ unsigned before=io_count;
+ book_excerpt_observe_source(&source,0,0,0,w.length,0,(uint32_t)w.length,false);
+ assert(io_count==before&&w.reads==1);expect(lines[0]);free(w.bytes);
+ puts("PASS: excerpt reads only a capped tail plus punctuation context and never borrows the complete source");
+}
+int main(int argc,char **argv){assert(argc==2);root=argv[1];touch_book(book);fixture();cadence();reflow();clipped_periods();boundaries(); sliced();bounded_source();storage();}
 '''
 
 BOOK = ROOT / "main/apps/app_book.c"
+CONTROLLER = ROOT / "main/apps/reader_controller.c"
 present = function("present", BOOK)
 assert present.index("reader_present_output") < present.index("reader_prefetch_end") < present.index("reader_excerpt_presented")
-save = function("save_progress", BOOK)
-assert save.index("return;") < save.index("book_excerpt_flush") < save.index("pending_find")
+save_page = function("save_progress", BOOK)
+assert "reader_controller_save_progress(&s_checkpoint,&s_reader_session,s_view!=OPENING && s_text," in save_page
+save = function("reader_controller_save_progress", CONTROLLER)
+assert save.index("book_layout_page_is_hidden_image") < save.index("return false;") < save.index("book_excerpt_flush")
+assert save.index("book_excerpt_flush") < save.index("reader_progress_watch_ready") < save.index("measure(")
 release = function("free_book", BOOK)
-assert release.index("book_excerpt_flush") < release.index("book_excerpt_reset") < release.index("reader_session_close")
+assert release.index("book_excerpt_flush") < release.index("book_excerpt_reset") < release.index("reader_controller_close_document")
+close_document = function("reader_controller_close_document", CONTROLLER)
+assert close_document.index("reader_prefetch_discard") < close_document.index("reader_session_release_layout") < close_document.index("reader_session_close")
 lost = function("book_on_media_lost", BOOK)
 assert lost.index("cancel_auto_resume") < lost.index("book_excerpt_reset") < lost.index("save_progress") < lost.index("free_book")
 GATE = r'''
@@ -200,9 +253,11 @@ GATE = r'''
 typedef struct {int x,y,width,height;} EpdRect;
 enum {EPD_DRAW_SUCCESS,EPD_DRAW_FAILED,READING,SHELF,READER_PANEL_NONE,READER_PANEL_TOOLS,
       APP_REDRAW_PAGE,APP_REDRAW_FULL,APP_REDRAW_AREA};
-static struct {struct {size_t chapter,page;} position;} s_reader_session={.position={2,1}};
+typedef struct {struct {size_t chapter,page;} position;bool compatible;} reader_session_t;
+static reader_session_t s_reader_session={.position={2,1}};
 static html_text_t content;
 static const html_text_t *reader_session_content(const void *session){assert(session==&s_reader_session);return &content;}
+static uint32_t observed_slice=UINT32_MAX;
 static bool s_excerpt_forward,tools_band,s_toolbar,s_clear_confirm,s_landscape_notice_open;
 static struct {bool active;} s_dictionary_selection;
 static struct {bool open;} s_dictionary_view;
@@ -213,21 +268,34 @@ static const char *s_text="body";
 static size_t s_jump_page=1,s_jump_offset=SIZE_MAX,body_start;
 static EpdRect s_area;
 static const struct {EpdRect body_area;} output_request={.body_area={10,20,100,200}};
-static size_t book_layout_page_start_offset(size_t page){return page*100;}
-static size_t book_layout_page_text_start_offset(size_t page){assert(page==1);return body_start;}
+static size_t book_layout_page_start_offset(size_t page){return page==1?body_start:page*100;}
 static int book_layout_page_image_count(size_t page){assert(page==1);return images;}
 static int book_layout_page_image(size_t page){assert(page==1);return fallback_image;}
 static unsigned observations;
 static bool observed_forward;
+static html_text_t legacy={.utf8="legacy",.len=6};
+static bool book_layout_slice_legacy_range(uint32_t *a,uint32_t *b){*a+=800;*b+=800;return true;}
+static bool book_layout_slice_is_identity(void){return false;}
 static void book_excerpt_observe(const html_text_t *text,size_t chapter,size_t begin,size_t end,bool forward){
  size_t expected=s_jump_offset!=SIZE_MAX&&s_jump_offset>body_start?s_jump_offset:body_start;
- assert(text==&content&&chapter==2&&begin==expected&&end==200);
+ if(text==&legacy)assert(chapter==2&&begin==expected+800&&end==1000);
+ else assert(text==&content&&chapter==2&&begin==expected&&end==200);
  observed_forward=forward;++observations;
 }
+static bool reader_session_has_legacy_slice(const reader_session_t *session){return session->compatible;}
+static void reader_session_observe_legacy_excerpt(const reader_session_t *session,uint32_t a,uint32_t b,bool forward){
+ assert(session->position.chapter==2&&session->compatible);
+ book_excerpt_observe(&legacy,session->position.chapter,a,b,forward);
+}
+static bool book_layout_slice_text_offset(uint32_t local,uint32_t *logical){*logical=1000+local;return true;}
+static void book_excerpt_observe_slice(const html_text_t *text,size_t chapter,uint32_t slice,size_t begin,size_t end,uint32_t a,uint32_t b,bool forward){
+ assert(a==1000+begin&&b==1000+end);observed_slice=slice;book_excerpt_observe(text,chapter,begin,end,forward);
+}
 '''
-GATE += "\n".join(function(name, BOOK) for name in
-                  ("reader_page_offset", "reader_excerpt_start", "reader_excerpt_presented"))
-GATE += "\n" + function("reader_image_slots", BOOK)
+GATE += "\n".join(function(name, CONTROLLER) for name in ("excerpt_begin", "reader_controller_excerpt_observe"))
+GATE += "\n" + "\n".join(function(name, BOOK) for name in
+                  ("reader_page_offset", "reader_excerpt_slice", "reader_excerpt_presented"))
+GATE += "\n" + function("reader_image_slots", ROOT / "main/book/reader_art.c")
 GATE += "\nstatic void confirmed(void){\n" + present[present.index("    const bool reader_frame_ok"):present.index("    s_reader_text_frame =")] + "}\n"
 GATE += r'''
 int main(void){
@@ -261,6 +329,14 @@ int main(void){
   assert(observations-before==(unsigned)eligible&&!s_excerpt_forward);
   if(eligible)assert(observed_forward==(scenario!=14));
  }
+ body_start=100;s_jump_offset=120;
+ reader_controller_excerpt_observe(&s_reader_session,3,1,120,true);
+ assert(observed_slice==3&&observed_forward);
+ observed_slice=UINT32_MAX;
+ unsigned prior=observations;
+ s_reader_session.compatible=true;
+ reader_controller_excerpt_observe(&s_reader_session,3,1,120,true);
+ assert(observed_slice==UINT32_MAX && observed_forward && observations==prior+1);
  puts("PASS: actual output gate rejects errors, overlays, images, partial regions and title-only pages; prefetch joins before observation and saves precede release");
 }
 '''
@@ -275,8 +351,7 @@ static size_t s_jump_page,s_jump_offset=SIZE_MAX,s_selected_toc;
 static bool s_excerpt_forward,load_failed,empty_landing;
 static int s_reader_panel,s_view;
 static const char *s_text="body";
-static size_t book_layout_page_start_offset(size_t page){return empty_landing?0:page<text.count?paragraphs[page].offset:text.len;}
-static size_t book_layout_page_text_start_offset(size_t page){return book_layout_page_start_offset(page);}
+static size_t book_layout_page_start_offset(size_t page){return empty_landing?0:page<text.count?paragraphs[page].start:text.len;}
 static size_t book_chapter_count(void){return 10;}
 static size_t book_navigation_chapter(size_t target){return target;}
 static const char *book_navigation_anchor(size_t target){(void)target;return NULL;}
@@ -301,53 +376,65 @@ static bool load_chapter_at(app_ctx_t *ctx,size_t chapter,size_t offset,bool las
  s_reader_session.position.chapter=chapter;s_reader_session.position.page=offset;s_jump_offset=SIZE_MAX;return true;
 }
 static bool load_chapter(app_ctx_t *ctx,size_t chapter,size_t offset,bool last){return load_chapter_at(ctx,chapter,offset,last,NULL,SIZE_MAX);}
-typedef struct {size_t chapter,byte_off;} reader_bookmark_entry_t;
+typedef struct {struct {size_t chapter,byte_off;} mark;} reader_bookmarks_target_t;
+static unsigned bookmark_landing_errors;
+static void reader_bookmarks_landing_failed(const void *session){assert(session==&s_reader_session);++bookmark_landing_errors;}
+static bool use_legacy_shadow;
+static bool book_layout_slice_legacy_range(uint32_t *a,uint32_t *b){
+ if(!use_legacy_shadow)return false;
+ *a+=800;*b+=800;return true;
+}
+static bool book_layout_slice_text_offset(uint32_t local,uint32_t *logical){*logical=1000+local;return true;}
 '''
-NAV += "\n".join(function(name, BOOK) for name in
-                 ("reader_page_offset", "reader_excerpt_start", "reader_excerpt_reposition"))
+NAV += "\n".join(function(name, CONTROLLER) for name in ("excerpt_begin", "reader_controller_excerpt_reposition"))
+NAV += "\n" + "\n".join(function(name, BOOK) for name in
+                 ("reader_page_offset", "reader_excerpt_slice", "reader_excerpt_reposition"))
 NAV += "\n" + function("reader_toc_select", BOOK)
-panel = function("reader_panel_action", BOOK)
-start = panel.index("                    else if (mark.chapter < book_chapter_count()")
-NAV += "\nstatic void bookmark_jump(app_ctx_t *ctx,reader_bookmark_entry_t mark){if(false){}\n"
-NAV += panel[start:panel.index("\n                }", start)] + "\n}\n"
+NAV += "\n" + function("reader_bookmark_land", BOOK) + "\n"
 NAV += r'''
 int main(int argc,char **argv){
  assert(argc==2);root=argv[1];touch_book(book);fixture();app_ctx_t ctx={0};
  for(unsigned bookmark=0;bookmark<2;++bookmark)for(unsigned reopen=0;reopen<2;++reopen){
   fresh();page(0,false);for(unsigned i=1;i<=3;++i)page(i,true);assert(s_value.pages==3);
   s_excerpt_forward=true;unsigned before=io_count;
-  if(bookmark)bookmark_jump(&ctx,(reader_bookmark_entry_t){.chapter=2,.byte_off=0});
+  if(bookmark)reader_bookmark_land(&ctx,&(reader_bookmarks_target_t){.mark={.chapter=2,.byte_off=0}});
   else assert(reader_toc_select(&ctx,2)==APP_REDRAW_PAGE);
   assert(io_count>before&&!s_excerpt_forward);expect(lines[0]);
   assert(s_value.pages==0&&!s_visible&&s_value.chapter==2);
   if(reopen){book_excerpt_begin(book);expect(lines[0]);assert(!s_visible&&s_value.pages==0);}
   // 跳到图页后不观察落点，后续必须重新前进四个合格正文页。/ Rejected image landings never inherit the old three-page interval.
   for(unsigned i=1;i<=4;++i){
-   unsigned count=io_count;book_excerpt_observe(&text,2,paragraphs[i].offset,book_layout_page_start_offset(i+1),true);
+   unsigned count=io_count;book_excerpt_observe(&text,2,paragraphs[i].start,book_layout_page_start_offset(i+1),true);
    assert(io_count==count);expect(lines[i<4?0:4]);
   }
  }
  for(unsigned bookmark=0;bookmark<2;++bookmark){
   fresh();page(0,false);for(unsigned i=1;i<=3;++i)page(i,true);load_failed=true;
-  if(bookmark)bookmark_jump(&ctx,(reader_bookmark_entry_t){.chapter=2,.byte_off=0});else (void)reader_toc_select(&ctx,2);
-  assert(s_value.pages==3);load_failed=false;
+  if(bookmark)reader_bookmark_land(&ctx,&(reader_bookmarks_target_t){.mark={.chapter=2,.byte_off=0}});else (void)reader_toc_select(&ctx,2);
+  assert(s_value.pages==3 && bookmark_landing_errors==bookmark);load_failed=false;
  }
  fresh();page(0,false);for(unsigned i=1;i<=3;++i)page(i,true);
  s_reader_session.position.chapter=0;s_reader_session.position.page=1;
  unsigned before=io_count;reader_excerpt_reposition();assert(io_count==before&&s_value.pages==0&&!s_visible);
  assert(book_excerpt_flush(book));book_excerpt_begin(book);expect(lines[0]);
- for(unsigned i=2;i<=5;++i){book_excerpt_observe(&text,0,paragraphs[i].offset,book_layout_page_start_offset(i+1),true);expect(lines[i<5?0:5]);}
+ for(unsigned i=2;i<=5;++i){book_excerpt_observe(&text,0,paragraphs[i].start,book_layout_page_start_offset(i+1),true);expect(lines[i<5?0:5]);}
  // 折叠全部标题的成功落点可有空范围，也必须保存重新累计的起点。/ A title-only landing has an empty range and must still restart cadence durably.
  fresh();page(0,false);for(unsigned i=1;i<=3;++i)page(i,true);
  empty_landing=true;assert(reader_toc_select(&ctx,2)==APP_REDRAW_PAGE);empty_landing=false;
  assert(s_value.chapter==2&&s_value.pages==0&&!s_visible);book_excerpt_begin(book);
  expect(lines[0]);assert(s_value.chapter==2&&s_value.pages==0);
- for(unsigned i=1;i<=4;++i){book_excerpt_observe(&text,3,paragraphs[i].offset,book_layout_page_start_offset(i+1),true);expect(lines[i<4?0:4]);}
+ for(unsigned i=1;i<=4;++i){book_excerpt_observe(&text,3,paragraphs[i].start,book_layout_page_start_offset(i+1),true);expect(lines[i<4?0:4]);}
  // 无旧句时，导航锚点本身不代表显示，首次真实显示仍可摘句。/ An anchor never selects; the first actual frame may select without a prior quote.
- fresh();before=io_count;book_excerpt_reposition(0,0,paragraphs[1].offset);assert(io_count==before);
+ fresh();before=io_count;book_excerpt_reposition(0,0,paragraphs[1].start);assert(io_count==before);
  char out[BOOK_EXCERPT_CAP];assert(!book_excerpt_load(book,out));
  assert(book_excerpt_flush(book));book_excerpt_begin(book);page(0,false);expect(lines[0]);
  assert(s_dirty&&book_excerpt_flush(book));disk_expect(lines[0]);
+ use_legacy_shadow=true;reader_controller_excerpt_reposition(2,3,1,book_layout_page_start_offset(1),true);
+ assert(s_value.chapter==2 && s_value.begin==800+book_layout_page_start_offset(1) && s_value.end==800+book_layout_page_start_offset(2));
+ use_legacy_shadow=false;reader_controller_excerpt_reposition(3,3,1,book_layout_page_start_offset(1),true);
+ assert(s_value.chapter==2 && s_value.begin==800+book_layout_page_start_offset(1));
+ reader_controller_excerpt_reposition(3,3,1,book_layout_page_start_offset(1),false);
+ assert(s_value.chapter==3 && s_value.begin==1000+book_layout_page_start_offset(1));
  puts("PASS: actual TOC/bookmark jumps and reverse anchors reset cadence across rejected landings/reopens; failed loads preserve cadence");
 }
 '''
@@ -359,7 +446,7 @@ with tempfile.TemporaryDirectory(prefix="book-excerpt-") as directory:
     source.write_text(UNIT)
     subprocess.run(compiler + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                               "-I" + str(ROOT / "main/book"), "-I" + str(ROOT / "tools/html_text_stubs"),
-                              str(source), "-o", str(binary)], env=env, check=True)
+                              str(source), str(ROOT / "main/reader_engine/re_utf8_scalar.c"), "-o", str(binary)], env=env, check=True)
     subprocess.run([str(binary), str(work)], env=env, check=True)
     source.write_text(GATE)
     subprocess.run(compiler + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
@@ -369,6 +456,6 @@ with tempfile.TemporaryDirectory(prefix="book-excerpt-") as directory:
     source.write_text(NAV)
     subprocess.run(compiler + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-fsanitize=address,undefined",
                               "-I" + str(ROOT / "main/book"), "-I" + str(ROOT / "tools/html_text_stubs"),
-                              str(source), "-o", str(binary)], env=env, check=True)
+                              str(source), str(ROOT / "main/reader_engine/re_utf8_scalar.c"), "-o", str(binary)], env=env, check=True)
     subprocess.run([str(binary), str(work)], env=env, check=True)
     subprocess.run(["python3", str(ROOT / "tools/test_home_recent.py")], env=env, check=True)

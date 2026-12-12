@@ -93,7 +93,7 @@ static esp_err_t legacy(
                ? ESP_OK
                : ESP_ERR_INVALID_STATE;
 }
-static bool decode(const uint8_t* data, book_progress_t* out) {
+static bool decode(const uint8_t* data, size_t len, book_progress_t* out) {
     if (data[14] < BOOK_READER_PX_MIN || data[14] > BOOK_READER_PX_MAX || data[15] > 100)
         return false;
     *out = (book_progress_t){ .file_size = get32(data + 4),
@@ -101,7 +101,8 @@ static bool decode(const uint8_t* data, book_progress_t* out) {
                               .byte_off = get32(data + 10),
                               .px = data[14],
                               .pct = data[15],
-                              .last_open_s = data[3] == 2 ? get32(data + 16) : 0 };
+                              .last_open_s = data[3] >= 2 ? get32(data + 16) : 0 };
+    out->has_position = progress_record_position(data, len, &out->position);
     return true;
 }
 bool book_progress_load_handle(uintptr_t h, const char* path, uint32_t size, book_progress_t* out) {
@@ -118,7 +119,7 @@ bool book_progress_load_handle(uintptr_t h, const char* path, uint32_t size, boo
         progress_key(path, key);
         e = legacy((nvs_handle_t)h, key, path, data, &len);
     }
-    return e == ESP_OK && get32(data + 4) == size && decode(data, out);
+    return e == ESP_OK && get32(data + 4) == size && decode(data, len, out);
 }
 bool book_progress_load(const char* path, uint32_t size, book_progress_t* out) {
     nvs_handle_t h = 0;
@@ -134,12 +135,11 @@ typedef struct {
 } walk_t;
 static esp_err_t visit_row(const char* key, const uint8_t* data, size_t len, void* ctx) {
     (void)key;
-    (void)len;
     walk_t* w = ctx;
     const char* path = (const char*)data + HEADER_SIZE;
     if (book_file_path_is_highlight_export(path)) return ESP_OK;
     book_progress_t value;
-    if (decode(data, &value) && !w->visit(path, &value, w->ctx)) {
+    if (decode(data, len, &value) && !w->visit(path, &value, w->ctx)) {
         w->stopped = true;
         return ESP_FAIL;
     }
@@ -288,7 +288,7 @@ esp_err_t book_progress_sync_read(const char *path,uint32_t size,book_progress_t
     if(e==ESP_ERR_NVS_NOT_FOUND)h=0;else if(e!=ESP_OK)return e;
     uint8_t data[RECORD_CAP];size_t len;e=read_owned(h,path,data,&len);if(h)nvs_close(h);
     if(e!=ESP_OK)return e;
-    if(!decode(data,out))return ESP_ERR_INVALID_STATE;
+    if(!decode(data, len, out))return ESP_ERR_INVALID_STATE;
     return out->file_size==size?ESP_OK:ESP_ERR_NOT_FOUND;
 }
 esp_err_t book_progress_copy_path(const char* old, const char* next, bool copy) {
@@ -322,11 +322,14 @@ esp_err_t book_progress_copy_path(const char* old, const char* next, bool copy) 
                 from[3] = 2;
                 put32(from + 16, 0);
             }
-            n = strlen(next) + 1;
+            size_t trailer = from[3] == 3 ? RE_XP_WIRE_BYTES : 0;
+            size_t next_len = strlen(next) + 1;
+            if (trailer) memmove(from + HEADER_SIZE + next_len, from + n - trailer, trailer);
+            n = next_len;
             from[22] = (uint8_t)n;
             from[23] = (uint8_t)(n >> 8);
             memcpy(from + HEADER_SIZE, next, n);
-            n += HEADER_SIZE;
+            n += HEADER_SIZE + trailer;
             if (dst == ESP_OK && (n != m || memcmp(from, to, n)))
                 e = ESP_ERR_INVALID_STATE;
             else
@@ -367,6 +370,13 @@ static esp_err_t save_guarded(const char* path, const book_progress_t* progress,
     data[22] = (uint8_t)path_len;
     data[23] = (uint8_t)(path_len >> 8);
     memcpy(data + HEADER_SIZE, path, path_len);
+    size_t row = HEADER_SIZE + path_len;
+    if (progress->has_position) {
+        if (progress->position.fragment != progress->chapter || !re_xpointer_encode(&progress->position, data + row))
+            return ESP_ERR_INVALID_ARG;
+        data[3] = 3;
+        row += RE_XP_WIRE_BYTES;
+    }
     char key[11];
     progress_key(path, key);
     nvs_handle_t h;
@@ -381,9 +391,13 @@ static esp_err_t save_guarded(const char* path, const book_progress_t* progress,
         if (err == ESP_ERR_NOT_FOUND) err = ESP_OK;
         else if (err == ESP_OK) {
             book_progress_t old;
-            if (!decode(raw, &old)) err = ESP_ERR_INVALID_STATE;
+            if (!decode(raw, len, &old)) err = ESP_ERR_INVALID_STATE;
             else if (old.file_size == progress->file_size) {
-                if (old.chapter > progress->chapter || (old.chapter == progress->chapter && old.byte_off >= progress->byte_off)) {
+                uint32_t hint = get32(data + 10);
+                bool upgrade = old.chapter == progress->chapter && old.byte_off == hint &&
+                               progress->has_position && !old.has_position;
+                if (old.chapter > progress->chapter ||
+                    (old.chapter == progress->chapter && old.byte_off >= hint && !upgrade)) {
                     nvs_close(h); return ESP_OK;
                 }
                 sequence = old.last_open_s; data[14] = old.px;
@@ -397,7 +411,7 @@ static esp_err_t save_guarded(const char* path, const book_progress_t* progress,
         if (err == ESP_OK) err = nvs_commit(h);
     }
     put32(data + 16, sequence);
-    if (err == ESP_OK) err = progress_store_put(path,data,HEADER_SIZE + path_len);
+    if (err == ESP_OK) err = progress_store_put(path, data, row);
     if (err == ESP_OK && had) err = erase_legacy(h,key);
     nvs_close(h);
     book_progress_notify_changed();

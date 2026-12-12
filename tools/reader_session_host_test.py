@@ -17,9 +17,8 @@ UNIT = r'''
 #include "reader_session.h"
 #include "book_layout.h"
 
-bool book_layout_build_blocks(const char *text, size_t len, const blk_t *table,
-                              size_t count, EpdRect rect, int px) {
-    (void)text; (void)len; (void)table; (void)count; (void)rect; (void)px;
+bool book_layout_build_doc(const struct re_doc *doc, uint16_t fragment, const html_text_t *chapter, EpdRect rect, int px) {
+    (void)doc; (void)fragment; (void)chapter; (void)rect; (void)px;
     abort();
 }
 void book_layout_free(void) { abort(); }
@@ -70,9 +69,9 @@ static html_text_t chapter(void) {
     const char *html = "<p id='a' style='font-family:test'><a href='#a'>chapter text</a></p><img src='one.png'>";
     html_font_map_t fonts = {.resolve=resolve_font};
     html_text_t next = {0}; size_t offset = 0;
-    assert(html_to_blocks_with_css_target(html, strlen(html), NULL, 0, &fonts,
+    assert(html_to_flow_with_css_target(html, strlen(html), NULL, 0, &fonts,
                                          "a", SIZE_MAX, &offset, &next) == ESP_OK);
-    assert(next.utf8 && next.blocks && next.images && next.image_count == 1);
+    assert(next.utf8 && next.slice_blocks && next.images && next.image_count == 1);
     assert(next.runs && next.run_count && next.links && next.anchors && next.strings);
     return next;
 }
@@ -107,7 +106,7 @@ int main(void) {
         assert(reader_session_content(&first)->utf8 == text && live > 0);
         size_t held = live, held_blocks = blocks;
         html_text_t failed = {0}; html_test_fail_after = 0;
-        assert(html_to_blocks("<p>failure</p>", 14, &failed) == ESP_ERR_NO_MEM);
+        assert(html_to_flow("<p>failure</p>", 14, &failed) == ESP_ERR_NO_MEM);
         html_text_free(&failed); html_test_fail_after = -1;
         assert(reader_session_content(&first)->utf8 == text && live == held && blocks == held_blocks);
         assert(first.position.chapter == 7 && first.position.page == 3);
@@ -143,10 +142,11 @@ with tempfile.TemporaryDirectory() as directory:
              "-I" + str(ROOT / "tools/html_text_stubs"),
              "-I" + str(ROOT / "tools/book_layout_stubs")]
     objects = []
-    for name in ("html_text", "reader_session"):
-        obj = folder / (name + ".o")
+    for source in ["main/book/html_text.c", "main/reader_engine/re_css_lex.c", "main/reader_engine/re_css_match.c", "main/book/reader_session.c",
+                   "main/reader_engine/re_legacy_text.c", "main/reader_engine/re_utf8_scalar.c"]:
+        obj = folder / (Path(source).stem + ".o")
         subprocess.run(flags + ["-Dmalloc=tracked_malloc", "-Drealloc=tracked_realloc",
-                                "-Dfree=tracked_free", "-c", str(ROOT / "main/book" / (name + ".c")),
+                                "-Dfree=tracked_free", "-c", str(ROOT / source),
                                 "-o", str(obj)], check=True)
         objects.append(str(obj))
     subprocess.run(flags + [str(test), *objects, "-o", str(binary)], check=True)

@@ -5,11 +5,12 @@
 #include "book_excerpt.h"
 #include "book_index_cache.h"
 #include "book_path.h"
+#include "../reader_engine/re_utf8_scalar.h"
 #include <stddef.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define EXCERPT_HISTORY 4u
-#define EXCERPT_BUDGET 32768u
 
 typedef struct { uint32_t checksum; char text[BOOK_EXCERPT_CAP]; } legacy_excerpt_t;
 typedef struct {
@@ -24,6 +25,7 @@ static char s_path[BOOK_STORE_PATH_MAX];
 static int s_slot;
 static bool s_dirty, s_visible;
 static size_t s_visible_chapter, s_visible_begin, s_visible_end;
+static uint32_t s_visible_slice;
 static const char *const s_tags[] = {"quote-a", "quote-b"};
 
 static uint32_t hash_bytes(const void *data, size_t len) {
@@ -76,18 +78,19 @@ static bool read_legacy(const char *source, char out[BOOK_EXCERPT_CAP]) {
     return ok;
 }
 
-static bool source_matches(const char *source) {
-    char path[160]; book_index_cache_header_t key;
+// 路径逐字节比较，缓存哈希包含槽名，不能用 A 槽哈希校验 B 槽。
+// Compare the entire path. Cache hashes include the slot tag, so A's hash cannot validate B.
+static bool current_slot(const char *source, unsigned slot, char path[160], book_index_cache_header_t *key) {
     return source && s_path[0] && !strcmp(source, s_path) &&
-        book_index_cache_prepare(source, s_tags[0], 2, path, sizeof(path), &key) &&
-        key.source_size == s_source.source_size && key.modified == s_source.modified &&
-        key.path_hash == s_source.path_hash;
+        book_index_cache_prepare(source, s_tags[slot], 2, path, 160, key) &&
+        key->source_size == s_source.source_size && key->modified == s_source.modified;
 }
 
 bool book_excerpt_load(const char *source, char out[BOOK_EXCERPT_CAP]) {
     if (!out) return false;
     out[0] = 0;
-    if (source_matches(source)) {
+    char path[160]; book_index_cache_header_t key;
+    if (current_slot(source, 0, path, &key)) {
         memcpy(out, s_value.text, sizeof(s_value.text));
         return out[0] != 0;
     }
@@ -123,15 +126,6 @@ void book_excerpt_reposition(size_t chapter, size_t begin, size_t end) {
     s_value.pages = 0; s_visible = false; s_dirty = true;
 }
 
-static unsigned decode(const char *s, size_t remain, uint32_t *cp) {
-    unsigned c=(uint8_t)s[0], n=c<128?1:c>=0xc2&&c<=0xdf?2:c<=0xef&&c>=0xe0?3:c>=0xf0&&c<=0xf4?4:0;
-    if (!n || n>remain) return 0;
-    *cp=c & (n==1?127:n==2?31:n==3?15:7);
-    for (unsigned i=1;i<n;++i) { if (((uint8_t)s[i]&0xc0)!=0x80) return 0; *cp=(*cp<<6)|((uint8_t)s[i]&63); }
-    if ((n==2&&*cp<128)||(n==3&&*cp<0x800)||(n==4&&*cp<0x10000)||(*cp>=0xd800&&*cp<=0xdfff)||*cp>0x10ffff) return 0;
-    return n;
-}
-
 static bool terminator(uint32_t cp) {
     return cp == 0x3002 || cp == 0xff01 || cp == 0xff1f || cp == '!' || cp == '?';
 }
@@ -141,7 +135,7 @@ static bool starts_sentence(const char *text, size_t begin) {
     size_t previous = begin - 1;
     while (previous && ((uint8_t)text[previous] & 0xc0) == 0x80) --previous;
     uint32_t cp;
-    return decode(text + previous, begin - previous, &cp) &&
+    return re_utf8_read_scalar(text + previous, begin - previous, &cp) &&
         (terminator(cp) || cp == '\n' || cp == '\r');
 }
 
@@ -172,7 +166,7 @@ static bool usable(const char *text) {
 static void sentence(const char *s, size_t len, size_t available, bool boundary, char *out, unsigned *best) {
     size_t start = 0; unsigned units = 0, chars = 0;
     for (size_t i = 0; i < len;) {
-        uint32_t cp; unsigned n = decode(s + i, len - i, &cp);
+        uint32_t cp; unsigned n = re_utf8_read_scalar(s + i, len - i, &cp);
         if (!n || !cp) { ++i; start = i; units = chars = 0; boundary = false; continue; }
         if (cp == '\n' || cp == '\r') { i += n; start = i; units = chars = 0; boundary = true; continue; }
         if (!chars && (cp <= 32 || cp == 0x3000 || cp == 0x201c || cp == 0x2018 || cp == '"' || cp == '\'')) {
@@ -195,44 +189,68 @@ static void sentence(const char *s, size_t len, size_t available, bool boundary,
     }
 }
 
-static bool select_sentence(const html_text_t *text, size_t begin, size_t end, char *out) {
-    if (end - begin > EXCERPT_BUDGET) begin = end - EXCERPT_BUDGET;
+static const char *borrow_excerpt_window(const void *ctx,size_t begin,size_t end) {
+    const html_text_t *text=ctx;
+    return text->utf8 && begin<end && end<=text->len?text->utf8+begin:NULL;
+}
+static bool borrow_excerpt_paragraph(const void *ctx,size_t index,size_t *begin,size_t *end) {
+    const html_text_t *text=ctx;
+    if (index>=text->count || text->count>HTML_TEXT_MAX_BLOCKS) return false;
+    if (!text->slice_blocks) return false;
+    const html_slice_block_t *span=&text->slice_blocks[index];
+    if (span->end_flags&(HTML_SLICE_IMAGE|HTML_SLICE_SKIP)) return false;
+    *begin=span->start;
+    *end=html_span_end(span);
+    return *begin<*end && *end<=text->len;
+}
+book_excerpt_source_t book_excerpt_text_source(const html_text_t *text) {
+    if (!text) return (book_excerpt_source_t){0};
+    return (book_excerpt_source_t){text,text->len,text->count,borrow_excerpt_window,borrow_excerpt_paragraph};
+}
+
+static void scan_excerpt_range(const book_excerpt_source_t *text,size_t lo,size_t hi,size_t stop,
+    bool paragraph_start,char *out,unsigned *best) {
+    // 只前看一个字节判断英文点号，向后最多读一个 UTF-8 标量判句首。
+    // Peek one byte for an English period and look back at most one UTF-8 scalar for a sentence start.
+    const size_t from=paragraph_start?lo:lo>BOOK_EXCERPT_LOOKBEHIND?lo-BOOK_EXCERPT_LOOKBEHIND:0u;
+    const char *bytes=text->window(text->context,from,hi+(hi<stop));
+    if (bytes) sentence(bytes+(lo-from),hi-lo,stop-lo,
+        paragraph_start || starts_sentence(bytes,lo-from),out,best);
+}
+static bool select_sentence(const book_excerpt_source_t *text,size_t begin,size_t end,char *out) {
+    if (end - begin > BOOK_EXCERPT_SCAN_BYTES) begin = end - BOOK_EXCERPT_SCAN_BYTES;
     unsigned best = 0; out[0] = 0;
-    if (!text->count) sentence(text->utf8 + begin, end - begin, text->len - begin,
-        starts_sentence(text->utf8, begin), out, &best);
-    else if (text->blocks && text->count <= HTML_TEXT_MAX_BLOCKS) {
-        for (size_t i = 0; i < text->count; ++i) {
-            const blk_t *b = &text->blocks[i];
-            if (b->heading || b->auxiliary || b->linked || b->image >= 0 || b->offset >= end) continue;
-            size_t limit = b->len > text->len - b->offset ? text->len : b->offset + b->len;
-            size_t lo = b->offset > begin ? b->offset : begin;
-            size_t hi = limit < end ? limit : end;
-            if (lo < hi) sentence(text->utf8 + lo, hi - lo, limit - lo,
-                lo == b->offset || starts_sentence(text->utf8, lo), out, &best);
+    if (!text->paragraphs) scan_excerpt_range(text,begin,end,text->length,!begin,out,&best);
+    else if (text->paragraph && text->paragraphs<=HTML_TEXT_MAX_BLOCKS) {
+        for (size_t i=0;i<text->paragraphs;++i) {
+            size_t start,limit;
+            if (!text->paragraph(text->context,i,&start,&limit) || start>=limit || limit>text->length) continue;
+            size_t lo=start>begin?start:begin,hi=limit<end?limit:end;
+            if (lo<hi) scan_excerpt_range(text,lo,hi,limit,lo==start,out,&best);
         }
     }
     return out[0] != 0;
 }
 
-void book_excerpt_observe(const html_text_t *text, size_t chapter, size_t begin, size_t end, bool forward) {
-    if (!s_path[0] || !text || !text->utf8 || !text->len || text->len > UINT32_MAX || chapter > UINT32_MAX) return;
-    if (end > text->len) end = text->len;
-    if (begin >= end) return;
-    bool same = s_value.positioned && chapter == s_value.chapter && begin < s_value.end && end > s_value.begin;
-    bool changed = !s_value.positioned || chapter != s_value.chapter || begin != s_value.begin || end != s_value.end;
+void book_excerpt_observe_source(const book_excerpt_source_t *text,size_t chapter,uint32_t slice,size_t begin,size_t end,
+    uint32_t logical_begin,uint32_t logical_end,bool forward) {
+    if (!s_path[0] || !text || !text->window || !text->length || text->length>UINT32_MAX || chapter>UINT32_MAX) return;
+    if (begin>=end || end>text->length || logical_begin>=logical_end) return;
+    bool same = s_value.positioned && chapter == s_value.chapter && logical_begin < s_value.end && logical_end > s_value.begin;
+    bool changed = !s_value.positioned || chapter != s_value.chapter || logical_begin != s_value.begin || logical_end != s_value.end;
     bool was_visible = s_visible;
-    bool contiguous = was_visible && chapter == s_visible_chapter && begin >= s_visible_begin && begin <= s_visible_end;
+    bool contiguous = was_visible && chapter == s_visible_chapter && slice==s_visible_slice && begin >= s_visible_begin && begin <= s_visible_end;
     if (!contiguous) s_visible_begin = begin;
-    s_visible = true; s_visible_chapter = chapter; s_visible_end = end;
+    s_visible = true; s_visible_chapter = chapter; s_visible_end = end; s_visible_slice=slice;
     bool advanced = s_value.positioned && forward &&
-        (chapter > s_value.chapter || (chapter == s_value.chapter && begin >= s_value.end));
+        (chapter > s_value.chapter || (chapter == s_value.chapter && logical_begin >= s_value.end));
     if (!same) {
         if (advanced) { if (s_value.pages < BOOK_EXCERPT_INTERVAL) ++s_value.pages; }
         else s_value.pages = 0;
     }
     // 重排也更新当前边界，避免后续翻页仍与旧大页比较。/ Keep reflowed bounds current for the next real turn.
     s_value.positioned = 1; s_value.chapter = (uint32_t)chapter;
-    s_value.begin = (uint32_t)begin; s_value.end = (uint32_t)end;
+    s_value.begin=logical_begin; s_value.end=logical_end;
     if (changed) s_dirty = true;
     if (same && (s_value.text[0] || (!changed && was_visible))) return;
     if (s_value.text[0] && s_value.pages < BOOK_EXCERPT_INTERVAL) return;
@@ -245,17 +263,47 @@ void book_excerpt_observe(const html_text_t *text, size_t chapter, size_t begin,
     s_visible_begin = begin;
 }
 
+void book_excerpt_observe_slice(const html_text_t *text,size_t chapter,uint32_t slice,size_t begin,size_t end,
+    uint32_t logical_begin,uint32_t logical_end,bool forward) {
+    if (!text || !text->utf8) return;
+    const book_excerpt_source_t source=book_excerpt_text_source(text);
+    book_excerpt_observe_source(&source,chapter,slice,begin,end,logical_begin,logical_end,forward);
+}
+
+void book_excerpt_observe(const html_text_t *text,size_t chapter,size_t begin,size_t end,bool forward) {
+    if (text && end>text->len) end=text->len;
+    if (end<=UINT32_MAX && begin<end)
+        book_excerpt_observe_slice(text,chapter,0,begin,end,(uint32_t)begin,(uint32_t)end,forward);
+}
+
 bool book_excerpt_flush(const char *source) {
     if (!s_dirty) return true;
-    if (!source_matches(source)) return false;
+    unsigned slot = s_slot == 0 ? 1 : 0;
+    char path[160], temp[176]; book_index_cache_header_t key;
+    if (!current_slot(source, slot, path, &key)) return false;
     excerpt_t value = s_value;
     if (!++value.sequence) ++value.sequence;
     value.checksum = record_checksum(&value);
-    unsigned slot = s_slot == 0 ? 1 : 0;
-    char path[160], temp[176]; book_index_cache_header_t key;
-    if (!book_index_cache_prepare(source, s_tags[slot], 2, path, sizeof(path), &key)) return false;
-    FILE *file = book_index_cache_open_write(path, &key, temp, sizeof(temp));
-    if (!file || !book_index_cache_finish_write(file, temp, path, fwrite(&value, 1, sizeof(value), file) == sizeof(value))) return false;
+    // 仅覆写已有的等长备用槽，最新校验副本不动；首次写和短文件仍通过临时文件发布。
+    // Overwrite only an equal-sized inactive slot. Keep the latest checked copy intact and stage new or short files.
+    struct stat st;
+    if (s_slot >= 0 && !stat(path, &st) && S_ISREG(st.st_mode) && st.st_size == (off_t)(sizeof(key) + sizeof(value))) {
+        FILE *file = fopen(path, "r+b");
+        if (!file) return false;
+        book_index_cache_header_t found;
+        if (fread(&found, 1, sizeof(found), file) == sizeof(found) && !memcmp(&found, &key, sizeof(key))) {
+            bool ok = !fseek(file, sizeof(key), SEEK_SET) &&
+                      fwrite(&value, 1, sizeof(value), file) == sizeof(value) && !fflush(file);
+            if (fclose(file) || !ok) return false;
+            goto saved;
+        }
+        if (fclose(file)) return false;
+    }
+    {
+        FILE *file = book_index_cache_open_write(path, &key, temp, sizeof(temp));
+        if (!file || !book_index_cache_finish_write(file, temp, path, fwrite(&value, 1, sizeof(value), file) == sizeof(value))) return false;
+    }
+saved:
     s_value = value; s_slot = (int)slot; s_dirty = false;
     return true;
 }

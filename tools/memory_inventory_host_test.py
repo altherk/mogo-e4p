@@ -57,7 +57,8 @@ size_t heap_caps_get_allocated_size(void *p){
 void inventory_test_log(const char *tag,const char *format,...){assert(!strcmp(tag,"memory")&&strstr(format,"MEMORY_USAGE"));++logs;}
 static bool reader_busy;
 static unsigned reader_locks,reader_unlocks,font_visits;
-static void *font_source,*tracked_frame;
+static void *font_source,*tracked_frame,*tracked_chapter,*tracked_view,*tracked_bank;
+enum { CHAPTER_BYTES=256, VIEW_BYTES=320, BANK_BYTES=640 };
 bool reader_prefetch_try_lock(void){if(reader_busy)return false;++reader_locks;return true;}
 void reader_prefetch_unlock(void){++reader_unlocks;assert(reader_unlocks==reader_locks);}
 void ttf_font_visit_allocations(void (*visit)(void *,const void *),void *context){
@@ -74,14 +75,17 @@ void mm_get_snapshot(mm_snapshot_t *out){
  for(unsigned i=0;i<MM_POOL_COUNT;++i){out->pool[i].total=1024*1024;out->pool[i].used_bytes=live[i]+4096;
   out->pool[i].free_bytes=out->pool[i].total-out->pool[i].used_bytes;}
  portEXIT_CRITICAL(&allocations_lock);
- if(tracked_frame)out->owner[MM_OWNER_READER].psram_bytes=heap_caps_get_allocated_size(tracked_frame);
+ // 阅读账本只计拥有的物理块；借用储备的候选页不另记。/ The ledger counts owned blocks; a candidate borrowing the bank adds nothing.
+ const void *tracked[]={tracked_frame,tracked_chapter,tracked_view,tracked_bank};
+ for(unsigned i=0;i<sizeof(tracked)/sizeof(*tracked);++i)if(tracked[i])
+  out->owner[MM_OWNER_READER].psram_bytes+=heap_caps_get_allocated_size((void *)tracked[i]);
 }
 struct EpdiyHighlevelState {void *front_fb,*back_fb,*difference_fb,*dirty_lines,*dirty_columns;};
 DISPLAY_VISITOR
 #define UI_GLYPH_SLOTS 256
 static struct {void *bitmap;} *s_glyphs;
 UI_FONT_VISITOR
-static void *s_pages,*s_line,*s_images,*s_page_img_start,*s_gray;
+static void *s_images,*s_gray;
 static struct {void *glyphs;}s_glyph_maps[2];
 void ttf_font_preview_visit_allocations(void (*visit)(void *,const void *),void *context){(void)visit;(void)context;}
 LAYOUT_VISITOR
@@ -125,13 +129,14 @@ int main(void){
  font_source=own(300,MM_POOL_PSRAM);tracked_frame=own(64,MM_POOL_PSRAM);
  s_glyphs=own(UI_GLYPH_SLOTS*sizeof(*s_glyphs),MM_POOL_PSRAM);s_glyphs[17].bitmap=own(80,MM_POOL_PSRAM);
  s_pixels[0]=own(60,MM_POOL_PSRAM);s_pixels[1]=own(82,MM_POOL_PSRAM);
- s_pages=own(12,MM_POOL_PSRAM);s_glyph_maps[0].glyphs=own(11,MM_POOL_INTERNAL);s_gray=own(70,MM_POOL_PSRAM);
+ s_images=own(12,MM_POOL_PSRAM);s_glyph_maps[0].glyphs=own(11,MM_POOL_INTERNAL);s_gray=own(70,MM_POOL_PSRAM);
+ tracked_chapter=own(CHAPTER_BYTES,MM_POOL_PSRAM);tracked_view=own(VIEW_BYTES,MM_POOL_PSRAM);tracked_bank=own(BANK_BYTES,MM_POOL_PSRAM);
  s_jobs=own(BOOK_COVER_JOB_SLOTS*sizeof(*s_jobs),MM_POOL_PSRAM);
  s_jobs[2].result.pixels=own(150,MM_POOL_PSRAM);s_jobs[8].automatic=own(160,MM_POOL_PSRAM);
  s_catalogue=own(170,MM_POOL_PSRAM);s_slots[4].pixels=own(180,MM_POOL_PSRAM);
  now_ms=500;memory_inventory_snapshot(&display,&snapshot);assert(logs==1&&!snapshot.inventory_partial);conserved(&snapshot);
  assert(snapshot.owner[MM_OWNER_SYSTEM].psram_bytes==801&&snapshot.owner[MM_OWNER_SYSTEM].internal_bytes==43);
- assert(snapshot.owner[MM_OWNER_READER].psram_bytes==446&&snapshot.owner[MM_OWNER_READER].internal_bytes==11);
+ assert(snapshot.owner[MM_OWNER_READER].psram_bytes==446+CHAPTER_BYTES+VIEW_BYTES+BANK_BYTES&&snapshot.owner[MM_OWNER_READER].internal_bytes==11);
  assert(snapshot.owner[MM_OWNER_UI_CACHE].psram_bytes==UI_GLYPH_SLOTS*sizeof(*s_glyphs)+222);
  assert(snapshot.owner[MM_OWNER_FILE_JOB].psram_bytes==BOOK_COVER_JOB_SLOTS*sizeof(*s_jobs)+660);
  assert(snapshot.owner[MM_OWNER_UNTRACKED].internal_bytes==4096&&snapshot.owner[MM_OWNER_UNTRACKED].psram_bytes==4096);
@@ -146,8 +151,17 @@ int main(void){
  assert(snapshot.owner[MM_OWNER_UNTRACKED].psram_bytes==4246);
  unsigned before=font_visits;reader_busy=true;memory_inventory_snapshot(&display,&snapshot);
  assert(snapshot.inventory_partial&&font_visits==before&&reader_locks==reader_unlocks);
- assert(snapshot.owner[MM_OWNER_READER].psram_bytes==64&&!snapshot.owner[MM_OWNER_READER].internal_bytes);conserved(&snapshot);
+ assert(snapshot.owner[MM_OWNER_READER].psram_bytes==64+CHAPTER_BYTES+VIEW_BYTES+BANK_BYTES&&!snapshot.owner[MM_OWNER_READER].internal_bytes);conserved(&snapshot);
  reader_busy=false;
+ release(&tracked_view);
+ memory_inventory_snapshot(&display,&snapshot);conserved(&snapshot);
+ assert(snapshot.owner[MM_OWNER_READER].psram_bytes==446+CHAPTER_BYTES+BANK_BYTES);
+ release(&tracked_chapter);release(&s_images);
+ memory_inventory_snapshot(&display,&snapshot);conserved(&snapshot);
+ assert(snapshot.owner[MM_OWNER_READER].psram_bytes==434+BANK_BYTES);
+ release(&tracked_bank);
+ memory_inventory_snapshot(&display,&snapshot);conserved(&snapshot);
+ assert(snapshot.owner[MM_OWNER_READER].psram_bytes==434);
  void *network_buffer=own(128,MM_POOL_PSRAM),*network_stack=own(256,MM_POOL_INTERNAL);
  network_internal=256;network_psram=128;now_ms=5000;memory_inventory_snapshot(&display,&snapshot);
  assert(snapshot.owner[MM_OWNER_NETWORK].internal_bytes==256&&snapshot.owner[MM_OWNER_NETWORK].psram_bytes==128&&logs==2);conserved(&snapshot);
@@ -160,7 +174,7 @@ int main(void){
  assert(!snapshot.inventory_partial&&!snapshot.owner[MM_OWNER_NETWORK].psram_bytes&&!snapshot.owner[MM_OWNER_NETWORK].internal_bytes);
  release(&transferred);release(&s_pixels[0]);release(&s_pixels[1]);
  for(unsigned i=0;i<512;++i)if(allocations[i].ptr){free(allocations[i].ptr);allocations[i].ptr=NULL;}
- puts("PASS: real display/UI/layout/file visitors, live pool attribution, tracked-frame exclusion, handoff/release, busy readers, network lifecycle and 5000 concurrent avatar swaps");
+ puts("PASS: real display/UI/layout/file visitors, live pool attribution, tracked frame/arena/bank exclusion, handoff/release, busy readers, network lifecycle and 5000 concurrent avatar swaps");
 }
 '''
 

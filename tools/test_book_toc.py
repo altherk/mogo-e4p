@@ -18,10 +18,13 @@ void epd_draw_circle(int x,int y,int radius,uint8_t color,uint8_t *fb);
 """,
     "book_source.h": """#pragma once
 #include <stddef.h>
+#include <stdint.h>
 typedef int esp_err_t;
 #define ESP_OK 0
 esp_err_t book_navigation_title(size_t position, char *out, size_t cap);
 size_t book_navigation_chapter(size_t position);
+uint8_t book_navigation_level(size_t position);
+esp_err_t book_navigation_title_cached(size_t position, char *out, size_t cap);
 """,
     "ui_kit.h": """#pragma once
 #include <stdbool.h>
@@ -62,10 +65,16 @@ static int labels;
 static int large_titles,skip_labels,jump_summary,borders,pager_labels,jump_labels;
 static int progress_titles,toc_modal_titles,step_labels,current_badges,selected_dots;
 static size_t nav_shift,seen_sources[8];
-static int seen_count;
+static int seen_count, live_title_reads, arrow_pixels;
+static bool hierarchy;
+static const uint8_t levels[] = {0, 1, 2, 1, 0, 0, 1, 2, 3, 4, 5, 0};
+uint8_t book_navigation_level(size_t i) { return hierarchy && i < sizeof(levels) ? levels[i] : 0; }
 static int title_fits,title_draws,white_titles,gray_cards;
 void epd_fill_rect(EpdRect rect,uint8_t color,uint8_t *fb){(void)rect;(void)color;(void)fb;}
-void ui_fill_rect_fast(EpdRect rect,uint8_t color,uint8_t *fb){epd_fill_rect(rect,color,fb);}
+void ui_fill_rect_fast(EpdRect rect,uint8_t color,uint8_t *fb){
+    if (color == UI_GRAY_BLACK && rect.width <= 13 && rect.height <= 13) ++arrow_pixels;
+    epd_fill_rect(rect,color,fb);
+}
 void epd_fill_circle(int x,int y,int radius,uint8_t color,uint8_t *fb){
     (void)fb;
     if(color==UI_GRAY_BLACK){assert(radius==8 && x==TOC_RIGHT-34 && y>=TOC_ROW_TOP);selected_dots++;}
@@ -113,14 +122,17 @@ bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<
 void ui_hairline(uint8_t *fb,int y,int x,int width,uint8_t gray){(void)fb;(void)y;(void)x;(void)width;(void)gray;}
 void ui_nav_status(uint8_t *fb){(void)fb;}
 void ui_nav_back(uint8_t *fb,int x,int y){(void)fb;(void)x;(void)y;}
-esp_err_t book_navigation_title(size_t position,char *out,size_t cap){
+esp_err_t book_navigation_title_cached(size_t position,char *out,size_t cap){
     size_t index=book_navigation_chapter(position);
     if(seen_count<8)seen_sources[seen_count++]=index;
     const char *name=index==0?"第一章\n重叠\t标题":"普通章节";
     snprintf(out,cap,"%s",name);
     return ESP_OK;
 }
-size_t book_navigation_chapter(size_t position){return position+nav_shift;}
+esp_err_t book_navigation_title(size_t position,char *out,size_t cap){
+    ++live_title_reads; return book_navigation_title_cached(position,out,cap);
+}
+size_t book_navigation_chapter(size_t position){return hierarchy && position == 0 ? SIZE_MAX : position+nav_shift;}
 int main(void){
     assert(book_toc_pages(0)==1 && book_toc_pages(7)==1 && book_toc_pages(8)==2);
     assert(book_toc_hit(58,110,0,8)==BOOK_TOC_BACK);
@@ -158,7 +170,30 @@ int main(void){
     assert(toc_modal_titles==1 && jump_summary==1 && step_labels==4 && gray_cards==0);
     nav_shift=1;seen_count=0;book_toc_render(&fb,"目录",4,1,0,100,"");
     assert(seen_count==4&&seen_sources[0]==1&&seen_sources[3]==4 && selected_dots==2 && gray_cards==0);
-    puts("book_toc: pages, taps, overflow, single-line titles, white black-dot selection and progress/TOC jump modals passed");
+    hierarchy = true;
+    nav_shift = 0;
+    size_t count = sizeof(levels);
+    assert(book_toc_prepare(count,8)==1 && book_toc_visible_count(count)==count);
+    assert(book_toc_hit(60,270,0,count)==BOOK_TOC_TOGGLE_BASE);
+    assert(book_toc_hit(400,270,0,count)==BOOK_TOC_TOGGLE_BASE);
+    assert(book_toc_hit(80,378,0,count)==BOOK_TOC_TOGGLE_BASE-1);
+    assert(book_toc_hit(230,378,0,count)==1);
+    assert(book_toc_toggle(BOOK_TOC_TOGGLE_BASE-1)==0 && book_toc_visible_count(count)==11);
+    assert(book_toc_hit(230,486,0,count)==3);
+    assert(book_toc_toggle(BOOK_TOC_TOGGLE_BASE)==0 && book_toc_visible_count(count)==9);
+    assert(book_toc_hit(230,378,0,count)==4);
+    assert(book_toc_toggle(BOOK_TOC_TOGGLE_BASE)==0 && book_toc_visible_count(count)==11);
+    assert(book_toc_prepare(count,2)==0);
+    assert(book_toc_visible_count(count)==12 && book_toc_hit(230,486,0,count)==2);
+    assert(book_toc_toggle(BOOK_TOC_TOGGLE_BASE-2)==-1);
+    seen_count=0;arrow_pixels=0;
+    book_toc_render(&fb,"目录",count,2,0,42,"");
+    assert(seen_count==7 && seen_sources[0]==SIZE_MAX && seen_sources[2]==2 && arrow_pixels==28);
+    assert(!live_title_reads);
+    assert(book_toc_toggle(BOOK_TOC_TOGGLE_BASE-5)==0 && book_toc_visible_count(count)==7);
+    book_toc_clear();
+    assert(book_toc_prepare(count,8)==1 && book_toc_visible_count(count)==12);
+    puts("book_toc: nested collapse, pure groups, current reveal, original destinations, pure paint and existing modal behavior passed");
     return 0;
 }
 '''
@@ -172,5 +207,5 @@ with tempfile.TemporaryDirectory() as tmp:
     output = directory / "test"
     subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=address,undefined", "-I", str(directory),
-                    "-I", str(SOURCE.parent), str(harness), "-o", str(output)], check=True)
+                    "-I", str(SOURCE.parent), str(harness), str(ROOT / "main/reader_engine/re_toc.c"), "-o", str(output)], check=True)
     subprocess.run([str(output)], check=True)

@@ -69,5 +69,11 @@ static void check_mixed_faces(const char *base_path,const char *other_path){
 }
 '''
 source=source.replace("    unit=unit.replace('int main(int argc,char **argv){',helper+'int main(int argc,char **argv){')", "    unit=unit.replace('int main(int argc,char **argv){',helper+"+repr(extra+mixed)+"+'int main(int argc,char **argv){')\n    unit=unit.replace('unsigned initial_opens=opens;', 'check_positions();unsigned initial_opens=opens;')")
-source=source.replace("    (work / 'test.c').write_text(unit)", "    unit=unit.replace('ttf_font_unload();check_font_memory();', 'ttf_font_unload();check_font_memory();check_mixed_faces(argv[1],argv[2]);')\n    (work / 'test.c').write_text(unit)")
+# 注入 main 的末尾，不匹配独立字形样本也使用的通用清理调用。
+# Hook the end of main, not cleanup also used by independent glyph samples.
+write_unit = "    (work / 'test.c').write_text(unit)"
+end_of_main = '\n puts("PASS: 20 real font-slot cycles'
+assert source.count(write_unit) == source.count(end_of_main) == 1
+source = source.replace(write_unit, "    unit=unit.replace(" + repr(end_of_main) + ", " +
+                        repr('\n check_mixed_faces(argv[1],argv[2]);' + end_of_main) + ",1)\n" + write_unit)
 exec(compile(source,str(ROOT/'tools/title_font_host_test.py'),'exec'),{'__file__':str(ROOT/'tools/title_font_host_test.py'),'__name__':'__main__'})

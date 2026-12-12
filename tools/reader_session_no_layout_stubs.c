@@ -5,9 +5,8 @@
 #include <stdlib.h>
 #include "book_layout.h"
 
-bool book_layout_build_blocks(const char *text, size_t len, const blk_t *blocks,
-                              size_t count, EpdRect rect, int px) {
-    (void)text; (void)len; (void)blocks; (void)count; (void)rect; (void)px;
+bool book_layout_build_doc(const struct re_doc *doc, uint16_t fragment, const html_text_t *chapter, EpdRect rect, int px) {
+    (void)doc; (void)fragment; (void)chapter; (void)rect; (void)px;
     abort();
 }
 void book_layout_free(void) { abort(); }

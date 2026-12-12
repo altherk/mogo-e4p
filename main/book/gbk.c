@@ -6,10 +6,33 @@
  * Frozen: Preserve original byte offsets, replace invalid encoding, never write files.
  */
 #include "gbk.h"
-#include "gbk_table.h"
+#include "book_text_table.h"
+#include "gbk_compact_table.inc"
+static inline uint16_t read_word(const uint8_t *p) { return (uint16_t)(p[0] | (unsigned)p[1]<<8); }
+
+uint16_t book_text_table_read(const uint16_t *offsets,const uint8_t *modes,const uint8_t *data,unsigned index) {
+    const unsigned block=index>>5, inner=index&31u, mode=modes[block];
+    const uint8_t *p=data+offsets[block];
+    if (mode==16) return read_word(p+inner*2u);
+    if (mode==17) {
+        const uint32_t mask=p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;
+        const uint32_t prefix=mask&(UINT32_MAX>>(31u-inner));
+        const unsigned group=(unsigned)__builtin_popcount(prefix)-1u;
+        const uint16_t base=read_word(p+4u+group*2u);
+        const unsigned first=31u-(unsigned)__builtin_clz(prefix);
+        return base?(uint16_t)(base+inner-first):0;
+    }
+    const uint16_t base=read_word(p);
+    if (!mode) return base;
+    const unsigned bit=inner*mode;
+    p+=2+(bit>>3);
+    const uint32_t lane=p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16;
+    return (uint16_t)(base+((lane>>(bit&7u))&((1u<<mode)-1u)));
+}
+
 uint32_t gbk_codepoint(unsigned char a, unsigned char b) {
     if (a < 0x81 || a > 0xfe || b < 0x40 || b > 0xfe || b == 0x7f) return 0xfffd;
-    return s_gbk_table[(a - 0x81) * 190 + b - 0x40 - (b > 0x7f)];
+    return book_text_table_read(s_gbk_offset,s_gbk_mode,s_gbk_payload,(a - 0x81) * 190 + b - 0x40 - (b > 0x7f));
 }
 size_t gbk_to_utf8(const char *src, size_t n, char *dst, size_t cap) {
     size_t out = 0;

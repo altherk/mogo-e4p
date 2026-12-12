@@ -15,7 +15,7 @@ unit=r"""
 #include "ttf_stroke_filter.h"
 typedef struct{int x,y,width,height;}EpdRect;
 static bool ui_rect_hit(EpdRect a,int x,int y){return x>=a.x&&y>=a.y&&x<a.x+a.width&&y<a.y+a.height;}
-"""+function('reader_weight_rect',r/'main/apps/app_book.c')+'\n'+function('reader_weight_step',r/'main/apps/app_book.c')+'\n'+function('reader_weight_value',r/'main/apps/app_book.c')+r"""
+"""+function('reader_weight_rect',r/'main/apps/reader_typography_ui.c')+'\n'+function('reader_weight_step',r/'main/apps/reader_typography_ui.c')+'\n'+function('reader_weight_value',r/'main/apps/reader_typography_ui.c')+r"""
 int main(void){
  uint8_t src[121]={0},out[225];src[5*11+5]=255;
  // 圆形距离扩张保持端点；每个小档位单调加深，空白区不生成薄雾。

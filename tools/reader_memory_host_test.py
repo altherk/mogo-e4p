@@ -26,18 +26,25 @@ UNIT = r'''
 #include "ttf_block_cache.h"
 #include "ttf_glyph_cache.h"
 #define TTF_FONT_SLOTS 3
+#define READER_NATIVE_TEXT_HOST 1
 typedef struct {
  ttf_font_source_t f_source;
  uint8_t *f_file_loca,*f_font_data;
  uint32_t *f_gvar_glyph_off;
  ttf_block_cache_t f_blocks;
+ void *f_stream_boxes;
  ttf_glyph_cache_t f_glyphs;
  bool f_ready,f_data_borrowed;
 } ttf_slot_t;
 static ttf_slot_t s_slots[TTF_FONT_SLOTS];
 static ttf_slot_t s_stashed_slot;
 static bool s_stashed_valid;
-static void *work,*s_catalog,*s_pages,*s_line,*s_images,*s_page_img_start,*s_next_fb,*s_gray;
+static void *work,*s_catalog,*s_images,*s_next_fb,*s_gray;
+enum { CHAPTER_ARENA=311, NEXT_CHAPTER_ARENA=313, VIEW_ARENA=317 };
+typedef struct {struct {size_t committed;} storage;} arena_view_t;
+static struct {arena_view_t chapter;} s_native[2];
+static unsigned s_native_parts;
+static arena_view_t s_bounded_view;
 static struct {void *glyphs;}s_glyph_maps[2];
 static void *s_prep_task;
 static struct {html_text_t content;} s_reader_session;
@@ -82,7 +89,7 @@ static void reader_perf_memory_test(const char *event,const reader_memory_stats_
 }
 #define reader_perf_memory reader_perf_memory_test
 '''
-UNIT=UNIT.replace('SHELF_CONTEXT_DECLARATIONS',declarations())+implementation()
+UNIT = UNIT.replace('SHELF_CONTEXT_DECLARATIONS', declarations()) + implementation()
 for path, name in [
     ('main/font/ttf_font.c', 'visit_slot_allocations'),
     ('main/font/ttf_font.c', 'ttf_font_visit_allocations'),
@@ -93,6 +100,7 @@ for path, name in [
     ('main/book/book_layout.c', 'book_layout_memory_stats'),
     ('main/book/reader_prefetch.c', 'reader_prefetch_memory_stats'),
     ('main/ui/ui_reader_background.c', 'ui_reader_background_memory_stats'),
+    ('main/book/reader_art.c', 'reader_art_memory_bytes'),
     ('main/apps/app_book.c', 'reader_memory_snapshot'),
 ]:
     UNIT += function(name, ROOT / path) + '\n'
@@ -115,7 +123,9 @@ static void check_inventory(void){
  ttf_font_visit_allocations(count_owned,&font);book_layout_visit_allocations(count_owned,&layout);
  ui_reader_background_visit_allocations(count_owned,&background);
  assert(font==captured.font_source+captured.font_tables+captured.font_blocks+captured.font_glyphs+captured.font_work+captured.font_catalog);
- assert(layout==captured.layout&&background==captured.background);
+ // 全局账本记录 Arena；布局访问者只返回直接分配。/ The ledger tracks arenas; the layout visitor only returns direct allocations.
+ const size_t arenas=s_native[0].chapter.storage.committed+s_native[1].chapter.storage.committed+s_bounded_view.storage.committed;
+ assert(layout+arenas==captured.layout&&background==captured.background);
 }
 int main(void){
  reader_memory_snapshot("test");assert(!listed()&&!queries&&!captured.prefetch_worker&&!captured.prefetch_stack_free);
@@ -130,43 +140,55 @@ int main(void){
  s_stashed_valid=true;s_stashed_slot.f_ready=true;s_stashed_slot.f_font_data=own(106);
  s_slots[0].f_source.f_glyf_ram=own(103);s_slots[0].f_source.f_gvar_ram=own(104);
  s_slots[0].f_file_loca=own(105);s_slots[0].f_gvar_glyph_off=own(108);
+ s_stashed_slot.f_stream_boxes=own(81920);
  s_slots[0].f_blocks.f_io_data=own(109);s_slots[0].f_blocks.f_io_run_buf=own(110);
  glyph_entry_t *a=own(sizeof(*a)),*b=own(sizeof(*b));a->bitmap=own(111);a->lru_next=b;
  s_slots[0].f_glyphs.head=a;
  work=own(112);s_catalog=own(113);
- s_pages=own(114);s_line=own(115);s_images=own(116);s_page_img_start=own(117);
+ s_images=own(116);
  s_glyph_maps[0].glyphs=own(32768);s_glyph_maps[1].glyphs=own(32768);
+ // 报告已提交的章节与物化页容量，而非已使用字节。/ Report committed chapter and materialized-view capacity, not used bytes.
+ void *chapter=own(CHAPTER_ARENA),*next_chapter=own(NEXT_CHAPTER_ARENA),*view=own(VIEW_ARENA);
+ s_native_parts=2;s_native[0].chapter.storage.committed=CHAPTER_ARENA;
+ s_native[1].chapter.storage.committed=NEXT_CHAPTER_ARENA;s_bounded_view.storage.committed=VIEW_ARENA;
  s_next_fb=own(118);s_gray=own(119);s_prep_task=borrowed;
  html_text_t *ch=&s_reader_session.content;
- ch->utf8=own(120);ch->blocks=own(121);ch->runs=own(122);ch->links=own(123);
+ ch->utf8=own(120);ch->slice_blocks=own(121);ch->changes=own(134);ch->runs=own(122);ch->links=own(123);
  ch->anchors=own(124);ch->strings=own(125);ch->images=own(2*sizeof(char*));ch->image_count=2;
  ch->images[0]=own(126);ch->images[1]=own(127);
  s_page_images=own(2*sizeof(*s_page_images));s_page_image_count=2;s_page_images[0].gray=own(128);
  s_shelf=own(129);s_guard_cache=own(130);s_editor_cover=own(131);s_covers[0].gray=own(132);s_covers[1].fast_bits=own(133);
  ready=false;unsigned before_queries=queries;reader_memory_snapshot("test");assert(queries==before_queries&&logs==1&&source_snapshots==1&&source_logs==1);ready=true;
  reader_memory_snapshot("test");assert(listed()==live&&captured.font_source==101&&captured.font_tables==628);
+ assert(captured.font_blocks==81920+219);
  assert(captured.font_glyphs==2*sizeof(*a)+111&&captured.font_slots==3);
- assert(captured.layout==462+2*32768&&captured.prefetch==118&&captured.background==119);
+ assert(captured.layout==116+2*32768+CHAPTER_ARENA+NEXT_CHAPTER_ARENA+VIEW_ARENA);
+ assert(captured.prefetch==118&&captured.background==119);
  assert(captured.prefetch_worker==1&&captured.prefetch_stack_free==1234);
  reader_memory_stats_t old=captured;reader_memory_snapshot("test");assert(!memcmp(&old,&captured,sizeof(old)));
  check_inventory();
  // 部分失败和关闭后的NULL指针不受旧长度影响；保留块工作区单独可见。
  // NULL pointers after partial failure or close ignore stale lengths; retained blocks remain visible separately.
  release((void**)&s_slots[0].f_source.f_mem);s_slots[0].f_font_data=NULL;
+ release(&s_stashed_slot.f_stream_boxes);
  release(&s_next_fb);release(&s_gray);s_prep_task=NULL;
+ release(&next_chapter);release(&view);s_native_parts=0;
+ s_native[1].chapter.storage.committed=s_bounded_view.storage.committed=0;
  reader_memory_snapshot("test");assert(listed()==live&&!captured.font_source&&!captured.prefetch&&!captured.background);
  assert(captured.font_blocks==219&&!captured.prefetch_worker&&!captured.prefetch_stack_free);
+ assert(captured.layout==116+2*32768+CHAPTER_ARENA);
  check_inventory();
  // 清空模拟拥有者后重复读零，分配查询不得触碰旧指针。
  // Clearing simulated owners allows repeated zero snapshots without querying stale pointers.
+ release(&chapter);s_native[0].chapter.storage.committed=0;
  for(unsigned i=0;i<64;++i)if(allocated[i].pointer){free(allocated[i].pointer);allocated[i].pointer=NULL;}
  memset(s_slots,0,sizeof(s_slots));memset(&s_stashed_slot,0,sizeof(s_stashed_slot));s_stashed_valid=false;memset(&s_reader_session,0,sizeof(s_reader_session));memset(s_covers,0,sizeof(s_covers));
- work=s_catalog=s_pages=s_line=s_images=s_page_img_start=s_shelf=s_guard_cache=s_editor_cover=NULL;
+ work=s_catalog=s_images=s_shelf=s_guard_cache=s_editor_cover=NULL;
  s_glyph_maps[0].glyphs=s_glyph_maps[1].glyphs=NULL;
  s_page_images=NULL;s_page_image_count=0;
  reader_memory_snapshot("test");reader_memory_snapshot("test");assert(!listed()&&logs==6&&source_snapshots==6&&source_logs==6);
  check_inventory();
- puts("PASS: actual owner snapshots, borrowed/static exclusion, CFF alias, glyph lists, partial allocation, retained workspaces and repeated exit");
+ puts("PASS: actual owner snapshots, borrowed/static exclusion, native arena capacity and eviction, CFF alias, glyph lists, partial allocation, retained workspaces and repeated exit");
 }
 '''
 

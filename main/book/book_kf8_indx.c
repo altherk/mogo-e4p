@@ -74,8 +74,8 @@ const kf8_indx_tag_t *book_kf8_indx_tag(const kf8_indx_entry_t *entry, uint8_t t
     return NULL;
 }
 
-esp_err_t book_kf8_cncx_decode(const kf8_cncx_t *cncx, uint32_t offset, uint32_t encoding,
-                               char **out, size_t *out_len) {
+esp_err_t book_kf8_cncx_decode_prefix(const kf8_cncx_t *cncx, uint32_t offset, uint32_t encoding,
+                                      size_t max_source, char **out, size_t *out_len) {
     if (!out || !out_len) return ESP_ERR_INVALID_ARG;
     *out = NULL;
     *out_len = 0;
@@ -87,7 +87,14 @@ esp_err_t book_kf8_cncx_decode(const kf8_cncx_t *cncx, uint32_t offset, uint32_t
     uint32_t str_len = 0;
     if (!vwi_fwd(chunk->data, chunk->len, &pos, &str_len)) return ESP_ERR_INVALID_SIZE;
     if (str_len > chunk->len - pos) return ESP_ERR_INVALID_SIZE;
-    return book_mobi_decode((const char *)(chunk->data + pos), str_len, encoding, out, out_len);
+    size_t len = str_len < max_source ? str_len : max_source;
+    if (encoding == 65001) while (len && len < str_len && (chunk->data[pos + len] & 0xc0) == 0x80) --len;
+    return book_mobi_decode((const char *)(chunk->data + pos), len, encoding, out, out_len);
+}
+
+esp_err_t book_kf8_cncx_decode(const kf8_cncx_t *cncx, uint32_t offset, uint32_t encoding,
+                               char **out, size_t *out_len) {
+    return book_kf8_cncx_decode_prefix(cncx, offset, encoding, SIZE_MAX, out, out_len);
 }
 
 typedef struct {

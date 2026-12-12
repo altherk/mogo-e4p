@@ -27,7 +27,7 @@ def main():
     args = parser.parse_args()
     source = args.reference or ROOT / 'main/apps/app_book.c'
     legacy = bool(args.reference)
-    names = ['reading_setting_rect', 'reading_settings_top', 'draw_reading_switch',
+    names = ['reading_setting_rect', 'reading_settings_top',
              'draw_reading_settings', 'draw_turn_settings']
     if legacy:
         names = ['reader_ui_extra', 'reading_setting_rect', 'reading_settings_top',

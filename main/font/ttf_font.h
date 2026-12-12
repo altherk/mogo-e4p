@@ -207,6 +207,12 @@ void ttf_draw_text_px(
     uint8_t* framebuffer, int x, int y, int pixel_height, const char* text,
     enum EpdFontFlags align, uint8_t fg, uint8_t bg
 );
+/// 以 12° 水平错切画同一字形缓存；基线、字距和字重保持不变，不另分配位图。
+/// Draw the same cached glyphs with a 12-degree shear; keep baseline, spacing and stroke, without a second bitmap.
+void ttf_draw_text_px_italic(uint8_t *fb, int x, int baseline, int px, const char *text, uint8_t fg, uint8_t bg);
+/// 同一斜体指令可借用字格以支持选择。/ The same italic draw can expose glyph cells for selection.
+void ttf_draw_text_px_italic_observed(uint8_t *fb, int x, int baseline, int px, const char *text,
+    uint8_t fg, uint8_t bg, const ttf_glyph_observer_t *observer);
 /// 将活动字体的原生字形写入有界覆盖率遮罩，复用现有字形缓存，不切换字库。
 /// Rasterize the active native face into a bounded coverage mask, reusing its glyph cache.
 bool ttf_text_mask_px(uint8_t *mask, unsigned width, unsigned height, int x,
@@ -257,6 +263,9 @@ int ttf_vertical_text_height_px(int pixel_height, const char* text, int tracking
 /// Measure maximum cross-column ink width of rotated glyphs using the draw runs; restore the original face.
 int ttf_vertical_rotated_ink_width_px(int pixel_height, const char *text);
 
+/// 同步预读当前大字库中一批缺失字框；不适用或读错返回 false，调用方仍须按原顺序量字。
+/// Warm missing bounds for one batch in the active large face. False disables hints; always measure in source order.
+bool ttf_warm_bounds_px(int pixel_height, const uint32_t *codepoints, size_t count);
 void ttf_measure_line(int size, const char* text, int* above, int* below);
 void ttf_measure_line_px(int pixel_height, const char* text, int* above, int* below);
 int ttf_text_width_px(int pixel_height, const char* text);
@@ -297,9 +306,9 @@ bool ttf_swap_weak_antialias(bool weak);
 int ttf_get_weight(void);
 
 void ttf_font_cache_clear(void);
-/// 清空所有槽的字形位图与分块缓冲并把占用还回去，字体本身保持装载；返回回收的字节数。
+/// 清空所有槽的字形位图、扩展字框和分块缓冲并把占用还回去，字体本身保持装载；返回回收的字节数。
 /// 开书前调用：系统字体的缓存是 PSRAM 里最容易腾的一块，书内字体要的正是这块地方。
-/// Drop every slot's glyph bitmaps and block buffers and hand the memory back, keeping the
+/// Drop every slot's glyph bitmaps, extended bounds and block buffers, keeping the
 /// faces loaded; returns the bytes reclaimed. Call it before opening a book: the system face's
 /// cache is the easiest PSRAM to reclaim and embedded faces need exactly that room.
 size_t ttf_font_cache_clear_all(void);

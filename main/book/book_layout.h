@@ -14,20 +14,94 @@
 #include <stdint.h>
 #include "epdiy.h"
 #include "html_text.h"
+#include "../reader_engine/re_xpointer_wire.h"
+#if defined(ESP_PLATFORM) || defined(READER_NATIVE_TEXT_HOST)
+/// 启用会话内储备；关闭前须释放布局。/ Enable per-session reserve; release the layout before disabling it.
+void book_layout_enable_replay_bank(bool enabled);
+#include "../reader_engine/re_paint.h"
+#endif
 
-/// 重排借用文本；空文一页，失败清空布局，超过 4096 页返回 false。/ Borrow and paginate; empty text has one page, failure clears layout, over 4096 pages fails.
-bool book_layout_build(const char* utf8, size_t len, EpdRect rect, int px);
-/// 借用块表；标题字号加8，块间单换行；原文与块表须存活至free。/ Borrow blocks; headings add 8 px, with one newline between blocks; text and blocks must outlive layout.
-bool book_layout_build_blocks(const char* utf8, size_t len, const blk_t* blocks, size_t count, EpdRect rect, int px);
-/// 借用字体 run 表（来自同一次 html_text 解析），绘制与测量按段换字体；传 NULL 恢复单字体。
-/// 与块表同样是借用，须存活到 free；run 表里的未装载槽自动退回系统字体。
-/// Borrow the font run table from the same html_text parse so measuring and drawing switch
-/// faces span by span; NULL restores single-face layout. It is borrowed like the block table
-/// and must outlive free; slots that never loaded fall back to the system face.
+struct re_doc;
+/// 优先验证原书 DOM；不能采用时直接按正文流构建原生布局。/ Prefer verified authored DOM; otherwise build native layout directly from chapter flow.
+bool book_layout_build_doc(const struct re_doc *doc, uint16_t fragment, const html_text_t *content, EpdRect rect, int px);
+/// 优先采用可验证的混合 KF8 版面，但所有对外章号和字节仍属于 MOBI6。
+/// Prefer verifiable hybrid KF8 layout while keeping all public fragment and byte coordinates in MOBI6.
+bool book_layout_build_hybrid_doc(const struct re_doc *doc,const struct re_doc *alternate,uint16_t fragment,
+                                  const html_text_t *content,EpdRect rect,int px);
+#if defined(ESP_PLATFORM) || defined(READER_NATIVE_TEXT_HOST)
+/// 借用已解码整章，先完成目标页再提交；失败不改活动页。/ Borrow the decoded chapter and prepare its destination before commit; failure preserves the active page.
+bool book_layout_build_plain(const char *text,size_t len,EpdRect rect,int px,size_t offset,bool last,size_t *page);
+
+#if defined(READER_NATIVE_TEXT_HOST)
+/// 统一构建和验证一个原生切片；失败保留活动布局，成功时 out 持有局部正文。
+/// Build and verify one native slice; keep the active layout on failure; out owns local text on success.
+/// 只在验证时借用候选正文；链接与图片的借用持续到布局释放。old_target 为 SIZE_MAX 时使用片号或结构坐标。
+/// Borrow candidate prose only for verification; links and art outlive the layout. SIZE_MAX picks by slice or structure.
+/// 兼容片同时使用新旧目标时必须指定确切片号，且两个坐标须对应同一旧字节。
+/// Paired targets require a fixed slice index and must identify the same legacy byte.
+esp_err_t book_layout_build_slice(const struct re_doc *doc,uint16_t fragment,uint32_t slice,const re_xpointer_t *target,
+    const html_text_t *shadow,size_t old_target,EpdRect rect,int px,html_text_t *out,size_t *page);
+#endif
+struct book_slice_history;
+/// 首次提交兼容片时交付重放或书源复验凭证；失败保留原凭证与活动窗口。
+/// The first compatible commit transfers a replay or revalidation receipt. Failure preserves the original receipt and window.
+esp_err_t book_layout_build_slice_history(const struct re_doc *doc,uint16_t fragment,uint32_t slice,const re_xpointer_t *target,
+    const html_text_t *shadow,size_t old_target,EpdRect rect,int px,html_text_t *out,size_t *page,struct book_slice_history **history);
+/// 用已提交的元数据与凭证重排，仅成功后更换窗口。/ Reflow with committed metadata and receipt, replacing the window only on success.
+esp_err_t book_layout_reflow_slice_history(const struct re_doc *doc,const html_text_t *shadow,size_t offset,
+    EpdRect rect,int px,html_text_t *out,size_t *page,struct book_slice_history **history);
+#define BOOK_LAYOUT_PROVE_FIRST (UINT32_MAX-4u)
+#define BOOK_LAYOUT_PROVE_LAST (UINT32_MAX-5u)
+// 固定片证明须保留成对坐标，编码不与普通片号或范围标记冲突。/ Fixed proof preserves paired coordinates without colliding with normal indices or range markers.
+#define BOOK_LAYOUT_PROVE_INDEX 0x0fffffffu
+#define BOOK_LAYOUT_PROVE_FIXED(index) (0xc0000000u | (uint32_t)(index))
+/// 验证可重放的历史坐标和紧凑段界；仅成功时交付两个所有权。/ Verify replayable history and compact bounds; transfer both owners only on success.
+esp_err_t book_layout_prove_history(const struct re_doc *doc,uint16_t fragment,html_text_t *meta,struct book_slice_history **receipt);
+/// 只借用已发布切片的历史字节及摘句上下文。/ Borrow only the committed slice's historical bytes and excerpt context.
+const char *book_layout_slice_history_window(const void *ctx,size_t begin,size_t end);
+#endif
+/// 已提交切片采用旧存档坐标；单个字节仍须验证，不从正文借用推断。
+/// The committed slice uses legacy archive coordinates; verify individual bytes independently of text ownership.
+bool book_layout_slice_has_legacy_coordinates(void);
+/// 确认整个借用范围属于当前已提交的旧坐标片。/ Verify the complete borrow lies inside the committed legacy slice.
+bool book_layout_slice_contains_legacy(uint32_t start,uint32_t end);
+/// 单整章原生片与旧 UTF-8 恒等；不含影子。/ Single native slice identical to the old UTF-8, without a shadow.
+bool book_layout_slice_is_identity(void);
+#define BOOK_LAYOUT_IDENTITY_SLICE (UINT32_MAX-3u)
+
+bool book_layout_slice_legacy_offset(uint32_t local,uint32_t *old);
+bool book_layout_slice_local_offset(uint32_t old,uint32_t *local);
+/// 区间转换失败不写端点；绘制时可只截取本片的交集。/ Range conversion leaves failed outputs alone; paint can clip to the active slice.
+bool book_layout_slice_legacy_range(uint32_t *start,uint32_t *end);
+bool book_layout_slice_local_range(uint32_t *start,uint32_t *end,bool clip);
+/// 将切片局部选择字节映射到规范章文本（不是旧存档字节）。/ Translate local slice bytes to normalized chapter bytes, never legacy archive bytes.
+bool book_layout_slice_text_offset(uint32_t local,uint32_t *logical);
+/// 派生局部页表的切片信息；普通和兼容章节返回 false。/ Query slice metadata for a local page table; false for whole/legacy layouts.
+bool book_layout_slice_info(uint32_t *index,uint32_t *count,uint32_t *text_base);
+/// 读取切片在原章文件中的范围，不是文本游标。/ Fetch the slice range in the source fragment, not a text cursor.
+bool book_layout_slice_bytes(uint32_t *begin,uint32_t *end);
+/// 0 跟随书内样式；1–4 选择装饰题头。/ Zero follows the book; 1–4 choose a decorated heading.
+void book_layout_set_native_heading(uint8_t theme,uint8_t px);
+/// 分页前写入实际书内槽的 CSS 字体族键；0 清除。/ Bind the loaded face's CSS family key before pagination; zero clears it.
+void book_layout_set_native_face(unsigned slot,uint32_t key);
+/// 当前页已准备的 4bpp 位图；低半字节为左像素，绘制中只借用。/ Borrow prepared 4bpp page pixels, low nibble at left; no I/O during paint.
+typedef const uint8_t *(*book_layout_image_pixels_fn)(size_t page,unsigned slot,uint16_t *width,uint16_t *height);
+void book_layout_set_native_image_pixels(book_layout_image_pixels_fn fn);
+/// 探测当前候选章的图片路径，使用已设置的章节回调上下文。/ Probe candidate chapter paths with the installed layout context.
+typedef bool (*book_layout_image_source_dims_fn)(void *ctx,const char *path,int *width,int *height);
+void book_layout_set_native_image_source_dims(book_layout_image_source_dims_fn fn);
+/// 路径借用至本次布局失效；给准备阶段使用。/ Borrow the source path until the layout expires; use during preparation.
+const char *book_layout_native_image_path(size_t page,unsigned slot);
+/// 当前页是否由已封存的 DOM 指令绘制。/ Whether the active page is painted from sealed DOM commands.
+bool book_layout_uses_native(size_t page);
+/// 指令流负责普通插图；漫画仍由独立灰阶图层绘制。/ The paint stream owns inline art; comics stay in the separate grayscale layer.
+bool book_layout_native_images(size_t page);
+/// 借用同章绝对字节区间至布局释放；传 NULL 恢复单字体，未装载槽自动退回系统字体。
+/// Borrow absolute chapter face intervals until layout release. NULL restores one face; unloaded slots use the system face.
 void book_layout_set_runs(const html_run_t* runs, size_t count);
 /// 借用同次解析按正文偏移排序、不重叠的内链表，绘制当前页时记下每条链接的可点矩形；NULL 清除。
 /// Borrow sorted, non-overlapping links from the same parse; drawing a page records one clickable rectangle
-/// per link, and NULL clears it. It must outlive the layout like the block and run tables.
+/// per link, and NULL clears it. It must outlive the layout like the ranges and face intervals.
 void book_layout_set_links(const html_link_t* links, size_t count);
 /// 预绘页直接上屏时接管它的命中表，避免下一次预绘把它清掉。
 /// Take over the prefetched page's hit table when that page goes straight to the screen, so
@@ -69,22 +143,6 @@ bool book_layout_book_styles(void);
 /// own. Off is the original horizontal setting, unchanged; call it before a re-layout.
 void book_layout_set_vertical(bool vertical);
 bool book_layout_vertical(void);
-/// EPUB 章节首页预留标题区并跳过已经在题头显示的前置标题块；每章重排前调用。
-/// Reserve a first-page chapter heading and skip heading blocks already shown there; call before each chapter layout.
-void book_layout_set_chapter_lead(size_t skip_bytes, unsigned height_px);
-/// 保留 start 前的内容，在其后以题头替换 [start,end)；重排前调用。
-/// Preserve content before start and replace [start,end) with a heading after it; set before layout.
-void book_layout_set_chapter_lead_after(size_t start, size_t end, unsigned height_px);
-/// 查询题头实际所在页（可能在章首内容之后）。/ Check the actual heading page, which may follow opener content.
-bool book_layout_page_has_chapter_lead(size_t page);
-/// 横排题头在页内的顶部偏移（短幅首图在上方时非零）。/ Horizontal band top within the page, nonzero below short opener art.
-int book_layout_chapter_lead_y(size_t page);
-/// 竖排题头页从右边缘起预留的题头列宽（像素）；题头由调用方按同一宽度竖向绘制。
-/// 横排忽略它。每章重排前与 chapter_lead 一起调用。
-/// Column width reserved from the right of the vertical heading page for a vertical chapter
-/// heading, in pixels; the caller draws the heading into that same width. Horizontal setting
-/// ignores it. Call it with chapter_lead before each chapter layout.
-void book_layout_set_chapter_lead_width(unsigned width_px);
 /// 返回该页的 EPUB 图片序号；文字页为 -1。/ Return an EPUB image index for this page, or -1 for text.
 /// 查询插图原始像素尺寸；返回 false 表示取不到，排版会退回整页显示。
 /// / Query an image's pixel dimensions; false means unavailable and layout falls back to a
@@ -101,6 +159,8 @@ void book_layout_set_image_dims(book_layout_image_dims_fn fn, void* ctx);
 /// the body column. It is a panel constant, so re-layouts after margin or size changes need no
 /// update.
 void book_layout_set_image_bleed_width(int screen_width);
+/// 无背景的旧页首图略去正文固定上留白，但保留用户边距。/ Background-free projected opener art skips the fixed text gap, not the user's margin.
+void book_layout_set_legacy_art_top_gap(int px);
 /// 正文右缘之外可悬挂的宽度（像素）：两端对齐时标点最多越出正文右缘这么多。
 /// Right-side hanging allowance in pixels: how far justified punctuation may cross the body's
 /// right edge. Publish the actual right margin before every build.
@@ -133,20 +193,53 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px);
 void book_layout_set_weak_antialias(bool weak);
 /// 查找字节偏移所属页，越界偏移夹到末页。/ Find page containing a byte offset; excessive offsets clamp to the last page.
 size_t book_layout_page_for_offset(size_t off);
+/// 查询已可绘制的页；不分配、不重排。/ Is the page ready to draw? No allocation or layout.
+bool book_layout_page_ready(size_t page);
+/// 能否在不替换已提交页的前提下预绘。/ Whether prefetch can proceed without replacing the committed page.
+bool book_layout_can_prefetch_page(size_t page);
+/// 每步最多准备一行、一个图元或跳过一个空白区域；不能驱逐当前页或改变章布局代次。
+/// Prepare at most one row, image or blank run without evicting the visible page or changing generation.
+/// 1 已可绘制，0 尚需继续，-1 失败。/ Returns 1 when drawable, 0 to continue, or -1 on failure.
+int book_layout_prefetch_step(size_t page);
+/// 在绘制锁下交还预绘后准备页；失败不释放原页。/ Prepare under the draw lock after returning prefetch borrows; keep the old page on failure.
+bool book_layout_prepare_page(size_t page);
 /// 返回页首续读锚点；越界页返回文本长度。/ Return the source resume anchor for the page; invalid pages return text length.
 size_t book_layout_page_start_offset(size_t page);
-/// 返回正文起点，排除折叠的题头前缀；越界页返回文本长度。/ Return the body start excluding the folded title prefix; invalid pages return text length.
-size_t book_layout_page_text_start_offset(size_t page);
-
-/// 空闲预绘游标；不持有正文或字体指针，布局代次变化立即失效。
-/// Idle drawing cursor: borrows no text/font pointers and expires on layout generation changes.
+/// 可用时按已验证的旧字节映射建立结构坐标。/ Use the verified legacy byte map to create a structured coordinate when available.
+bool book_layout_native_position(size_t offset, uint16_t fragment, re_xpointer_t *out);
+/// 恢复确切结构位置；不能确认时保留读出的旧坐标。/ Resolve the exact structural coordinate; leave the legacy position alone on ambiguity.
+bool book_layout_native_resolve(const re_xpointer_t *position, uint16_t fragment, size_t *offset);
+/// 内链可落在非图元素的首个后代文字或紧邻文字；不用于迁移旧数据。/ Internal links may land on first descendant or nearby following text; not a migration rule.
+bool book_layout_native_landing(const re_xpointer_t *position,uint16_t fragment,size_t *offset);
+#if defined(ESP_PLATFORM) || defined(READER_NATIVE_TEXT_HOST)
+/// 布局代次内借用链接和书源；非 DOM 画面或未命中返回零。/ Borrow link and book source within the layout generation; zero on misses and non-DOM pages.
+uint32_t book_layout_native_hit(size_t page,int x,int y,const re_dom_t **dom,const struct re_doc **doc,uint16_t *physical);
+/// 只解析已验证的同一旧章分组内链；返回的 DOM 随版面代次有效。/ Borrow a verified split-chapter link target within the current layout generation.
+/// 返回本布局代已验证的跨旧章目标；不加载正文或借用目标树。
+/// Return only a remote target verified for the current layout; do not load or borrow the destination tree.
+bool book_layout_hybrid_remote_target(const struct re_doc *doc,uint16_t origin,const char *href,
+    uint16_t *physical,uint16_t *legacy,uint32_t *source);
+bool book_layout_hybrid_link_target(const struct re_doc *doc,uint16_t origin,const char *href,
+    const re_dom_t **dom,uint16_t *physical,uint32_t *node);
+/// 借用计算字体族键，不暴露槽所有权。/ Read computed font family binding without exposing slot ownership.
+uint32_t book_layout_native_family(unsigned slot);
+#endif
+/// 从有限窗口准确定位完整引文；重复同距或不匹配保持输出不变。/ Anchor a complete quote in a bounded window, leaving outputs intact on ties or misses.
+bool book_layout_native_quote(uint16_t fragment,uint32_t hint,const char *quote,size_t length,re_xpointer_t *start,re_xpointer_t *end);
+/// 解析已验证的半开结构区间，返回当前页表使用的旧正文区间。/ Project a verified half-open structural range to the text used by the current page table.
+/// 从实际选中字格建立半开结构区间，不扫描相同引文。/ Anchor the actual selected cells without searching for matching quotes.
+bool book_layout_native_anchor_range(uint16_t fragment,uint32_t from,uint32_t to,re_xpointer_t *start,re_xpointer_t *end);
+bool book_layout_native_range(uint16_t fragment,const re_xpointer_t *start,const re_xpointer_t *end,uint32_t *from,uint32_t *to);
+/// 空闲预绘游标；新引擎只借用已封页，布局代次变化立即失效。
+/// Idle drawing cursor: native draws borrow only a sealed page and expire on layout generation changes.
 typedef struct {
-    uint32_t generation, image_at;
-    size_t page, offset;
-    int64_t used;
-    /// 上一段留下的段距，跨行预绘时恢复；落在页底可被压缩。/ Gap from the previous paragraph, restored across slices; squeezable at the page bottom.
-    int64_t gap;
+    uint32_t generation;
+    size_t page;
+    size_t line; ///< 旧页已封行列的游标 / Cursor within sealed compatibility lines
     bool started, complete, failed;
+#if defined(ESP_PLATFORM) || defined(READER_NATIVE_TEXT_HOST)
+    re_paint_cursor_t native; ///< 仅在 generation 吻合时访问 / Access only while generation matches
+#endif
 } book_layout_draw_cursor_t;
 /// 每次只画一行或一列，不推屏；返回-1失败、0待续、1完成。只在UI空闲线程调用。
 /// Draw at most one row/column without presenting; -1 failed,0 pending,1 complete. UI idle thread only.
@@ -166,6 +259,6 @@ const book_layout_glyph_t *book_layout_glyphs(size_t page, size_t *count);
 /// 在事件/生命周期中启用几何采集，分配随下一次布局进行。/ Enable capture in an event/lifecycle; allocation occurs at the next layout build.
 void book_layout_enable_selection(bool enabled);
 
-/// 调用方持有阅读绘制锁；访问布局唯一堆分配，回调不得修改、分配或阻塞。
-/// Caller holds the reader draw lock; visit unique layout allocations without mutation, allocation or blocking in the callback.
+/// 调用方持有阅读绘制锁；访问布局未记账的堆分配，回调不得修改、分配或阻塞。
+/// Caller holds the reader draw lock; visit untracked layout allocations without mutation, allocation or blocking in the callback.
 void book_layout_visit_allocations(void (*visit)(void *context, const void *allocation), void *context);

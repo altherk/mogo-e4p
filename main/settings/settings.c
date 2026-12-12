@@ -3450,7 +3450,9 @@ esp_err_t app_settings_backup_restore(void) {
     settings_backup_indent_adjust_t adjust = {.encoded = 20};
     settings_backup_weight_t weight = {.encoded = 2};
     settings_backup_open_full_t open_full = {.open_full = 1};
-    settings_backup_title_style_t title_style = {.style = APP_BOOK_TITLE_STYLE_DEFAULT};
+    // 旧备份未含题头字段时仍恢复它原来的默认；只对未设置的本机初始应用新默认。
+    // Backups without the heading record retain their historical default; only unset local devices use the new default.
+    settings_backup_title_style_t title_style = {.style = APP_BOOK_TITLE_STYLE_PLAIN};
     settings_backup_title_size_t title_size = {.px = APP_BOOK_TITLE_SIZE_DEFAULT};
     settings_backup_double_t double_action = {.action = APP_READER_KEY_NONE};
     settings_backup_volume_t volume = {.on = 0};

@@ -31,6 +31,7 @@ typedef struct {
     uint16_t chapter;
     uint8_t progress, pct;
 } summary_t;
+typedef struct { summary_t legacy; re_xpointer_t pos; bool has_pos; } checkpoint_t;
 _Static_assert(
     sizeof(identity_t) == 40 && sizeof(summary_t) == 8 &&
         __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__,
@@ -97,7 +98,7 @@ static bool add_history(const char* path, const book_progress_t* p, void* ctx) {
     if (strncmp(path, "/sdcard/", 8) && strncmp(path, "/flash/", 7)) return true;
     struct stat st;
     if (stat(path, &st)) return w->ok = errno == ENOENT || errno == ENOTDIR;
-    if (!S_ISREG(st.st_mode) || st.st_size != p->file_size) return true;
+    if (!S_ISREG(st.st_mode) || !p->file_size || st.st_size != p->file_size) return true;
     w->ok = add_file(w->v, path, p->file_size);
     if (w->ok && w->prog) {
         w->prog->scanned = (unsigned)w->v->n;
@@ -229,56 +230,66 @@ static bool swap_list(
     return host ? (list(l, false, other, count, width) && list(l, true, &mine, &n, width))
                 : (list(l, true, &mine, &n, width) && list(l, false, other, count, width));
 }
-static bool state(rs_link_t* l, bool send, summary_t* s) {
-    return rs_message(l, s, sizeof(*s), send) && s->progress <= 1 && s->pct <= 100;
+static bool state(rs_link_t *l, bool send, bool structural, checkpoint_t *checkpoint) {
+    summary_t *s = &checkpoint->legacy;
+    if (!rs_message(l,s,sizeof(*s),send) || s->progress > 1 || s->pct > 100) return false;
+    if (!structural) return true;
+    uint8_t raw[RE_XP_WIRE_BYTES] = {0};
+    if (send && checkpoint->has_pos && !re_xpointer_encode(&checkpoint->pos,raw)) return false;
+    if (!rs_message(l,raw,sizeof(raw),send)) return false;
+    if (!send) {
+        uint8_t zeros[RE_XP_WIRE_BYTES] = {0};
+        if (!memcmp(raw,zeros,sizeof(raw))) return true;
+        re_xpointer_t *pos = &checkpoint->pos;
+        if (!s->progress || !re_xpointer_decode(raw,sizeof(raw),pos) || pos->fragment != s->chapter) return false;
+        checkpoint->has_pos = true;
+    }
+    return true;
 }
 static bool later(uint16_t chapter, uint32_t offset, uint16_t old_chapter, uint32_t old_offset) {
     return chapter > old_chapter || (chapter == old_chapter && offset > old_offset);
 }
-static bool collect(const file_t* f, summary_t* s) {
+static bool collect(const file_t *f, checkpoint_t *checkpoint) {
     book_progress_t p;
     esp_err_t e = book_progress_sync_read(f->path, f->item.size, &p);
     if (e == ESP_ERR_NOT_FOUND) return true;
     if (e != ESP_OK) return false;
-    if (!s->progress || later(p.chapter, p.byte_off, s->chapter, s->offset)) {
-        *s = (summary_t){ .offset = p.byte_off, .chapter = p.chapter, .progress = 1, .pct = p.pct };
+    summary_t *s = &checkpoint->legacy;
+    if (!s->progress || later(p.chapter,p.byte_off,s->chapter,s->offset) ||
+        (p.chapter==s->chapter && p.byte_off==s->offset && p.has_position && !checkpoint->has_pos)) {
+        *s = (summary_t){.offset=p.byte_off,.chapter=p.chapter,.progress=1,.pct=p.pct};
+        checkpoint->has_pos=p.has_position;
+        checkpoint->pos=p.position;
     }
     return true;
 }
-static bool one(
-    rs_link_t* l, bool host, file_t* files, size_t count, rs_counts_t* stats,
-    bool (*cancel)(void)) {
-    summary_t a = { 0 }, b = { 0 };
-    for (size_t j = 0; j < count; j++)
-        if (cancel() || !collect(files + j, &a)) return false;
-    if (!(host ? (state(l, false, &b) && state(l, true, &a))
-               : (state(l, true, &a) && state(l, false, &b))))
-        return false;
-    if (b.progress && (!a.progress || later(b.chapter, b.offset, a.chapter, a.offset))) a = b;
-    bool changed = false;
-    for (size_t j = 0; j < count && a.progress; j++) {
+static bool one(rs_link_t *l, bool host, bool structural, file_t *files, size_t count,
+                rs_counts_t *stats, bool (*cancel)(void)) {
+    checkpoint_t a={0}, b={0};
+    for (size_t j=0;j<count;++j) if (cancel() || !collect(files+j,&a)) return false;
+    if (!(host ? (state(l,false,structural,&b) && state(l,true,structural,&a))
+               : (state(l,true,structural,&a) && state(l,false,structural,&b)))) return false;
+    if (b.legacy.progress && (!a.legacy.progress || later(b.legacy.chapter,b.legacy.offset,a.legacy.chapter,a.legacy.offset) ||
+        (b.legacy.chapter==a.legacy.chapter && b.legacy.offset==a.legacy.offset && b.has_pos && !a.has_pos))) a=b;
+    const summary_t *s=&a.legacy;
+    bool changed=false;
+    for (size_t j=0;j<count&&s->progress;++j) {
         if (cancel()) return false;
         book_progress_t p;
-        esp_err_t e = book_progress_sync_read(files[j].path, files[j].item.size, &p);
-        if (e != ESP_OK && e != ESP_ERR_NOT_FOUND) return false;
-        if (e == ESP_ERR_NOT_FOUND || later(a.chapter, a.offset, p.chapter, p.byte_off)) {
-            p = (book_progress_t){ .file_size = files[j].item.size,
-                                   .chapter = a.chapter,
-                                   .byte_off = a.offset,
-                                   .pct = a.pct,
-                                   .px = app_settings_book_px() };
-            if (book_progress_import(files[j].path, &p) != ESP_OK) return false;
+        esp_err_t e=book_progress_sync_read(files[j].path,files[j].item.size,&p);
+        if (e!=ESP_OK&&e!=ESP_ERR_NOT_FOUND) return false;
+        if (e==ESP_ERR_NOT_FOUND || later(s->chapter,s->offset,p.chapter,p.byte_off) ||
+            (s->chapter==p.chapter&&s->offset==p.byte_off&&a.has_pos&&!p.has_position)) {
+            p=(book_progress_t){.file_size=files[j].item.size,.chapter=s->chapter,.byte_off=s->offset,
+                .pct=s->pct,.px=app_settings_book_px(),.position=a.pos,.has_position=a.has_pos};
+            if (book_progress_import(files[j].path,&p)!=ESP_OK) return false;
             // 同书多副本只计一次；即使后续副本或对端确认失败也保留计数。
             // Count a content group once, even if a later alias or acknowledgement fails.
-            if (!changed) {
-                stats->updated++;
-                changed = true;
-            }
+            if (!changed) { ++stats->updated; changed=true; }
         }
     }
-    uint8_t ack = 1;
-    return !cancel() && rs_message(l, &ack, 1, !host) && ack == 1 &&
-           rs_message(l, &ack, 1, host) && ack == 1;
+    uint8_t ack=1;
+    return !cancel() && rs_message(l,&ack,1,!host) && ack==1 && rs_message(l,&ack,1,host) && ack==1;
 }
 bool rs_exchange(rs_link_t* l, bool host, bool (*cancel)(void), const rs_exchange_hooks_t* hooks) {
     uint32_t version = RS_PROGRESS_VERSION, peer = version;
@@ -310,8 +321,12 @@ bool rs_exchange(rs_link_t* l, bool host, bool (*cancel)(void), const rs_exchang
     if (!sizes || !ids) goto end;
     for (size_t i = 0; i < v.n; i++) sizes[i] = v.v[i].item.size;
     maybe_pause(hooks);
-    if (!swap_list(l, host, sizes, v.n, (void**)&other_sizes, &on, 4)) goto end;
+    // 0 不可能为合法书籍大小。旧端只对正文件大小做匹配，因此会安全忽略这个扩展标志。
+    // Zero cannot be a book size. Legacy peers only search for positive file sizes, so ignore this capability marker.
+    const bool offer = l->offer_structural_positions && v.n < MAX_BOOKS;
+    if (!swap_list(l, host, sizes, (uint32_t)v.n + offer, (void**)&other_sizes, &on, 4)) goto end;
     if (on) qsort(other_sizes, on, 4, by_size);
+    const bool structural = offer && on && other_sizes[0] == 0;
     // 预统计大小匹配的候选书总数，使耗时最长的指纹校验阶段有准确百分比。
     // Pre-count size-matched candidates so the lengthy hashing stage reports an accurate percentage.
     unsigned hash_total = 0;
@@ -331,12 +346,12 @@ bool rs_exchange(rs_link_t* l, bool host, bool (*cancel)(void), const rs_exchang
         if (cancel()) goto end;
         maybe_pause(hooks);
         file_t* f = v.v + i;
-        summary_t s = { 0 };
+        checkpoint_t s = {0};
         if (!collect(f, &s)) goto end;
         bool candidate = on && bsearch(&f->item.size, other_sizes, on, 4, by_size);
         // 不匹配的文件只在本机计入跳过项，不发送路径或书名。/ Count unmatched progress locally without sending a path or title.
         if (!candidate) {
-            stats.skipped += s.progress;
+            stats.skipped += s.legacy.progress;
             free(f->path);
             f->path = NULL;
             continue;
@@ -344,7 +359,7 @@ bool rs_exchange(rs_link_t* l, bool host, bool (*cancel)(void), const rs_exchang
         book_display_name(f->path, prog.current_book);
         emit_progress(hooks, &prog);
         if (!hash_book(f, cancel, hooks)) goto end;
-        f->item.has_progress = s.progress;
+        f->item.has_progress = s.legacy.progress;
         ids[n++] = f->item;
         prog.hash_done++;
         emit_progress(hooks, &prog);
@@ -390,7 +405,7 @@ bool rs_exchange(rs_link_t* l, bool host, bool (*cancel)(void), const rs_exchang
                         prog.sync_done = stats.completed;
                         prog.updated = stats.updated;
                         emit_progress(hooks, &prog);
-                        if (cancel() || !one(l, host, &v.v[i], j - i, &stats, cancel)) goto end;
+                        if (cancel() || !one(l, host, structural, &v.v[i], j - i, &stats, cancel)) goto end;
                         stats.completed++;
                         prog.sync_done = stats.completed;
                         prog.updated = stats.updated;

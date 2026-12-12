@@ -3,6 +3,7 @@
 # 中文：验证轻量 TTF 预览抽字/LRU 缓存、流式打开、包围盒缓存以及阅读字体页纯白卡片无灰底绘制。
 # English: Verify lightweight TTF preview subsetting/LRU cache, stream open, bbox cache, and pure-white reading font picker cards.
 import re
+import struct
 import subprocess
 import tempfile
 from pathlib import Path
@@ -18,6 +19,7 @@ def build_unit(book_draw_code: str) -> str:
     return r'''
 #include "ttf_font.h"
 #include "ttf_font_preview.h"
+#include "apps/reader_font_picker.h"
 #include <assert.h>
 #include <fcntl.h>
 #include <stdalign.h>
@@ -31,12 +33,18 @@ def build_unit(book_draw_code: str) -> str:
 typedef union { max_align_t align; size_t bytes; } alloc_hdr_t;
 static size_t s_live, s_peak;
 static unsigned s_opens, s_closes;
-static size_t s_read_bytes;
+static size_t s_read_bytes, s_read_calls;
+static bool trace_headers;
+static size_t backwards;
+static off_t last_header;
+static bool reject_boxes, fail_header, fail_outline;
+static unsigned box_attempts;
 static size_t s_largest_psram = 8u * 1024u * 1024u;
 
 size_t heap_caps_get_largest_free_block(int caps) { (void)caps; return s_largest_psram; }
 void *heap_caps_malloc(size_t n, int caps) {
     (void)caps;
+    if (reject_boxes) { ++box_attempts; return NULL; }
     alloc_hdr_t *p = malloc(sizeof(*p) + n);
     assert(p);
     p->bytes = n;
@@ -82,8 +90,16 @@ int preview_test_close(int fd) {
     return close(fd);
 }
 ssize_t preview_test_read(int fd, void *buf, size_t n) {
+    if ((fail_header && n == 10) || (fail_outline && n > 10)) return -1;
+    if (trace_headers) {
+        assert(n == 10);
+        off_t pos = lseek(fd, 0, SEEK_CUR);
+        assert(pos >= 0);
+        if (pos < last_header) ++backwards;
+        last_header = pos;
+    }
     ssize_t got = read(fd, buf, n);
-    if (got > 0) s_read_bytes += (size_t)got;
+    if (got > 0) { s_read_bytes += (size_t)got; ++s_read_calls; }
     return got;
 }
 
@@ -122,20 +138,22 @@ static void check_all_memory_accounted(void) {
 #define UI_GRAY_BLACK 0
 #define BOOK_FONT_PAGE 9
 static int s_font_page;
+static bool s_picker_system_scale;
 static unsigned s_picker_scale = 100;
 static unsigned s_picker_card_fills, s_picker_frames, s_picker_dots, s_picker_fallbacks;
 static bool s_picker_saw_gray_card;
 static ttf_font_item_t s_mock_items[3];
 static int s_mock_count;
 static int app_settings_system_font_size(void) { return (int)s_picker_scale; }
-static int ui_text_effective_px(int px) { return ((px + 2) * (int)s_picker_scale + 50) / 100; }
-static void ui_text_set_system_scale(bool on) { (void)on; }
+static int ui_text_effective_px(int px) {
+    assert(s_picker_system_scale);
+    return ((px + 2) * (int)s_picker_scale + 50) / 100;
+}
+static void ui_text_set_system_scale(bool on) { s_picker_system_scale = on; }
 #ifndef ui_tr
 static const char *ui_tr(const char *s) { return s; }
 #endif
 static void copy_text(char *dst, size_t cap, const char *src) { snprintf(dst, cap, "%s", src ? src : ""); }
-static const char *font_friendly_name(const ttf_font_item_t *item) { return item ? ttf_font_localized_name(item->name) : ""; }
-static void fit_text(char *text, int px, int width) { (void)text; (void)px; (void)width; }
 static void fit_fixed_text(char *text, int px, int width) { (void)text; (void)px; (void)width; }
 static EpdRect ui_inset_rect(EpdRect r, int pad) { return (EpdRect){r.x + pad, r.y + pad, r.width - pad * 2, r.height - pad * 2}; }
 static void draw_sheet(uint8_t *fb, int top, const char *title) { (void)fb; (void)top; (void)title; }
@@ -170,12 +188,13 @@ static const ttf_font_item_t *mock_font_item(int i) { return (i >= 0 && i < s_mo
 #undef ttf_font_item
 
 int main(int argc, char **argv) {
-    assert(argc == 6);
+    assert(argc == 7);
     const char *cjk_ttf = argv[1];
     const char *latin_ttf = argv[2];
     const char *otto_ttf = argv[3];
     const char *corrupt_ttf = argv[4];
     const char *missing_ttf = argv[5];
+    const char *large_ttf = argv[6];
 
     // 1. 先打开活动阅读字体并预热字形缓存。/ Open active reading font and warm its glyph cache.
     assert(ttf_font_open(cjk_ttf) == ESP_OK);
@@ -238,12 +257,15 @@ int main(int argc, char **argv) {
     s_font_page = 0;
     s_picker_scale = 100;
     prepare_font_picker_previews();
+    assert(!s_picker_system_scale);
     opens_before = s_opens;
     read_before = s_read_bytes;
     s_picker_card_fills = s_picker_frames = s_picker_dots = s_picker_fallbacks = 0;
     s_picker_saw_gray_card = false;
     s_dark_pixels = 0;
+    ui_text_set_system_scale(true);
     draw_font_picker(s_fb);
+    ui_text_set_system_scale(false);
     assert(s_opens == opens_before && s_read_bytes == read_before);
     assert(s_picker_card_fills == 3 && !s_picker_saw_gray_card);
     assert(s_picker_frames == 4); // 3 outer borders + 1 inner bold border on selected card
@@ -265,6 +287,153 @@ int main(int argc, char **argv) {
     }
     assert(s_read_bytes == read_before);
     assert(above2 == above1 && below2 == below1);
+
+    // 模拟逐字排版，分散选择真实字形，超过小字框表和文件块窗口。/ Replay scattered scalar layout beyond both small caches.
+    enum { N = 512 };
+    char chars[N][4];
+    uint32_t codepoints[N];
+    int top[N], bottom[N], advance[N];
+    unsigned count = 0;
+    for (unsigned i = 0; i < 0x5200 && count < N; ++i) {
+        unsigned cp = 0x4e00 + (i * 7919u) % 0x5200;
+        char *one = chars[count];
+        one[0] = (char)(0xe0 | (cp >> 12)); one[1] = (char)(0x80 | ((cp >> 6) & 63));
+        one[2] = (char)(0x80 | (cp & 63)); one[3] = 0;
+        if (ttf_font_has_text(one)) codepoints[count++] = cp;
+    }
+    assert(count == N);
+    // 同一批真实字形先按正文顺序、再按文件顺序读；统计向低偏移移动的次数，不用宿主时间估算卡速。
+    // Count descending file offsets for the same scalar and batched spans, not host latency as a proxy for card speed.
+    enum { BATCH = 64 };
+    size_t scalar_backwards = 0;
+    for (int batch = 0; batch < 2; ++batch) {
+        assert(ttf_font_open_stream(large_ttf) == ESP_OK);
+        size_t calls = s_read_calls, bytes = s_read_bytes;
+        last_header = 0; backwards = 0; trace_headers = true;
+        for (int i = 0; i < N; ++i) {
+            if (batch && !(i % BATCH)) assert(ttf_warm_bounds_px(78, codepoints + i, BATCH));
+            int a, b;
+            ttf_measure_line_px(78, chars[i], &a, &b);
+            if (!batch) { top[i] = a; bottom[i] = b; }
+            else assert(a == top[i] && b == bottom[i]);
+        }
+        trace_headers = false;
+        printf("stream bounds batch=%d backward=%zu reads=%zu bytes=%zu\n",batch,backwards,s_read_calls-calls,s_read_bytes-bytes);
+        assert(s_read_calls - calls == N && s_read_bytes - bytes == N * 10);
+        if (!batch) scalar_backwards = backwards;
+        else assert(backwards < N / BATCH && scalar_backwards > N / 4);
+        for (int i = 0; i < N; i += BATCH) assert(ttf_warm_bounds_px(78, codepoints + i, BATCH));
+        assert(s_read_calls - calls == N);
+        check_all_memory_accounted();
+    }
+    assert(ttf_font_open_stream(large_ttf) == ESP_OK);
+    uint32_t repeated[] = {codepoints[2], codepoints[1], codepoints[2], codepoints[1]};
+    size_t calls_before = s_read_calls;
+    assert(ttf_warm_bounds_px(78, repeated, 4) && s_read_calls == calls_before + 2);
+    fail_header = true;
+    assert(!ttf_warm_bounds_px(78, codepoints + BATCH, BATCH) && ttf_font_needs_reload());
+    fail_header = false;
+    assert(ttf_font_retry_source() && !ttf_font_needs_reload());
+    assert(ttf_warm_bounds_px(78, codepoints + BATCH, BATCH));
+    assert(!ttf_warm_bounds_px(78, codepoints, N));
+    enum { SMALL_FALLBACK, SMALL_COLD, SMALL_REPLAY, LARGE_FALLBACK, LARGE_COLD, LARGE_REPLAY, DENIED, PASS_COUNT };
+    for (int pass = 0; pass < PASS_COUNT; ++pass) {
+        bool replay = pass == SMALL_REPLAY || pass == LARGE_REPLAY;
+        bool low_memory = pass == SMALL_FALLBACK || pass == LARGE_FALLBACK;
+        if (!replay) {
+            s_largest_psram = low_memory ? 0 : 8u * 1024u * 1024u;
+            assert(ttf_font_open_stream(pass < LARGE_FALLBACK ? cjk_ttf : large_ttf) == ESP_OK);
+        }
+        reject_boxes = pass == DENIED;
+        if (low_memory || reject_boxes || pass < LARGE_FALLBACK) {
+            size_t before = s_read_calls;
+            assert(!ttf_warm_bounds_px(78, codepoints, BATCH) && s_read_calls == before);
+        }
+        size_t calls = s_read_calls, bytes = s_read_bytes;
+        for (int j = 0; j < N; ++j) {
+            int a, b, i = replay ? N - 1 - j : j;
+            int width = ttf_text_width_px(78, chars[i]);
+            ttf_measure_line_px(78, chars[i], &a, &b);
+            if (pass == SMALL_FALLBACK) { top[i] = a; bottom[i] = b; advance[i] = width; }
+            else assert(a == top[i] && b == bottom[i] && width == advance[i]);
+        }
+        printf("stream layout pass=%d glyphs=%d reads=%zu bytes=%zu\n", pass, N, s_read_calls-calls, s_read_bytes-bytes);
+        if (replay) assert(s_read_calls == calls && s_read_bytes == bytes);
+        if (pass == LARGE_COLD) assert(s_read_bytes - bytes == N * 10);
+        if (low_memory || reject_boxes) assert(s_read_bytes - bytes > N * 10);
+        check_all_memory_accounted();
+    }
+    reject_boxes = false;
+    assert(box_attempts == 1);
+    size_t old_live = s_live, freed = ttf_font_cache_clear_all();
+    assert(freed && old_live - freed == s_live);
+    ttf_measure_line_px(78, chars[0], &above1, &below1);
+    assert(above1 == top[0] && below1 == bottom[0]);
+    assert(s_live > old_live - freed && s_live <= old_live - freed + 80u * 1024u);
+    check_all_memory_accounted();
+    // 暂存、清理与重载不能串用字框；精读失败仍由原来的所有者恢复。
+    // Check stash/trim/reload isolation and owner-side recovery for exact reads.
+    bool stashed = false;
+    assert(ttf_font_push_stream(latin_ttf, &stashed) == ESP_OK && stashed);
+    check_all_memory_accounted();
+    assert(ttf_font_pop_stashed());
+    read_before = s_read_bytes;
+    ttf_measure_line_px(78, chars[0], &above2, &below2);
+    assert(s_read_bytes == read_before && above2 == above1 && below2 == below1);
+    old_live = s_live;
+    freed = ttf_font_cache_clear_all();
+    assert(freed && old_live - freed == s_live && !ttf_font_cache_clear_all());
+    fail_header = true;
+    ttf_measure_line_px(78, chars[0], &above2, &below2);
+    assert(!above2 && !below2 && ttf_font_needs_reload());
+    fail_header = false;
+    assert(ttf_font_retry_source() && !ttf_font_needs_reload());
+    ttf_measure_line_px(78, chars[0], &above2, &below2);
+    assert(above2 == above1 && below2 == below1);
+    check_all_memory_accounted();
+
+    // 两页分散字形再回翻：对照内存紧张与正常路径的实际读量和逐像素结果。
+    // Turn over two scattered glyph sets and back; compare file I/O and pixels under both budgets.
+    enum { PAGE = 128 };
+    static uint8_t expected[PAGE * 2][96 * 96];
+    for (int ample = 0; ample <= 1; ++ample) {
+        s_largest_psram = ample ? 8u * 1024u * 1024u : 0;
+        assert(ttf_font_open_stream(large_ttf) == ESP_OK);
+        ttf_measure_line_px(78, chars[0], &above1, &below1);
+        for (int turn = 0; turn < 3; ++turn) {
+            size_t bytes = s_read_bytes, calls = s_read_calls;
+            ttf_bench_begin();
+            for (int j = 0; j < PAGE; ++j) {
+                int i = (turn & 1) * PAGE + j;
+                memset(s_fb, 255, 96 * 684);
+                ttf_draw_text_px(s_fb, 5, 79, 78, chars[i], EPD_DRAW_ALIGN_LEFT, 0, 15);
+                for (int y = 0; y < 96; ++y) {
+                    if (!ample && turn < 2) memcpy(expected[i] + y * 96, s_fb + y * 684, 96);
+                    else assert(!memcmp(expected[i] + y * 96, s_fb + y * 684, 96));
+                }
+            }
+            ttf_bench_stats_t stats;
+            ttf_bench_end(&stats);
+            printf("stream draw ample=%d page=%d reads=%zu bytes=%zu hits=%u misses=%u\n",
+                   ample, turn, s_read_calls - calls, s_read_bytes - bytes, stats.hits, stats.misses);
+            if (ample && turn < 2) assert(s_read_bytes - bytes < PAGE * 1024);
+            if (ample && turn == 2) assert(stats.hits == PAGE && stats.misses == 0 && s_read_calls == calls);
+            if (!ample && turn == 2) assert(stats.misses > 0 && s_read_calls > calls);
+            check_all_memory_accounted();
+        }
+    }
+
+    // 未命中的轮廓读取失败时仍由所有者重载，不能把缺字缓存为有效位图。
+    // A failed outline read on a miss still requires owner recovery, not a cached blank.
+    fail_outline = true;
+    ttf_draw_text_px(s_fb, 5, 79, 78, chars[PAGE * 2], EPD_DRAW_ALIGN_LEFT, 0, 15);
+    assert(ttf_font_needs_reload());
+    fail_outline = false;
+    assert(ttf_font_retry_source() && !ttf_font_needs_reload());
+    read_before = s_read_bytes;
+    ttf_draw_text_px(s_fb, 5, 79, 78, chars[PAGE * 2], EPD_DRAW_ALIGN_LEFT, 0, 15);
+    assert(s_read_bytes > read_before && !ttf_font_needs_reload());
+    check_all_memory_accounted();
 
     // 7. LRU 淘汰与内存回收：大量条目不超过上限，清空后完全归零。
     // LRU eviction and cleanup stay bounded and release all bytes on clear.
@@ -295,16 +464,18 @@ int main(int argc, char **argv) {
 
 
 def main():
-    book_code = "\n".join(
-        function(name, BOOK)
-        for name in (
-            "reader_font_picker_top",
-            "reader_font_pick_rect",
-            "font_picker_label_spec",
-            "prepare_font_picker_previews",
-            "draw_font_picker",
-        )
-    )
+    typography = BOOK.with_name("reader_typography_ui.c")
+    picker = BOOK.with_name("reader_font_picker.c")
+    book_code = "\n".join([
+        function("reader_font_picker_top", typography),
+        function("reader_font_pick_rect", typography),
+        *(function(name, picker) for name in (
+            "font_picker_page_count", "font_picker_label_spec", "reader_font_picker_prepare", "reader_font_picker_paint",
+        )),
+        "static const reader_font_picker_text_t k_font_picker_text = {copy_text, fit_fixed_text};",
+        function("prepare_font_picker_previews", BOOK),
+        function("draw_font_picker", BOOK),
+    ])
     with tempfile.TemporaryDirectory(prefix="font-preview-") as folder:
         work = Path(folder)
         (work / "sdkconfig.h").write_text("#define CONFIG_READER_PERF 0\n#define CONFIG_READER_MEMORY 0\n")
@@ -351,6 +522,18 @@ def main():
         otto_ttf = work / "otto.ttf"
         corrupt_ttf = work / "corrupt.ttf"
         cjk_ttf.write_bytes(BUILTIN)
+        # 仅移表并补零以触发大字库路径，不改变字形或字宽。/ Pad relocated glyf past the cap without changing glyphs or advances.
+        large_ttf = work / "large.ttf"
+        data = bytearray(BUILTIN)
+        record = next(at for at in range(12, 12 + 16 * struct.unpack_from(">H", data, 4)[0], 16)
+                      if data[at:at + 4] == b"glyf")
+        off, length = struct.unpack_from(">II", data, record + 8)
+        padded = 6 * 1024 * 1024
+        struct.pack_into(">II", data, record + 8, len(data), padded)
+        with large_ttf.open("wb") as stream:
+            stream.write(data)
+            stream.write(data[off:off + length])
+            stream.truncate(len(data) + padded)
         latin_ttf.write_bytes(CLOCK_TTF)
         otto_ttf.write_bytes(b"OTTO" + b"\x00" * 128)
         corrupt_ttf.write_bytes(b"\x00\x01\x00\x00\x00\x05" + b"\xff" * 96)
@@ -369,7 +552,7 @@ def main():
         common_flags = [
             "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
             "-fsanitize=address,undefined", "-g",
-            "-I" + str(work), "-I" + str(ROOT / "main/font"), "-I" + str(ROOT / "main/diagnostics"),
+            "-I" + str(work), "-I" + str(ROOT / "main"), "-I" + str(ROOT / "main/font"), "-I" + str(ROOT / "main/diagnostics"),
         ]
         objs = []
         for src in (
@@ -392,7 +575,7 @@ def main():
         exe = work / "test"
         subprocess.run(["cc", "-fsanitize=address,undefined", *objs, "-lm", "-o", str(exe)], check=True)
         subprocess.run(
-            [str(exe), str(cjk_ttf), str(latin_ttf), str(otto_ttf), str(corrupt_ttf), str(work / "missing.ttf")],
+            [str(exe), str(cjk_ttf), str(latin_ttf), str(otto_ttf), str(corrupt_ttf), str(work / "missing.ttf"), str(large_ttf)],
             check=True,
         )
 

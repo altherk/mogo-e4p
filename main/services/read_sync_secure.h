@@ -10,6 +10,7 @@ typedef struct {
     rs_io_t io;
     uint32_t key, tx_seq, rx_seq;
     bool host;
+    bool offer_structural_positions; ///< 本端可通告结构进度扩展 / Local endpoint can advertise structural progress
 } rs_link_t;
 /// 协商一次性加密会话（不认证设备身份）；失败后关闭。/ Establish an encrypted session without peer authentication; close on failure.
 bool rs_pair(rs_link_t* link, bool host);

@@ -6,19 +6,21 @@
  * English: Per-slot file, memory image and table maps extracted from the font engine, retaining read and release ordering.
  */
 #include "ttf_font_source.h"
+#if MOGO_PACKED_BUILTIN_TTF
+#include "builtin_font_pack.h"
+#endif
 #include <string.h>
 #include <unistd.h>
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 
-// glyf+gvar 整表映射的预留与硬顶。/ Reserve and hard cap for whole-table glyf+gvar maps.
-#define TTF_MAP_RESERVE (2560u * 1024u)
-#define TTF_MAP_MAX (5u * 1024u * 1024u)
-
 static const char *TAG = "ttf_font";
 
 bool ttf_font_source_read(ttf_font_source_t *source, uint32_t offset, void *dst, size_t n, int64_t *read_us) {
+#if MOGO_PACKED_BUILTIN_TTF
+    if (source->f_packed_builtin) return builtin_font_read(BUILTIN_FONT_READER,offset,dst,n);
+#endif
     if (source->f_mem != NULL) {
         if ((uint64_t)offset + n > source->f_mem_len) return false;
         memcpy(dst, source->f_mem + offset, n);
@@ -96,7 +98,7 @@ bool ttf_font_source_map_table(
     ttf_font_source_t *source, uint32_t off, uint32_t len, uint8_t **ram,
     uint32_t *ram_off, uint32_t *ram_len, const char *name, int64_t *read_us
 ) {
-    if (*ram != NULL || len < 4096 || len > TTF_MAP_MAX) return false;
+    if (source->f_packed_builtin || *ram != NULL || len < 4096 || len > TTF_MAP_MAX) return false;
     size_t largest = heap_caps_get_largest_free_block(
         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT
     );
@@ -135,6 +137,7 @@ void ttf_font_source_abandon(ttf_font_source_t *source) {
     if (source->f_mem_owned && source->f_mem != NULL) {
         heap_caps_free((void*)source->f_mem);
     }
+    source->f_packed_builtin = false;
     source->f_mem_owned = false;
     source->f_mem = NULL;
     source->f_mem_len = 0;

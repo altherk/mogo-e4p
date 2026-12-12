@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BOOK = ROOT/'main/apps/app_book.c'
 UI = ROOT/'main/ui/ui_reader_tap_grid.c'
 SETTINGS = ROOT/'main/settings/settings.h'
+CONTROLS = ROOT/'main/apps/reader_controls_settings.c'
 source = BOOK.read_text()
 unit = position_state(page=0) + r'''
 #include <assert.h>
@@ -56,16 +57,27 @@ static int screen_width=684;
 static EpdRect body_rect(void){return current_body;}
 
 static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
-static EpdRect reader_sheet_back_rect(int top){return (EpdRect){36,top+20,64,64};}
 static unsigned invalidates,saves,turns,homes,refreshes,lights,panel_calls,links,toc_opens,bookmark_toggles,screenshots;
 static bool fail_save,shake,light_on,light_ready=true,image_slots,rtl;
 static int last_direction,link_at=-1;
+static struct {struct {unsigned count;} links;} s_reader_controller;
+static bool native_link;
+static unsigned native_hits,return_hits;
+enum {READER_JUMP_RETURN};
+static EpdRect reader_return_link_rect(void){return (EpdRect){90,190,30,30};}
+static bool reader_structural_land(app_ctx_t *ctx,int intent,const void *target){
+ (void)ctx;assert(intent==READER_JUMP_RETURN&&!target);++return_hits;return true;
+}
+static bool reader_follow_native_link(app_ctx_t *ctx,int x,int y){
+ (void)ctx;(void)x;(void)y;if(!native_link)return false;++native_hits;return true;
+}
 static app_reader_tap_mode_t configured_mode;
 static uint8_t configured[9];
 bool app_settings_reader_shake_turn(void){return shake;}
 void app_settings_set_reader_shake_turn(bool on){shake=on;}
 app_reader_tap_mode_t app_settings_reader_tap_mode(void){return configured_mode;}
-app_reader_key_action_t app_settings_reader_tap_action(unsigned cell){assert(cell<9);return configured[cell];}
+static unsigned reads;
+app_reader_key_action_t app_settings_reader_tap_action(unsigned cell){assert(cell<9);++reads;return configured[cell];}
 bool app_settings_reader_vertical_turn(void){return configured_mode==APP_READER_TAP_VERTICAL;}
 bool app_settings_book_vertical(void){return rtl;}
 bool app_settings_set_reader_tap_config(app_reader_tap_mode_t mode,const uint8_t *actions){
@@ -103,13 +115,33 @@ static EpdRect ui_rect_union(EpdRect a,EpdRect b){
 }
 '''
 unit += re.search(r'^#define s_toolbar .*', source, re.M)[0]+'\n'
-unit += re.search(r'static uint8_t s_tap_draft\[[^;]+;', source)[0]+'\n'
-unit += 'static int s_tap_selected=-1;static bool s_tap_picker;static char s_tap_error[64];\n'
-unit += re.search(r'static const app_reader_key_action_t s_tap_order\[UI_READER_TAP_ACTION_COUNT\] = \{[\s\S]*?\};', source)[0]+'\n'
+unit += f'\n#include "{CONTROLS.with_suffix(".h")}"\n'
 for name in ('ui_reader_tap_cancel_rect','ui_reader_tap_save_rect','ui_reader_tap_picker_back_rect','ui_reader_tap_option_rect'):
     unit += function(name,UI)+'\n'
 for name in ('ui_reader_turn_mode_rect','ui_reader_turn_shake_rect'):
     unit += function(name,ROOT/'main/ui/ui_reader_settings.c')+'\n'
+unit += r'''
+static char action_labels[APP_READER_KEY_COUNT][8];
+static const char *reader_controls_key_label(app_reader_key_action_t action){
+ assert((unsigned)action<sizeof(action_labels)/sizeof(*action_labels));
+ snprintf(action_labels[action],sizeof(action_labels[action]),"%u",(unsigned)action);
+ return action_labels[action];
+}
+static const char *paint_labels[APP_READER_TAP_CELLS];
+static bool paint_error,paint_picker;
+static int paint_cell,paint_option;
+void ui_reader_tap_grid_draw(uint8_t *fb,const EpdRect cells[9],const char *const labels[9],int selected,const char *error){
+ (void)fb;
+ for(unsigned i=0;i<9;++i){EpdRect r=book_reader_grid_cell(current_body,i);assert(!memcmp(&cells[i],&r,sizeof(r)));paint_labels[i]=labels[i];}
+ paint_cell=selected;paint_error=error && *error;paint_picker=false;
+}
+void ui_reader_tap_picker_draw(uint8_t *fb,unsigned slot,const char *const choices[UI_READER_TAP_ACTION_COUNT],int selected){
+ (void)fb;assert((int)slot==paint_cell && choices[0]);paint_picker=true;paint_option=selected;
+}
+'''
+# 编入真实的输入与绘制实现；只替换画笔及设置后端。/ Compile the real input and paint logic, stubbing only canvas and settings.
+unit += "\nstatic struct {" + CONTROLS.read_text().split("/* ---- 按键动作选择",1)[0].split("static struct {",1)[1] + "\n"
+unit += function('reader_sheet_back_rect',BOOK)+'\n'
 for name in ('app_book_reader_body_visible','share_top_edge_tap','reader_footer_height','reader_area','reader_chapter_bar_rect','reader_grid_tap_area','reader_tap_grid_action','reader_turn_settings_action','toggle_reader_tools_panel','reader_key_action','reader_grid_dispatch','reader_swipe_direction'):
     unit += function(name,BOOK)+'\n'
 unit += r'''
@@ -120,14 +152,15 @@ static app_redraw_t reader_panel_action(app_ctx_t *ctx,uint16_t x,uint16_t y){
 action = function('action_at',BOOK)
 a = action.index('    if (s_view == READING) {')
 b = action.index('    if (s_view == SHELF) {',a)
-unit += 'static app_redraw_t reading_tap(app_ctx_t *ctx,uint16_t x,uint16_t y){\n'+action[a:b]+'return APP_REDRAW_NONE;}\n'
+# 仅提取产品的点击分支，不给宿主头文件定义 ESP_PLATFORM。/ Enable device link routing only in the extracted tap branch.
+unit += '#define ESP_PLATFORM\nstatic app_redraw_t reading_tap(app_ctx_t *ctx,uint16_t x,uint16_t y){\n'+action[a:b]+'return APP_REDRAW_NONE;}\n#undef ESP_PLATFORM\n'
 gesture = function('gesture_event', BOOK)
 a = gesture.index('        if (s_view == READING && (!s_toolbar')
 b = gesture.index(' else if (s_view == SHELF', a)
 unit += 'static app_redraw_t reading_swipe(app_ctx_t *ctx,const ui_gesture_event_t *ev){\n'+gesture[a:b]+'return APP_REDRAW_NONE;}\n'
 unit += r'''
 static void tap(app_ctx_t *ctx,EpdRect r){assert(r.width>0&&r.height>0);reader_tap_grid_action(ctx,r.x+r.width/2,r.y+r.height/2);}
-static void enter(app_ctx_t *ctx){EpdRect r=ui_reader_turn_mode_rect(2);reader_turn_settings_action(ctx,r.x+10,r.y+10);assert(s_reader_panel==READER_PANEL_TAP_GRID&&!s_tap_picker&&s_tap_selected==-1);}
+static void enter(app_ctx_t *ctx){EpdRect r=ui_reader_turn_mode_rect(2);reader_turn_settings_action(ctx,r.x+10,r.y+10);assert(s_reader_panel==READER_PANEL_TAP_GRID&&!s_grid.picker&&s_grid.selected==-1);}
 static void test_reader_edges(app_ctx_t *ctx){
  const int widths[]={684,1216},left[]={0,24,0,96,12,96},right[]={0,24,96,0,96,12};
  unsigned checks=0;
@@ -190,8 +223,8 @@ static void test_reader_edges(app_ctx_t *ctx){
   }
   for(unsigned row=0;row<3;++row)for(unsigned side=0;side<2;++side){
    int x=side?screen_width-1:0,y=body.y+body.height*(2*row+1)/6;
-   s_reader_panel=READER_PANEL_TAP_GRID;s_tap_picker=false;
-   assert(reader_tap_grid_action(ctx,x,y)==APP_REDRAW_PAGE&&s_tap_picker&&s_tap_selected==(int)(row*3+(side?2:0)));++checks;
+   s_reader_panel=READER_PANEL_TAP_GRID;s_grid.picker=false;
+   assert(reader_tap_grid_action(ctx,x,y)==APP_REDRAW_PAGE&&s_grid.picker&&s_grid.selected==(int)(row*3+(side?2:0)));++checks;
   }
  }
  printf("PASS: %u edge/interior dispatch checks across both widths, asymmetric margins, independent chrome and progress switches, three modes and RTL; edge swipes and grid editing\n",checks);
@@ -217,20 +250,25 @@ int main(void){
  for(unsigned i=0;i<9;++i)configured[i]=APP_READER_KEY_NEXT;
  enter(&ctx);assert(!saves&&configured_mode==APP_READER_TAP_HORIZONTAL);
  for(unsigned cell=0;cell<9;++cell)for(unsigned option=0;option<UI_READER_TAP_ACTION_COUNT;++option){
-  EpdRect r=book_reader_grid_cell(current_body,cell);tap(&ctx,r);assert(s_tap_picker&&s_tap_selected==(int)cell);
-  unsigned before=saves;
-  assert(reader_tap_grid_action(&ctx,342,640)==APP_REDRAW_NONE&&s_tap_picker);
-  tap(&ctx,ui_reader_tap_option_rect(option));assert(!s_tap_picker&&s_tap_draft[cell]==s_tap_order[option]);
-  assert(saves==before&&configured[cell]==APP_READER_KEY_NEXT);
+  EpdRect r=book_reader_grid_cell(current_body,cell);tap(&ctx,r);assert(s_grid.picker&&s_grid.selected==(int)cell);
+  const unsigned before=saves, prior_reads=reads;
+  assert(reader_tap_grid_action(&ctx,342,640)==APP_REDRAW_NONE&&s_grid.picker);
+  reader_controls_grid_paint(NULL,current_body);assert(paint_picker&&paint_cell==(int)cell&&!paint_error);
+  assert(paint_option>=0&&paint_option<UI_READER_TAP_ACTION_COUNT&&s_tap_order[paint_option]==s_grid.actions[cell]);
+  tap(&ctx,ui_reader_tap_option_rect(option));
+  reader_controls_grid_paint(NULL,current_body);assert(!paint_picker&&paint_cell==(int)cell&&
+      !strcmp(paint_labels[cell],reader_tap_label(s_tap_order[option]))&&s_grid.actions[cell]==s_tap_order[option]);
+  assert(saves==before&&reads==prior_reads&&configured[cell]==APP_READER_KEY_NEXT);
  }
- tap(&ctx,book_reader_grid_cell(current_body,0));tap(&ctx,ui_reader_tap_picker_back_rect());assert(!s_tap_picker);
- fail_save=true;tap(&ctx,ui_reader_tap_save_rect());assert(s_reader_panel==READER_PANEL_TAP_GRID&&s_tap_error[0]&&configured_mode==APP_READER_TAP_HORIZONTAL);
+ tap(&ctx,book_reader_grid_cell(current_body,0));tap(&ctx,ui_reader_tap_picker_back_rect());assert(!s_grid.picker);
+ fail_save=true;tap(&ctx,ui_reader_tap_save_rect());assert(s_reader_panel==READER_PANEL_TAP_GRID&&s_grid.failed&&configured_mode==APP_READER_TAP_HORIZONTAL);
+ reader_controls_grid_paint(NULL,current_body);assert(paint_error&&!paint_picker);
  fail_save=false;tap(&ctx,ui_reader_tap_cancel_rect());assert(s_reader_panel==READER_PANEL_TURN_SETTINGS);
- enter(&ctx);for(unsigned i=0;i<9;++i)assert(s_tap_draft[i]==APP_READER_KEY_NEXT);
- tap(&ctx,book_reader_grid_cell(current_body,0));assert(s_tap_picker);
- tap(&ctx,ui_reader_tap_cancel_rect());assert(s_reader_panel==READER_PANEL_TURN_SETTINGS&&!s_tap_picker&&configured_mode==APP_READER_TAP_HORIZONTAL);
- enter(&ctx);tap(&ctx,book_reader_grid_cell(current_body,4));assert(s_tap_picker);
- s_tap_draft[4]=APP_READER_KEY_TOOLS;tap(&ctx,ui_reader_tap_save_rect());assert(configured_mode==APP_READER_TAP_GRID&&configured[4]==APP_READER_KEY_TOOLS&&s_reader_panel==READER_PANEL_TURN_SETTINGS);
+ enter(&ctx);for(unsigned i=0;i<9;++i)assert(s_grid.actions[i]==APP_READER_KEY_NEXT);
+ tap(&ctx,book_reader_grid_cell(current_body,0));assert(s_grid.picker);
+ tap(&ctx,ui_reader_tap_cancel_rect());assert(s_reader_panel==READER_PANEL_TURN_SETTINGS&&!s_grid.picker&&configured_mode==APP_READER_TAP_HORIZONTAL);
+ enter(&ctx);tap(&ctx,book_reader_grid_cell(current_body,4));assert(s_grid.picker);
+ tap(&ctx,ui_reader_tap_option_rect(2));tap(&ctx,ui_reader_tap_save_rect());assert(configured_mode==APP_READER_TAP_GRID&&configured[4]==APP_READER_KEY_TOOLS&&s_reader_panel==READER_PANEL_TURN_SETTINGS);
  for(unsigned mode=0;mode<2;++mode){EpdRect r=ui_reader_turn_mode_rect(mode);reader_turn_settings_action(&ctx,r.x,r.y);assert(configured_mode==(app_reader_tap_mode_t)mode&&configured[4]==APP_READER_KEY_TOOLS);}
  EpdRect r=ui_reader_turn_shake_rect();reader_turn_settings_action(&ctx,r.x,r.y);assert(shake);
  unsigned before=saves;assert(reader_turn_settings_action(&ctx,342,1160)==APP_REDRAW_NONE&&before==saves);
@@ -255,8 +293,13 @@ int main(void){
  assert(reading_tap(&ctx,100,200)==APP_REDRAW_PAGE&&last_direction==-1); // Explicit actions do not mirror for vertical text.
  image_slots=true;assert(reading_tap(&ctx,0,200)==APP_REDRAW_PAGE&&last_direction==-1); // 左右留白归边缘格，插图页同样适用。/ Side margins map to edge cells on image pages too.
  assert(reading_tap(&ctx,0,20)==APP_REDRAW_PAGE&&last_direction==-1); // 隐藏栏后屏幕上边缘归入第一行。/ With chrome hidden, the top screen edge maps to the first row.
- link_at=0;turns=0;assert(reading_tap(&ctx,100,200)==APP_REDRAW_PAGE&&links==1&&!turns);link_at=-1;
- enter(&ctx);turns=0;assert(reading_tap(&ctx,100,200)==APP_REDRAW_PAGE&&s_tap_picker&&!turns);
+ link_at=0;turns=0;native_link=true;s_reader_controller.links.count=1;
+ assert(reading_tap(&ctx,100,200)==APP_REDRAW_PAGE&&return_hits==1&&!native_hits&&!links&&!turns);
+ s_reader_controller.links.count=0;
+ assert(reading_tap(&ctx,100,200)==APP_REDRAW_PAGE&&native_hits==1&&!links&&!turns);
+ native_link=false;
+ assert(reading_tap(&ctx,100,200)==APP_REDRAW_PAGE&&links==1&&!turns);link_at=-1;
+ enter(&ctx);turns=0;assert(reading_tap(&ctx,100,200)==APP_REDRAW_PAGE&&s_grid.picker&&!turns);
  test_reader_edges(&ctx);
  puts("PASS: exhaustive grid boundaries/rotation/margins, 81 draft edits and real body dispatches, gaps, Back/Cancel, failed saves, mode switches, footnotes and panel isolation");
 }

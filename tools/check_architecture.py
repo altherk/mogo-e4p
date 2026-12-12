@@ -38,14 +38,49 @@ def check(root):
             errors.append(f"main: ambiguous header name {path.name}")
         headers[path.name] = path
 
+    if (root / "tools/book_layout_pagination_oracle.inc").exists():
+        errors.append("tools: the legacy pagination implementation has been retired")
+
     paths = sorted(main.rglob("*.c")) + sorted(main.rglob("*.h"))
     components = root / "components"
     paths += sorted(components.rglob("*.c")) + sorted(components.rglob("*.h"))
+    # 不让已迁出的脚注解析和旧链接助手重新进入产品。/ Keep the retired note parser and old link helpers out of production.
+    retired_note = re.compile(r"\b(?:BOOK_FMT_LEGACY_NOTE|book_(?:source|epub|mobi|kf8)_resolve_note|"
+                              r"book_palm_note_\w+|html_text_(?:(?:extract|project)_note|decode_uri|note_is_marker)|"
+                              r"reader_footnote_ui_(?:plain_open|compat_note))\b")
+    retired_slice = re.compile(r"\b(?:slice_shadow|book_layout_build_(?:identity|legacy)_slice|book_epub_(?:prose_landing|verify_fragment)|"
+                               r"html_compact_prose|chapter_project_prose|book_hybrid_load_shadow|book_verify_palm_prose|book_palm_targets_insert|html_text_project_label|html_to_blocks_(?:with_css_anchor|record_art)|"
+                               r"re_position_slice_(?:match(?:_window)?|complete))\b")
+    # 正文只允许紧凑段界和稀疏样式事件，拒绝整章旧排版块和二次装载。/ Keep retired block arrays and redundant whole-chapter reads out of markup flow.
+    retired_blocks = re.compile(r"\b(?:blk_t|HTML_BODY_BLOCKS|book_chapter_load_blocks(?:_target)?|html_(?:to|read)_blocks\w*|"
+                                r"reader_chapter_read_palm_proof|book_chapter_load_palm_proof|build_native_compat_text|native_compat_styled_populate)\b")
     for path in paths:
         relative = path.relative_to(root).as_posix()
         # 保留行号；注释内的示例不属于实际依赖。/ Keep line numbers; examples inside comments are not dependencies.
         source = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", lambda match: "\n" * match[0].count("\n"),
                         path.read_text(errors="replace"))
+        if relative.startswith(("main/book/", "main/apps/", "main/reader_engine/")):
+            obsolete = retired_blocks.search(source)
+            if obsolete:
+                errors.append(f"{relative}: retired reader block path {obsolete[0]}; use native flow")
+        obsolete = retired_note.search(source)
+        if obsolete:
+            errors.append(f"{relative}: retired note implementation {obsolete[0]}; use the native note path")
+        obsolete = retired_slice.search(source)
+        if obsolete:
+            errors.append(f"{relative}: retired reader entry {obsolete[0]}; use the remaining shared entry")
+        if relative.startswith("main/book/") and re.search(r"\b(?:compatibility_flow|take_line|build_compatibility_pages)\b", source):
+            errors.append(f"{relative}: old paging must not be implemented under main/book")
+        if re.search(r"\b(?:BOOK_LAYOUT_ORACLE|book_layout_build_blocks|book_layout_build|oracle_build_pages|book_layout_pagination_oracle)\b", source):
+            errors.append(f"{relative}: retired pagination must not return; use native layout")
+        # 内容消费者使用引文／角标窗口，不直接借用旧整章。/ Consumers use quote/marker windows without borrowing the whole flat chapter.
+        if relative == "main/book/reader_session.h":
+            # 会话中只有当前正文允许使用完整文本类型。/ Only the current body may own a complete text object.
+            fields = re.findall(r"\bhtml_text_t\s+([^;()]+);", source)
+            if fields != ["content"] or re.search(r"\butf8\b", source):
+                errors.append(f"{relative}: store slice metadata and a receipt, not a second chapter body")
+        if relative.startswith("main/apps/") and re.search(r"\b(?:slice_meta|slice_history)\b", source):
+            errors.append(f"{relative}: reader UI must consume verified windows, not retain legacy slices")
         # 出厂标定保留原低层出口；产品页面只表达意图，波形选择属于 display。
         # Factory calibration retains its low-level exit; product pages express intent and display owns waveforms.
         if relative.startswith("main/") and not relative.startswith("main/display/") and relative != "main/factory/vcom_setup.c":
@@ -90,10 +125,12 @@ def check(root):
                 reason = "components must not depend on main"
             elif relative.startswith("main/app/") and target_group == "apps":
                 reason = "app coordinators must depend on contracts/services, not page headers"
-            elif relative.startswith("main/image/") and target_group in {"app", "apps", "book", "ui", "font", "services"}:
+            elif relative.startswith("main/image/") and target_group in {"app", "apps", "book", "reader_engine", "ui", "font", "services"}:
                 reason = "generic image code must not depend on application or book layers"
             elif relative.startswith("main/font/") and target_group in {"app", "apps", "services"}:
                 reason = "font engines must not depend on application policy"
+            elif relative.startswith("main/reader_engine/") and target_group in {"app", "apps", "book", "ui"}:
+                reason = "reader engine must not depend on reader adapters or UI"
             elif relative.startswith("main/book/") and target_group == "apps":
                 reason = "book modules must not depend on page headers"
             elif relative in {"main/book/book_shelf_covers.c", "main/book/book_shelf_covers.h"} and target_group != "book":

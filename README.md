@@ -81,6 +81,8 @@ mogo 是面向 **Metalio E-INK4 Plus（ESP32-S31）** 的独立阅读固件，�
 
 把 EPUB、TXT、传统 MOBI 与 AZW3 放进 TF 卡的 `books/`。也可以进入设备的「文件管理」，选择 WiFi、热点或 USB 传输。MOBI 与 AZW3 的支持范围见下方说明。
 
+本地开发版 TXT 支持 UTF-8、UTF-16 大端/小端、GBK、GB18030 和 Big5，并可折叠卷与章目录。无 BOM 的短文本若乱码，建议另存为 UTF-8。
+
 热点传书时，连接 **`mogo-XXXX`**，默认口令 **`mogo1234`**，再打开设备屏幕显示的地址。手机和电脑均可使用；传输期间让墨水屏停留在传输页面。日常传书和离线阅读不需要访问外网。
 
 ### 3. 开始阅读
@@ -132,13 +134,13 @@ mogo 是面向 **Metalio E-INK4 Plus（ESP32-S31）** 的独立阅读固件，�
 
 原生读取无 DRM 的传统 MOBI6/KF7，支持未压缩、PalmDOC 压缩及 UTF-8/Windows-1252 编码。包含 MOBI6 和 KF8 两套内容的混合书固定读取 MOBI6，不随重开或缓存状态切换。书名、作者、JPEG/PNG 封面与插图、目录、续读和书签共用现有阅读入口；同分段及跨分段数字脚注均可弹窗展开，脚注正文保留可读。
 
-不支持 DRM、HUFF/CDIC、纯 KF8（`.mobi` 入口）、PRC、KFX、词典及固定版式；改扩展名不能转换格式。MOBI 使用系统或用户字体，不加载书内嵌入字体。原文件不修改，不需要电脑或云端转换。解析与缓存规则见 [MOBI 维护契约](docs/development/guides/MOBI.md)。当前实现经过宿主验证，实机显示、速度和真实 TF 卡恢复仍待验收。
+传统 MOBI6 不支持 DRM、HUFF/CDIC、词典和固定版式；PRC、KFX 不支持。纯 KF8 的 `.mobi` 正文走下方 KF8 后端。MOBI 使用系统或用户字体，不加载书内嵌入字体。原文件不修改，不需要电脑或云端转换。解析与缓存规则见 [MOBI 维护契约](docs/development/guides/MOBI.md)。当前实现经过宿主验证，实机显示、速度和真实 TF 卡恢复仍待验收。
 
 ### AZW3 支持范围
 
 原生读取无 DRM 的 `.azw3`（纯 KF8 及含 `EXTH 121` / `BOUNDARY` 的混合 MOBI6+KF8），支持未压缩、PalmDOC、净室只读 HUFF/CDIC 压缩与 UTF-8/Windows-1252 编码。书名、作者、JPEG/PNG/静态 WebP 封面与插图、外链 CSS（遵循「书内样式」开关）、SVG 图片拆包、先序目录、续读、书签与同章/跨章脚注弹层共用现有阅读入口；GIF 等未支持图片安全跳过。
 
-不支持 DRM、KFX、词典、固定版式及书内嵌入字体（使用系统或用户字体）；`.mobi` 仍保持既有 MOBI6 契约不变，改扩展名不能转换格式。原文件不修改，不需要电脑或云端转换。解析、坐标与缓存规则见 [AZW3 维护契约](docs/development/guides/AZW3.md)。当前实现经过宿主回归、本机样书检查与 S31 构建验证，实机显示、开书耗时与真实 TF 卡恢复仍待验收。
+不支持 DRM、KFX、词典、固定版式及书内嵌入字体（使用系统或用户字体）；混合 `.mobi` 仍读取 MOBI6，纯 KF8 的 `.mobi` 可直接阅读，但书架元数据和封面仍按扩展名读取。原文件不修改，不需要电脑或云端转换。解析、坐标与缓存规则见 [AZW3 维护契约](docs/development/guides/AZW3.md)。当前实现经过宿主回归、本机样书检查与 S31 构建验证，实机显示、开书耗时与真实 TF 卡恢复仍待验收。
 
 <a id="epub-图片兼容--epub-image-compatibility"></a>
 <details>

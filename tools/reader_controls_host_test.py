@@ -6,7 +6,8 @@ import re,subprocess,tempfile
 from home_cover_cache_host_test import function
 ROOT=Path(__file__).resolve().parents[1]
 book=ROOT/'main/apps/app_book.c'
-s=book.read_text()
+typography=book.with_name('reader_typography_ui.c')
+s=book.read_text()+'\n'+(ROOT/'main/apps/reader_controls_ui.h').read_text()+'\n'+typography.with_suffix('.h').read_text()
 unit=r'''
 #define READER_WIDTH 684
 #define READER_HEIGHT 1216
@@ -26,8 +27,6 @@ enum {READING,SHELF,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_FONT_SETTI
 #define UI_LOCK_HEIGHT 1216
 static int s_view=READING,s_reader_panel=READER_PANEL_NONE,s_reader_slider=3,s_pressed_control=2;
 static bool s_reader_tools_toggle;
-static int s_title_style_scroll;
-static bool s_title_style_drag;
 static char *s_text="text";
 static bool s_clear_confirm,s_scan_pending,s_landscape_notice_open;
 static int64_t s_stats_activity_ms,s_reader_notice_until;
@@ -53,19 +52,22 @@ static void copy_text(char *to,size_t cap,const char *from){snprintf(to,cap,"%s"
 static int64_t esp_timer_get_time(void){return 1000000;}
 '''
 unit+='static unsigned font_scale=100;\nstatic unsigned app_settings_system_font_size(void){return font_scale;}\n'
-unit+=function('reader_sheet_back_rect',book)+'\n'+function('reader_ui_extra',book)+'\n'+function('reader_font_card',book)+'\n'
+unit+=function('reader_sheet_back_rect',book)+'\n'+function('reader_ui_extra',typography)+'\n'+function('reader_font_card',typography)+'\n'
 for name in ['s_font_card','s_weight_card','s_title_style_card','s_layout_card','s_bookfont_card','s_rule_card','s_antialias_card']:
  unit+=re.search(r'^#define '+name+r' .*',s,re.M)[0]+'\n'
 for name in ('TITLE_STYLE_SHEET_TOP',):
  unit+=re.search(r'^#define '+name+r' .*',s,re.M)[0]+'\n'
 unit+=function('reader_tools_swipe',book)+'\n'+function('reader_swipe_direction',book)+'\n'
 unit+=function('reader_night_active',book)+'\n'
+style=book.with_name('reader_style_settings.c')
+unit+=re.search(r'static struct \{ int scroll; bool drag; \} s_heading;',style.read_text())[0]+'\n'
+unit+=function('reader_style_heading_begin',style)+'\n'
 action=function('reader_panel_action',book)
 a=action.index('        if (ui_rect_hit(s_title_style_card, x, y)) {')
 b=action.index('        if (ui_rect_hit(s_antialias_card, x, y)) {',a)
 unit+='static app_redraw_t tap_title(int x,int y){\n'+action[a:b]+'return APP_REDRAW_NONE;}\n'
 a=action.index('        if (y < TITLE_STYLE_SHEET_TOP || ui_rect_hit(reader_sheet_back_rect(TITLE_STYLE_SHEET_TOP), x, y)) {')
-b=action.index('        // 槽位坐标',a)
+b=action.index('        uint8_t value;',a)
 unit+='static app_redraw_t title_back(int x,int y){\n'+action[a:b]+'return APP_REDRAW_NONE;}\n'
 a=action.index('        if (ui_rect_hit(s_antialias_card, x, y)) {')
 b=action.index('        if (ui_rect_hit(layout, x, y)) {',a)
@@ -103,9 +105,9 @@ int main(void){
  for(font_scale=100;font_scale<=200;font_scale+=10){
   EpdRect title=s_title_style_card;
   for(int corner=0;corner<4;++corner){
-   s_reader_panel=READER_PANEL_FONT_SETTINGS;s_reader_slider=3;s_title_style_scroll=214;s_title_style_drag=true;
+   s_reader_panel=READER_PANEL_FONT_SETTINGS;s_reader_slider=3;s_heading.scroll=214;s_heading.drag=true;
    assert(tap_title(title.x+((corner&1)?title.width-1:0),title.y+((corner&2)?title.height-1:0))==APP_REDRAW_PAGE);
-   assert(s_reader_panel==READER_PANEL_TITLE_STYLE&&s_reader_slider==-1&&!s_title_style_scroll&&!s_title_style_drag);
+   assert(s_reader_panel==READER_PANEL_TITLE_STYLE&&s_reader_slider==-1&&!s_heading.scroll&&!s_heading.drag);
   }
   const int gaps[][2]={{35,title.y},{648,title.y},{36,title.y-1},{36,title.y+title.height}};
   for(unsigned i=0;i<sizeof(gaps)/sizeof(gaps[0]);++i){

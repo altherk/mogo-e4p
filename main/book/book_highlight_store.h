@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include "esp_err.h"
 #include "book_path.h"
+#include "../reader_engine/re_xpointer_wire.h"
 
 #define BOOK_HIGHLIGHT_NOTE_MAX 500u
 #define BOOK_HIGHLIGHT_QUOTE_MAX 4096u
@@ -33,6 +34,8 @@ typedef struct {
     char chapter_title[BOOK_HIGHLIGHT_CHAPTER_TITLE_MAX]; ///< 章节名快照 / Chapter title snapshot
     char *quote;          ///< 动态分配的划线原文 / Dynamically allocated highlighted quote UTF-8
     char *note;           ///< 可选注释，无注释时为 NULL / Optional note UTF-8, NULL when absent
+    re_xpointer_t start_position, end_position; ///< 已验证的同章结构区间 / Verified structural interval in the same fragment
+    bool has_position; ///< false 时沿用旧字节坐标 / False retains legacy byte coordinates
 } book_highlight_entry_t;
 
 typedef struct {
@@ -62,6 +65,23 @@ esp_err_t book_highlights_upsert(book_highlights_t *list, uint16_t chapter, uint
 esp_err_t book_highlights_update_range(book_highlights_t *list, uint32_t id, uint32_t new_start, uint32_t new_end,
                                        const char *chapter_text, size_t chapter_len, uint32_t *out_id);
 
+/// 只把当前切片中的条目投影到局部选区；在变更索引前验证合并后区间的两个端点。
+/// Project only entries in the active slice; verify both endpoints of the merged range before changing the index.
+typedef struct {
+    bool (*read)(const book_highlight_entry_t *entry,uint32_t *from,uint32_t *to);
+    bool (*write)(uint16_t chapter,uint32_t from,uint32_t to,re_xpointer_t *start,re_xpointer_t *end);
+} book_highlight_projection_t;
+/// 只借用合并范围的有界前缀；仍验证完整选区，借用失败不得修改记录。
+/// Borrow only a bounded prefix of the merged range. Validate the full range; a miss must not mutate records.
+typedef const char *(*book_highlight_window_fn)(const void *ctx,uint16_t chapter,uint32_t start,uint32_t end,size_t bytes);
+esp_err_t book_highlights_change_window(book_highlights_t *list,uint32_t id,uint16_t chapter,
+    uint32_t from,uint32_t to,int64_t created_at,const char *chapter_title,book_highlight_window_fn read,
+    const void *ctx,uint32_t *out_id);
+/// id 为零新增，否则替换该项目。局部坐标不落盘。/ Insert with id zero, or replace that item. Local byte offsets are not persisted.
+esp_err_t book_highlights_change_projected(book_highlights_t *list,uint32_t id,uint16_t chapter,
+    uint32_t from,uint32_t to,int64_t created_at,const char *chapter_title,
+    const char *text,size_t len,const book_highlight_projection_t *projection,uint32_t *out_id);
+
 /// 更新或清空指定条目的注释（UTF-8 有界截断至 BOOK_HIGHLIGHT_NOTE_MAX）。
 /// Set or clear an entry's note (bounded on a UTF-8 boundary to BOOK_HIGHLIGHT_NOTE_MAX).
 esp_err_t book_highlights_set_note(book_highlights_t *list, uint32_t id, const char *note);
@@ -81,6 +101,8 @@ esp_err_t book_highlight_store_load(const char *path, uint32_t file_size, book_h
 /// 原子保存内部索引并同步导出 /sdcard/highlights/<书名>.txt；条目数为 0 时同步清理索引与 TXT。
 /// Atomically save internal index and export /sdcard/highlights/<title>.txt; removes both when count is zero.
 esp_err_t book_highlight_store_save(book_highlights_t *list);
+/// 惰性升级只写已存在的内部索引，不重建或改写用户 TXT。/ Lazily upgrade the existing internal index without writing the user's TXT export.
+esp_err_t book_highlight_store_save_positions(const book_highlights_t *list);
 
 /// 删除指定书籍的内部索引及对应导出 TXT；不存在也返回 ESP_OK。
 /// Remove a book's internal index and exported TXT; absence returns ESP_OK.

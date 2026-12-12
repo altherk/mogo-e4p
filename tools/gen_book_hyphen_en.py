@@ -3,6 +3,7 @@
 English: Pack the pinned English hyphenation patterns into a firmware read-only trie.
 """
 import argparse
+from collections import Counter
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -53,6 +54,38 @@ def generate(data):
     child.append(len(nodes))
     assert max(child + values) <= 65535
 
+    # 每 16 个连续索引共享基址，窄组将相对位置打包为半字节，宽组保留完整偏移。
+    # Each group of 16 shares a base; compact groups use nibbles, wide groups use full deltas.
+    bases, groups, narrow, wide = [], [], [], []
+    for start in range(0, len(child), 16):
+        base = child[start]
+        delta = [offset - base for offset in child[start:start+16]]
+        bases.append(base)
+        if delta[-1] < 16:
+            groups.append(len(narrow))
+            delta += [0] * (16 - len(delta))
+            narrow.extend(lo | (hi << 4) for lo, hi in zip(delta[::2], delta[1::2]))
+        else:
+            groups.append(0x8000 | len(wide))
+            wide.extend(delta)
+    assert len(narrow) < 0x8000 and len(wide) < 0x8000
+    for node, expected in enumerate(child):
+        group, inner = divmod(node, 16)
+        index = groups[group]
+        if index & 0x8000:
+            delta = wide[(index & 0x7fff) + inner]
+        else:
+            delta = (narrow[index + inner // 2] >> ((inner & 1) * 4)) & 15
+        assert bases[group] + delta == expected
+
+    # 高频终端只需一个字节；稀有终端保留按节点排序的原偏移，不丢弃规则。
+    # Frequent terminals need one byte; uncommon terminals keep their original offsets sorted by node.
+    common = [0, *(value for value, _ in Counter(values).most_common() if value)][:255]
+    reverse = {value: index for index, value in enumerate(common)}
+    codes = [reverse.get(value, 255) for value in values]
+    rare = {node: values[node] for node, code in enumerate(codes) if code == 255}
+    assert all((rare[node] if code == 255 else common[code]) == values[node] for node, code in enumerate(codes))
+
     def numbers(kind, name, items):
         rows = ['    ' + ', '.join(map(str, items[i:i+16])) + ',' for i in range(0, len(items), 16)]
         return f'static const {kind} {name}[] = {{\n' + '\n'.join(rows) + '\n};\n'
@@ -68,7 +101,12 @@ def generate(data):
     notice += ''.join(f' * {line}\n' for line in (attribution, *license_lines)) + ' */\n'
     embedded = '#ifdef ESP_PLATFORM\nstatic const char s_pattern_notice[] __attribute__((used, retain)) =\n'
     embedded += '\n'.join(f'    "{line}\\n"' for line in (attribution, *license_lines)) + ';\n#endif\n'
-    result = [notice, embedded, numbers('uint16_t', 's_child', child), numbers('uint16_t', 's_value', values),
+    result = [notice, embedded,
+              numbers('uint16_t', 's_child_base', bases), numbers('uint16_t', 's_child_group', groups),
+              numbers('uint8_t', 's_child_narrow', narrow), numbers('uint16_t', 's_child_wide', wide),
+              numbers('uint8_t', 's_value_code', codes), numbers('uint16_t', 's_value_common', common),
+              'static const struct { uint16_t node, offset; } s_value_rare[] = {\n' +
+              ''.join(f'    {{{node}, {value}}},\n' for node, value in rare.items()) + '};\n',
               'static const char s_label[] =\n' + '\n'.join(
                   '    "' + ''.join(labels[i:i+76]) + '"' for i in range(0, len(labels), 76)) + ';\n',
               numbers('uint8_t', 's_weight', weights),

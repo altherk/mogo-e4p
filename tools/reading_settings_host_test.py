@@ -20,9 +20,7 @@ typedef struct {unsigned chapter,page,offset;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
 enum {READER_PANEL_NONE,READER_PANEL_REFRESH_SETTINGS,READER_PANEL_TURN_SETTINGS,READER_PANEL_KEY_SETTINGS,READER_PANEL_CHROME_SETTINGS,READER_PANEL_TOOLS};
 static int s_reader_panel, s_turns, invalidates, toggles[4], full_pages = 10, effect;
-static int s_key_tab=3,s_chrome_scroll;
-static bool s_chrome_drag;
-static char s_chrome_error[64];
+static struct {unsigned tab;} s_keys={.tab=3};
 static bool ui_rect_hit(EpdRect r,unsigned x,unsigned y){return x>=(unsigned)r.x&&x<(unsigned)(r.x+r.width)&&y>=(unsigned)r.y&&y<(unsigned)(r.y+r.height);}
 static unsigned app_settings_reader_full_pages(void){return full_pages;}
 static void app_settings_set_reader_full_pages(unsigned n){full_pages=n;}
@@ -38,6 +36,11 @@ static app_redraw_t reader_toggle_touch(app_ctx_t *ctx){(void)ctx;++touch_toggle
 source = ROOT/'main/apps/app_book.c'
 unit+=geometry()+'\nstatic ui_reader_settings_group_t s_reader_settings_group;\n'
 unit+='static unsigned scale=100;\nstatic unsigned app_settings_system_font_size(void){return scale;}\n'
+unit += function('reader_controls_key_begin',source.with_name('reader_controls_settings.c'))+'\n'
+style = source.with_name('reader_style_settings.c')
+style_source = style.read_text()
+unit += style_source[style_source.index('static struct {'):style_source.index('static struct { int scroll;')]
+unit += function('reader_style_chrome_begin',style) + '\n'
 for name in ('reader_sheet_back_rect', 'reading_settings_top', 'reading_setting_rect', 'select_settings_group', 'reading_settings_action'):
     unit += function(name, source)+'\n'
 unit += r'''
@@ -61,11 +64,11 @@ int main(void){
     assert(touch.width==612&&keys.y>mode.y&&keys.x==mode.x);
     assert(reading_settings_action(&ctx,touch.x,touch.y)==APP_REDRAW_PAGE&&touch_toggles==1);
     reading_settings_action(&ctx,mode.x,mode.y);assert(s_reader_panel==READER_PANEL_TURN_SETTINGS);
-    reading_settings_action(&ctx,keys.x,keys.y);assert(s_reader_panel==READER_PANEL_KEY_SETTINGS&&!s_key_tab);
+    reading_settings_action(&ctx,keys.x,keys.y);assert(s_reader_panel==READER_PANEL_KEY_SETTINGS&&!s_keys.tab);
     s_reader_settings_group=UI_READER_SETTINGS_PAGE;
-    EpdRect chrome=reading_setting_rect(7);s_chrome_scroll=100;s_chrome_drag=true;s_chrome_error[0]='x';
+    EpdRect chrome=reading_setting_rect(7);s_chrome.scroll=100;s_chrome.drag=true;s_chrome.error="x";
     reading_settings_action(&ctx,chrome.x,chrome.y);
-    assert(s_reader_panel==READER_PANEL_CHROME_SETTINGS&&!s_chrome_scroll&&!s_chrome_drag&&!s_chrome_error[0]);
+    assert(s_reader_panel==READER_PANEL_CHROME_SETTINGS&&!s_chrome.scroll&&!s_chrome.drag&&!s_chrome.error);
     for(int i=0;i<3;++i){EpdRect r=reading_setting_rect(4+i);reading_settings_action(&ctx,r.x,r.y);assert(toggles[i]==1);}
     EpdRect images=reading_setting_rect(5),styles=reading_setting_rect(8);
     night=true;prior_invalidates=invalidates;

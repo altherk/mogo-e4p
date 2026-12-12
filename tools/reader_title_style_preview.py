@@ -5,12 +5,16 @@
 # code as PNGs for review.
 import argparse
 import re
+import platform
 import subprocess
 import tempfile
 from pathlib import Path
+from run_reader_baseline import toolchain
 
 ROOT = Path(__file__).resolve().parents[1]
 BOOK = ROOT / 'main/apps/app_book.c'
+CONTROLS = ROOT / 'main/apps/reader_controls_ui.c'
+CONTROLS_HEADER = CONTROLS.with_suffix('.h')
 HEADING = ROOT / 'main/ui/ui_reader_heading.c'
 HEADING_HEADER = ROOT / 'main/ui/ui_reader_heading.h'
 KIT = ROOT / 'main/ui/ui_kit.c'
@@ -168,14 +172,33 @@ def write_shims(work):
 
 
 def compile_unit(work, unit):
-    (work / 'test.c').write_text(unit)
-    flags = ['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-variable',
-             '-Wno-unused-function',
-             '-I' + str(work), '-I' + str(ROOT / 'main/ui'), '-I' + str(ROOT / 'main/font'),
-             '-I' + str(ROOT / 'main'), "-I" + str(ROOT / "main/boot"), "-I" + str(ROOT / "main/diagnostics"), "-I" + str(ROOT / "main/display"), "-I" + str(ROOT / "main/settings")]
-    subprocess.run(flags + ['-c', str(ROOT / 'main/font/ttf_font.c'), '-o', str(work / 'ttf.o')], check=True)
-    subprocess.run(flags + [str(work / 'test.c'), str(work / 'assets.c'), str(work / 'ttf.o'), str(ROOT / 'main/font/ttf_font_source.c'), str(ROOT / 'main/font/ttf_block_cache.c'), str(ROOT / 'main/font/ttf_glyph_cache.c'),
-                            '-Wl,-dead_strip', '-lm', '-o', str(work / 'test')], check=True)
+    # 仅本预览需要字体目录扩容；不改变共用替身的使用者。/ Only this standalone preview adds the font catalog realloc to the shared shim.
+    with (work / 'esp_heap_caps.h').open('a') as header:
+        header.write('\nvoid *heap_caps_realloc(void *,size_t,int);\n')
+    realloc = r'''
+void *heap_caps_realloc(void *old,size_t n,int caps){
+ if(!old)return heap_caps_malloc(n,caps);
+ if(!n){heap_caps_free(old);return NULL;}
+ for(unsigned i=0;i<8192;++i)if(allocations[i].p==old){
+  const size_t before=allocations[i].bytes;
+  if(n>capacity-live+before)return NULL;
+  void *next=realloc(old,n);if(!next)return NULL;
+  allocations[i].p=next;allocations[i].bytes=n;live=live-before+n;return next;
+ }
+ abort();
+}
+'''
+    (work / 'test.c').write_text('#define ui_control_gray ui_contrast_gray\n' + unit + realloc)
+    env, compiler = toolchain(work)
+    flags = compiler + ['-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-variable',
+                        '-Wno-unused-function', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
+                        '-I' + str(work), '-I' + str(ROOT / 'main/ui'), '-I' + str(ROOT / 'main/font'),
+                        '-I' + str(ROOT / 'main'), '-I' + str(ROOT / 'main/boot'),
+                        '-I' + str(ROOT / 'main/diagnostics'), '-I' + str(ROOT / 'main/display'), '-I' + str(ROOT / 'main/settings')]
+    files = [ROOT / 'main/font' / name for name in ('ttf_font.c', 'ttf_font_source.c', 'ttf_block_cache.c', 'ttf_glyph_cache.c')]
+    linker = '-Wl,-dead_strip' if platform.system() == 'Darwin' else '-Wl,--gc-sections'
+    subprocess.run(flags + list(map(str, [work / 'test.c', work / 'assets.c', *files])) +
+                   [linker, '-lm', '-o', str(work / 'test')], env=env, check=True)
 
 
 def style_unit():
@@ -227,13 +250,12 @@ def panel_unit():
                                                  (ROOT / 'main/settings/settings.h').read_text()))
     unit += r'''
 static unsigned style_selected=3;
-static int s_title_style_scroll;
 static bool book_vertical;
 static int book_kind_value=BOOK_KIND_EPUB;
 static unsigned app_settings_book_title_style(void){return style_selected;}
 static unsigned app_settings_book_title_size(void){return APP_BOOK_TITLE_SIZE_DEFAULT;}
 static bool app_settings_book_vertical(void){return book_vertical;}
-static int book_kind(void){return book_kind_value;}
+static bool book_has_chapter_headings(void){return book_kind_value==BOOK_KIND_EPUB;}
 static unsigned app_settings_system_font_size(void){return 100;}
 static void ui_click_feedback_register(uint8_t *fb,EpdRect r,int kind,int icon){(void)fb;(void)r;(void)kind;(void)icon;}
 // 返回键与右箭头的 Lucide 掩模在宿主里没有，用同尺寸折线代替；位置与真实控件一致。
@@ -254,19 +276,24 @@ static void ui_draw_icon(uint8_t *fb,int cx,int cy,int px,int icon,uint8_t gray)
     # with them.
     unit += ''.join(m + '\n' for m in re.findall(
         r'#define READER_HEADING_(?:BLOCK_\w+|BOLD_PX|WRAP_\w+|TITLE_BYTES|LABEL_BYTES) \d+', HEADING.read_text() + HEADING_HEADER.read_text()))
-    unit += string_table(BOOK, 's_title_style_names')
-    unit += string_table(BOOK, 's_title_style_details')
+    unit += string_table(CONTROLS, 's_title_style_names')
+    unit += string_table(CONTROLS, 's_title_style_details')
     # 面板的几何常量从源码取，卡片与窗口位置不另抄。
     # Geometry constants come from the source so card and window positions cannot drift.
-    for macro in re.findall(r'#define TITLE_STYLE_\w+ \d+', BOOK.read_text()):
+    for macro in re.findall(r'#define TITLE_STYLE_\w+ \d+', CONTROLS_HEADER.read_text() + CONTROLS.read_text()):
         unit += macro + '\n'
     unit += geometry_slices()
     # 面板与题头同序：说明行、卡片矩形、样式名都先定义，再用到面板绘制里。
     # Same order as the heading: note line, card rectangles and style names come before the panel.
-    for n in ('reader_panel_text_vc', 'draw_sheet', 'reader_sheet_back_rect', 'draw_sheet_back', 'title_style_slot_y',
-              'title_style_card_rect', 'title_style_window_rect', 'reader_title_style_name',
-              'title_style_note', 'title_style_preview_label', 'title_style_preview_title',
-              'heading_size_rect', 'draw_heading_size_row', 'draw_title_style_picker'):
+    unit += re.search(r'typedef struct \{[^}]+\} reader_controls_heading_t;', CONTROLS_HEADER.read_text())[0] + '\n'
+    for n in ('title_style_slot_y', 'reader_controls_heading_card_rect', 'title_style_window_rect',
+              'reader_title_style_name', 'title_style_note', 'reader_controls_heading_size_rect',
+              'draw_heading_size_row', 'reader_controls_heading_paint'):
+        unit += function(n, CONTROLS) + '\n'
+    style = BOOK.with_name('reader_style_settings.c')
+    unit += re.search(r'static struct \{ int scroll; bool drag; \} s_heading;', style.read_text())[0] + '\n'
+    unit += function('reader_style_heading_paint', style) + '\n'
+    for n in ('draw_sheet', 'reader_sheet_back_rect', 'draw_sheet_back', 'draw_title_style_picker'):
         unit += function(n, BOOK) + '\n'
     unit += r'''
 int main(int argc,char **argv){
@@ -274,7 +301,7 @@ int main(int argc,char **argv){
  style_selected=(unsigned)atoi(argv[2]);
  book_vertical=atoi(argv[3])!=0;
  book_kind_value=atoi(argv[4]);
- s_title_style_scroll=atoi(argv[6]);
+ s_heading.scroll=atoi(argv[6]);
  uint8_t *fb=malloc(684*1216/2);assert(fb);
  memset(fb,0xff,684*1216/2);
  draw_title_style_picker(fb);
@@ -306,8 +333,8 @@ def main():
     # which is how the before/after sheets are laid out.
     parser.add_argument('--size', type=int, default=0)
     parser.add_argument('--band', type=int, default=0)
-    # 滚动量：面板只有三档，给数就按那一档画，用来核对落点不切卡。
-    # Scroll offset: the sheet has three positions; any given value paints that one for checking
+    # 滚动量按整槽给出，用来核对落点不切卡。
+    # Use a whole-slot offset when checking
     # that no card is ever cut.
     parser.add_argument('--scroll', type=int, default=0)
     parser.add_argument('--full', action='store_true', help='每个样式另存整页 PNG')
@@ -344,7 +371,8 @@ def main():
         work = Path(folder)
         write_shims(work)
         compile_unit(work, panel_unit())
-        for tag, selected, vertical, kind in (('picker-plain-selected', 3, 0, 1),
+        for tag, selected, vertical, kind in (('picker-follow-book', 4, 0, 1),
+                                              ('picker-plain-selected', 3, 0, 1),
                                               ('picker-emblem-selected', 0, 0, 1),
                                               ('picker-vertical-note', 3, 1, 1)):
             target = work / f'panel-{tag}.raw'
@@ -354,7 +382,7 @@ def main():
             paper(Image.frombytes('L', (684, 1216), target.read_bytes())).save(
                 out.with_name(f'{tag}{suffix}.png'))
 
-    print(f"saved {out}, {len(STYLES)} single-style PNGs and 3 picker renders next to it"
+    print(f"saved {out}, {len(STYLES)} single-style PNGs and 4 picker renders next to it"
           + (f" (size {args.size or 'source'}, band {args.band or 'source'})" if args.size or args.band else ""))
 
 

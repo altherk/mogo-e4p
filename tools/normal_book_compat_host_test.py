@@ -66,7 +66,8 @@ unit += r'''
 static shelf_entry_t s_shelf_storage[8],*s_shelf=s_shelf_storage;
 static int s_count,s_visible_count,s_view=0;
 enum {SHELF};
-static char s_query[65],s_latest_path[288],s_requested_open[288];
+static char s_query[65],s_requested_open[288];
+static void reader_progress_set_latest(const char *path){(void)path;}
 static bool s_recent_sort=true,s_requested_open_home;
 static bool s_requested_resume;
 static int64_t s_resume_next_ms,s_resume_deadline_ms;

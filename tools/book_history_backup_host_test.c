@@ -123,13 +123,16 @@ int main(void) {
     uint32_t seq = 9;
     assert(put(0,"seq",NVS_TYPE_U32,&seq,4)==ESP_OK);
     assert(put(0,"last",NVS_TYPE_STR,path,strlen(path)+1)==ESP_OK);
-    uint8_t progress[64] = {'R','P','B',2};
+    uint8_t progress[PROGRESS_CAP] = {'R','P','B',3};
     size_t path_len = strlen(path)+1;
     progress[14]=48; progress[15]=42; progress[22]=(uint8_t)path_len;
     memcpy(progress+24,path,path_len);
     char key[11]; uint32_t path_hash = hash_bytes(UINT32_C(2166136261),path,strlen(path));
     snprintf(key,sizeof(key),"b_%08x",path_hash);
-    assert(put(0,key,NVS_TYPE_BLOB,progress,24+path_len)==ESP_OK);
+    re_xpointer_t saved_position={.path_len=1,.path={2},.text_off_hint=33,.offset=18};
+    assert(re_xpointer_encode(&saved_position,progress+24+path_len));
+    assert(put(0,key,NVS_TYPE_BLOB,progress,24+path_len+RE_XP_WIRE_BYTES)==ESP_OK);
+    progress[3]=2;
     const char *other = "/sdcard/books/two.txt";
     size_t other_len = strlen(other)+1;
     progress[10]=19; progress[15]=73; progress[22]=(uint8_t)other_len;
@@ -201,16 +204,18 @@ int main(void) {
     rewind(f); assert(!book_history_backup_validate(f));
     fclose(f);
     // 模拟 FatFs 不覆盖换名，并中断发布；旧副本仍能读取、导出和重试。/ Interrupt a FatFs-style promotion; the rollback copy remains readable, exportable and retryable.
-    size_t bytes; assert(reader_bookmarks_unbounded_size(6000,&bytes) && bytes>UINT16_MAX);
+    size_t bytes; assert(reader_bookmarks_record_size(BOOKMARK_MAGIC_V4,6000,&bytes) && bytes>UINT16_MAX);
     reader_bookmarks_unbounded_t *card=calloc(1,bytes), *got=NULL; assert(card);
-    card->magic=0x52504d33; card->file_size=17; card->count=6000; strcpy(card->path,path);
-    card->entries[5999].byte_off=77; assert(!book_bookmark_store_save(card));
+    card->magic=BOOKMARK_MAGIC_V4; card->file_size=17; card->count=6000; strcpy(card->path,path);
+    card->entries[5999].byte_off=77;
+    re_xpointer_t note={.path_len=2,.path={1,7},.offset=8,.text_off_hint=66};
+    assert(reader_bookmark_set_position(card,5999,&note)&&!book_bookmark_store_save(card));
     fail_promotion=".tmp"; card->entries[5999].byte_off=88; assert(book_bookmark_store_save(card)!=ESP_OK);
     fail_promotion=NULL; assert(!book_bookmark_store_load(path,17,&got) && got->entries[5999].byte_off==77); free(got);
     const char *builtin="/flash/books/test.txt";
     size_t internal_bytes; assert(reader_bookmarks_unbounded_size(450,&internal_bytes));
     reader_bookmarks_unbounded_t *internal=calloc(1,internal_bytes);assert(internal);
-    internal->magic=card->magic; internal->count=450; strcpy(internal->path,builtin);
+    internal->magic=BOOKMARK_MAGIC_V3; internal->count=450; strcpy(internal->path,builtin);
     snprintf(key,sizeof(key),"m_%08x",hash_bytes(UINT32_C(2166136261),builtin,strlen(builtin)));
     assert(!put(2,key,NVS_TYPE_BLOB,internal,internal_bytes));
     f=tmpfile();assert(f && !book_history_backup_write(f,NULL,0)); rewind(f);assert(book_history_backup_validate(f));
@@ -236,7 +241,10 @@ int main(void) {
     assert(access("progress/rs-epoch",F_OK) && access(BOOKMARK_ROOT "/rs-epoch",F_OK));
     rewind(f); fail_history_allocation=bytes; assert(read_stream(f,RESTORE_NVS,NULL)==ESP_OK); fail_history_allocation=0; fclose(f);
     assert(find_record(2,key) && find_record(2,key)->len==internal_bytes);
-    assert(!book_bookmark_store_load(path,17,&got) && got->count==6000 && got->entries[5999].byte_off==77); free(got);
+    assert(!book_bookmark_store_load(path,17,&got) && got->count==6000 && got->entries[5999].byte_off==77);
+    re_xpointer_t note_restored;
+    assert(reader_bookmark_position(got,5999,&note_restored)&&!memcmp(&note,&note_restored,sizeof(note)));
+    free(got);
     assert(book_bookmark_store_load(other,17,&got)==ESP_ERR_NOT_FOUND);
     // v1 字节流包含旧书签与进度；覆盖较新历史而不把每书键写回 NVS。
     // Replay literal v1 bookmark and progress rows; replace newer history without per-book NVS writes.

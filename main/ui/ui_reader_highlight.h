@@ -51,6 +51,12 @@ void ui_reader_highlight_draw_saved(uint8_t *fb, const book_highlights_t *highli
                                     uint32_t skip_id, const book_layout_glyph_t *glyphs, size_t glyph_count,
                                     bool vertical, bool reading_line_active);
 
+/// 在绘制时纯查询当前布局的投影；不做 I/O 或修改原划线。/ Query the active layout projection at paint time, without I/O or edits to stored highlights.
+typedef void (*ui_highlight_range_fn)(const book_highlight_entry_t *entry,uint32_t *start,uint32_t *end);
+void ui_reader_highlight_draw_projected(uint8_t *fb,const book_highlights_t *highlights,uint16_t chapter,
+                                        uint32_t skip_id,const book_layout_glyph_t *glyphs,size_t glyph_count,
+                                        bool vertical,bool reading_line_active,ui_highlight_range_fn project);
+
 /// 计算悬浮框的按钮与位置（默认在选区上方，近顶边自动翻到选区下方）。
 /// Compute floating popup geometry (above selection by default, flipping below near the top edge).
 bool ui_reader_highlight_menu_layout(ui_reader_highlight_menu_t *menu, ui_hl_menu_mode_t mode,

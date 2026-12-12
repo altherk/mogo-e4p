@@ -19,9 +19,11 @@ static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static struct {
     const char *operation;
     unsigned generation;
-    bool active, local_heap, display_started;
+    bool active, local_heap, display_started, awaiting_commit, deferred_open;
     int64_t started, input_us, software_us;
     uint64_t stages[READER_PERF_STAGE_COUNT];
+    uint64_t first_save_us;
+    unsigned saves, records, reused;
 } s_sample;
 static int64_t s_input_started;
 
@@ -47,6 +49,30 @@ void reader_perf_begin(const char *operation) {
     portEXIT_CRITICAL(&s_lock);
 }
 
+void reader_perf_request(const char *operation) {
+    reader_perf_begin(operation);
+    s_sample.awaiting_commit = true;
+}
+
+void reader_perf_commit(const char *operation) {
+    if (!s_sample.active || !s_sample.awaiting_commit) return;
+    s_sample.operation = operation;
+    s_sample.awaiting_commit = false;
+    s_sample.deferred_open = false;
+}
+
+void reader_perf_defer_open(void) {
+    s_sample.deferred_open = s_sample.active && s_sample.awaiting_commit;
+}
+
+void reader_perf_frame_end(bool presented) {
+    if (!s_sample.deferred_open) reader_perf_finish(presented);
+}
+
+bool reader_perf_home_close_active(void) {
+    return s_sample.active && !strcmp(s_sample.operation, "close_exit");
+}
+
 reader_perf_scope_t reader_perf_scope_begin(reader_perf_stage_t stage) {
     reader_perf_scope_t scope = {.stage = stage, .started = esp_timer_get_time()};
     portENTER_CRITICAL(&s_lock);
@@ -63,14 +89,22 @@ void reader_perf_scope_end(reader_perf_scope_t *scope) {
     const int64_t elapsed = esp_timer_get_time() - scope->started;
     portENTER_CRITICAL(&s_lock);
     if (scope->generation && scope->generation == s_sample.generation &&
-        s_sample.active && (unsigned)scope->stage < READER_PERF_STAGE_COUNT && elapsed >= 0)
+        s_sample.active && (unsigned)scope->stage < READER_PERF_STAGE_COUNT && elapsed >= 0) {
         s_sample.stages[scope->stage] += (uint64_t)elapsed;
+        if (scope->stage == READER_PERF_CLOSE_SAVE) {
+            if (!s_sample.saves) s_sample.first_save_us = (uint64_t)elapsed;
+            ++s_sample.saves;
+        }
+        if (scope->stage == READER_PERF_SAVE_RECORD) ++s_sample.records;
+        if (scope->stage == READER_PERF_SAVE_REUSE) ++s_sample.reused;
+    }
     portEXIT_CRITICAL(&s_lock);
 }
 
 void reader_perf_finish(bool presented) {
     portENTER_CRITICAL(&s_lock);
     if (!s_sample.active) { portEXIT_CRITICAL(&s_lock); return; }
+    presented = presented && !s_sample.awaiting_commit;
     s_sample.active = false;
     portEXIT_CRITICAL(&s_lock);
     const int64_t total = esp_timer_get_time() - s_sample.started;
@@ -105,6 +139,27 @@ void reader_perf_finish(bool presented) {
              (unsigned)psram_free, (unsigned)psram_min,
              (unsigned)heap_caps_get_largest_free_block(psram),
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    // 保存可能包含起点和落点；桶写入属于记录耗时，不能重复相加。
+    // A jump can save both origin and destination. Bucket time is nested in record time.
+    if (s_sample.saves) {
+        ESP_LOGI("readerperf", "READER_SAVE v=1 id=%u calls=%u writes=%u reuse=%u save_us=%" PRIu64
+                 " first_us=%" PRIu64 " excerpt_us=%" PRIu64 " record_us=%" PRIu64 " bucket_us=%" PRIu64 " last_us=%" PRIu64 " publish_us=%" PRIu64,
+                 s_sample.generation, s_sample.saves, s_sample.records, s_sample.reused,
+                 s_sample.stages[READER_PERF_CLOSE_SAVE], s_sample.first_save_us,
+                 s_sample.stages[READER_PERF_SAVE_EXCERPT], s_sample.stages[READER_PERF_SAVE_RECORD],
+                 s_sample.stages[READER_PERF_SAVE_FRESH] + s_sample.stages[READER_PERF_SAVE_REUSE],
+                 s_sample.stages[READER_PERF_SAVE_LAST], s_sample.stages[READER_PERF_SAVE_PUBLISH]);
+    }
+    // 关书明细单独按代次关联，不加长主样本，也不把串口输出计入操作。
+    // Correlate close details by generation without extending the main record or timing serial output.
+    if (!strncmp(s_sample.operation, "close_", 6)) {
+        ESP_LOGI("readerperf", "READER_CLOSE v=1 id=%u save_us=%" PRIu64 " ticket_us=%" PRIu64
+                 " journal_us=%" PRIu64 " release_us=%" PRIu64 " font_us=%" PRIu64 " covers_us=%" PRIu64,
+                 s_sample.generation, s_sample.stages[READER_PERF_CLOSE_SAVE],
+                 s_sample.stages[READER_PERF_CLOSE_TICKET], s_sample.stages[READER_PERF_CLOSE_JOURNAL],
+                 s_sample.stages[READER_PERF_CLOSE_RELEASE], s_sample.stages[READER_PERF_CLOSE_FONT],
+                 s_sample.stages[READER_PERF_CLOSE_COVERS]);
+    }
 }
 
 #if CONFIG_READER_MEMORY

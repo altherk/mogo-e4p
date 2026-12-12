@@ -73,12 +73,30 @@ static app_reader_key_action_t up_action=APP_READER_KEY_TOUCH;
 static app_reader_key_action_t app_settings_key_binding(unsigned key,app_key_gesture_t gesture){(void)key;(void)gesture;return up_action;}
 static app_redraw_t on_key(app_ctx_t *ctx,int key){(void)ctx;(void)key;return APP_REDRAW_NONE;}
 '''
+header = book.with_name('reader_controller_input.h').read_text()
+end = header.index('} reader_key_route_t;') + len('} reader_key_route_t;')
+unit += header[header.rindex('typedef enum {', 0, end):end] + '\n'
+unit += function('reader_controller_key_route', book.with_name('reader_controller.c')) + '\n'
+unit += function('reader_volume_poll', ROOT/'main/apps/reader_motion.c') + '\n'
 for name in ('reader_notice_tick','reader_toggle_touch','screen_touch_disabled','toggle_reader_tools_panel',
              'reader_key_action',
              'app_book_reader_keys_active','app_book_key_gesture','reader_volume_tick'):
     unit += function(name, book) + '\n'
 unit += r'''
+static void key_priority(void){
+ const app_reader_key_action_t modal[] = {APP_READER_KEY_BACK,APP_READER_KEY_HOME,APP_READER_KEY_REFRESH,APP_READER_KEY_FRONTLIGHT};
+ for (unsigned k=0;k<=APP_KEY_UP;++k) for (unsigned g=0;g<=APP_KEY_HOLD;++g) {
+  assert(reader_controller_key_route(k,g,APP_READER_KEY_TOUCH,true,true)==READER_KEY_BYPASS);
+  assert(reader_controller_key_route(k,g,APP_READER_KEY_SCREENSHOT,true,true)==READER_KEY_BYPASS);
+  const bool tap = k!=APP_KEY_UP && g==APP_KEY_SINGLE;
+  assert(reader_controller_key_route(k,g,APP_READER_KEY_TOOLS,true,true)==(tap?READER_KEY_PHYSICAL_TAP:READER_KEY_IGNORED));
+  assert(reader_controller_key_route(k,g,APP_READER_KEY_TOOLS,false,true)==(tap?READER_KEY_PHYSICAL_TAP:k==APP_KEY_UP?READER_KEY_IGNORED:READER_KEY_BOUND_ACTION));
+  for (unsigned i=0;i<sizeof(modal)/sizeof(*modal);++i)
+   assert(reader_controller_key_route(k,g,modal[i],false,true)==(tap?READER_KEY_PHYSICAL_TAP:READER_KEY_BOUND_ACTION));
+ }
+}
 int main(void){
+ key_priority();
  app_touch_t contact={0};app_ctx_t ctx={.now_ms=1000,.touch=&contact};
  s_view=READING;s_reader_panel=READER_PANEL_TOOLS;up_action=APP_READER_KEY_BACK;
  assert(app_book_key_gesture(&ctx,APP_KEY_UP,APP_KEY_SINGLE)==APP_REDRAW_PAGE);up_action=APP_READER_KEY_TOUCH;s_reader_panel=READER_PANEL_NONE;

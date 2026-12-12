@@ -3,6 +3,7 @@
 English: Host regressions for four-way gravity, touch, real pagination and orientation transactions.
 """
 from pathlib import Path
+import platform
 import subprocess
 import re
 import tempfile
@@ -96,10 +97,12 @@ int main(void){
 }
 '''
 
-# 复用假字体，但方向事务、会话与分页器均为真实实现。
-# Reuse the fake font while exercising the real orientation transaction, session and paginator.
-layout = (ROOT / "tools/book_layout_host_test.c").read_text().split("static void session_layout_lifecycle(void) {")[0]
+# 保留原字体度量替身，方向事务现在驱动产品原生纯文本分页。
+# Keep the font metrics fixture; the orientation transaction now drives production native text pagination.
+layout = (ROOT / "tools/book_layout_font_fixture.inc").read_text()
 layout += r'''
+#include "apps/reader_controller.h"
+
 #include "memory_peak.h"
 #include "reader_orientation.h"
 #define UI_BAR_H 96
@@ -124,7 +127,7 @@ typedef enum {UI_GESTURE_TAP, UI_GESTURE_SWIPE_L} ui_gesture_type_t;
 typedef struct {ui_gesture_type_t type; uint16_t x0, y0, x, y;} ui_gesture_event_t;
 typedef struct {EpdRect area, checkbox, confirm;} ui_reader_notice_confirm_layout_t;
 static char s_reader_notice[128];
-static void bookmark_snapshot_replace(void *marks){assert(!marks); }
+static void reader_bookmarks_close(void){}
 static void highlights_snapshot_clear(void){}
 static int64_t s_reader_notice_until, s_stats_activity_ms;
 static bool s_landscape_notice_open, s_landscape_notice_mute;
@@ -153,10 +156,12 @@ static bool book_is_epub_comic(void){return false;}
 static void app_font_suppress_reading_antialias(bool suppress){(void)suppress;}
 display_orientation_t display_orientation_get(void){return direction;}
 void display_orientation_set(display_orientation_t next){direction=next;}
-static int64_t s_orientation_retry_ms,s_progress_frame_ms;
-static book_shake_gate_t s_shake_gate;
+static int64_t s_orientation_retry_ms;
+static reader_checkpoint_t s_checkpoint;
+static void reader_motion_reset_gate(void) {}
 static const char *s_text;
-static size_t s_jump_offset=SIZE_MAX,s_jump_page,s_selected_toc;
+static size_t s_jump_offset=SIZE_MAX,s_jump_page,s_selected_toc,s_toc_current;
+static void book_toc_clear(void){}
 static bool s_reader_progress_bar=true,s_clear_confirm;
 static bool s_reader_chrome_fp_valid,s_reader_footer_pending,s_reader_image_refresh_pending;
 static bool s_reader_footer_strong,s_water_turn_pending,s_reader_turn_pending;
@@ -164,8 +169,7 @@ static bool s_reader_text_frame,s_reader_stable_frame,s_excerpt_forward;
 static int s_chrome_height[2]={80,57},s_margin[4]={36,36,0,0},s_px=36;
 static bool s_chrome_visible[2]={true,true};
 static int s_view=READING,s_reader_panel=READER_PANEL_NONE;
-static int s_chapter_lead_skip,s_chapter_lead_height,s_chapter_lead_row_height,s_chapter_lead_width;
-static char s_chapter_heading_title[128],s_chapter_heading_label[128],s_chapter_toc_title[128];
+static char s_chapter_heading_title[128],s_chapter_heading_label[32];
 static bool statusbar=true,background;
 static int locks,invalidates,saves,releases,prepared,rendered,build_attempt,fail_mask;
 static bool app_settings_reader_statusbar(void){return statusbar;}
@@ -176,11 +180,41 @@ static int64_t esp_timer_get_time(void){return 123000000;}
 static void lock_draw(void){assert(!locks);++locks;}
 static void unlock_draw(void){assert(locks==1);--locks;test_zero_width=false;}
 static void invalidate_prep(void){++invalidates;}
+#define reader_prefetch_invalidate invalidate_prep
 static void reader_prefetch_discard(void){assert(!locks);invalidate_prep();}
 static void release_page_images(void){++releases;}
+#define reader_art_clear() release_page_images()
 static void prepare_inline_image(void){++prepared;}
 static void save_progress(void){++saves;}
-static void refresh_chapter_lead(void){bool fail=build_attempt<2&&(fail_mask&(1u<<build_attempt));++build_attempt;book_layout_set_chapter_lead(0,fail?10000:0);}
+#include "reader_native_draw.h"
+#include "reader_engine/re_html_entity.h"
+int ttf_get_stroke_adjust_fine(void){return 0;}
+bool ttf_get_antialias(void){return true;}
+size_t reader_native_warm_bounds(void *ctx,const re_style_t *style,const char *text,size_t bytes){
+ (void)ctx;(void)style;(void)text;return bytes;
+}
+re_glyph_metrics_t reader_native_glyph(void *ctx,const re_style_t *style,uint32_t cp){
+ const reader_native_fonts_t *fonts=ctx;
+ const int px=re_css_pixels(style->value[RE_CSS_FONT_SIZE],16,16,0,16);
+ char text[5]={0};re_utf8_encode_scalar(cp,text);
+ return (re_glyph_metrics_t){.advance=ttf_text_width_px(px,text)+(fonts?fonts->tracking:0),.ascent=px};
+}
+uint16_t reader_native_vertical_advance(void *ctx,const re_style_t *style,uint32_t cp){return reader_native_glyph(ctx,style,cp).advance;}
+uint16_t reader_native_vertical_ink(void *ctx,const re_style_t *style,uint32_t cp){return reader_native_glyph(ctx,style,cp).advance;}
+static bool orientation_attempt_plain(const char *text,size_t len,EpdRect rect,int px,size_t offset,bool last,size_t *page){
+ bool fail=build_attempt<2&&(fail_mask&(1u<<build_attempt));++build_attempt;
+ if(fail)rect.height=1;
+ return book_layout_build_plain(text,len,rect,px,offset,last,page);
+}
+static const re_doc_t *book_active_doc(void){static const re_doc_t txt={.format=RE_DOC_TXT};return &txt;}
+#define reader_session_document(session) (assert(reader_session_has_source(session)),book_active_doc())
+static bool orientation_no_slice(reader_session_t *session,EpdRect rect,int px,size_t offset,size_t *page){
+ (void)session;(void)rect;(void)px;(void)offset;(void)page;assert(!"This fixture owns a native plain chapter");return false;
+}
+static bool orientation_no_flat(reader_session_t *session,const html_text_t *content,EpdRect rect,int px){
+ (void)session;(void)content;(void)rect;(void)px;assert(!"TXT must not use the flat fallback");return false;
+}
+
 static void render(app_ctx_t *ctx,uint8_t *fb){assert(ctx->fb==fb);++rendered;}
 static void dictionary_cancel(void){}
 static void ui_reader_bg_sheet_close(void){}
@@ -189,9 +223,8 @@ static void book_excerpt_reset(void){}
 static void flush_ticket_stats(void){}
 static bool app_reading_journal_flush(void){return true;}
 static void e0470_page_turn_release(void){}
-typedef struct {bool dirty;}pending_progress_t;
-static pending_progress_t *pending_find(const char *path){(void)path;return NULL;}
-static void pending_discard(const char *path){(void)path;}
+static bool reader_progress_discard_clean(const char *path){(void)path;return false;}
+static bool reader_progress_dirty(void){return false;}
 typedef struct {int unused;}reader_dims_ctx_t;
 static reader_dims_ctx_t s_reader_dims_ctx;
 static void reader_bind_chapter(void){s_text=s_reader_session.content.utf8;}
@@ -199,11 +232,21 @@ static void book_ticket_set_live(const void *live){(void)live;}
 static void app_font_activate_system(void){}
 static void app_font_activate_reading(void){}
 '''
+for name in ("plain_document", "reader_controller_progress_frame", "reader_controller_close_document",
+             "reader_controller_prepare_offset", "reader_controller_reflow_at", "reader_controller_rotate_locked"):
+    if name == "reader_controller_reflow_at":
+        layout += ("#define reader_session_build_layout orientation_no_flat\n"
+                   "#define reader_session_reflow_slice orientation_no_slice\n"
+                   "#define book_layout_build_plain orientation_attempt_plain\n")
+    layout += function(name, ROOT / "main/apps/reader_controller.c") + "\n"
+    if name == "reader_controller_reflow_at":
+        layout += ("#undef reader_session_build_layout\n#undef reader_session_reflow_slice\n"
+                   "#undef book_layout_build_plain\n")
 layout += re.search(r'^static const char s_landscape_turn_notice\[\] = .+;$', BOOK.read_text(), re.M).group(0) + "\n"
 for name in ("reader_night_active", "reader_night_portrait", "reader_night_switch_visible",
              "reader_background_path", "reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect",
              "reader_status_area", "progress_rect", "reader_tools_area", "reader_page_offset",
-             "free_book", "reader_open_replace", "reader_reflow_build", "reader_orientation_apply_opts", "reader_orientation_apply",
+             "free_book", "reader_open_replace", "reader_reflow_build", "reader_set_orientation_locked", "reader_orientation_apply_opts", "reader_orientation_apply",
              "reader_landscape_notice_dismiss", "reader_landscape_notice_gesture",
              "reader_orientation_portrait_opts", "reader_orientation_portrait",
              "reader_orientation_sync", "reader_notice_tick", "rotation_available", "rotation_enabled",
@@ -215,7 +258,8 @@ static void open_book_path(const char *path){
  reader_open_replace();
  assert(reader_session_open(&s_reader_session,path)==ESP_OK);
  html_text_t chapter={.utf8=strdup(text),.len=strlen(text)};
- assert(reader_session_build_layout(&s_reader_session,&chapter,body_rect(),s_px));
+ assert(book_layout_build_plain(chapter.utf8,chapter.len,body_rect(),s_px,0,false,NULL));
+ assert(book_layout_uses_native(0));s_reader_session.layout_owned=true;
  reader_session_adopt_chapter(&s_reader_session,&chapter);reader_bind_chapter();s_view=READING;s_reader_panel=READER_PANEL_NONE;
  s_reader_session.position.page=2;s_jump_offset=SIZE_MAX;fail_mask=build_attempt=0;
 }
@@ -234,7 +278,7 @@ int main(void){
    display_orientation_t next=(display_orientation_t)(d%4);assert(reader_orientation_apply(next));s_orientation.locked=next;
    bool landscape=next==DISPLAY_ORIENTATION_LEFT||next==DISPLAY_ORIENTATION_RIGHT;
    assert(landscape?(s_landscape_notice_open&&!s_landscape_notice_mute&&!s_reader_notice[0]):(!s_landscape_notice_open&&!s_reader_notice[0]));
-   assert(!locks&&reader_page_offset(s_reader_session.position.page)==anchor);
+   assert(!locks&&book_layout_uses_native(s_reader_session.position.page)&&reader_page_offset(s_reader_session.position.page)==anchor);
    size_t page=s_reader_session.position.page;assert(book_layout_page_start_offset(page)<=anchor&&book_layout_page_start_offset(page+1)>anchor);
    in_screen(body_rect());in_screen(reader_area());if(status||!full)in_screen(reader_status_area());
    if(!full||progress)in_screen(progress_rect());
@@ -343,7 +387,7 @@ int main(void){
  }
  free_book();
  assert(invalidates>10&&releases>10&&prepared>10&&saves>10);
- puts("PASS: real reader/session/paginator preserve text anchors through four orientations, chrome bounds, system round trips, manual lock across book sessions, Night rotation and portrait sheet round trip, interactive landscape notice/mute, rollback, double failure and close cleanup");
+ puts("PASS: real reader/session/native paginator preserve text anchors through four orientations, chrome bounds, system round trips, manual lock across book sessions, Night rotation and portrait sheet round trip, interactive landscape notice/mute, rollback, double failure and close cleanup");
 }
 '''
 
@@ -355,10 +399,19 @@ with tempfile.TemporaryDirectory(prefix="reader-orientation-") as directory:
     (stub / "epdiy.h").write_text("#pragma once\nenum EpdRotation {EPD_ROT_LANDSCAPE,EPD_ROT_PORTRAIT,EPD_ROT_INVERTED_LANDSCAPE,EPD_ROT_INVERTED_PORTRAIT};\nint epd_width(void);\nint epd_height(void);\nenum EpdRotation epd_get_rotation(void);\nvoid epd_set_rotation(enum EpdRotation);\n")
     flags = ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-variable",
              "-g", "-fsanitize=address,undefined", "-Imain/book", "-Imain/display"]
+    compat = work / "native_font_fixture.h"
+    compat.write_text("#pragma once\n#include <stdbool.h>\n#include <stdlib.h>\n"
+                      "int ttf_get_stroke_adjust_fine(void);\nbool ttf_get_antialias(void);\n"
+                      "static inline void *heap_caps_calloc(size_t n,size_t item,int caps){(void)caps;return calloc(n,item);}\n")
+    gc = "-Wl,-dead_strip" if platform.system() == "Darwin" else "-Wl,--gc-sections"
+    native = [f"main/reader_engine/re_{name}.c" for name in ("arena", "chapter", "css", "css_lex", "css_match", "css_selector", "css_values",
+        "doc", "dom", "footnote", "html", "html_entity", "layout_h", "layout_v", "line_edge", "paint", "position_map", "utf8_scalar", "xpointer", "xpointer_wire")]
     for name, source, extra in (
         ("policy", policy, ["-I" + str(stub), "main/display/display_orientation.c", "-Icomponents/epdiy/src", "main/book/reader_orientation.c"]),
-        ("layout", layout, ["-Itools/book_layout_stubs", "-Itools/book_source_host_stubs", "main/book/reader_session.c",
-                            "main/book/book_layout.c", "main/book/book_hyphen_en.c", "main/book/html_text.c", "main/book/reader_orientation.c"]),
+        ("layout", layout, ["-DREADER_NATIVE_TEXT_HOST", "-ffunction-sections", "-fdata-sections", gc, "-include", str(compat),
+                            "-Itools/book_layout_stubs", "-Itools/book_epub_stubs", "-Itools/book_source_host_stubs", "-Imain", "-Imain/settings",
+                            "main/book/reader_session.c", "main/book/book_layout.c", "main/book/book_hyphen_en.c", "main/book/html_text.c",
+                            "main/reader_engine/re_legacy_text.c", "main/book/reader_orientation.c", "tools/book_epub_stubs/reader_arena_mm.c", *native]),
     ):
         path, binary = work / f"{name}.c", work / name
         path.write_text(source)

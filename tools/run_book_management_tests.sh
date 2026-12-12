@@ -40,7 +40,7 @@ python3 tools/reader_images_host_test.py
 python3 tools/reader_title_style_host_test.py
 python3 tools/reader_title_style_scroll_host_test.py
 python3 tools/key_settings_order_host_test.py
-python3 tools/book_layout_draw_host_test.py
+python3 tools/run_reader_baseline.py reader_native_gallery
 python3 tools/reader_body_paint_host_test.py
 python3 tools/ui_font_coverage_host_test.py
 python3 tools/ui_hanzi_host_test.py

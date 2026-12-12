@@ -11,7 +11,7 @@ from run_reader_baseline import toolchain
 ROOT = Path(__file__).resolve().parents[1]
 BOOK = ROOT / "main/apps/app_book.c"
 turn = function("turn_page", BOOK)
-assert turn.index("const int prior_pct") < turn.index("reader_turn_move(")
+assert turn.index("const int prior_pct") < turn.index("reader_controller_turn(")
 assert turn.index("track_ticket_stats_at(ctx, false, (unsigned)prior_chapter, prior_pct)") < turn.index("app_reading_journal_record(")
 unit = r'''
 #include <assert.h>
@@ -67,7 +67,8 @@ static void category_reset(void){++category_resets;}
 static void clear_selection(void){++selections_cleared;}
 static void sort_shelf(app_ctx_t *ctx){(void)ctx;++shelf_sorts;}
 static void shelf_category_restore(app_ctx_t *ctx){(void)ctx;++shelf_restores;}
-static bool s_shake_cfg_pending,s_shelf_key_mode,s_shelf_key_paint_pending;
+static bool s_shelf_key_mode,s_shelf_key_paint_pending;
+static void reader_motion_after_sleep(void) {}
 static int s_shelf_key_delta,s_shelf_key_pressed,s_shelf_categories;
 static void shelf_category_remember(app_ctx_t *ctx){(void)ctx;}
 static void book_shelf_categories_menu_close(int *value){(void)value;}
@@ -84,6 +85,7 @@ static void reader_open_finish_pending(app_ctx_t *ctx,bool success){(void)ctx;(v
 static void save_progress(void){++saves;mock_pending.dirty=false;mock_pending.progress_saved=true;mock_pending.persisted_revision=mock_revision;}
 static int book_progress_set_last_path(const char *p){assert(!strcmp(p,"/book.epub"));++latest;++mock_revision;return ESP_OK;}
 '''
+unit += function("reader_progress_set_last_before_lock", BOOK.parent.parent / "book/reader_progress_queue.c") + "\n"
 unit += "\n".join(function(name, BOOK) for name in ("flush_ticket_stats", "track_ticket_stats_at", "track_ticket_stats_impl", "track_ticket_stats", "before_lock", "lock_persist"))
 unit += r'''
 int main(void){

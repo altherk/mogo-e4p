@@ -12,6 +12,8 @@ import sys
 import tempfile
 import zlib
 
+from test_book_kf8 import make_indx, vwi_fwd
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -31,15 +33,31 @@ def palmdoc(raw):
     return bytes(out)
 
 
+def make_palmdoc(path, compression, chunks):
+    # 偏移 12 的非零值是旧版阅读位置。/ A nonzero offset 12 is the original reading position.
+    head = struct.pack('>HHIHHI', compression, 0, sum(map(len, chunks)), len(chunks), 4096, 0x12345678)
+    records = [head, *(palmdoc(c) if compression == 2 else c for c in chunks)]
+    pdb = bytearray(78)
+    pdb[:8] = b'PalmDOC!'
+    pdb[60:68] = b'TEXtREAd'
+    struct.pack_into('>H', pdb, 76, len(records))
+    position = 78 + 8 * len(records) + 2
+    table = bytearray()
+    for record in records:
+        table += struct.pack('>II', position, 0)
+        position += len(record)
+    path.write_bytes(pdb + table + b'\0\0' + b''.join(records))
+
+
 def make_mobi(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
-              raw=None, chunk=73, version=6, encrypted=False, mutate=None):
+              raw=None, chunk=73, version=6, encrypted=False, mutate=None, ncx=None):
     if raw is None:
         template = ('<html><head><guide><reference type="toc" filepos="{toc:010d}"/></guide></head><body>'
                     '<p>Front matter</p><mbp:pagebreak/>'
                     '<p id="one">Chapter 1</p><p>Caf\u00e9 \u20ac &amp; words '
                     '<a filepos="{note:010d}">[1]</a> <a filepos="{xnote:010d}">[2]</a></p><img recindex="1"/>'
                     '<p id="note">A readable footnote.</p><mbp:pagebreak/><p id="two">Chapter 2</p>'
-                    '<p>Last paragraph.</p><p id="xnote">[2] Cross-segment MOBI footnote.</p><mbp:pagebreak/><div id="toc">'
+                    '<p>Last paragraph.</p><aside><p id="xnote">[2] Cross-segment MOBI footnote.</p></aside><mbp:pagebreak/><div id="toc">'
                     '<a filepos="{one:010d}">Chapter 1</a><br/>'
                     '<a filepos="{two:010d}">Chapter 2</a></div></body></html>')
         codec = 'utf-8' if encoding == 65001 else 'cp1252'
@@ -76,6 +94,10 @@ def make_mobi(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
     late_jpeg = (b'\xff\xd8' + b'\xff\xe1' + struct.pack('>H', 6144) + b'x' * 6142 +
                  b'\xff\xc0\x00\x0b\x08\x00\x20\x00\x40\x01\x01\x11\x00\xff\xd9')
     payload = [bytes(header), *encoded, png(17,23), png(53,71), late_jpeg]
+    if ncx:
+        struct.pack_into('>I', header, 244, len(payload))
+        payload[0] = bytes(header)
+        payload.extend(ncx)
     if hybrid:
         kf8 = bytearray(header)
         struct.pack_into('>I', kf8, 36, 8)
@@ -96,9 +118,50 @@ def make_mobi(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
     return raw
 
 
+def make_tree_mobi(path, mode):
+    # 把页前和页后的作者条目放在不同分段，另加普通正文链接。
+    # Use separated front/back segments, including an ordinary body link which must not enter the TOC.
+    template = ('<html><head><guide><reference type="toc" filepos="{toc:010d}"/></guide></head><body>'
+                '<nav epub:type="toc"><ol><li><a filepos="{pre:010d}"><span> Preface&#160; </span></a></li>'
+                '<li><span>Volume&nbsp; A</span><ol><li><a filepos="{first:010d}">Chapter 1</a>'
+                '<ol><li><a filepos="{nested:010d}">Nested</a></li></ol></li></ol></li>'
+                '<li><a filepos="{last:010d}">Afterword</a></li></ol></nav>'
+                '<mbp:pagebreak/><h1 id="pre">Preface</h1><p>text</p><mbp:pagebreak/>'
+                '<h1 id="first">Chapter 1</h1><p><a filepos="{last:010d}">Text link</a></p>'
+                '<h2 id="nested">Nested</h2><p>text</p><mbp:pagebreak/>'
+                '<h1 id="last">Afterword</h1><p>Final page.</p></body></html>')
+    draft = template.format(**dict.fromkeys(['toc', 'pre', 'first', 'nested', 'last'], 0)).encode()
+    pos = {name: draft.index(marker) for name, marker in [
+        ('toc', b'<nav '), ('pre', b'<h1 id="pre"'), ('first', b'<h1 id="first"'),
+        ('nested', b'<h2 id="nested"'), ('last', b'<h1 id="last"'),
+    ]}
+    ncx = None
+    if mode in ('index', 'depth'):
+        # BFS with parent tags but no first/last range, or preorder with only tag 4.
+        rows = [('Preface', 'pre', 0, None), ('Volume B', None, 0, None),
+                ('Afterword', 'last', 0, None), ('Chapter 1', 'first', 1, 1), ('Nested', 'nested', 2, 3)]
+        if mode == 'depth':
+            rows = [rows[i] for i in (0, 1, 3, 4, 2)]
+        titles, data, off = [], [], 0
+        for i, (title, target, level, parent) in enumerate(rows):
+            lbl = title.encode()
+            values, ctrl = [vwi_fwd(off), vwi_fwd(level)], 0x06
+            if target:
+                values.insert(0, vwi_fwd(pos[target])); ctrl |= 1
+            if parent is not None and mode == 'index':
+                values.append(vwi_fwd(parent)); ctrl |= 8
+            titles.append(lbl)
+            off += len(vwi_fwd(len(lbl))) + len(lbl)
+            data.append((str(i).encode(), bytes([ctrl]), values))
+        ncx = make_indx([(1, 1, 1, 0), (3, 1, 2, 0), (4, 1, 4, 0), (21, 1, 8, 0), (0, 0, 0, 1)], 1, data, titles)
+    elif mode == 'corrupt':
+        ncx = [b'BAD-INDX']
+    make_mobi(path, raw=template.format(**pos).encode(), ncx=ncx, chunk=43)
+
+
 def compile_test(folder):
     compiler = os.environ.get('CC', 'cc')
-    flags = ['-std=c11', '-D_DEFAULT_SOURCE', '-Wall', '-Wextra', '-Werror', '-g',
+    flags = ['-std=c11', '-D_DEFAULT_SOURCE', '-DBOOK_PALM_MARKUP_ALLOC_TEST', '-Wall', '-Wextra', '-Werror', '-g',
              '-fsanitize=address,undefined', '-fno-omit-frame-pointer']
     modern = Path('/Library/Developer/CommandLineTools/usr/bin/clang')
     if sys.platform == 'darwin' and 'CC' not in os.environ and modern.exists():
@@ -107,9 +170,10 @@ def compile_test(folder):
     exe = folder / 'mobi-test'
     subprocess.run([compiler, *flags, '-Itools/book_epub_stubs', '-Itools/zip_host_stubs',
                     '-Itools/book_layout_stubs', '-Icomponents/mobi_codec/include', '-Imain/book',
-                    'tools/book_mobi_host_test.c', 'main/book/book_mobi_markup.c',
+                    'tools/book_mobi_host_test.c', 'main/book/book_kf8_indx.c',
+                    'main/book/book_palm_ncx.c', 'main/book/book_palm_toc.c', 'main/book/book_mobi_markup.c', 'main/book/book_kf8_markup.c',
                     'components/mobi_codec/palm_doc.c',
-                    'main/book/html_text.c', 'main/image/book_image_header.c', '-o', str(exe)], cwd=ROOT, check=True)
+                    'main/book/html_text.c', 'main/reader_engine/re_css_lex.c', 'main/reader_engine/re_css_match.c', 'main/reader_engine/re_legacy_text.c', 'main/reader_engine/re_utf8_scalar.c', 'main/reader_engine/re_html_entity.c', 'main/image/book_image_header.c', '-o', str(exe)], cwd=ROOT, check=True)
     return exe
 
 
@@ -126,6 +190,10 @@ def main():
             subprocess.run([str(exe), 'fixture', str(path)], check=True)
             actual = subprocess.check_output([str(exe), 'raw', str(path)])
             assert actual == expected
+        for mode in ('html', 'index', 'depth', 'corrupt'):
+            path = folder / (mode + '.mobi')
+            make_tree_mobi(path, mode)
+            subprocess.run([str(exe), 'tree-index' if mode in ('index', 'depth') else 'tree-html', str(path)], check=True)
         for name, options in [('kf8', {'version':8}), ('drm', {'encrypted':True}),
                               ('huff', {'compression':17480}), ('encoding', {'encoding':932, 'raw':b'<p>test</p>'})]:
             path = folder / (name+'.mobi')
@@ -144,11 +212,13 @@ def main():
             subprocess.run([str(exe), 'invalid', str(path)], check=True)
         for name, raw in [('nul', b'<p>bad\0text</p>'), ('utf8', b'<p>bad\xc0\xaf</p>'),
                           ('utf8_truncated', b'<p>bad\xf0\x90'),
-                          ('segments', b'<p>text</p><mbp:pagebreak/>'*2050),
-                          ('navigation', b'<h1>Title</h1>'*2050)]:
+                          ('segments', b'<p>text</p><mbp:pagebreak/>'*2050)]:
             path = folder / (name+'.mobi')
             make_mobi(path, raw=raw, chunk=4096)
             subprocess.run([str(exe), 'invalid', str(path)], check=True)
+        path = folder / 'navigation-cap.mobi'
+        make_mobi(path, raw=b'<h1>Title</h1>' * 2050, chunk=4096)
+        subprocess.run([str(exe), 'navigation-cap', str(path)], check=True)
         for length in [0, 77, 120]:
             path = folder / 'truncated.mobi'
             make_mobi(path)

@@ -140,8 +140,9 @@ def make_indx(tagx_defs, ctrl_bytes, entries, cncx_strings=None):
 
 
 def make_kf8(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
-             oversize_skel=False, no_skel=False, encrypted=False,
-             pure_mobi6=False, bad_boundary=False, flow0_header_text=False, mutate=None):
+             oversize_skel=False, long_fragment=False, no_skel=False, encrypted=False,
+             pure_mobi6=False, bad_boundary=False, flow0_header_text=False, group_toc=False, html_toc=None, mutate=None,
+             paired_body=None, legacy_body=None, paired_spine=None, extra_media=()):
     codec = 'utf-8' if encoding == 65001 else 'cp1252'
     # Build flows
     css_flow = b'.centered { text-align: center; }\nbody { background-image: url(kindle:embed:0001?mime=image/png); }\n'
@@ -151,7 +152,24 @@ def make_kf8(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
     skel_specs = []
     frag_specs = []
     ncx_specs = []
-    if oversize_skel:
+    if paired_body is not None or paired_spine is not None:
+        sk = b'<html><body></body></html>'
+        data = bytearray()
+        for i, body in enumerate((paired_body,) if paired_spine is None else paired_spine):
+            start = len(data)
+            skel_specs.append((1, start, len(sk)))
+            frag_specs.append((start + sk.index(b'</body>'), i, 0, len(body)))
+            data += sk + body
+        flow0 = bytes(data)
+    elif long_fragment:
+        sk = b'<html><head><title>Long fragment</title></head><body></body></html>'
+        ins = sk.index(b'</body>')
+        comments = b'<!--' + b's' * 4089 + b'-->'
+        frag = b'<p id="start">Readable start.</p>' + comments * 288 + b'<p id="late">Readable final paragraph.</p>'
+        flow0 = sk + frag
+        skel_specs = [(1, 0, len(sk))]
+        frag_specs = [(ins, 0, 0, len(frag))]
+    elif oversize_skel:
         sk = b'<html><head><title>Big</title></head><body></body></html>'
         ins = sk.index(b'</body>')
         p_chunk = (b'<p>Readable paragraph for oversize KF8 skeleton splitting.</p>\n' * 120)
@@ -175,12 +193,21 @@ def make_kf8(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
         # Ch0: Cover page using SVG Flow 2
         sk0 = b'<html><head><title>Cover</title></head><body></body></html>'
         f0_0 = b'<div><img src="kindle:flow:0002?mime=image/svg+xml"/></div>'
+        if html_toc:
+            wrap = b'<div>' if html_toc == 'guide' else b'<nav role="doc-toc">'
+            close = b'</div>' if html_toc == 'guide' else b'</nav>'
+            f0_0 += (wrap + b'<ol><li><a href="#preface">Preface</a></li>'
+                     b'<li>Volume A<ol><li><a href="kindle:pos:fid:0001:off:0000000000">Chapter 1</a>'
+                     b'<ol><li><a href="kindle:pos:fid:0003:off:0000000000">Chapter 3</a></li></ol></li>'
+                     b'<li><a href="https://example.invalid">Ignore outside link</a></li></ol></li></ol>' + close +
+                     b'<mbp:pagebreak/><h1 id="preface">Preface</h1>'
+                     b'<p><a href="#preface">Ignore outside nav</a></p>')
         # Ch2: Chapter 3 referencing same CSS Flow 1 (verifies cross-chapter CSS cache reuse + cross-chapter footnotes!)
         sk2 = (b'<html><head><link href="kindle:flow:0001?mime=text/css" rel="stylesheet" type="text/css"/>'
                b'</head><body></body></html>')
         f2_0 = (b'<h1>Chapter 3</h1><p>Final chapter text.</p>'
                 b'<p><a id="xnote1" href="kindle:pos:fid:0001:off:000000001E">[2]</a> Cross-chapter KF8 pos footnote.</p>'
-                b'<p><a id="part-note" href="part0001.html#ref1">[3]</a> Cross-chapter part HTML footnote.</p>')
+                b'<aside><p><a id="part-note" href="part0001.html#ref1">[3]</a> Cross-chapter part HTML footnote.</p></aside>')
         xnote_off = f2_0.index(b'<a id="xnote1"')
         # Encode xnote_off in 10-char base32 (0-9A-V)
         b32_digits = '0123456789ABCDEFGHIJKLMNOPQRSTUV'
@@ -233,17 +260,22 @@ def make_kf8(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
         # 3: Chapter 2 (depth 1, parent 0, fid=2, off=ch2_off)
         # 4: Chapter 3 (depth 1, parent 1, fid=3, off=0)
         ncx_specs = [
-            (s0_pos, 'Book A', 0, None, 2, 3, (0, 0)),
-            (s2_pos, 'Book B', 0, None, 4, 4, (3, 0)),
+            (s0_pos, '<p>Book A</p>', 0, None, 2, 3, (0, 0)),
+            (s2_pos, '<b> Book&nbsp; B </b>', 0, None, 4, 4, (3, 0)),
             (s1_pos, 'Chapter 1', 1, 0, None, None, (1, 0)),
             (s1_pos, 'Chapter 2', 1, 0, None, None, (2, ch2_off)),
             (s2_pos, 'Chapter 3', 1, 1, None, None, (3, 0)),
         ]
+        if group_toc:
+            ncx_specs[0] = (None, 'Book A', 0, None, 2, 3, None)
+            ncx_specs[2] = (s1_pos, 'Chapter 1', 1, 0, 5, 5, (1, 0))
+            ncx_specs.extend([(s1_pos, 'Nested', 2, 2, None, None, (1, 0)),
+                              (None, 'Empty group', 0, None, None, None, None)])
 
     # Concatenate FDST flows into rawml
     flows = [(0, len(flow0))]
     rawml = bytearray(flow0)
-    if not oversize_skel and not no_skel:
+    if not oversize_skel and not long_fragment and not no_skel:
         s = len(rawml); rawml += css_flow; flows.append((s, len(rawml)))
         s = len(rawml); rawml += svg_flow; flows.append((s, len(rawml)))
     rawml = bytes(rawml)
@@ -282,6 +314,8 @@ def make_kf8(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
         b'GIF89a\x0a\x00\x0a\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x00\x00\x00\x00\x00;',
     ]
 
+    media_recs.extend(extra_media)
+
     # Build INDX records
     skel_recs = []
     frag_recs = []
@@ -303,7 +337,7 @@ def make_kf8(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
             frag_entries.append((name, bytes([0x07]), vals))
         frag_recs = make_indx([(3, 1, 1, 0), (4, 1, 2, 0), (6, 2, 4, 0), (0, 0, 0, 1)], 1, frag_entries)
 
-    if ncx_specs:
+    if ncx_specs and html_toc not in ('nav', 'guide'):
         cncx_strings = []
         cncx_offs = []
         cur_off = 0
@@ -313,9 +347,12 @@ def make_kf8(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
             cncx_strings.append(b_lbl)
             cur_off += len(vwi_fwd(len(b_lbl))) + len(b_lbl)
         ncx_entries = []
-        for idx, (pos, _, depth, parent, fc, lc, (fid, foff)) in enumerate(ncx_specs):
-            ctrl = 0x01 | 0x02 | 0x04 | 0x40  # pos(1), label(3), depth(4), fid(6)
-            vals = [vwi_fwd(pos), vwi_fwd(cncx_offs[idx]), vwi_fwd(depth)]
+        for idx, (pos, _, depth, parent, fc, lc, target) in enumerate(ncx_specs):
+            ctrl = 0x02 | 0x04  # label(3), depth(4)
+            vals = [vwi_fwd(cncx_offs[idx]), vwi_fwd(depth)]
+            if pos is not None:
+                ctrl |= 0x01
+                vals.insert(0, vwi_fwd(pos))
             if parent is not None:
                 ctrl |= 0x08
                 vals.append(vwi_fwd(parent))
@@ -325,13 +362,22 @@ def make_kf8(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
             if lc is not None:
                 ctrl |= 0x20
                 vals.append(vwi_fwd(lc))
-            vals.append(vwi_fwd(fid) + vwi_fwd(foff))
+            if target is not None:
+                ctrl |= 0x40
+                vals.append(vwi_fwd(target[0]) + vwi_fwd(target[1]))
             ncx_entries.append((f'{idx:02X}'.encode('ascii'), bytes([ctrl]), vals))
         ncx_recs = make_indx([
             (1, 1, 0x01, 0), (3, 1, 0x02, 0), (4, 1, 0x04, 0),
             (21, 1, 0x08, 0), (22, 1, 0x10, 0), (23, 1, 0x20, 0),
             (6, 2, 0x40, 0), (0, 0, 0, 1),
         ], 1, ncx_entries, cncx_strings)
+
+    if html_toc == 'broken':
+        ncx_recs[0] = b'BAD-INDX'
+    guide_recs = []
+    if html_toc == 'guide':
+        guide_recs = make_indx([(1, 1, 1, 0), (3, 1, 2, 0), (0, 0, 0, 1)], 1,
+                               [(b'toc', b'\x03', [vwi_fwd(0), vwi_fwd(0)])], [b'Contents'])
 
     # Build FDST record
     fdst_rec = None
@@ -343,7 +389,7 @@ def make_kf8(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
 
     def build_mobi_hdr(*, version, text_len, text_cnt, first_img, comp, exth_list,
                        huff_off=0, huff_cnt=0, fdst_off=0xffffffff, fdst_cnt=0,
-                       ncx_off=0xffffffff, frag_off=0xffffffff, skel_off=0xffffffff):
+                       ncx_off=0xffffffff, frag_off=0xffffffff, skel_off=0xffffffff, guide_off=0xffffffff):
         body = b''.join(struct.pack('>II', k, len(v) + 8) + v for k, v in exth_list)
         exth = b'EXTH' + struct.pack('>II', len(body) + 12, len(exth_list)) + body
         hdr = bytearray(16 + 264)
@@ -353,7 +399,7 @@ def make_kf8(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
             (20, 264), (24, 2), (28, encoding), (36, version), (108, first_img),
             (112, huff_off), (116, huff_cnt), (128, 0x40),
             (192, fdst_off), (196, fdst_cnt),
-            (244, ncx_off), (248, frag_off), (252, skel_off), (256, 0xffffffff), (260, 0xffffffff),
+            (244, ncx_off), (248, frag_off), (252, skel_off), (256, 0xffffffff), (260, guide_off),
         ]:
             struct.pack_into('>I', hdr, at, val)
         struct.pack_into('>H', hdr, 242, extra)
@@ -372,7 +418,7 @@ def make_kf8(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
         payload = [r0, b'<p>MOBI6</p>']
     elif hybrid:
         # Layout: [Rec0 MOBI6, Rec1 MOBI6 text, Media 2..6, Rec7 BOUNDARY, Rec8 KF8 hdr, KF8 text..., INDX..., HUFF..., FDST]
-        m6_text = b'<p>MOBI6 MUST NOT APPEAR</p>'
+        m6_text = b'<p>MOBI6 MUST NOT APPEAR</p>' if legacy_body is None else legacy_body
         if extra == 3:
             m6_text_enc = m6_text + b'\x00xy\x83'
         else:
@@ -385,6 +431,7 @@ def make_kf8(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
         skel_rel = cursor if skel_recs else 0xffffffff; cursor += len(skel_recs)
         frag_rel = cursor if frag_recs else 0xffffffff; cursor += len(frag_recs)
         ncx_rel = cursor if ncx_recs else 0xffffffff; cursor += len(ncx_recs)
+        guide_rel = cursor if guide_recs else 0xffffffff; cursor += len(guide_recs)
         huff_rel = cursor if huff_recs else 0; cursor += len(huff_recs)
         fdst_rel = cursor if fdst_rec else 0xffffffff
         exth_r0 = exth_kf8 + [(121, struct.pack('>I', boundary_idx))]
@@ -394,9 +441,9 @@ def make_kf8(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
                             comp=compression, exth_list=exth_kf8,
                             huff_off=huff_rel, huff_cnt=len(huff_recs),
                             fdst_off=fdst_rel, fdst_cnt=len(flows) if fdst_rec else 0,
-                            ncx_off=ncx_rel, frag_off=frag_rel, skel_off=skel_rel)
+                            ncx_off=ncx_rel, frag_off=frag_rel, skel_off=skel_rel, guide_off=guide_rel)
         boundary_rec = b'BADBOUND' if bad_boundary else b'BOUNDARY'
-        payload = [r0, m6_text_enc, *media_recs, boundary_rec, rk, *text_recs, *skel_recs, *frag_recs, *ncx_recs, *huff_recs]
+        payload = [r0, m6_text_enc, *media_recs, boundary_rec, rk, *text_recs, *skel_recs, *frag_recs, *ncx_recs, *guide_recs, *huff_recs]
         if fdst_rec:
             payload.append(fdst_rec)
     else:
@@ -404,6 +451,7 @@ def make_kf8(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
         skel_rel = cursor if skel_recs else 0xffffffff; cursor += len(skel_recs)
         frag_rel = cursor if frag_recs else 0xffffffff; cursor += len(frag_recs)
         ncx_rel = cursor if ncx_recs else 0xffffffff; cursor += len(ncx_recs)
+        guide_rel = cursor if guide_recs else 0xffffffff; cursor += len(guide_recs)
         huff_rel = cursor if huff_recs else 0; cursor += len(huff_recs)
         first_img = cursor; cursor += len(media_recs)
         fdst_rel = cursor if fdst_rec else 0xffffffff
@@ -412,8 +460,8 @@ def make_kf8(path, *, compression=2, encoding=65001, hybrid=False, extra=3,
                             comp=compression, exth_list=exth_kf8,
                             huff_off=huff_rel, huff_cnt=len(huff_recs),
                             fdst_off=fdst_rel, fdst_cnt=len(flows) if fdst_rec else 0,
-                            ncx_off=ncx_rel, frag_off=frag_rel, skel_off=skel_rel)
-        payload = [r0, *text_recs, *skel_recs, *frag_recs, *ncx_recs, *huff_recs, *media_recs]
+                            ncx_off=ncx_rel, frag_off=frag_rel, skel_off=skel_rel, guide_off=guide_rel)
+        payload = [r0, *text_recs, *skel_recs, *frag_recs, *ncx_recs, *guide_recs, *huff_recs, *media_recs]
         if fdst_rec:
             payload.append(fdst_rec)
 
@@ -444,10 +492,12 @@ def compile_test(folder):
     exe = folder / 'kf8-test'
     subprocess.run([compiler, *flags, '-Itools/book_epub_stubs', '-Itools/zip_host_stubs',
                     '-Itools/book_layout_stubs', '-Icomponents/mobi_codec/include', '-Imain/book',
-                    'tools/book_kf8_host_test.c', 'main/book/book_kf8_indx.c',
+                    'tools/book_kf8_host_test.c', 'main/book/book_palm_ncx.c', 'main/book/book_palm_toc.c', 'main/book/book_kf8_indx.c',
                     'main/book/book_kf8_markup.c', 'main/book/book_mobi_markup.c',
                     'components/mobi_codec/palm_doc.c', 'components/mobi_codec/huff_cdic.c',
-                    'main/book/html_text.c', 'main/image/book_image_header.c',
+                    'main/book/html_text.c', 'main/reader_engine/re_css_lex.c', 'main/reader_engine/re_css_match.c', 'main/reader_engine/re_legacy_text.c', 'main/reader_engine/re_utf8_scalar.c', 'main/image/book_image_header.c',
+                    'tools/book_epub_stubs/reader_arena_mm.c',
+                    *[f'main/reader_engine/re_{name}.c' for name in ('arena', 'doc', 'dom', 'html', 'html_entity')],
                     '-o', str(exe)], cwd=ROOT, check=True)
     return exe
 
@@ -460,6 +510,13 @@ def main():
         folder = Path(temp)
         exe = compile_test(folder)
         subprocess.run([str(exe), 'codec'], check=True)
+        tree = folder / 'tree.azw3'
+        make_kf8(tree, group_toc=True)
+        subprocess.run([str(exe), 'tree', str(tree)], check=True)
+        for mode in ('nav', 'guide', 'broken'):
+            path = folder / (mode + '.azw3')
+            make_kf8(path, html_toc=mode, hybrid=mode == 'guide')
+            subprocess.run([str(exe), 'html-toc', str(path)], check=True)
 
         # Pure & hybrid KF8 across None / PalmDOC / HUFF-CDIC, UTF-8 / CP1252 and KindleGen Flow-0 header text_length
         for comp, enc, hyb, f0_hdr in [
@@ -479,6 +536,9 @@ def main():
         p_big = folder / 'oversize.azw3'
         make_kf8(p_big, compression=2, oversize_skel=True)
         subprocess.run([str(exe), 'oversize', str(p_big)], check=True)
+        p_long_fragment = folder / 'long-fragment.azw3'
+        make_kf8(p_long_fragment, compression=2, long_fragment=True)
+        subprocess.run([str(exe), 'long-fragment', str(p_long_fragment)], check=True)
 
         p_fb = folder / 'fallback.azw3'
         make_kf8(p_fb, compression=2, no_skel=True)

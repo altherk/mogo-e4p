@@ -34,6 +34,7 @@ for required in (
     "目标位置 · 第 %u / %u 节",
 ):
     assert required in catalog_keys, f"Missing locale_catalog.inc entry: {required}"
+assert "此书受 DRM 保护，无法打开" in catalog_keys
 
 # 2) 提取 app_book.c 的真实目录进度跳转与手势捕获函数做 ASan/UBSan 宿主回归。
 # 2) Extract real TOC progress jump and capture helpers from app_book.c under ASan/UBSan.
@@ -103,12 +104,13 @@ static size_t mock_nav_count;
 static size_t mock_pages[16];
 static size_t mock_page_count;
 
-static bool draw_locked, fail_cross_load, drop_text_on_load, drop_text_on_skip, close_on_reading_view;
+static bool draw_locked, fail_prepare, fail_cross_load, drop_text_on_load, drop_text_on_skip, close_on_reading_view;
 static bool mock_slider_captured;
 static int mock_toc_hit = -1;
 static unsigned disk_title_calls, save_calls, view_calls, lock_calls, prep_inv_calls, img_prep_calls;
 static unsigned excerpt_calls, skip_calls, cross_load_calls;
 static int last_skip_dir;
+static size_t last_lookup_offset;
 static size_t last_loaded_ch, cur_toc_override = SIZE_MAX;
 static uint32_t last_loaded_start, last_loaded_end, last_loaded_target;
 static bool last_loaded_end_flag, reading_view_before_load;
@@ -151,6 +153,7 @@ static esp_err_t book_navigation_title(size_t i, char *buf, size_t cap) {
 static void copy_text(char *dst, size_t cap, const char *src) { snprintf(dst, cap, "%s", src ? src : ""); }
 static size_t book_layout_page_count(void) { return mock_page_count; }
 static size_t book_layout_page_for_offset(size_t off) {
+    last_lookup_offset = off;
     size_t lo = 0, hi = mock_page_count;
     while (lo + 1 < hi) {
         size_t mid = lo + (hi - lo) / 2;
@@ -158,6 +161,10 @@ static size_t book_layout_page_for_offset(size_t off) {
         else hi = mid;
     }
     return lo;
+}
+static bool book_layout_prepare_page(size_t page) {
+    assert(draw_locked && page < mock_page_count);
+    return !fail_prepare;
 }
 static void lock_draw(void) { assert(!draw_locked); draw_locked = true; ++lock_calls; }
 static void unlock_draw(void) { assert(draw_locked); draw_locked = false; }
@@ -221,17 +228,16 @@ static int book_toc_jump_hit(uint16_t x, uint16_t y) {
 }
 '''
 
-origin_definition = BOOK.read_text().split("} reader_jump_origin_t;", 1)[0].rsplit("typedef struct {", 1)[1]
-unit += "typedef struct {" + origin_definition + "} reader_jump_origin_t;\n"
+from reader_reflow_test_code import jump_origin_code
+unit += jump_origin_code(exact_ui=True)
 unit += function("reader_turn_load", BOOK) + "\n"
 unit += function("reader_scan_hidden_to", BOOK) + "\n"
 unit += function("skip_hidden_image_pages", BOOK).replace(
     "return reader_scan_hidden_to", "count_skip(direction); return reader_scan_hidden_to") + "\n"
 for name in (
-    "reader_jump_origin",
-    "reader_restore_jump_origin",
-    "book_chapter_for_bytes",
-    "toc_nav_for_target",
+    "toc_progress_select_local",
+    "toc_progress_load",
+    "toc_progress_scan",
     "toc_jump_update_preview",
     "toc_jump_to_progress",
     "reader_toc_select",
@@ -243,8 +249,8 @@ unit += r'''
 static void reset_counters(void) {
     disk_title_calls = save_calls = view_calls = lock_calls = prep_inv_calls = 0;
     img_prep_calls = excerpt_calls = skip_calls = cross_load_calls = 0;
-    last_skip_dir = 0; reading_view_before_load = false;
-    fail_cross_load = drop_text_on_load = drop_text_on_skip = close_on_reading_view = false;
+    last_skip_dir = 0; reading_view_before_load = false; last_lookup_offset = SIZE_MAX;
+    fail_prepare = fail_cross_load = drop_text_on_load = drop_text_on_skip = close_on_reading_view = false;
     s_reader_chrome_fp_valid = true;
     s_reader_footer_pending = s_reader_image_refresh_pending = true;
     s_reader_footer_strong = s_water_turn_pending = s_reader_turn_pending = true;
@@ -254,15 +260,21 @@ static void reset_counters(void) {
 int main(void) {
     app_ctx_t ctx = {0};
 
-    // 1. book_chapter_for_bytes: 常规多章 + 前置空章 + 末尾空章 + 空书。
-    mock_ch_count = 0;
-    assert(book_chapter_for_bytes(0) == SIZE_MAX);
+    // 1. 只有明确进度端点落空章，普通坐标跨过同源偏移的章。/ Only explicit book edges land on empty edge chapters.
+    reader_progress_target_t plan={.chapter=17};
+    assert(!reader_turn_progress_target(0,10000,0,book_chapter_byte_offset,&plan) && plan.chapter==17);
     mock_ch_count = 4; mock_total = 10000;
     mock_offsets[0] = 0; mock_offsets[1] = 0; mock_offsets[2] = 4000; mock_offsets[3] = 10000;
-    assert(book_chapter_for_bytes(0) == 1);      // 跳过零字节第 0 章 / skip 0-byte chapter 0
-    assert(book_chapter_for_bytes(3999) == 1);
-    assert(book_chapter_for_bytes(4000) == 2);
-    assert(book_chapter_for_bytes(9999) == 2);   // 跳过末尾空章 / skip trailing empty chapter
+    assert(reader_turn_progress_target(4,10000,-9,book_chapter_byte_offset,&plan) && plan.chapter==0 && plan.first);
+    assert(reader_turn_progress_target(4,10000,1,book_chapter_byte_offset,&plan) && plan.chapter==1 && plan.byte==100);
+    assert(reader_turn_progress_target(4,10000,40,book_chapter_byte_offset,&plan) && plan.chapter==2 && plan.begin==4000);
+    assert(reader_turn_progress_target(4,10000,99,book_chapter_byte_offset,&plan) && plan.chapter==2 && !plan.last);
+    assert(reader_turn_progress_target(4,10000,120,book_chapter_byte_offset,&plan) && plan.chapter==3 && plan.last);
+    mock_nav_count=2; mock_navs[0]=(mock_nav_t){1,400,"future",true}; mock_navs[1]=(mock_nav_t){1,80,"past",true};
+    assert(reader_turn_progress_target(4,10000,1,book_chapter_byte_offset,&plan));
+    assert(reader_turn_progress_navigation(&plan,2,book_navigation_chapter,book_navigation_source_offset)==1);
+    assert(reader_turn_progress_navigation(&plan,1,book_navigation_chapter,book_navigation_source_offset)==0);
+    assert(reader_turn_progress_navigation(&plan,0,book_navigation_chapter,book_navigation_source_offset)==SIZE_MAX);
 
     // 2. 纯内存预览：0%、中间、100% 与未缓存回退，绝不触发非 cached 标题读卡。
     mock_kind = BOOK_KIND_EPUB;
@@ -294,12 +306,20 @@ int main(void) {
     s_reader_session.position.page = 0;
     s_view = TOC; cur_toc_override = 0;
     reset_counters();
-    // 15% of 10000 = 1500 byte -> halfway through chapter 0 [0, 3000) -> UTF-8 off 15 -> snapped to 15 (lead byte '六') -> page 2 [12..18).
-    assert(toc_jump_to_progress(&ctx, 15));
+    // 16% -> 16 in a 30-byte chapter: skip the continuation and snap to byte 15 (六).
+    assert(toc_jump_to_progress(&ctx, 16));
+    assert(last_lookup_offset == 15);
     assert(s_view == READING && cross_load_calls == 0 && s_reader_session.position.chapter == 0);
     assert(s_reader_session.position.page == 2 && s_jump_offset == SIZE_MAX);
     assert(save_calls == 2 && img_prep_calls == 1 && excerpt_calls == 1 && skip_calls == 1 && last_skip_dir == 1);
     assert(!s_reader_chrome_fp_valid && !s_reader_tools_toggle && s_reader_panel == READER_PANEL_NONE);
+    assert(!draw_locked);
+
+    // 同章候选物化失败，不能发布目标页或把目录关掉。/ An unavailable local page cannot replace the origin or close the TOC.
+    s_view=TOC; reset_counters(); fail_prepare=true;
+    s_reader_session.position.page=1; s_selected_toc=0; s_jump_offset=7; s_jump_page=1;
+    assert(!toc_jump_to_progress(&ctx,15) && s_view==TOC && s_reader_session.position.page==1);
+    assert(s_selected_toc==0 && s_jump_offset==7 && s_jump_page==1 && save_calls==1 && !skip_calls && !excerpt_calls);
     assert(!draw_locked);
 
     // 4. 跨章跳转：先 set_reader_view(READING) 恢复阅读字体和方向，再调用 load_chapter_byte_target。

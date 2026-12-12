@@ -10,25 +10,26 @@
  */
 #include "../diagnostics/reader_perf.h"
 #include "html_text.h"
+#include "../reader_engine/re_legacy_text.h"
+#include "../reader_engine/re_css_lex.h"
+#include "../reader_engine/re_css_match.h"
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include "esp_heap_caps.h"
 
 #define PSRAM_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
-#define HTML_IMAGE_MAX 256u
-#define HTML_IMAGE_PATH_MAX 511u
-#define CSS_RULE_MAX 64u
-#define CSS_ANCESTOR_MAX 64u
-// 链接与锚点只为阅读页的点击服务：href 取前 192 字节就够定位，id 同理。
-// Links and anchors exist only for reader taps, so 192 bytes of href or id is enough to resolve.
-#define HTML_LINK_MAX 512u
-#define HTML_ANCHOR_MAX 1024u
-#define HTML_STRING_MAX (32u * 1024u)
-#define HTML_LINK_HREF_MAX 192u
-#define HTML_ANCHOR_ID_MAX 96u
-
+#define HTML_IMAGE_MAX RE_LEGACY_IMAGE_MAX
+_Static_assert(HTML_TEXT_MAX_BYTES==RE_LEGACY_BODY_BYTES && HTML_TEXT_MAX_BLOCKS==RE_LEGACY_BLOCK_MAX &&
+    HTML_LINK_HREF_MAX==RE_LEGACY_HREF_MAX,"legacy coordinate limits must match");
+_Static_assert(sizeof(html_slice_block_t)==8 && sizeof(html_flow_change_t)==8,"compact ranges and changes");
+_Static_assert(HTML_TEXT_MAX_BLOCKS<=UINT16_MAX && HTML_IMAGE_MAX<=UINT16_MAX,"flow index widths");
+#define FONT_TAPE_MAX (128u * 1024u)
+// 只在绑定前借用段首空闲位指示候选区间，成功和降级都在返回前清除。段界本身给出绝对位置。
+// Borrow a spare start bit until binding; clear on success and fallback. Ranges already carry absolute offsets.
+#define FONT_TAPE_PENDING UINT32_C(0x80000000)
 enum {
     CSS_ALIGN = 1u << 0,
     CSS_INDENT = 1u << 1,
@@ -53,19 +54,15 @@ typedef struct {
 } css_rule_t;
 
 typedef struct {
-    char tag[16];
-    const char *attrs, *end;
-} css_node_t;
-
-typedef struct {
     html_text_t text;
-    size_t text_cap, block_cap, start;
-    bool active, heading, block_heading, space;
+    size_t text_cap, block_cap, change_cap, start;
+    re_legacy_fold_t fold;
+    bool heading, block_heading;
     bool block_linked, block_auxiliary;
     uint8_t heading_level, block_heading_level;
     uint8_t heading_candidate;
     size_t heading_first, heading_depth;
-    size_t depth, link_depth, auxiliary_depth, paragraph_depth;
+    size_t depth,link_depth,auxiliary_depth;
     css_style_t current_style, block_style;
     // 规则表是解析器里最大的一块。留在栈上的话，任何从解析回调里往下走的
     // 长操作（解压、建表）都顶着它，主任务栈会不够用；放 PSRAM。
@@ -74,51 +71,35 @@ typedef struct {
     // overruns the main stack, so it lives in PSRAM.
     css_rule_t* rules;
     size_t rule_count;
-    css_node_t *ancestors;
-    bool scoped_rules;
+    re_css_legacy_node_t *ancestors;
+    bool scoped_rules,rolling;
     const html_font_map_t* fonts;
-    html_text_t* replay; ///< 重放仅写入 run，不复制正文 / Replay adds runs without copying content
+    re_legacy_sites_t *sites;
+    html_body_output_t output;
+    uint8_t *font_tape; ///< 待绑定区间压缩成长度与候选链 / Pending runs encoded as lengths and candidate lists
+    bool fonts_dropped; ///< 可选字体区间存不下，仍保留正文 / Optional face intervals exhausted; retain body
     // run 表：块内字体一变就切一段，绘制时按段换字体，行宽算法不受影响。
     // run 表存在 text 里，成功时随输出一起交出去，失败时随 free 一起回收。
     // Run table: a new span starts wherever the face changes, so drawing can switch faces
     // without touching the line-width math. It lives in `text` so it is handed over on
     // success and reclaimed by the same free on failure.
-    size_t run_cap, run_start, block_run_first;
+    size_t run_cap, run_start;
     uint32_t family, root_family, run_family;
     // 内链在 <a> 打开时记起点和 href，闭合时才落表；锚点在带 id 的标签处直接落表。
     // A link records its start and href when <a> opens and lands in the table on close; an
     // anchor lands as soon as a tag with an id appears.
-    size_t link_cap, anchor_cap, string_cap, link_start, link_href_len;
-    char link_href[HTML_LINK_HREF_MAX + 1];
-    bool link_pending, link_noteref, link_note_icon;
+    html_link_sink_t links;
+    size_t anchor_cap;
+    const char *anchor;
+    size_t anchor_len,source_offset,*landing;
     // 内联标签也会换字体，按开标签深度逐层记下当前槽，闭标签回退上一层。
     // Inline tags switch faces too: record the slot per open depth and fall back on close.
-    uint32_t family_at[CSS_ANCESTOR_MAX];
+    uint32_t family_at[RE_CSS_LEGACY_DEPTH];
     bool family_rules, has_root_family;
 } writer_t;
 
-static unsigned char lower(unsigned char c) {
-    return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
-}
-
-static bool ascii_space(unsigned char c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
-}
-
-static bool name_char(unsigned char c) {
-    c = lower(c);
-    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ':' || c == '-' || c == '_';
-}
-
 static bool name_equal(const char* name, const char* expected) {
     return strcmp(name, expected) == 0;
-}
-
-static const char* bounded_case_find(const char* at, const char* end, const char* needle) {
-    size_t n = strlen(needle);
-    if (!n || (size_t)(end - at) < n) return NULL;
-    for (; at + n <= end; ++at) if (!strncasecmp(at, needle, n)) return at;
-    return NULL;
 }
 
 static void css_apply(css_style_t* dst, const css_style_t* src) {
@@ -143,11 +124,11 @@ static uint32_t font_family_value(const writer_t* w, const char* value, size_t l
     uint16_t seen = 0;
     unsigned shift = 0;
     for (size_t i = 0; i < len;) {
-        while (i < len && (ascii_space((unsigned char)value[i]) || value[i] == ',')) ++i;
+        while (i < len && (re_legacy_ascii_space((unsigned char)value[i]) || value[i] == ',')) ++i;
         size_t start = i;
         while (i < len && value[i] != ',') ++i;
         size_t stop = i;
-        while (stop > start && ascii_space((unsigned char)value[stop - 1])) --stop;
+        while (stop > start && re_legacy_ascii_space((unsigned char)value[stop - 1])) --stop;
         if (stop > start && (value[start] == '\'' || value[start] == '"')) {
             char quote = value[start++];
             if (stop > start && value[stop - 1] == quote) --stop;
@@ -166,7 +147,7 @@ static uint32_t font_family_value(const writer_t* w, const char* value, size_t l
 }
 
 static uint8_t css_length_percent(const char* value, size_t len) {
-    while (len && ascii_space((unsigned char)*value)) { ++value; --len; }
+    while (len && re_legacy_ascii_space((unsigned char)*value)) { ++value; --len; }
     char number[20];
     size_t n = 0;
     while (n < len && n + 1 < sizeof(number) &&
@@ -178,7 +159,7 @@ static uint8_t css_length_percent(const char* value, size_t len) {
     double amount = strtod(number, NULL), percent = amount * 100.0;
     const char* unit = value + n;
     size_t units = len - n;
-    while (units && ascii_space((unsigned char)*unit)) { ++unit; --units; }
+    while (units && re_legacy_ascii_space((unsigned char)*unit)) { ++unit; --units; }
     if (units >= 2 && !strncasecmp(unit, "px", 2)) percent = amount * 100.0 / 16.0;
     else if (units >= 1 && *unit == '%') percent = amount;
     if (percent < 0) percent = 0;
@@ -187,42 +168,29 @@ static uint8_t css_length_percent(const char* value, size_t len) {
 }
 
 static void css_declarations(writer_t* w, const char* at, const char* end, css_style_t* style) {
-    while (at < end) {
-        while (at < end && (ascii_space((unsigned char)*at) || *at == ';')) ++at;
-        if (end - at >= 2 && at[0] == '/' && at[1] == '*') {
-            const char *close = bounded_case_find(at + 2, end, "*/");
-            at = close ? close + 2 : end;
-            continue;
-        }
-        const char* key = at;
-        while (at < end && *at != ':' && *at != ';') ++at;
-        if (at == end || *at != ':') { while (at < end && *at++ != ';') {} continue; }
-        const char* key_end = at++;
-        while (key_end > key && ascii_space((unsigned char)key_end[-1])) --key_end;
-        while (at < end && ascii_space((unsigned char)*at)) ++at;
-        const char* value = at;
-        while (at < end && *at != ';') ++at;
-        const char* value_end = at;
-        while (value_end > value && ascii_space((unsigned char)value_end[-1])) --value_end;
-        size_t kn = (size_t)(key_end - key), vn = (size_t)(value_end - value);
-        if (kn == 10 && !strncasecmp(key, "text-align", 10)) {
+    re_css_property_token_t token;
+    while (re_css_decl_next(&at,end,true,&token)) {
+        const char *value=token.value.ptr;
+        size_t vn=token.value.len;
+        const re_css_legacy_property_t property=re_css_legacy_property(token.name);
+        if (property==RE_CSS_LEGACY_ALIGN) {
             style->align = vn == 6 && !strncasecmp(value, "center", 6) ? 1 :
                            vn == 5 && !strncasecmp(value, "right", 5) ? 2 : 0;
             style->mask |= CSS_ALIGN;
-        } else if (kn == 11 && !strncasecmp(key, "text-indent", 11)) {
+        } else if (property==RE_CSS_LEGACY_INDENT) {
             style->indent = css_length_percent(value, vn); style->mask |= CSS_INDENT;
-        } else if (kn == 10 && !strncasecmp(key, "margin-top", 10)) {
+        } else if (property==RE_CSS_LEGACY_BEFORE) {
             style->before = css_length_percent(value, vn); style->mask |= CSS_BEFORE;
-        } else if (kn == 13 && !strncasecmp(key, "margin-bottom", 13)) {
+        } else if (property==RE_CSS_LEGACY_AFTER) {
             style->after = css_length_percent(value, vn); style->mask |= CSS_AFTER;
-        } else if (kn == 11 && !strncasecmp(key, "font-family", 11)) {
+        } else if (property==RE_CSS_LEGACY_FAMILY) {
             style->family = font_family_value(w, value, vn);
             style->mask |= CSS_FAMILY;
             // 只有真的解析出字体才开 run 表：认得名字才值得逐段记，否则白花内存。
             // Runs start only once a name really resolves; an unmatched family is not worth
             // recording span by span.
             if (style->family != 0) w->family_rules = true;
-        } else if (kn == 16 && !strncasecmp(key, "background-image", 16)) {
+        } else if (property==RE_CSS_LEGACY_BACKGROUND) {
             style->background = value;
             style->background_len = vn;
             style->mask |= CSS_BACKGROUND;
@@ -231,124 +199,39 @@ static void css_declarations(writer_t* w, const char* at, const char* end, css_s
 }
 
 static void css_add_rule(writer_t* w, const char* selector, size_t len, const css_style_t* style) {
-    while (len && ascii_space((unsigned char)*selector)) { ++selector; --len; }
-    while (len && ascii_space((unsigned char)selector[len - 1])) --len;
-    if (!len || len > 95 || w->rule_count == CSS_RULE_MAX || !style->mask) return;
-    unsigned specificity = 0, parts = 1;
-    bool scoped = false, token = true;
-    for (size_t i = 0; i < len; ++i) {
-        unsigned char c = (unsigned char)selector[i];
-        if (ascii_space(c) || c == '>') { scoped = true; token = true; continue; }
-        // 不支持的选择器整体忽略，绝不把局部规则降成全局规则。
-        // Ignore unsupported selectors as a whole, never broaden a scoped rule into a global rule.
-        if (!(name_char(c) && c != ':') && c != '.' && c != '#' && c != '*') return;
-        if (token) { if (++parts > 9) return; token = false; if (c != '.' && c != '#' && c != '*') ++specificity; }
-        if (c == '.') specificity += 16;
-        if (c == '#') specificity += 256;
-    }
-    css_rule_t* rule = &w->rules[w->rule_count++];
-    rule->selector = selector;
-    rule->length = len;
-    rule->specificity = specificity;
+    if (w->rule_count==RE_CSS_LEGACY_RULES || !style->mask) return;
+    re_css_span_t source={selector,len};
+    unsigned specificity;
+    bool scoped;
+    if (!re_css_legacy_selector(&source,&specificity,&scoped)) return;
+    css_rule_t *rule=&w->rules[w->rule_count++];
+    rule->selector=source.ptr;
+    rule->length=source.len;
+    rule->specificity=specificity;
     w->scoped_rules |= scoped;
     rule->style = *style;
 }
 
-static void css_parse_rules(writer_t* w, const char* at, const char* end) {
-    while (at < end) {
-        while (at < end && ascii_space((unsigned char)*at)) ++at;
-        if (end - at >= 2 && at[0] == '/' && at[1] == '*') {
-            const char* close = bounded_case_find(at + 2, end, "*/");
-            at = close ? close + 2 : end;
-            continue;
-        }
-        if (at < end && *at == '@') {
-            const char* semi = memchr(at, ';', (size_t)(end - at));
-            const char* brace = memchr(at, '{', (size_t)(end - at));
-            if (semi && (!brace || semi < brace)) { at = semi + 1; continue; }
-        }
-        const char* open = at;
-        while (open < end && *open != '{') ++open;
-        if (open == end) break;
-        const char* shut = memchr(open + 1, '}', (size_t)(end - open - 1));
-        if (!shut) break;
+static void css_parse_rules(void *ctx,const char *at,const char *end) {
+    writer_t *w=ctx;
+    re_css_rule_token_t rule;
+    while (re_css_rule_next(&at,end,true,&rule)) {
+        const char *selector=rule.prefix.ptr,*open=selector+rule.prefix.len;
+        if (*selector=='@') continue;
         css_style_t style = {0};
-        // at-rule 里的 font-family 是在给字体本身命名（@font-face），不是正文选字体；
-        // 采进来只会让每个块都白记一段 run，而且选择器本来就会被下面的规则过滤掉。
-        // A font-family inside an at-rule (@font-face) names the face itself rather than
-        // selecting one for body text; taking it would add a useless run to every block, and
-        // the selector is rejected by the rule filter anyway.
-        if (*at != '@') css_declarations(w, open + 1, shut, &style);
-        const char* selector = at;
+        css_declarations(w,rule.body.ptr,rule.body.ptr+rule.body.len,&style);
         while (selector < open) {
             const char* comma = memchr(selector, ',', (size_t)(open - selector));
             const char* selector_end = comma ? comma : open;
             css_add_rule(w, selector, (size_t)(selector_end - selector), &style);
             selector = comma ? comma + 1 : open;
         }
-        at = shut + 1;
-    }
-}
-
-static void css_parse_styles(writer_t* w, const char* html, size_t len) {
-    const char* at = html;
-    const char* end = html + len;
-    while ((at = bounded_case_find(at, end, "<style"))) {
-        const char* body = memchr(at, '>', (size_t)(end - at));
-        if (!body) break;
-        ++body;
-        const char* close = bounded_case_find(body, end, "</style");
-        if (!close) break;
-        css_parse_rules(w, body, close);
-        at = close + 7;
     }
 }
 
 static bool attr_value(const char* at, const char* end, const char* wanted,
                        const char** value_out, size_t* length_out) {
-    size_t wanted_len = strlen(wanted);
-    while (at < end) {
-        while (at < end && (ascii_space((unsigned char)*at) || *at == '/')) ++at;
-        const char* name = at;
-        while (at < end && name_char((unsigned char)*at)) ++at;
-        size_t n = (size_t)(at - name);
-        while (at < end && ascii_space((unsigned char)*at)) ++at;
-        if (at >= end || *at++ != '=') continue;
-        while (at < end && ascii_space((unsigned char)*at)) ++at;
-        if (at >= end) break;
-        char quote = (*at == '\'' || *at == '"') ? *at++ : 0;
-        const char* value = at;
-        while (at < end && (quote ? *at != quote : !ascii_space((unsigned char)*at) && *at != '>')) ++at;
-        size_t length = (size_t)(at - value);
-        if (quote && at < end) ++at;
-        if (n == wanted_len && !strncasecmp(name, wanted, n)) {
-            *value_out = value; *length_out = length; return true;
-        }
-    }
-    return false;
-}
-
-static bool class_has(const char* classes, size_t len, const char* wanted) {
-    size_t n = strlen(wanted);
-    for (size_t i = 0; i < len;) {
-        while (i < len && ascii_space((unsigned char)classes[i])) ++i;
-        size_t start = i;
-        while (i < len && !ascii_space((unsigned char)classes[i])) ++i;
-        if (i - start == n && !strncasecmp(classes + start, wanted, n)) return true;
-    }
-    return false;
-}
-
-// 只接受有脚注语义且指向书内片段的链接，不按图名或尺寸猜测。
-// Require a declared note reference to a local fragment, never an image name or size heuristic.
-static bool image_noteref(const char* attrs, const char* end, const char* href, size_t len) {
-    if (len > HTML_LINK_HREF_MAX || href[0] == '/') return false;
-    const char* hash = memchr(href, '#', len);
-    if (!hash || hash + 1 == href + len || memchr(href, ':', (size_t)(hash - href))) return false;
-    const char* value; size_t n;
-    return (attr_value(attrs, end, "class", &value, &n) && class_has(value, n, "duokan-footnote")) ||
-           (attr_value(attrs, end, "epub:type", &value, &n) && class_has(value, n, "noteref")) ||
-           (attr_value(attrs, end, "role", &value, &n) && class_has(value, n, "doc-noteref"));
+    return re_legacy_markup_attr(at, end, RE_MARKUP_XHTML, wanted, value_out, length_out);
 }
 
 // 语义目录/版权容器只标记来源，仍保留原文供阅读；不把目录链接当章节。
@@ -356,77 +239,21 @@ static bool image_noteref(const char* attrs, const char* end, const char* href, 
 static bool auxiliary_tag(const char* name, const char* at, const char* end) {
     if (name_equal(name, "nav")) return true;
     static const char* const attrs[] = {"epub:type", "type", "role", "id", "class"};
-    static const char* const tokens[] = {"toc", "contents", "doc-toc", "copyright", "doc-copyright",
-        "titlepage", "cover", "frontmatter", "colophon", "imprint", "dedication", "abstract"};
     for (size_t a = 0; a < sizeof(attrs) / sizeof(attrs[0]); ++a) {
         const char* value = NULL; size_t length = 0;
-        if (!attr_value(at, end, attrs[a], &value, &length)) continue;
-        for (size_t t = 0; t < sizeof(tokens) / sizeof(tokens[0]); ++t)
-            if (class_has(value, length, tokens[t])) return true;
+        if (attr_value(at, end, attrs[a], &value, &length) && re_legacy_auxiliary_label(value, length)) return true;
     }
     return false;
 }
 
-static bool void_tag(const char* name) {
-    static const char* const tags[] = {"br", "hr", "img", "image", "svg:image", "meta", "link",
-        "input", "area", "base", "col", "embed", "param", "source", "track", "wbr"};
-    for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); ++i)
-        if (name_equal(name, tags[i])) return true;
-    return false;
-}
-
-// 有界祖先链匹配后代和直接子代，选择器与属性借用本次解析的输入。
-// Match descendants and direct children against a bounded ancestor chain; borrow this parse's input.
-static bool css_compound(const char *selector, size_t len, const char *tag,
-                         const char *attrs, const char *end) {
-    size_t i = 0;
-    while (i < len && selector[i] != '.' && selector[i] != '#') ++i;
-    if (i && !(i == 1 && selector[0] == '*') &&
-        (strlen(tag) != i || strncasecmp(selector, tag, i))) return false;
-    while (i < len) {
-        char kind = selector[i++]; size_t start = i;
-        while (i < len && selector[i] != '.' && selector[i] != '#') ++i;
-        if (i == start || i - start >= 96) return false;
-        char token[96]; memcpy(token, selector + start, i - start); token[i - start] = 0;
-        const char *value = NULL; size_t length = 0;
-        if (!attr_value(attrs, end, kind == '#' ? "id" : "class", &value, &length)) return false;
-        if (kind == '#' ? (length != i - start || memcmp(value, token, length)) :
-                         !class_has(value, length, token)) return false;
-    }
-    return true;
-}
-static bool css_scope_match(const writer_t *w, const char *s, size_t len,
-                            const char *tag, const char *attrs, const char *end,
-                            size_t parent, unsigned budget, unsigned *work) {
-    if (!budget || !len || !*work) return false;
-    --*work;
-    size_t begin = len;
-    while (begin && !ascii_space((unsigned char)s[begin - 1]) && s[begin - 1] != '>') --begin;
-    if (!css_compound(s + begin, len - begin, tag, attrs, end)) return false;
-    size_t remaining = begin;
-    while (remaining && ascii_space((unsigned char)s[remaining - 1])) --remaining;
-    bool child = remaining && s[remaining - 1] == '>';
-    if (child) --remaining;
-    while (remaining && ascii_space((unsigned char)s[remaining - 1])) --remaining;
-    if (!remaining) return !child;
-    if (!w->ancestors || parent > CSS_ANCESTOR_MAX) return false;
-    while (parent) {
-        const css_node_t *node = &w->ancestors[--parent];
-        if (css_scope_match(w, s, remaining, node->tag, node->attrs, node->end, parent, budget - 1, work)) return true;
-        if (child) break;
-    }
-    return false;
-}
 static css_style_t style_for(writer_t* w, const char* tag, const char* attrs, const char* attrs_end) {
     css_style_t out = {0};
     unsigned priorities[6] = {0};
     for (size_t i = 0; i < w->rule_count; ++i) {
         const css_rule_t *rule = &w->rules[i];
         bool body = rule->length == 4 && !strncasecmp(rule->selector, "body", 4);
-        unsigned work = 1024;
-        bool matches = body || css_scope_match(w, rule->selector, rule->length,
-                                               tag, attrs, attrs_end, w->depth ? w->depth - 1 : 0, 8, &work);
-        if (!matches) continue;
+        if (!body && !re_css_legacy_match(w->ancestors,w->depth,tag,attrs,attrs_end,
+            (re_css_span_t){rule->selector,rule->length})) continue;
         css_style_t chosen = rule->style;
         // 保留正文布局的全局缺省值，但字体只能从父元素继承，不能重置子元素。
         // Keep global body layout defaults, but inherit fonts through the parent, not by resetting children.
@@ -451,7 +278,8 @@ static css_style_t style_for(writer_t* w, const char* tag, const char* attrs, co
 void html_text_free(html_text_t* text) {
     if (!text) return;
     free(text->utf8);
-    free(text->blocks);
+    free(text->changes);
+    free(text->slice_blocks);
     for (size_t i = 0; i < text->image_count; ++i) free(text->images[i]);
     free(text->images);
     free(text->runs);
@@ -461,52 +289,68 @@ void html_text_free(html_text_t* text) {
     *text = (html_text_t){0};
 }
 
+void html_text_prepare_slice_proof(html_text_t *text) {
+    free(text->changes); text->changes=NULL; text->change_count=0;
+    _Static_assert(HTML_TEXT_MAX_BYTES<=HTML_SLICE_END_MASK,"slice flags must not overlap byte offsets");
+    free(text->runs); text->runs=NULL; text->run_count=0;
+    free(text->anchors); text->anchors=NULL; text->anchor_count=0;
+    text->heading_first=text->heading_end=0;
+    if (!text->link_count) { free(text->strings); text->strings=NULL; text->strings_len=0; }
+    if (text->slice_blocks) for (size_t i=0;i<text->count;++i)
+        text->slice_blocks[i].end_flags&=HTML_SLICE_END_MASK|HTML_SLICE_IMAGE|HTML_SLICE_SKIP;
+}
+
 /* ---- 内链与锚点 / Body links and anchors ---- */
 
 // 字符串池只增不减；满了就放弃这条记录，正文本身不受影响。
 // The string pool only grows; a full pool drops the entry and leaves the body untouched.
-static size_t strings_push(writer_t* w, const char* s, size_t len) {
-    if (!len || len > HTML_STRING_MAX || w->text.strings_len > HTML_STRING_MAX - len)
+_Static_assert(HTML_STRING_MAX>=512 && !(HTML_STRING_MAX&(HTML_STRING_MAX-1)),"string pool grows in powers of two");
+_Static_assert(HTML_LINK_MAX>=16 && !(HTML_LINK_MAX&(HTML_LINK_MAX-1)),"link table grows in powers of two");
+static size_t strings_push(html_link_sink_t *s, const char* bytes, size_t len) {
+    if (!len || len > HTML_STRING_MAX || s->text->strings_len > HTML_STRING_MAX - len)
         return SIZE_MAX;
-    size_t need = w->text.strings_len + len;
-    if (need > w->string_cap) {
-        size_t cap = w->string_cap ? w->string_cap : 512;
-        while (cap < need) cap = cap > HTML_STRING_MAX / 2 ? HTML_STRING_MAX : cap * 2;
-        char* pool = heap_caps_realloc(w->text.strings, cap, PSRAM_CAPS);
-        if (!pool) return SIZE_MAX;
-        w->text.strings = pool;
-        w->string_cap = cap;
+    size_t need = s->text->strings_len + len;
+    if (need > s->string_cap) {
+        size_t cap = s->string_cap ? s->string_cap : 512;
+        while (cap < need) cap *= 2;
+        char* pool = heap_caps_realloc(s->text->strings, cap, PSRAM_CAPS);
+        if (!pool) { s->oom=true; return SIZE_MAX; }
+        s->text->strings = pool;
+        s->string_cap = cap;
     }
-    memcpy(w->text.strings + w->text.strings_len, s, len);
-    size_t at = w->text.strings_len;
-    w->text.strings_len += len;
+    memcpy(s->text->strings + s->text->strings_len, bytes, len);
+    size_t at = s->text->strings_len;
+    s->text->strings_len += len;
     return at;
 }
 
-static esp_err_t link_record(writer_t* w, size_t start, size_t end) {
-    if (w->replay || end <= start || !w->link_href_len) return ESP_OK;
-    if (w->text.link_count == w->link_cap) {
-        if (w->link_cap >= HTML_LINK_MAX) return ESP_OK;
-        size_t cap = w->link_cap ? w->link_cap * 2 : 16;
-        if (cap > HTML_LINK_MAX) cap = HTML_LINK_MAX;
-        html_link_t* links = heap_caps_realloc(w->text.links, cap * sizeof(*links), PSRAM_CAPS);
+esp_err_t html_text_append_link(html_link_sink_t *s,size_t start,size_t end,const char *raw,size_t raw_len,bool icon) {
+    if (end <= start || !raw_len ||
+        s->text->link_count == HTML_LINK_MAX) return ESP_OK;
+    if (s->text->link_count == s->link_cap) {
+        size_t cap = s->link_cap ? s->link_cap * 2 : 16;
+        html_link_t* links = heap_caps_realloc(s->text->links, cap * sizeof(*links), PSRAM_CAPS);
         if (!links) return ESP_ERR_NO_MEM;
-        w->text.links = links;
-        w->link_cap = cap;
+        s->text->links = links;
+        s->link_cap = cap;
     }
-    size_t href = strings_push(w, w->link_href, w->link_href_len);
+    size_t href = strings_push(s,raw,raw_len);
     if (href == SIZE_MAX) return ESP_OK;
-    w->text.links[w->text.link_count++] = (html_link_t){
-        .offset = start, .len = end - start, .href = href, .href_len = w->link_href_len,
-        .image_noteref = w->link_note_icon,
+    s->text->links[s->text->link_count] = (html_link_t){
+        .offset = start, .len = end - start, .href = href, .href_len = raw_len,
+        .image_noteref = icon,
     };
+    ++s->text->link_count;
     return ESP_OK;
 }
 
+static int link_record(void *ctx,size_t start,size_t end,const char *raw,size_t len,bool icon) {
+    return html_text_append_link(&((writer_t *)ctx)->links,start,end,raw,len,icon);
+}
+
 static esp_err_t anchor_record(writer_t* w, const char* id, size_t len, size_t offset) {
-    if (w->replay || !len || len > HTML_ANCHOR_ID_MAX) return ESP_OK;
+    if (!len || len > HTML_ANCHOR_ID_MAX || w->text.anchor_count == HTML_ANCHOR_MAX) return ESP_OK;
     if (w->text.anchor_count == w->anchor_cap) {
-        if (w->anchor_cap >= HTML_ANCHOR_MAX) return ESP_OK;
         size_t cap = w->anchor_cap ? w->anchor_cap * 2 : 32;
         if (cap > HTML_ANCHOR_MAX) cap = HTML_ANCHOR_MAX;
         html_anchor_t* anchors = heap_caps_realloc(w->text.anchors, cap * sizeof(*anchors), PSRAM_CAPS);
@@ -514,16 +358,16 @@ static esp_err_t anchor_record(writer_t* w, const char* id, size_t len, size_t o
         w->text.anchors = anchors;
         w->anchor_cap = cap;
     }
-    size_t at = strings_push(w, id, len);
+    size_t at = strings_push(&w->links, id, len);
     if (at == SIZE_MAX) return ESP_OK;
-    w->text.anchors[w->text.anchor_count++] =
+    w->text.anchors[w->text.anchor_count] =
         (html_anchor_t){.offset = offset, .id = at, .id_len = len};
+    ++w->text.anchor_count;
     return ESP_OK;
 }
 
 static esp_err_t reserve_text(writer_t* w, size_t extra) {
     if (extra > HTML_TEXT_MAX_BYTES - w->text.len) return ESP_ERR_INVALID_SIZE;
-    if (w->replay) return ESP_OK;
     size_t need = w->text.len + extra + 1;
     if (need <= w->text_cap) return ESP_OK;
     size_t cap = w->text_cap ? w->text_cap : 256;
@@ -538,127 +382,161 @@ static esp_err_t reserve_text(writer_t* w, size_t extra) {
     return ESP_OK;
 }
 
-// 收一段：把当前 run 从 run_start 补到已写入的块尾。只有书里真的出现过 font-family
-// 才记，所以没有内嵌字体的书不花这份内存。
-// Close one span from run_start to the bytes already written. Runs are only recorded once a
-// font-family actually appeared, so books without embedded faces pay nothing.
-static esp_err_t run_open(writer_t* w) {
-    if (!w->family_rules || w->fonts->observe) return ESP_OK;
-    if (w->text.run_count == w->run_cap) {
-        // 到达上限后不再添加切换点，未记录的区间沿用上一槽或阅读字体。
-        // At the cap, unrecorded spans retain the previous slot or the reading face.
-        if (w->run_cap >= HTML_RUN_MAX) return ESP_OK;
-        size_t cap = w->run_cap ? w->run_cap * 2 : 64;
-        if (cap > HTML_RUN_MAX) cap = HTML_RUN_MAX;
-        html_run_t* runs = heap_caps_realloc(w->text.runs, cap * sizeof(*runs), PSRAM_CAPS);
-        if (!runs) return ESP_ERR_NO_MEM;
-        w->text.runs = runs;
-        w->run_cap = cap;
+static void drop_font_candidates(writer_t *w) {
+    free(w->font_tape);
+    w->font_tape=NULL;
+    w->text.run_count=w->run_cap=0;
+    w->fonts_dropped=true;
+}
+
+static uint8_t *write_span_value(uint8_t *out,uint32_t n) {
+    while (n>=128u) { *out++=(uint8_t)(n|128u); n>>=7; }
+    *out++=(uint8_t)n;
+    return out;
+}
+static void record_candidates(writer_t *w,size_t len) {
+    uint8_t span[10];
+    const uint8_t *end=write_span_value(write_span_value(span,(uint32_t)len),w->run_family);
+    const size_t n=(size_t)(end-span),used=w->text.run_count;
+    if (n>FONT_TAPE_MAX-used) { drop_font_candidates(w); return; }
+    if (used+n>w->run_cap) {
+        size_t cap=w->run_cap?w->run_cap*2u:96u;
+        if (cap>FONT_TAPE_MAX) cap=FONT_TAPE_MAX;
+        uint8_t *tape=heap_caps_realloc(w->font_tape,cap,PSRAM_CAPS);
+        if (!tape) { drop_font_candidates(w); return; }
+        w->font_tape=tape;
+        w->run_cap=cap;
     }
-    html_run_t run = {
-        .offset = w->run_start,
-        .len = w->text.len - w->start - w->run_start,
-        .slot = (uint8_t)w->run_family,
-    };
-    w->text.runs[w->text.run_count++] = run;
+    memcpy(w->font_tape+used,span,n);
+    w->text.run_count=used+n;
+}
+
+static bool reserve_run(html_run_t **runs,size_t *capacity,size_t count) {
+    if (count<*capacity) return true;
+    if (count==HTML_RUN_MAX) return false;
+    size_t cap=*capacity?*capacity*2u:64u;
+    if (cap>HTML_RUN_MAX) cap=HTML_RUN_MAX;
+    html_run_t *grown=heap_caps_realloc(*runs,cap*sizeof(*grown),PSRAM_CAPS);
+    if (!grown) return false;
+    *runs=grown;
+    *capacity=cap;
+    return true;
+}
+// 收一段：从 run_start 到已写入的块尾；无书内字体时不占用内存。
+// Close a span from run_start to the written block end; use no storage without book faces.
+static esp_err_t run_open(writer_t *w) {
+    if (w->output!=HTML_BODY_FLOW || !w->family_rules || w->fonts_dropped) return ESP_OK;
+    const size_t len=w->text.len-w->start-w->run_start;
+    if (w->fonts->observe) record_candidates(w,len);
+    else if (w->text.run_count<HTML_RUN_MAX) {
+        if (!reserve_run(&w->text.runs,&w->run_cap,w->text.run_count)) return ESP_ERR_NO_MEM;
+        w->text.runs[w->text.run_count++]=(html_run_t){.offset=w->start+w->run_start,.len=len,.slot=(uint8_t)w->run_family};
+    }
     return ESP_OK;
 }
 
-static esp_err_t finish_block(writer_t* w, bool line_break) {
-    w->space = false;
-    if (!w->active) {
-        // 段尾 br 没有后续文字时，结束标签仍需收回整段的段后距。
-        // A trailing br with no following text still keeps the paragraph's closing margin.
-        if (!w->replay && !line_break && w->text.count) {
-            blk_t* last = &w->text.blocks[w->text.count - 1];
-            if (last->line_break_after) {
-                last->line_break_after = false;
-                last->margin_after_percent = w->current_style.after;
-            }
+// 同一段的收尾修正替换最后一个事件，不留重复的样式变化。/ Closing corrections replace the last event rather than leaving duplicate changes.
+static esp_err_t flow_change(writer_t *w,size_t index,html_flow_change_t next) {
+    html_text_t *t=&w->text;
+    size_t n=t->change_count;
+    if (n && t->changes[n-1].first==index) --n;
+    const html_flow_change_t prior=n?t->changes[n-1]:(html_flow_change_t){0};
+    next.first=prior.first;
+    if (!memcmp(&next,&prior,sizeof(next))) { t->change_count=n; return ESP_OK; }
+    if (n==w->change_cap) {
+        const size_t cap=n?n*2:8;
+        html_flow_change_t *changes=heap_caps_realloc(t->changes,cap*sizeof(*changes),PSRAM_CAPS);
+        if (!changes) return ESP_ERR_NO_MEM;
+        t->changes=changes; w->change_cap=cap;
+    }
+    next.first=(uint16_t)index;
+    t->changes[n]=next;
+    t->change_count=n+1;
+    return ESP_OK;
+}
+
+static esp_err_t finish_range(writer_t *w,bool line_break,uint32_t image_flags) {
+    w->fold.pending=false;
+    html_text_t *t=&w->text;
+    if (w->output==HTML_BODY_COORDINATES) {
+        if (!w->fold.active) return ESP_OK;
+        w->fold.active=false;
+        return t->count++<HTML_TEXT_MAX_BLOCKS?ESP_OK:ESP_ERR_INVALID_SIZE;
+    }
+    if (!w->fold.active) {
+        // 段尾 br 后没有文字时恢复段后距。/ Restore the closing margin for a trailing br without following text.
+        if (!line_break && t->count && (t->slice_blocks[t->count-1].end_flags&HTML_FLOW_BREAK)) {
+            t->slice_blocks[t->count-1].end_flags&=~HTML_FLOW_BREAK;
+            html_flow_change_t last=t->change_count?t->changes[t->change_count-1]:(html_flow_change_t){0};
+            last.after=w->current_style.after;
+            return flow_change(w,t->count-1,last);
         }
         return ESP_OK;
     }
-    if (w->text.count == HTML_TEXT_MAX_BLOCKS) return ESP_ERR_INVALID_SIZE;
-    if (w->run_family || w->text.run_count != w->block_run_first) {
-        esp_err_t err = run_open(w);
-        if (err != ESP_OK) return err;
+    if (t->count==HTML_TEXT_MAX_BLOCKS) return ESP_ERR_INVALID_SIZE;
+    if (t->count==w->block_cap) {
+        size_t cap=w->block_cap?w->block_cap*2u:32u;
+        if (cap>HTML_TEXT_MAX_BLOCKS) cap=HTML_TEXT_MAX_BLOCKS;
+        html_slice_block_t *bounds=heap_caps_realloc(t->slice_blocks,cap*sizeof(*bounds),PSRAM_CAPS);
+        if (!bounds) return ESP_ERR_NO_MEM;
+        t->slice_blocks=bounds; w->block_cap=cap;
     }
-    if (w->replay) {
-        if (w->text.count >= w->replay->count) return ESP_ERR_INVALID_RESPONSE;
-        blk_t* block = &w->replay->blocks[w->text.count++];
-        if (block->offset != w->start || block->len != w->text.len - w->start)
-            return ESP_ERR_INVALID_RESPONSE;
-        block->run_first = w->block_run_first;
-        block->run_count = w->text.run_count - w->block_run_first;
-        w->active = false;
-        return ESP_OK;
+    uint32_t start=(uint32_t)w->start;
+    uint32_t flags=w->block_auxiliary?HTML_SLICE_AUX:0;
+    html_flow_change_t change={0};
+    if (image_flags) {
+        flags|=image_flags;
+        change.art=(uint16_t)t->image_count;
+    } else {
+        if (w->block_heading || w->block_auxiliary || w->block_linked) flags|=HTML_SLICE_SKIP;
+        if (w->block_linked) flags|=HTML_SLICE_LINKED;
+        if (w->output==HTML_BODY_FLOW) {
+            if (w->run_family || w->run_start) {
+                esp_err_t err=run_open(w);
+                if (err!=ESP_OK) return err;
+                if (w->font_tape) start|=FONT_TAPE_PENDING;
+            }
+            flags|=((uint32_t)w->block_heading_level<<HTML_FLOW_LEVEL_SHIFT) |
+                (w->block_heading?HTML_FLOW_HEADING:0) | (line_break?HTML_FLOW_BREAK:0);
+            change=(html_flow_change_t){.align=w->block_style.align,.indent=w->block_style.indent,
+                .before=w->block_style.before,.after=line_break?0:w->block_style.after};
+        }
     }
-    if (w->text.count == w->block_cap) {
-        size_t cap = w->block_cap ? w->block_cap * 2 : 32;
-        if (cap > HTML_TEXT_MAX_BLOCKS) cap = HTML_TEXT_MAX_BLOCKS;
-        blk_t* blocks = heap_caps_realloc(w->text.blocks, cap * sizeof(*blocks), PSRAM_CAPS);
-        if (!blocks) return ESP_ERR_NO_MEM;
-        w->text.blocks = blocks;
-        w->block_cap = cap;
+    if (w->output==HTML_BODY_FLOW) {
+        esp_err_t err=flow_change(w,t->count,change);
+        if (err!=ESP_OK) return err;
     }
-    w->text.blocks[w->text.count++] = (blk_t){
-        .offset = w->start, .len = w->text.len - w->start, .heading = w->block_heading, .image = -1,
-        .heading_level = w->block_heading_level, .linked = w->block_linked,
-        .auxiliary = w->block_auxiliary,
-        .align = w->block_style.align,
-        .indent_percent = w->block_style.indent,
-        .margin_before_percent = w->block_style.before,
-        .margin_after_percent = line_break ? 0 : w->block_style.after,
-        .line_break_after = line_break,
-        .run_first = w->block_run_first,
-        .run_count = w->text.run_count - w->block_run_first,
-    };
-    w->active = false;
+    t->slice_blocks[t->count++]=(html_slice_block_t){start,(uint32_t)t->len|flags};
+    w->fold.active=false;
     return ESP_OK;
+}
+
+static esp_err_t finish_block(writer_t *w,bool line_break) {
+    return finish_range(w,line_break,0);
 }
 
 static esp_err_t emit(writer_t* w, uint32_t cp) {
-    if (cp == 0xa0 || (cp < 128 && ascii_space((unsigned char)cp))) {
-        if (w->active) w->space = true;
-        return ESP_OK;
-    }
-    char bytes[4];
-    size_t n;
-    if (cp < 0x80) { bytes[0] = (char)cp; n = 1; }
-    else if (cp < 0x800) {
-        bytes[0] = (char)(0xc0 | (cp >> 6)); bytes[1] = (char)(0x80 | (cp & 63)); n = 2;
-    } else if (cp < 0x10000) {
-        bytes[0] = (char)(0xe0 | (cp >> 12)); bytes[1] = (char)(0x80 | ((cp >> 6) & 63));
-        bytes[2] = (char)(0x80 | (cp & 63)); n = 3;
-    } else {
-        bytes[0] = (char)(0xf0 | (cp >> 18)); bytes[1] = (char)(0x80 | ((cp >> 12) & 63));
-        bytes[2] = (char)(0x80 | ((cp >> 6) & 63)); bytes[3] = (char)(0x80 | (cp & 63)); n = 4;
-    }
-    bool separator = !w->active && w->text.count > 0;
-    esp_err_t err = reserve_text(w, n + (separator || w->space ? 1 : 0));
-    if (err != ESP_OK) return err;
-    if (w->family && (!w->active || w->family != w->run_family) && w->fonts->observe)
+    re_legacy_fold_t next=w->fold;
+    char bytes[5];
+    size_t prefix;
+    const size_t n=re_legacy_fold_scalar(&next,w->text.count!=0,cp,bytes,&prefix);
+    if (!n) { w->fold=next; return ESP_OK; }
+    const esp_err_t err=reserve_text(w,n);
+    if (err!=ESP_OK) return err;
+    if (w->family && (!w->fold.active || w->family != w->run_family) && w->fonts->observe)
         w->fonts->observe(w->fonts->ctx, w->family);
-    if (!w->active) {
-        if (separator) {
-            if (!w->replay) w->text.utf8[w->text.len] = '\n';
-            ++w->text.len;
-        }
+    if (prefix) w->text.utf8[w->text.len++]=bytes[0];
+    if (!w->fold.active) {
         w->start = w->text.len;
-        w->active = true;
         w->block_heading = w->heading;
         w->block_heading_level = w->heading_level;
         w->block_linked = true;
         w->block_auxiliary = false;
         w->block_style = w->current_style;
-        w->block_run_first = w->text.run_count;
         w->run_start = 0;
         w->run_family = w->family;
-    } else if (w->space) {
-        if (!w->replay) w->text.utf8[w->text.len] = ' ';
-        ++w->text.len;
     }
-    w->space = false;
+    w->fold=next;
     w->block_linked &= w->link_depth != 0;
     w->block_auxiliary |= w->auxiliary_depth != 0;
     if (w->family != w->run_family) {
@@ -667,244 +545,52 @@ static esp_err_t emit(writer_t* w, uint32_t cp) {
         w->run_start = w->text.len - w->start;
         w->run_family = w->family;
     }
-    if (!w->replay) memcpy(w->text.utf8 + w->text.len, bytes, n);
-    w->text.len += n;
+    memcpy(w->text.utf8 + w->text.len, bytes+prefix, n-prefix);
+    w->text.len += n-prefix;
     return ESP_OK;
 }
 
-// 有可见链接文字时保留原标签；纯图标才补 [N]，无可用编号时用 [*] 而不虚构编号。
-// Keep an authored text label; only an icon-only reference needs [N], or [*] without a number.
-static esp_err_t finish_link(writer_t* w) {
-    if (w->link_note_icon && w->text.len <= w->link_start) {
-        const char* end = w->link_href + w->link_href_len;
-        const char* digits = end;
-        while (digits > w->link_href && digits[-1] >= '0' && digits[-1] <= '9') --digits;
-        esp_err_t err = emit(w, '[');
-        if (err != ESP_OK) return err;
-        w->link_start = w->text.len - 1;
-        if (digits < end && end - digits <= 4) {
-            while (err == ESP_OK && digits < end) err = emit(w, (uint8_t)*digits++);
-        } else err = emit(w, '*');
-        if (err == ESP_OK) err = emit(w, ']');
-        if (err != ESP_OK) return err;
-    }
-    return link_record(w, w->link_start, w->text.len);
-}
-
-// 实体查找有固定上限；未知名称原样保留，非法数值替换为 U+FFFD。
-// Bound entity lookahead; preserve unknown names and replace invalid numeric values with U+FFFD.
-static size_t entity(const char* s, size_t len, uint32_t* cp) {
-    size_t end = 1;
-    while (end < len && end <= 32 && s[end] != ';' && !ascii_space((unsigned char)s[end]) && s[end] != '&' && s[end] != '<') end++;
-    if (end >= len || end > 32 || s[end] != ';') return 0;
-    static const struct { const char* name; uint32_t cp; } names[] = {
-        {"amp", '&'}, {"lt", '<'}, {"gt", '>'}, {"quot", '"'}, {"apos", '\''}, {"nbsp", ' '},
-    };
-    if (end > 2 && s[1] == '#') {
-        size_t i = 2;
-        unsigned base = 10;
-        if (i < end && (s[i] == 'x' || s[i] == 'X')) { base = 16; i++; }
-        if (i == end) return 0;
-        uint32_t value = 0;
-        bool overflow = false;
-        for (; i < end; i++) {
-            unsigned char c = lower((unsigned char)s[i]);
-            unsigned digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : 255;
-            if (digit >= base) return 0;
-            if (value > (0x10ffffu - digit) / base) overflow = true;
-            else if (!overflow) value = value * base + digit;
-        }
-        *cp = overflow || !value || (value >= 0xd800 && value <= 0xdfff) ? 0xfffd : value;
-        return end + 1;
-    }
-    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
-        if (strlen(names[i].name) == end - 1 && memcmp(s + 1, names[i].name, end - 1) == 0) {
-            *cp = names[i].cp;
-            return end + 1;
-        }
-    }
-    return 0;
-}
-
-static size_t utf8(const char* s, size_t len, uint32_t* cp) {
-    const unsigned char* p = (const unsigned char*)s;
-    if (p[0] && p[0] < 0x80) { *cp = p[0]; return 1; }
-    size_t n = p[0] >= 0xc2 && p[0] <= 0xdf ? 2 : p[0] >= 0xe0 && p[0] <= 0xef ? 3 : p[0] >= 0xf0 && p[0] <= 0xf4 ? 4 : 0;
-    if (!n || n > len) return 0;
-    uint32_t value = p[0] & (0x7f >> n);
-    for (size_t i = 1; i < n; i++) {
-        if ((p[i] & 0xc0) != 0x80) return 0;
-        value = (value << 6) | (p[i] & 63);
-    }
-    if ((n == 2 && value < 0x80) || (n == 3 && value < 0x800) || (n == 4 && value < 0x10000) ||
-        value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) return 0;
-    *cp = value;
-    return n;
-}
-
-static bool block_tag(const char* name) {
-    static const char* const tags[] = {"p", "div", "li", "tr", "br", "hr", "blockquote"};
-    if (name[0] == 'h' && name[1] >= '1' && name[1] <= '6' && !name[2]) return true;
-    for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) if (name_equal(name, tags[i])) return true;
-    return false;
-}
-
-// 已支持的块边界可以隐式结束 HTML 段落；br 仅换行，不结束段落。
-// Supported block boundaries may close an HTML paragraph implicitly; br only breaks the line.
-static bool ends_paragraph(const char* name) {
-    return block_tag(name) && !name_equal(name, "br");
-}
-
-// 闭标签只跨过可省略的段落、列表项；遇到其他元素或找不到匹配时沿用单层回退。
-// End tags may skip omitted paragraph and list-item ends; otherwise preserve the single-level fallback.
-static size_t closing_depth(const writer_t* w, const char* name) {
-    size_t fallback = w->depth ? w->depth - 1u : 0;
-    if (!w->ancestors || w->depth > CSS_ANCESTOR_MAX || !name[0]) return fallback;
-    for (size_t depth = w->depth; depth > 0; --depth) {
-        const char* tag = w->ancestors[depth - 1u].tag;
-        if (name_equal(name, tag)) return depth - 1u;
-        if (!name_equal(tag, "p") && !name_equal(tag, "li")) break;
-    }
-    return fallback;
-}
-
-// 回退到指定元素层级；隐式关段也须结束所属内链并恢复字体与来源。
-// Pop to a given depth; an implied paragraph end also closes its link and restores font and provenance.
-static esp_err_t leave_to_depth(writer_t* w, size_t depth) {
-    if (w->link_depth > depth) {
-        if (w->link_pending) {
-            w->link_pending = false;
-            esp_err_t err = finish_link(w);
-            if (err != ESP_OK) return err;
-        }
-        w->link_depth = 0;
-    }
-    if (w->auxiliary_depth > depth) w->auxiliary_depth = 0;
-    if (w->paragraph_depth > depth) w->paragraph_depth = 0;
-    w->depth = depth;
-    if (w->family_rules && depth <= CSS_ANCESTOR_MAX)
-        w->family = depth ? w->family_at[depth - 1] : w->root_family;
+esp_err_t html_text_append_image(html_text_t *text,const char *path,size_t len) {
+    char **images=heap_caps_realloc(text->images,(text->image_count+1)*sizeof(*images),PSRAM_CAPS);
+    if (!images) return ESP_ERR_NO_MEM;
+    text->images=images;
+    char *copy=heap_caps_malloc(len+1,PSRAM_CAPS);
+    if (!copy) return ESP_ERR_NO_MEM;
+    memcpy(copy,path,len);
+    copy[len]=0;
+    images[text->image_count++]=copy;
     return ESP_OK;
-}
-
-// 识别常见惰性图片属性及 SVG 引用，并解码路径中的 XML 实体。
-// Recognize common lazy image attributes and SVG references, decoding XML entities in paths.
-static bool image_attr(const char* at, const char* end, bool object,
-                       char path[HTML_IMAGE_PATH_MAX + 1]) {
-    static const char* const image_names[] = {
-        "data-src", "data-original", "data-lazy-src", "src", "xlink:href", "href", "srcset", "data-srcset"
-    };
-    const char* value = NULL; size_t length = 0;
-    if (object) {
-        if (!attr_value(at, end, "data", &value, &length)) return false;
-    } else {
-        for (size_t i = 0; i < sizeof(image_names) / sizeof(image_names[0]); ++i) {
-            if (attr_value(at, end, image_names[i], &value, &length) && length &&
-                !(length >= 5 && !strncasecmp(value, "data:", 5))) {
-                if (strstr(image_names[i], "srcset")) {
-                    while (length && ascii_space((unsigned char)*value)) { ++value; --length; }
-                    size_t n = 0;
-                    while (n < length && !ascii_space((unsigned char)value[n]) && value[n] != ',') ++n;
-                    length = n;
-                }
-                break;
-            }
-        }
-    }
-    if (!value || !length || length > HTML_IMAGE_PATH_MAX) return false;
-    size_t used = 0;
-    for (size_t i = 0; i < length;) {
-        uint32_t cp = 0;
-        size_t consumed = value[i] == '&' ? entity(value + i, length - i, &cp) : 0;
-        if (consumed) {
-            char bytes[4]; size_t count = 0;
-            if (cp < 0x80) bytes[count++] = (char)cp;
-            else if (cp < 0x800) {
-                bytes[count++] = (char)(0xc0 | (cp >> 6));
-                bytes[count++] = (char)(0x80 | (cp & 63));
-            } else if (cp < 0x10000) {
-                bytes[count++] = (char)(0xe0 | (cp >> 12));
-                bytes[count++] = (char)(0x80 | ((cp >> 6) & 63));
-                bytes[count++] = (char)(0x80 | (cp & 63));
-            } else {
-                bytes[count++] = (char)(0xf0 | (cp >> 18));
-                bytes[count++] = (char)(0x80 | ((cp >> 12) & 63));
-                bytes[count++] = (char)(0x80 | ((cp >> 6) & 63));
-                bytes[count++] = (char)(0x80 | (cp & 63));
-            }
-            if (used + count > HTML_IMAGE_PATH_MAX) return false;
-            memcpy(path + used, bytes, count); used += count; i += consumed;
-        } else {
-            if (used == HTML_IMAGE_PATH_MAX) return false;
-            path[used++] = value[i++];
-        }
-    }
-    path[used] = 0;
-    return used != 0;
 }
 
 static esp_err_t add_image(writer_t* w, const char* path, bool css_background, bool decorative) {
-    if (w->text.image_count == HTML_IMAGE_MAX) return ESP_OK;
+    if (w->text.image_count==HTML_IMAGE_MAX) return ESP_OK;
     esp_err_t err = finish_block(w, false);
     if (err != ESP_OK) return err;
-    if (!w->replay) {
-        char** images = heap_caps_realloc(w->text.images, (w->text.image_count + 1) * sizeof(char*), PSRAM_CAPS);
-        if (!images) return ESP_ERR_NO_MEM;
-        w->text.images = images;
-        size_t n = strlen(path) + 1;
-        char* copy = heap_caps_malloc(n, PSRAM_CAPS);
-        if (!copy) return ESP_ERR_NO_MEM;
-        memcpy(copy, path, n);
-        w->text.images[w->text.image_count] = copy;
-    }
-    int index = (int)w->text.image_count++;
+    err=html_text_append_image(&w->text,path,strlen(path));
+    if (err!=ESP_OK) return err;
     uint32_t family = w->family;
     w->family = 0;
     err = emit(w, 0xfffc);
     w->family = family;
     if (err != ESP_OK) return err;
-    err = finish_block(w, false);
-    if (!w->replay && err == ESP_OK) {
-        blk_t *block = &w->text.blocks[w->text.count - 1];
-        block->image = index;
-        block->css_background = css_background;
-        block->decorative_image = decorative;
-    }
-    return err;
+    uint32_t flags=HTML_SLICE_IMAGE|(decorative || css_background?HTML_SLICE_SKIP:0);
+    if (w->output==HTML_BODY_FLOW)
+        flags|=(css_background?HTML_FLOW_BACKGROUND:0)|(decorative?HTML_FLOW_DECORATIVE:0);
+    return finish_range(w,false,flags);
 }
 
 // 仅把 body 的单图背景当成页首插图；不继承为段落背景，也不改变用户阅读背景。
 // Preserve a body's single-image background as an illustration, not an inherited paragraph backdrop.
 static esp_err_t body_background(writer_t *w, const char *attrs, const char *end) {
     css_style_t style = style_for(w, "body", attrs, end);
-    const char *at = style.background, *stop = at ? at + style.background_len : NULL;
-    if (!at || stop - at < 5 || strncasecmp(at, "url(", 4)) return ESP_OK;
-    at += 4;
-    while (at < stop && ascii_space((unsigned char)*at)) ++at;
-    char quote = at < stop && (*at == '\'' || *at == '"') ? *at++ : 0;
-    const char *value = at;
-    while (at < stop && (quote ? *at != quote : *at != ')')) ++at;
-    const char *value_end = at;
-    if (quote) {
-        if (at == stop) return ESP_OK;
-        ++at;
-    }
-    while (at < stop && ascii_space((unsigned char)*at)) ++at;
-    if (at == stop || *at++ != ')') return ESP_OK;
-    while (at < stop && ascii_space((unsigned char)*at)) ++at;
-    if (at != stop) return ESP_OK;
-    while (value_end > value && ascii_space((unsigned char)value_end[-1])) --value_end;
-    size_t length = (size_t)(value_end - value);
-    if (!length || length > HTML_IMAGE_PATH_MAX || memchr(value, '\\', length)) return ESP_OK;
-    char path[HTML_IMAGE_PATH_MAX + 1];
-    memcpy(path, value, length); path[length] = 0;
-    return add_image(w, path, true, false);
+    char path[RE_LEGACY_IMAGE_PATH_MAX+1];
+    return re_legacy_background_path(style.background,style.background_len,path)?add_image(w,path,true,false):ESP_OK;
 }
 
 // 仅显式闭合的正文标题可用于章名；段内换行和行内图片仍属于同一元素。
 // Only an explicitly closed body heading can supply a title; breaks and inline images remain in that element.
 static void body_heading_tag(writer_t *w, uint8_t level, bool closing, bool empty, size_t depth) {
-    if (w->replay || w->text.heading_end) return;
+    if (w->text.heading_end) return;
     if (!closing) {
         w->heading_candidate = !empty && level <= 3 && !w->auxiliary_depth ? level : 0;
         w->heading_first = w->text.count;
@@ -916,9 +602,10 @@ static void body_heading_tag(writer_t *w, uint8_t level, bool closing, bool empt
     size_t first = w->heading_first;
     bool has_text = false;
     for (size_t i = first; i < w->text.count; ++i) {
-        const blk_t *block = &w->text.blocks[i];
-        if (block->auxiliary) return;
-        if (block->image < 0 && block->len) has_text = true;
+        if (!w->text.slice_blocks) return;
+        const uint32_t flags=w->text.slice_blocks[i].end_flags;
+        if (flags&HTML_SLICE_AUX) return;
+        if (!(flags&HTML_SLICE_IMAGE)) has_text=true;
     }
     if (has_text) {
         w->text.heading_first = first;
@@ -926,23 +613,271 @@ static void body_heading_tag(writer_t *w, uint8_t level, bool closing, bool empt
     }
 }
 
+/* ---- 共享词法事件的旧正文输出端 / Legacy body sink for shared lexical events ---- */
+
+static size_t body_position(void *ctx,bool next_block) {
+    const writer_t *w=ctx;
+    return w->text.len+(next_block && !w->fold.active && w->text.count?1u:0u);
+}
+static int body_scalar(void *ctx,uint32_t cp) { return emit(ctx,cp); }
+static int body_image(void *ctx,const char *path,bool decorative) {
+    return add_image(ctx,path,false,decorative);
+}
+static void body_open_link(void *ctx,size_t depth) { ((writer_t *)ctx)->link_depth=depth; }
+static void body_leave(void *ctx,size_t depth) {
+    writer_t *w=ctx;
+    if (w->rolling && w->scoped_rules) {
+        for (size_t d=w->depth<RE_CSS_LEGACY_DEPTH?w->depth:RE_CSS_LEGACY_DEPTH;d>depth;--d) {
+            free((void *)w->ancestors[d-1].attrs);
+            w->ancestors[d-1].attrs=NULL;
+        }
+    }
+    w->depth=depth;
+    if (w->link_depth>depth) w->link_depth=0;
+    if (w->auxiliary_depth>depth) w->auxiliary_depth=0;
+    if (w->family_rules && depth<=RE_CSS_LEGACY_DEPTH)
+        w->family=depth?w->family_at[depth-1]:w->root_family;
+}
+static int body_enter(void *ctx,const re_legacy_tag_event_t *tag) {
+    writer_t *w=ctx;
+    w->depth=tag->depth;
+    // 行内字体从父节点继承；没有字体规则时仅检测显式 style。/ Inline faces inherit, and only a style probe is needed without family rules.
+    bool want_family=w->family_rules;
+    if (!want_family && w->fonts && w->fonts->resolve) {
+        const char *probe;
+        size_t length;
+        want_family=attr_value(tag->attrs,tag->end,"style",&probe,&length);
+    }
+    if (want_family && w->depth<=RE_CSS_LEGACY_DEPTH) {
+        const uint32_t parent=w->depth>=2?w->family_at[w->depth-2]:w->root_family;
+        const css_style_t level=style_for(w,tag->name,tag->attrs,tag->end);
+        w->family=(level.mask&CSS_FAMILY)?level.family:parent;
+        // 省略 body 时仍采用正文预设。/ Keep the body default when the tag is omitted.
+        if (w->depth==1 && w->has_root_family && name_equal(tag->name,"html")) w->family=w->root_family;
+        w->family_at[w->depth-1]=w->family;
+    }
+    if (!w->auxiliary_depth && auxiliary_tag(tag->name,tag->attrs,tag->end)) w->auxiliary_depth=w->depth;
+    if (w->rolling && w->scoped_rules && w->depth<=RE_CSS_LEGACY_DEPTH) {
+        re_css_legacy_node_t *parent=&w->ancestors[w->depth-1];
+        const size_t n=(size_t)(tag->end-tag->attrs);
+        char *copy=heap_caps_malloc(n+1u,PSRAM_CAPS);
+        if (!copy) { parent->attrs=NULL; return ESP_ERR_NO_MEM; }
+        memcpy(copy,tag->attrs,n);
+        parent->attrs=copy;
+        parent->end=copy+n;
+    }
+    return ESP_OK;
+}
+static int body_anchor(writer_t *w,const char *value,size_t length,size_t source) {
+    const size_t offset=body_position(w,true);
+    if (value) {
+        const esp_err_t err=anchor_record(w,value,length,offset);
+        if (err!=ESP_OK) return err;
+    }
+    if (w->landing && (source==w->source_offset || (value && w->anchor_len &&
+        length==w->anchor_len && !memcmp(value,w->anchor,length)))) *w->landing=offset;
+    return ESP_OK;
+}
+static int body_site(void *ctx,const char *family,uint32_t raw) {
+    char id[16];
+    const size_t n=(size_t)snprintf(id,sizeof(id),"%s-%u",family,(unsigned)raw);
+    return body_anchor(ctx,id,n,SIZE_MAX-1u);
+}
+static int body_tag(void *ctx,const re_legacy_tag_event_t *tag) {
+    writer_t *w=ctx;
+    const char *name=tag->name;
+    const bool opening=!tag->closing && !tag->empty;
+    if (!tag->closing && name_equal(name,"body")) {
+        const esp_err_t err=body_background(w,tag->attrs,tag->end);
+        if (err!=ESP_OK) return err;
+    }
+    if (tag->block) {
+        const esp_err_t err=finish_block(w,tag->line_break);
+        if (err!=ESP_OK) return err;
+        // br 保留对齐和段后距，但不重复段前距与缩进。/ Keep alignment/trailing margin across br; do not repeat indent or leading margin.
+        if (tag->line_break) w->current_style=(css_style_t){.mask=w->current_style.mask&(CSS_ALIGN|CSS_AFTER),
+            .align=w->current_style.align,.after=w->current_style.after};
+        else w->current_style=opening?style_for(w,name,tag->attrs,tag->end):(css_style_t){0};
+        if (name[0]=='h' && name[1]>='1' && name[1]<='6' && !name[2] && w->output!=HTML_BODY_COORDINATES) {
+            const uint8_t level=(uint8_t)(name[1]-'0');
+            if (level<=3) w->heading=opening;
+            body_heading_tag(w,level,tag->closing,tag->empty,tag->closed_depth);
+            w->heading_level=opening?level:0;
+        }
+    }
+    if (!tag->closing) {
+        const char *value=NULL;
+        size_t length=0;
+        const bool has_id=attr_value(tag->attrs,tag->end,"id",&value,&length) ||
+            attr_value(tag->attrs,tag->end,"xml:id",&value,&length) || attr_value(tag->attrs,tag->end,"name",&value,&length);
+        return body_anchor(w,has_id?value:NULL,length,tag->source);
+    }
+    return ESP_OK;
+}
+
+static re_legacy_scan_ops_t body_ops(writer_t *w) {
+    return (re_legacy_scan_ops_t){.context=w,.frames=w->ancestors,.borrow_ancestor_attrs=!w->rolling,.position=body_position,.scalar=body_scalar,
+        .enter=body_enter,.leave=body_leave,.open_link=body_open_link,.close_link=link_record,
+        .image=body_image,.sites=w->sites,.site=body_site,.tag=body_tag};
+}
+
+esp_err_t html_window_push(html_window_t *w,const uint8_t *data,size_t len,size_t limit,html_consume_fn consume,void *ctx) {
+    do {
+        if (len && w->used==w->cap) {
+            if (w->cap==limit) return ESP_ERR_INVALID_SIZE;
+            size_t cap=w->cap?w->cap*2u:4096u;
+            if (cap>limit) cap=limit;
+            char *next=heap_caps_realloc(w->data,cap,PSRAM_CAPS);
+            if (!next) return ESP_ERR_NO_MEM;
+            w->data=next; w->cap=cap;
+        }
+        size_t n=w->cap-w->used;
+        if (n>len) n=len;
+        if (n) { memcpy(w->data+w->used,data,n); data+=n; }
+        len-=n; w->used+=n;
+        size_t used=0;
+        esp_err_t err=consume(ctx,w->data?w->data:"",w->used,!data,&used);
+        if (err!=ESP_OK) return err;
+        w->used-=used;
+        if (w->used && used) memmove(w->data,w->data+used,w->used);
+    } while (len);
+    return ESP_OK;
+}
+
+#define HTML_STYLE_BYTES (256u*1024u)
+static esp_err_t remember_style(html_styles_t *s,const char *at,size_t n) {
+    if (n>HTML_STYLE_BYTES-s->len) return ESP_ERR_INVALID_SIZE;
+    if (s->len+n>s->capacity) {
+        size_t cap=s->capacity?s->capacity*2u:1024u;
+        if (cap<s->len+n) cap=s->len+n;
+        if (cap>HTML_STYLE_BYTES) cap=HTML_STYLE_BYTES;
+        char *next=heap_caps_realloc(s->saved,cap,PSRAM_CAPS);
+        if (!next) return ESP_ERR_NO_MEM;
+        s->saved=next; s->capacity=cap;
+    }
+    if (n) memcpy(s->saved+s->len,at,n);
+    s->len+=n;
+    return ESP_OK;
+}
+
+static esp_err_t style_window(void *ctx,const char *data,size_t len,bool final,size_t *used) {
+    html_styles_t *s=ctx;
+    const char *at=data,*end=at+len;
+    while (at<end) {
+        if (s->comment) {
+            unsigned tail=s->comment-1u;
+            s->comment=re_markup_comment_feed(&tail,(uint8_t)*at++,false)?0u:tail+1u;
+            continue;
+        }
+        const char *p=memchr(at,'<',(size_t)(end-at));
+        size_t n;
+        if (s->style) {
+            if (!p) p=end;
+            if (p!=at) {
+                const esp_err_t err=remember_style(s,at,(size_t)(p-at));
+                if (err!=ESP_OK) return err;
+                at=p;
+                continue;
+            }
+            if (end-at<7 && !final) break;
+            n=1;
+            if (end-at>=7 && !strncasecmp(at,"</style",7)) {
+                // 独立保留每张表的结束边界，避免拼接时吞掉下一张表。/ Keep separate sheet boundaries so a replay cannot swallow the next sheet.
+                const esp_err_t err=remember_style(s,"</style>",8);
+                if (err!=ESP_OK) return err;
+                s->style=false;
+                at+=7;
+                continue;
+            }
+        } else {
+            if (!p) { at=end; break; }
+            at=p;
+            if (end-at<4 && !final) break;
+            if (!s->palm && end-at>=4 && !memcmp(at,"<!--",4)) {
+                at+=4;
+                s->comment=3;
+                continue;
+            }
+            re_markup_token_t token;
+            n=re_markup_palm_next(at,(size_t)(end-at),final,&token);
+            if (!n) break;
+            if (token.comment || token.closing || strcmp(token.name,"style")) { at+=n; continue; }
+            s->style=true;
+        }
+        const esp_err_t err=remember_style(s,at,n);
+        if (err!=ESP_OK) return err;
+        at+=n;
+    }
+    *used=(size_t)(at-data);
+    return ESP_OK;
+}
+
+esp_err_t html_styles_feed(html_styles_t *s,const uint8_t *data,size_t len) {
+    return html_window_push(&s->window,data,len,64u*1024u,style_window,s);
+}
+
+typedef struct {
+    re_legacy_scan_ops_t ops;
+    re_legacy_scan_t scan;
+    html_window_t window;
+    esp_err_t rejected;
+} rolling_body_t;
+
+static esp_err_t consume_body(void *ctx,const char *data,size_t len,bool final,size_t *used) {
+    rolling_body_t *r=ctx;
+    size_t base=r->scan.consumed;
+    const esp_err_t err=re_legacy_scan_push(&r->scan,data,len,final,&r->ops);
+    *used=r->scan.consumed-base;
+    return r->scan.malformed?ESP_ERR_INVALID_RESPONSE:err;
+}
+
+static esp_err_t feed_body(void *ctx,const uint8_t *data,size_t len) {
+    rolling_body_t *r=ctx;
+    // 源校验优先于解析错误；出错后停止解析但继续读流。/ Give source validation priority: stop parsing on error but drain the stream.
+    if (r->rejected==ESP_OK) r->rejected=html_window_push(&r->window,data,len,64u*1024u,consume_body,r);
+    return ESP_OK;
+}
+
+static esp_err_t write_body(writer_t *w,const char *html,size_t len,html_read_fn read,void *source) {
+    const re_legacy_scan_ops_t ops=body_ops(w);
+    esp_err_t err;
+    if (read) {
+        rolling_body_t rolling={.ops=ops};
+        err=read(source,feed_body,&rolling);
+        if (err==ESP_OK) { feed_body(&rolling,NULL,0); err=rolling.rejected; }
+        free(rolling.window.data);
+        body_leave(w,0);
+    } else {
+        bool malformed;
+        err=re_legacy_scan(html?html:"",len,&ops,&malformed);
+        if (malformed) err=ESP_ERR_INVALID_RESPONSE;
+    }
+    if (err==ESP_OK && w->rolling && w->links.oom) err=ESP_ERR_NO_MEM;
+    if (err==ESP_OK) err=finish_block(w,false);
+    if (err==ESP_OK) err=reserve_text(w,0);
+    if (err==ESP_OK) w->text.utf8[w->text.len]=0;
+    return err;
+}
+
 static esp_err_t html_parse(const char* html, size_t len, const char* css, size_t css_len,
-                            const html_font_map_t* fonts, const char* anchor, size_t source_offset,
-                            size_t* anchor_offset, html_text_t* out, html_text_t* replay, bool heading_only) {
+                            const html_font_map_t* fonts, const char* anchor,
+                            size_t source_offset, size_t* anchor_offset, html_text_t* out,
+                            uint8_t **font_tape,re_legacy_sites_t *sites,html_read_fn read,void *source,html_body_output_t output) {
 #if CONFIG_READER_PERF
     READER_PERF_SCOPE(READER_PERF_PARSE);
 #endif
-    if (out) *out = (html_text_t){0};
+    *out = (html_text_t){0};
+    *font_tape=NULL;
     if (anchor_offset) *anchor_offset = 0;
     if ((!html && len) || (!css && css_len)) return ESP_ERR_INVALID_ARG;
     if (len > HTML_TEXT_MAX_BYTES) return ESP_ERR_INVALID_SIZE;
-    writer_t w = {0};
-    w.fonts = fonts;
-    w.replay = replay;
-    w.rules = heap_caps_malloc(CSS_RULE_MAX * sizeof(*w.rules), PSRAM_CAPS);
+    writer_t w={.fonts=fonts,.anchor=anchor,.anchor_len=anchor?strlen(anchor):0,.source_offset=source_offset,.landing=anchor_offset,
+        .sites=sites,.rolling=read!=NULL,.output=output};
+    w.links.text=&w.text;
+    w.rules = heap_caps_malloc(RE_CSS_LEGACY_RULES * sizeof(*w.rules), PSRAM_CAPS);
     if (w.rules == NULL) return ESP_ERR_NO_MEM;
     if (css_len) css_parse_rules(&w, css, css + css_len);
-    if (len) css_parse_styles(&w, html, len);
+    if (len) re_css_legacy_style_sheets(html,len,css_parse_rules,&w);
     // text/html 可以省略 body 标签：根层提供字体缺省值，显式 body 或子元素仍可覆写。
     // text/html may omit the body tag: seed the root face, but keep explicit body/child overrides.
     if (w.family_rules) {
@@ -956,293 +891,133 @@ static esp_err_t html_parse(const char* html, size_t len, const char* css, size_
         }
         w.family = w.root_family;
     }
-    esp_err_t err = ESP_OK;
     // 字体继承在省略 </p> 时也需要父标签，哪怕 CSS 不含组合选择器。
     // Font inheritance needs parent names for an omitted </p> even without scoped selectors.
     if (w.scoped_rules || (fonts && fonts->resolve)) {
-        w.ancestors = heap_caps_malloc(CSS_ANCESTOR_MAX * sizeof(*w.ancestors), PSRAM_CAPS);
+        w.ancestors = heap_caps_malloc(RE_CSS_LEGACY_DEPTH * sizeof(*w.ancestors), PSRAM_CAPS);
         if (!w.ancestors) { free(w.rules); return ESP_ERR_NO_MEM; }
     }
-    char skip[16] = "";
-    bool resume_head = false;
-    size_t pos = len >= 3 && memcmp(html, "\xef\xbb\xbf", 3) == 0 ? 3 : 0;
-    while (pos < len) {
-        if ((!skip[0] || name_equal(skip, "head")) && len - pos >= 4 && memcmp(html + pos, "<!--", 4) == 0) {
-            pos += 4;
-            while (len - pos >= 3 && memcmp(html + pos, "-->", 3)) pos++;
-            pos = len - pos >= 3 ? pos + 3 : len;
-            continue;
-        }
-        if (html[pos] == '<') {
-            size_t tag_offset = pos;
-            size_t at = pos + 1;
-            bool closing = at < len && html[at] == '/';
-            if (closing) at++;
-            size_t start = at;
-            while (at < len && name_char((unsigned char)html[at])) at++;
-            char name[16] = "";
-            size_t name_len = at - start;
-            if (name_len < sizeof(name)) {
-                for (size_t i = 0; i < name_len; i++) name[i] = (char)lower((unsigned char)html[start + i]);
-            }
-            bool head_child = name_equal(skip, "head") && !closing &&
-                              (name_equal(name, "script") || name_equal(name, "style"));
-            if (skip[0] && !head_child && (!closing || !name_equal(name, skip))) { pos++; continue; }
-            bool declaration = start < len && (html[start] == '!' || html[start] == '?');
-            unsigned char initial = start < len ? lower((unsigned char)html[start]) : 0;
-            if ((name_len && initial >= 'a' && initial <= 'z') || declaration) {
-                char quote = 0;
-                size_t end = at;
-                for (; end < len; end++) {
-                    char c = html[end];
-                    if (quote) { if (c == quote) quote = 0; }
-                    else if (c == '\'' || c == '"') quote = c;
-                    else if (c == '>') break;
-                }
-                if (end == len) { err = ESP_ERR_INVALID_RESPONSE; goto fail; }
-                bool self_closing = end > at && html[end - 1] == '/';
-                pos = end + 1;
-                if (skip[0]) {
-                    if (head_child) {
-                        if (!self_closing) { memcpy(skip, name, sizeof(skip)); resume_head = true; }
-                    } else if (resume_head) {
-                        memcpy(skip, "head", 5);
-                        resume_head = false;
-                    } else skip[0] = 0;
-                    continue;
-                }
-                // DOCTYPE 和 XML 声明不是祖先元素。
-                // Doctypes and XML declarations are not ancestors.
-                if (declaration) continue;
-                if (!closing && w.paragraph_depth && ends_paragraph(name)) {
-                    err = leave_to_depth(&w, w.paragraph_depth - 1u);
-                    if (err != ESP_OK) goto fail;
-                }
-                // 在块结束之前保留其来源；关闭容器后不影响后面的正文块。
-                // Preserve provenance until the block ends; closing a container must not taint later body text.
-                size_t before_close = 0;
-                if (closing) {
-                    before_close = closing_depth(&w, name);
-                    err = leave_to_depth(&w, before_close);
-                    if (err != ESP_OK) goto fail;
-                } else if (!self_closing && !void_tag(name) &&
-                           !name_equal(name, "head") && !name_equal(name, "script") && !name_equal(name, "style")) {
-                    ++w.depth;
-                    if (name_equal(name, "p")) w.paragraph_depth = w.depth;
-                    // 内联标签也会换字体（<span class="num">），所以每层都算一次；本层没声明
-                    // 就继承父层。没有 font-family 规则、标签也不带 style 时整段跳过，
-                    // 正文一分钱不花；带 style 的标签只看属性、不跑整套选择器匹配。
-                    // Inline tags switch faces too, so every level resolves; a level without a
-                    // declaration inherits its parent's. With no font-family rule and no style
-                    // attribute the step is skipped and body text pays nothing; a styled tag is
-                    // only probed for the attribute instead of running the selector match.
-                    bool want_family = w.family_rules;
-                    if (!want_family && w.fonts != NULL && w.fonts->resolve != NULL) {
-                        const char* probe = NULL;
-                        size_t probe_len = 0;
-                        want_family = attr_value(html + at, html + end, "style", &probe, &probe_len);
-                    }
-                    if (want_family && w.depth <= CSS_ANCESTOR_MAX) {
-                        uint32_t parent = w.depth >= 2 ? w.family_at[w.depth - 2] : w.root_family;
-                        css_style_t level = style_for(&w, name, html + at, html + end);
-                        w.family = (level.mask & CSS_FAMILY) ? level.family : parent;
-                        // 省略 body 时，其字体声明优先于从 html 继承的字体。
-                        // An omitted body's declaration still takes precedence over the html face.
-                        if (w.depth == 1 && w.has_root_family && name_equal(name, "html"))
-                            w.family = w.root_family;
-                        w.family_at[w.depth - 1] = w.family;
-                    }
-                    if (w.ancestors && w.depth <= CSS_ANCESTOR_MAX) {
-                        css_node_t *node = &w.ancestors[w.depth - 1];
-                        memcpy(node->tag, name, sizeof(node->tag));
-                        node->attrs = html + at; node->end = html + end;
-                    }
-                    if (!w.auxiliary_depth && auxiliary_tag(name, html + at, html + end))
-                        w.auxiliary_depth = w.depth;
-                    const char* href = NULL; size_t href_len = 0;
-                    if (!w.link_depth && name_equal(name, "a") &&
-                        attr_value(html + at, html + end, "href", &href, &href_len) && href_len) {
-                        w.link_depth = w.depth;
-                        // 起点与锚点同一条公式：块间分隔符还没写进正文时先算上它。
-                        // Same formula as anchors: count the block separator before it is written.
-                        w.link_start = w.text.len + (!w.active && w.text.count ? 1 : 0);
-                        w.link_href_len = href_len > HTML_LINK_HREF_MAX ? HTML_LINK_HREF_MAX : href_len;
-                        memcpy(w.link_href, href, w.link_href_len);
-                        w.link_pending = true;
-                        w.link_noteref = image_noteref(html + at, html + end, href, href_len);
-                        w.link_note_icon = false;
-                    }
-                }
-                if (!closing && (name_equal(name, "img") || name_equal(name, "image") ||
-                                 name_equal(name, "svg:image") || name_equal(name, "object"))) {
-                    if (w.link_pending && w.link_noteref && name_equal(name, "img")) {
-                        w.link_note_icon = true;
-                        continue;
-                    }
-                    char path[HTML_IMAGE_PATH_MAX + 1];
-                    if (image_attr(html + at, html + end, name_equal(name, "object"), path)) {
-                        // 明确展示用角色才是装饰图，不按文件名、位置或空 alt 猜测。
-                        // Require an explicit presentation role; never infer decoration from name, position or empty alt.
-                        const char *role;
-                        size_t role_len;
-                        bool decorative = !w.link_pending && name_equal(name, "img") &&
-                            attr_value(html + at, html + end, "role", &role, &role_len) &&
-                            ((role_len == 12 && !strncasecmp(role, "presentation", role_len)) ||
-                             (role_len == 4 && !strncasecmp(role, "none", role_len)));
-                        err = add_image(&w, path, false, decorative);
-                        if (err != ESP_OK) goto fail;
-                    }
-                    continue;
-                }
-                if (!closing && name_equal(name, "body")) {
-                    err = body_background(&w, html + at, html + end);
-                    if (err != ESP_OK) goto fail;
-                }
-                if (!closing && !self_closing && (name_equal(name, "head") || name_equal(name, "style") || name_equal(name, "script"))) {
-                    memcpy(skip, name, sizeof(skip));
-                } else if (block_tag(name)) {
-                    bool line_break = name_equal(name, "br");
-                    err = finish_block(&w, line_break);
-                    if (err != ESP_OK) goto fail;
-                    // br 仅换行；整段结束时才加段后距，不重复段前距和首行缩进。
-                    // A br continues alignment and defers the trailing margin until paragraph end.
-                    if (line_break)
-                        w.current_style = (css_style_t){.mask = w.current_style.mask & (CSS_ALIGN | CSS_AFTER),
-                                                       .align = w.current_style.align,
-                                                       .after = w.current_style.after};
-                    else if (!closing && !self_closing) w.current_style = style_for(&w, name, html + at, html + end);
-                    else w.current_style = (css_style_t){0};
-                    if (name[0] == 'h' && name[1] >= '1' && name[1] <= '3' && !name[2]) w.heading = !closing && !self_closing;
-                    if (name[0] == 'h' && name[1] >= '1' && name[1] <= '6' && !name[2]) {
-                        uint8_t level = (uint8_t)(name[1] - '0');
-                        body_heading_tag(&w, level, closing, self_closing, before_close + 1);
-                        w.heading_level = !closing && !self_closing ? level : 0;
-                        if (heading_only && w.text.heading_end) break;
-                    }
-                }
-                if (!closing && !skip[0]) {
-                    const char *value = NULL; size_t length = 0;
-                    bool has_id = attr_value(html + at, html + end, "id", &value, &length) ||
-                                  attr_value(html + at, html + end, "xml:id", &value, &length) ||
-                                  attr_value(html + at, html + end, "name", &value, &length);
-                    size_t offset = w.text.len + (!w.active && w.text.count ? 1 : 0);
-                    if (has_id && length) {
-                        esp_err_t anchor_err = anchor_record(&w, value, length, offset);
-                        if (anchor_err != ESP_OK) { err = anchor_err; goto fail; }
-                    }
-                    if (anchor_offset) {
-                        bool matched = tag_offset == source_offset;
-                        if (!matched && anchor && *anchor && has_id &&
-                            length == strlen(anchor) && !memcmp(value, anchor, length)) matched = true;
-                        if (matched) *anchor_offset = offset;
-                    }
-                }
-                continue;
-            }
-        }
-        if (skip[0]) { pos++; continue; }
-        uint32_t cp;
-        size_t n = html[pos] == '&' ? entity(html + pos, len - pos, &cp) : 0;
-        if (!n) n = utf8(html + pos, len - pos, &cp);
-        if (!n) { err = ESP_ERR_INVALID_RESPONSE; goto fail; }
-        err = emit(&w, cp);
-        if (err != ESP_OK) goto fail;
-        pos += n;
-    }
-    err = finish_block(&w, false);
-    if (err == ESP_OK) err = reserve_text(&w, 0);
-    if (err != ESP_OK) goto fail;
-    if (replay) {
-        if (w.text.count != replay->count || w.text.len != replay->len) {
-            err = ESP_ERR_INVALID_RESPONSE;
-            goto fail;
-        }
-        replay->runs = w.text.runs;
-        replay->run_count = w.text.run_count;
+    const esp_err_t err=write_body(&w,html,len,read,source);
+    if (err==ESP_OK) {
+        *out=w.text;
+        *font_tape=w.font_tape;
     } else {
-        w.text.utf8[w.text.len] = 0;
-        *out = w.text;
+        free(w.font_tape);
+        html_text_free(&w.text);
     }
     free(w.ancestors);
     free(w.rules);
-    return ESP_OK;
-fail:
-    free(w.ancestors);
-    free(w.rules);
-    if (replay) {
-        free(w.text.runs);
-        for (size_t i = 0; i < w.text.count; ++i) {
-            replay->blocks[i].run_first = 0;
-            replay->blocks[i].run_count = 0;
-        }
-    } else html_text_free(&w.text);
     return err;
 }
 
-esp_err_t html_to_blocks_with_css_target(const char* html, size_t len,
-                                        const char* css, size_t css_len,
-                                        const html_font_map_t* fonts,
-                                        const char* anchor, size_t source_offset,
-                                        size_t* anchor_offset, html_text_t* out) {
-    if (!out) return ESP_ERR_INVALID_ARG;
-    return html_parse(html, len, css, css_len, fonts, anchor, source_offset, anchor_offset, out, NULL, false);
-}
-
-esp_err_t html_text_resolve_fonts(const char* html, size_t len, const char* css, size_t css_len,
-                                 const html_font_map_t* fonts, html_text_t* text) {
-    if (!fonts || !fonts->resolve || fonts->observe || !text || !text->utf8 || text->runs)
-        return ESP_ERR_INVALID_ARG;
-    return html_parse(html, len, css, css_len, fonts, NULL, SIZE_MAX, NULL, NULL, text, false);
-}
-
-esp_err_t html_to_blocks_with_css_anchor(const char* html, size_t len,
-                                          const char* css, size_t css_len,
-                                          const char* anchor, size_t* anchor_offset,
-                                          html_text_t* out) {
-    return html_to_blocks_with_css_target(html, len, css, css_len, NULL,
-                                           anchor, SIZE_MAX, anchor_offset, out);
-}
-
-esp_err_t html_to_blocks_with_css(const char* html, size_t len,
-                                   const char* css, size_t css_len, html_text_t* out) {
-    return html_to_blocks_with_css_anchor(html, len, css, css_len, NULL, NULL, out);
-}
-
-esp_err_t html_to_blocks(const char* html, size_t len, html_text_t* out) {
-    return html_to_blocks_with_css(html, len, NULL, 0, out);
-}
-
-bool html_text_decode_uri(const char* src, size_t len, char* dst, size_t cap, size_t* out) {
-    if (!dst || !cap || (!src && len)) return false;
-    size_t n = 0;
-    for (size_t i = 0; i < len; ++i) {
-        unsigned char c = (unsigned char)src[i];
-        if (c == '&' && i + 5 <= len && !memcmp(src + i, "&amp;", 5)) {
-            c = '&';
-            i += 4;
-        } else if (c == '%' && i + 2 < len) {
-            int hi = src[i + 1] >= '0' && src[i + 1] <= '9' ? src[i + 1] - '0' :
-                     src[i + 1] >= 'a' && src[i + 1] <= 'f' ? src[i + 1] - 'a' + 10 :
-                     src[i + 1] >= 'A' && src[i + 1] <= 'F' ? src[i + 1] - 'A' + 10 : -1;
-            int lo = src[i + 2] >= '0' && src[i + 2] <= '9' ? src[i + 2] - '0' :
-                     src[i + 2] >= 'a' && src[i + 2] <= 'f' ? src[i + 2] - 'a' + 10 :
-                     src[i + 2] >= 'A' && src[i + 2] <= 'F' ? src[i + 2] - 'A' + 10 : -1;
-            if (hi >= 0 && lo >= 0) {
-                c = (unsigned char)((hi << 4) | lo);
-                i += 2;
-            }
-        }
-        if (n + 1 >= cap) return false;
-        dst[n++] = (char)c;
+// 字节流只由 record_candidates 产生；每个整数最多五字节，不信任书源中的任何二进制值。
+// This byte tape is internal to record_candidates; each integer takes at most five bytes, never supplied by the book.
+static bool read_span_value(const uint8_t **at,const uint8_t *end,uint32_t *out) {
+    uint32_t n=0;
+    for (unsigned shift=0;shift<32u && *at<end;shift+=7u) {
+        const unsigned byte=*(*at)++;
+        if (shift==28u && byte>15u) return false;
+        n|=(uint32_t)(byte&127u)<<shift;
+        if (byte<128u) { *out=n; return true; }
     }
-    dst[n] = 0;
-    if (out) *out = n;
+    return false;
+}
+static bool commit_font_runs(html_text_t *text,const html_font_map_t *fonts,const uint8_t *tape) {
+    uint8_t slots[HTML_FONT_CANDIDATE_MASK+1u]={0};
+    fonts->bind(fonts->ctx,slots);
+    const uint8_t *at=tape,*end=tape+text->run_count;
+    size_t used=0,cap=0;
+    for (size_t i=0;i<text->count;++i) {
+        html_slice_block_t *span=&text->slice_blocks[i];
+        if (!(span->start&FONT_TAPE_PENDING)) continue;
+        span->start&=~FONT_TAPE_PENDING;
+        const uint32_t limit=html_span_end(span);
+        bool nondefault=false;
+        for (uint32_t offset=span->start;offset<limit;) {
+            uint32_t len,ids;
+            if (!read_span_value(&at,end,&len) || !len || len>limit-offset || !read_span_value(&at,end,&ids)) return false;
+            uint8_t slot=0;
+            while (ids && !(slot=slots[ids&HTML_FONT_CANDIDATE_MASK])) ids>>=HTML_FONT_CANDIDATE_BITS;
+            // 纯默认字体段不分配区间；首个嵌字出现时才补前导文字。/ Materialize default text only when the paragraph uses an embedded face.
+            if (!nondefault && offset>span->start && slot) {
+                if (!reserve_run(&text->runs,&cap,used)) return false;
+                text->runs[used++]=(html_run_t){.offset=span->start,.len=offset-span->start};
+            }
+            if (nondefault && text->runs[used-1].slot==slot) text->runs[used-1].len+=len;
+            else if (nondefault || slot) {
+                if (!reserve_run(&text->runs,&cap,used)) return false;
+                text->runs[used++]=(html_run_t){.offset=offset,.len=len,.slot=slot};
+                nondefault=true;
+            }
+            offset+=len;
+        }
+    }
+    if (at!=end) return false;
+    text->run_count=used;
     return true;
 }
 
-esp_err_t html_to_heading_prefix(const char* html, size_t len, html_text_t* out) {
+static esp_err_t parse_and_bind(const char* html, size_t len,
+                                        const char* css, size_t css_len,
+                                        const html_font_map_t* fonts,
+                                        const char* anchor, size_t source_offset,
+                                        size_t* anchor_offset, html_text_t* out,html_read_fn read,void *source,html_body_output_t output) {
     if (!out) return ESP_ERR_INVALID_ARG;
-    return html_parse(html, len, NULL, 0, NULL, NULL, SIZE_MAX, NULL, out, NULL, true);
+    if (fonts && (!!fonts->observe!=!!fonts->bind || (fonts->observe && !fonts->resolve))) {
+        *out=(html_text_t){0};
+        if (anchor_offset) *anchor_offset=0;
+        return ESP_ERR_INVALID_ARG;
+    }
+    uint8_t *tape;
+    esp_err_t err=html_parse(html,len,css,css_len,fonts,anchor,source_offset,anchor_offset,out,&tape,NULL,read,source,output);
+    if (err==ESP_OK && fonts && fonts->observe && output==HTML_BODY_PROOF) {
+        // 原生切片仍需实际字体槽，兼容行内区间不再生成。/ Native slices need the admitted face slots, not legacy run rows.
+        uint8_t slots[HTML_FONT_CANDIDATE_MASK+1u]={0};
+        fonts->bind(fonts->ctx,slots);
+    } else if (err==ESP_OK && fonts && fonts->observe && (!tape || !commit_font_runs(out,fonts,tape))) {
+        free(out->runs);
+        out->runs=NULL;out->run_count=0;
+        if (out->slice_blocks) for (size_t i=0;i<out->count;++i) out->slice_blocks[i].start&=~FONT_TAPE_PENDING;
+    }
+    free(tape);
+    return err;
+}
+
+esp_err_t html_to_flow_with_css_target(const char *html,size_t len,const char *css,size_t css_len,
+    const html_font_map_t *fonts,const char *anchor,size_t raw,size_t *landing,html_text_t *out) {
+    return parse_and_bind(html,len,css,css_len,fonts,anchor,raw,landing,out,NULL,NULL,HTML_BODY_FLOW);
+}
+
+esp_err_t html_read_flow(html_read_fn read,void *source,const char *sheets,size_t sheet_len,
+    const char *css,size_t css_len,const html_font_map_t *fonts,const char *anchor,size_t raw,size_t *landing,html_text_t *out,html_body_output_t output) {
+    size_t pending=0;
+    const esp_err_t err=parse_and_bind(sheets,sheet_len,css,css_len,fonts,anchor,raw,&pending,out,read,source,output);
+    if (landing) *landing=err==ESP_OK?pending:0;
+    return err;
+}
+
+esp_err_t html_read_palm(html_read_fn read,void *source,const char *sheets,size_t sheet_len,
+    const char *css,size_t css_len,const char *anchor,size_t raw,size_t *landing,html_text_t *out,re_legacy_sites_t *sites,html_body_output_t output) {
+    char id[16];
+    if (raw!=SIZE_MAX) {
+        snprintf(id,sizeof(id),"%s-%u",sites->family,(unsigned)(sites->origin+raw));
+        anchor=id;
+    }
+    uint8_t *tape;
+    size_t pending;
+    const esp_err_t err=html_parse(sheets,sheet_len,css,css_len,NULL,anchor,SIZE_MAX,&pending,out,&tape,sites,read,source,output);
+    if (landing) *landing=err==ESP_OK?pending:0;
+    free(tape);
+    return err;
+}
+
+esp_err_t html_to_flow_with_css(const char* html, size_t len,
+                                   const char* css, size_t css_len, html_text_t* out) {
+    return html_to_flow_with_css_target(html, len, css, css_len, NULL, NULL, SIZE_MAX, NULL, out);
+}
+
+esp_err_t html_to_flow(const char* html, size_t len, html_text_t* out) {
+    return html_to_flow_with_css(html, len, NULL, 0, out);
 }
 
 bool html_text_find_anchor(const html_text_t* text, const char* fragment, size_t fragment_len, size_t* offset) {
@@ -1256,73 +1031,4 @@ bool html_text_find_anchor(const html_text_t* text, const char* fragment, size_t
         }
     }
     return false;
-}
-
-// 未声明图片脚注时只认数字标记；目录链接和正文超链接不抢占翻页。
-// Without a declared image note, accept numeric markers only; ordinary links keep the turn zones.
-bool html_text_note_is_marker(const char *text, size_t len) {
-    size_t i = 0;
-    while (i < len && (unsigned char)text[i] <= ' ') ++i;
-    if (i >= len || text[i] != '[') return false;
-    size_t digits = 0;
-    ++i;
-    while (i < len && text[i] >= '0' && text[i] <= '9' && digits < 4) { ++i; ++digits; }
-    return digits && i < len && text[i] == ']';
-}
-
-bool html_text_extract_note(const char* utf8, size_t text_len, const blk_t* blocks, size_t block_count,
-                            size_t offset, char* out, size_t cap) {
-    if (out && cap) out[0] = 0;
-    if (!utf8 || offset >= text_len || !out || cap < 5) return false;
-    const blk_t* block = NULL;
-    if (blocks && block_count) {
-        size_t lo = 0, hi = block_count;
-        while (lo + 1 < hi) {
-            size_t mid = lo + (hi - lo) / 2;
-            if (blocks[mid].offset <= offset) lo = mid;
-            else hi = mid;
-        }
-        block = &blocks[lo];
-    }
-    size_t start = offset, end = text_len;
-    if (block) {
-        // 段中间的锚点是脚注标记的返回点，不是注释段落；展开正文只会得到半段话。
-        // An anchor in the middle of a block is the note's backlink target, not a note paragraph.
-        for (size_t i = block->offset; i < start && i < text_len; ++i) {
-            if ((unsigned char)utf8[i] > ' ') return false;
-        }
-        size_t block_end = block->offset + block->len;
-        if (start >= block_end && (size_t)(block - blocks) + 1 < block_count) {
-            ++block;
-            block_end = block->offset + block->len;
-        }
-        if (start < block->offset) start = block->offset;
-        end = block_end;
-    }
-    if (start >= end) return false;
-    while (start < end && ((unsigned char)utf8[start] <= ' ' || utf8[start] == '\r')) ++start;
-    // 注释段常以返回标记 "[1]" 开头；弹层里不需要它。
-    // Note paragraphs often open with a "[1]" backlink marker; strip it for the sheet.
-    if (start < end && utf8[start] == '[') {
-        size_t close = start + 1;
-        while (close < end && close - start <= 8 && utf8[close] != ']') ++close;
-        if (close < end && utf8[close] == ']') {
-            start = close + 1;
-            while (start < end && (unsigned char)utf8[start] <= ' ') ++start;
-        }
-    }
-    while (end > start && (unsigned char)utf8[end - 1] <= ' ') --end;
-    if (start >= end) return false;
-    size_t len = end - start, limit = cap - 4;
-    bool cut = len > limit;
-    if (cut) {
-        len = limit;
-        // 截断只能落在整字边界上，避免末尾出现半个多字节字符。
-        // Truncate on a UTF-8 codepoint boundary so the tail never splits a character.
-        while (len && ((unsigned char)utf8[start + len] & 0xc0u) == 0x80u) --len;
-    }
-    memcpy(out, utf8 + start, len);
-    out[len] = 0;
-    if (cut) memcpy(out + len, "\xe2\x80\xa6", 4);
-    return true;
 }

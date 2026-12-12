@@ -13,7 +13,7 @@ settings = root / "main/apps/app_device_settings.c"
 
 def function(name, source=settings):
     text = source.read_text()
-    match = re.search(r"^static [^\n]+\b" + name + r"\([^;{}]*?\)\s*\{", text, re.M)
+    match = re.search(r"^(?:static )?[^\n]+\b" + name + r"\([^;{}]*?\)\s*\{", text, re.M)
     assert match, name
     start, at, depth, quote, escape = match.start(), match.end(), 1, None, False
     while depth:
@@ -119,7 +119,7 @@ void pico_online_get_status(pico_update_status_t *out){*out=backend_status;}
 #include "ui/ui_nav_layout.h"
 #include "app.h"
 static enum {SETTINGS_MAIN,SETTINGS_TEXT_EDIT,SETTINGS_BLUETOOTH,SETTINGS_BLE_SCAN,SETTINGS_SHELF_STYLE,
- SETTINGS_SYSTEM_FONT,SETTINGS_WALLPAPER,SETTINGS_AVATAR,SETTINGS_UPGRADE,SETTINGS_PIN_ENTRY,SETTINGS_READING_BG,SETTINGS_MEMORY} s_page;
+ SETTINGS_SYSTEM_FONT,SETTINGS_WALLPAPER,SETTINGS_AVATAR,SETTINGS_UPGRADE,SETTINGS_PIN_ENTRY,SETTINGS_READING_BG,SETTINGS_MEMORY,SETTINGS_LOCK_STYLE} s_page;
 static bool s_input_settle,s_input_layout,s_scroll_present_pending,s_memory_present_pending;
 static void memory_render_content(uint8_t *fb){(void)fb;assert(false);}
 static EpdRect memory_area_hint(app_ctx_t *ctx){(void)ctx;assert(false);return (EpdRect){0};}
@@ -140,6 +140,12 @@ static bool list_drag_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(voi
 // OTA 夹具不进入存储恢复页。/ The OTA fixture never enters storage recovery.
 static bool recovery_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static bool ui_reader_bg_settings_take_scroll_pending(void){return false;}
+// OTA 夹具不应触发资源预览，更不能发起预览清屏。/ OTA fixtures never enter asset previews or request their full clean.
+static bool ui_lock_style_preview_open(void){assert(false);return false;}
+static bool ui_lock_style_preview_ready(void){assert(false);return false;}
+static bool ui_reader_bg_settings_file_preview_ready(void){assert(false);return false;}
+static enum EpdDrawError update_display_full_clean_once(void *hl){(void)hl;assert(false);return EPD_DRAW_SUCCESS;}
+static enum EpdDrawError update_display_full_clean_once_if_needed(void *hl){(void)hl;assert(false);return EPD_DRAW_SUCCESS;}
 static const char *test_book_bg="";
 const char *app_settings_book_background_path(void){return test_book_bg;}
 static void display_main_transition_cancel(void){}
@@ -162,6 +168,7 @@ for name in ("upgrade_percent", "upgrade_remember", "upgrade_status_redraw", "up
              "draw_upgrade_progress_delta", "upgrade_schedule", "upgrade_start_pending", "settings_present",
              "upgrade_note_line", "draw_upgrade_notes", "upgrade_confirm_button"):
     unit += function(name) + "\n"
+unit += function("reader_view_header", root / "main/apps/reader_view.c") + "\n"
 for name in ("reader_night_active", "reader_background_path", "draw_reader_header"):
     unit += function(name, root / "main/apps/app_book.c") + "\n"
 unit += r'''

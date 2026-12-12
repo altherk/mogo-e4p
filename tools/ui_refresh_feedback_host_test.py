@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from reader_progress_test_code import CONTROLLER, checkpoint_types
 
 root = Path(__file__).resolve().parents[1]
 
@@ -47,7 +48,8 @@ static bool s_water_turn_pending,s_reader_footer_pending,s_reader_turn_pending,s
 static bool s_excerpt_forward;
 static char s_reader_notice[64];
 static bool s_landscape_notice_open;
-static int64_t s_dictionary_notice_until,s_progress_frame_ms;
+static int64_t s_dictionary_notice_until;
+static reader_checkpoint_t s_checkpoint;
 // 书摘由专用回归验证；此处只保留真实呈现和翻页调用的状态边界。
 // Dedicated excerpt tests cover selection; retain its state boundary for actual present/turn calls here.
 static void reader_excerpt_presented(bool body_ok,bool body_updated){(void)body_ok;(void)body_updated;s_excerpt_forward=false;}
@@ -57,8 +59,15 @@ static app_redraw_t shelf_key_paint(app_ctx_t *ctx){(void)ctx;return APP_REDRAW_
 static bool reader_indent_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static bool reader_slider_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static bool reader_presets_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
-static bool reader_font_picker_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
-static void prepare_font_picker_previews(void){assert(s_reader_panel==READER_PANEL_FONT_PICKER);}
+static bool s_font_picker_page_pending, picker_scale;
+static unsigned picker_prepares, picker_paints, draw_lock_depth;
+static int picker_scale_percent=100;
+static int app_settings_system_font_size(void){return picker_scale_percent;}
+static void ui_text_set_system_scale(bool enabled){assert(draw_lock_depth==1);picker_scale=enabled;}
+static void prepare_font_picker_previews(void){
+ assert(!draw_lock_depth&&!picker_scale&&s_reader_panel==READER_PANEL_FONT_PICKER);++picker_prepares;
+}
+static void draw_font_picker(uint8_t *fb){assert(fb&&draw_lock_depth==1&&picker_scale);++picker_paints;}
 enum {UI_PAGER_FIRST,UI_PAGER_PREVIOUS,UI_PAGER_NEXT,UI_PAGER_LAST};
 static EpdRect ui_pager_rect(int i){return (EpdRect){36+i*80,1000,64,64};}
 #define UI_LOCK_WIDTH 684
@@ -157,7 +166,6 @@ static bool kick_prep(void){return false;}
 static void gather_cover_entry(app_ctx_t *ctx){(void)ctx;}
 static void reader_prefetch_end(bool started){(void)started;s_prep_page=-1;s_prep_cursor.started=false;s_prep_cursor.generation=0;}
 static bool reader_prefetch_resume(size_t page){(void)page;return false;}
-static void draw_reader_outer(uint8_t *fb,size_t page){(void)fb;(void)page;}
 static int64_t esp_timer_get_time(void){return 1000000;}
 static void test_log(const char *tag,const char *format,...){(void)tag;(void)format;}
 #define ESP_LOGI test_log
@@ -173,12 +181,14 @@ static unsigned percent(unsigned page){return page;}
 static bool test_hide_images,test_load_failed,s_input_settle;
 static int test_types[2][2],test_push_error,test_effect;
 static uint8_t test_full_pages;
-static unsigned s_turns,s_unsaved,s_stats_pending_turns,s_session_turns;
+static unsigned s_turns,s_stats_pending_turns,s_session_turns;
 static size_t s_jump_offset;
 static int64_t s_last_turn_ms,s_stats_activity_ms;
 static const uint8_t *reader_prefetch_frame(size_t page){(void)page;return NULL;}
 
 static struct {uint8_t *gray;bool comic;} test_image={.gray=(uint8_t*)"gray"},*s_page_images=&test_image;
+#define reader_art_has_buffers() (s_page_images != NULL)
+#define reader_art_first_comic() (s_page_images && s_page_images[0].comic)
 #define BOOK_TOC_ROWS 12
 #define E0470_TURN_RTL 1
 #define E0470_TURN_LTR -1
@@ -204,11 +214,10 @@ static bool book_layout_page_is_hidden_image(size_t page){(void)page;return fals
 static uint32_t book_layout_generation(void){return 1;}
 static bool load_chapter(app_ctx_t *ctx,unsigned chapter,int off,bool last){(void)ctx;(void)off;if(test_load_failed)return false;s_chapter=chapter;s_page=last?1:0;return true;}
 static void set_reader_view(int view){s_view=view;}
-static void lock_draw(void){consume_prep_symbols();}
-static void unlock_draw(void){}
+static void lock_draw(void){consume_prep_symbols();++draw_lock_depth;}
+static void unlock_draw(void){assert(draw_lock_depth);--draw_lock_depth;}
 static void invalidate_prep(void){}
-static size_t fb_bytes(void){return 1;}
-static void draw_reader(uint8_t *fb,unsigned page){*fb=(uint8_t)page;}
+static void draw_reader_frame(uint8_t *fb,size_t page,const uint8_t *prepared){*fb=prepared?*prepared:(uint8_t)page;}
 
 static EpdRect ui_rect_union(EpdRect a,EpdRect b){(void)b;return a;}
 static enum EpdDrawError record(int kind,enum EpdDrawMode mode,EpdRect area){assert(trace_count<256);trace_route[trace_count]=kind;trace_mode[trace_count]=mode;trace_area[trace_count++]=area;++pushes;route=kind;pushed_mode=mode;pushed_area=area;return (enum EpdDrawError)test_push_error;}
@@ -228,8 +237,9 @@ static bool update_display_reader_joined(void *hl,EpdRect body,EpdRect top,EpdRe
 static enum EpdDrawError update_display_water_turn(void *hl,EpdRect area,int dir){(void)hl;(void)dir;assert(test_tick_us==E0470_TURN_FAST_TICK_US);return record(WATER,MODE_GL16,area);}
 '''
 shelf += f'\n#include "{root / "main/book/reader_turn.c"}"\n'
-shelf += 'static reader_hidden_cursor_t s_hidden_turn;\n'
 shelf += function("main/apps/app_book.c", "reader_turn_load") + "\n"
+from reader_reflow_test_code import turn_transaction_code
+shelf += turn_transaction_code()
 shelf += function("main/apps/app_book.c", "shelf_header_action_rect") + "\n"
 shelf += function("main/apps/app_book.c", "draw_notepad_row") + "\n"
 shelf += function("main/apps/app_book.c", "paint_control") + "\n"
@@ -268,16 +278,38 @@ static enum EpdDrawError update_display_mode_diff_with(EpdiyHighlevelState *h,co
 '''
 for rel in ('main/display/display_refresh_policy.c','main/display/display_refresh.c','main/book/reader_present.c'):
     shelf+=re.sub(r'^#include[^\n]*','',(root/rel).read_text(),flags=re.M)+'\n'
-shelf+='static bool reader_text_body(void){return book_layout_page_image_count(s_page)==0;}\nstatic void book_layout_adopt_page(unsigned page){(void)page;}\n'
+shelf+='static bool reader_text_body(void){return book_layout_page_image_count(s_page)==0;}\n'
 shelf+='#define READER_PANEL_TOOLS 99\n'
-shelf += re.search(r"^enum \{ READER_PROGRESS_SAVE_TURNS[^\n]+;", (root/"main/apps/app_book.c").read_text(), re.M).group(0) + "\n"
+shelf += function("main/apps/reader_typography_ui.c", "reader_font_picker_top") + "\n"
+shelf += function("main/apps/reader_font_picker.c", "reader_font_picker_take_refresh") + "\n"
+shelf += function("main/apps/app_book.c", "reader_font_picker_present") + "\n"
+for name in ("reader_controller_progress_turn", "reader_controller_progress_frame"):
+    shelf += function(CONTROLLER.relative_to(root), name) + "\n"
 for name in ("reader_night_active", "reader_background_path", "reader_images_hidden", "app_book_reader_body_visible", "reader_progress_note_turn", "reader_progress_note_frame",
              "reader_status_prepare", "shelf_author_present", "present", "paint_reading", "reader_turn_chrome", "turn_page"):
     shelf += function("main/apps/app_book.c", name) + "\n"
 shelf += function("main/apps/app_book.c", "normalize_hold_gray").replace("normalize_hold_gray(", "actual_normalize_hold_gray(") + "\n"
 shelf += r'''
 int main(void){
- uint8_t fb=0;app_ctx_t ctx={.fb=&fb};s_view=s_presented_view=SHELF;
+ uint8_t fb=0;app_ctx_t ctx={.fb=&fb};
+ s_view=s_presented_view=READING;s_reader_panel=READER_PANEL_FONT_PICKER;
+ for(int i=0;i<2;++i){
+   picker_scale_percent=i?150:100;
+   int top=i?270:584;
+   s_font_picker_page_pending=true;
+   assert(present(&ctx,APP_REDRAW_AREA)&&!s_font_picker_page_pending);
+   assert(picker_prepares==(unsigned)i+1&&picker_paints==picker_prepares&&!picker_scale&&!draw_lock_depth);
+   assert(pushes==(unsigned)i+1&&trace_count==pushes&&route==DIFF&&pushed_mode==MODE_GL16);
+   assert(trace_wave[i]==E0470_WAVEFORM&&pushed_area.x==0&&pushed_area.y==top);
+   assert(pushed_area.width==684&&pushed_area.height==1216-top&&test_body_draws==0);
+ }
+ assert(!reader_font_picker_present(&ctx,APP_REDRAW_AREA));
+ s_font_picker_page_pending=true;ctx.request_app=&ctx;
+ assert(present(&ctx,APP_REDRAW_AREA)&&!s_font_picker_page_pending);
+ ctx.request_app=NULL;
+ assert(!reader_font_picker_present(&ctx,APP_REDRAW_AREA)&&pushes==2&&picker_prepares==2&&picker_paints==2);
+ puts("PASS: picker refresh consumes one request, paints under lock and touches only the sheet at both scales");
+ pushes=trace_count=0;s_reader_panel=READER_PANEL_NONE;s_view=s_presented_view=SHELF;
  test_style=APP_SHELF_STYLE_NOTEPAD;
  s_area=(EpdRect){0,176,684,912};s_mode=MODE_GL16;
  for (int fast=0;fast<2;++fast){
@@ -489,14 +521,14 @@ int main(void){
  // Failed presents, panels and leaving reading invalidate history; a successful body restores it.
  memset(test_types,0,sizeof(test_types));s_chapter=s_page=0;
  test_push_error=EPD_DRAW_ERROR;trace_count=0;present(&ctx,paint_reading(&ctx,MODE_GL16));
- assert(!s_reader_text_frame&&!s_progress_frame_ms);test_push_error=0;
- assert(turn_page(&ctx,1)==APP_REDRAW_AREA&&!s_reader_turn_pending&&!s_progress_frame_ms);
- trace_count=0;present(&ctx,APP_REDRAW_AREA);assert(s_reader_text_frame&&s_progress_frame_ms);
- s_reader_panel=99;trace_count=0;present(&ctx,APP_REDRAW_PAGE);assert(!s_reader_text_frame&&!s_progress_frame_ms);
+ assert(!s_reader_text_frame&&!s_checkpoint.frame_ms);test_push_error=0;
+ assert(turn_page(&ctx,1)==APP_REDRAW_AREA&&!s_reader_turn_pending&&!s_checkpoint.frame_ms);
+ trace_count=0;present(&ctx,APP_REDRAW_AREA);assert(s_reader_text_frame&&s_checkpoint.frame_ms);
+ s_reader_panel=99;trace_count=0;present(&ctx,APP_REDRAW_PAGE);assert(!s_reader_text_frame&&!s_checkpoint.frame_ms);
  s_reader_panel=READER_PANEL_NONE;s_page=0;
- assert(turn_page(&ctx,1)==APP_REDRAW_AREA&&!s_reader_turn_pending&&!s_progress_frame_ms);
- trace_count=0;present(&ctx,APP_REDRAW_AREA);assert(s_reader_text_frame&&s_progress_frame_ms);
- s_view=SHELF;trace_count=0;present(&ctx,APP_REDRAW_PAGE);assert(!s_reader_text_frame&&!s_progress_frame_ms);
+ assert(turn_page(&ctx,1)==APP_REDRAW_AREA&&!s_reader_turn_pending&&!s_checkpoint.frame_ms);
+ trace_count=0;present(&ctx,APP_REDRAW_AREA);assert(s_reader_text_frame&&s_checkpoint.frame_ms);
+ s_view=SHELF;trace_count=0;present(&ctx,APP_REDRAW_PAGE);assert(!s_reader_text_frame&&!s_checkpoint.frame_ms);
  s_view=s_presented_view=READING;s_chapter=0;s_page=1;test_load_failed=true;
  assert(turn_page(&ctx,1)==APP_REDRAW_PAGE&&!s_reader_turn_pending&&s_view==TOC);
  test_load_failed=false;s_view=s_presented_view=READING;s_page=0;
@@ -821,7 +853,7 @@ int main(void){
 
 from reader_session_test_state import position_state
 from run_reader_baseline import toolchain
-shelf = position_state(page=0) + shelf
+shelf = position_state(page=0) + checkpoint_types() + shelf
 with tempfile.TemporaryDirectory() as folder:
     env, _ = toolchain(Path(folder))
     if "--reader-only" in sys.argv:

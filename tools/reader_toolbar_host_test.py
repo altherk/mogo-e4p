@@ -32,7 +32,7 @@ static int width=684,height=1216;
 #define READER_CHAPTER_BAR_TOP (READER_BAR_TOP-READER_CHAPTER_BAR_GAP-READER_CHAPTER_BAR_HEIGHT)
 #define BOOK_TOC_ROWS 8
 '''
-unit += re.search(r'^#define BOOK_TOOL_COUNT .*', source, re.M)[0] + '\n'
+unit += re.search(r'^#define BOOK_TOOL_COUNT .*', (ROOT/'main/apps/reader_controls_ui.h').read_text(), re.M)[0] + '\n'
 a = source.index('typedef enum {\n    READER_PANEL_NONE')
 b = source.index('} reader_panel_t;', a) + len('} reader_panel_t;')
 unit += source[a:b] + '\n'
@@ -41,7 +41,18 @@ static reader_panel_t s_reader_panel;
 static int s_reader_settings_group,s_line_spacing,s_reader_slider,s_bookmark_page,s_bookmark_parent,s_highlight_list_page;
 static bool s_reader_tools_toggle,s_toc_jump_open,s_toc_jump_drag;
 static bool s_bookmark_edit,s_bookmark_delete_confirm,s_bookmark_delete_error,s_highlight_list_edit;
+static void reader_annotations_list_reset(void){s_highlight_list_page=0;s_highlight_list_edit=false;}
 static bool selection_present;
+#define ESP_OK 0
+#define ESP_ERR_NOT_FOUND 1
+typedef int reader_bookmarks_unbounded_t;
+typedef int reader_session_t;
+static reader_session_t s_reader_session;
+static unsigned bookmark_reads,bookmark_prepares;
+static int s_bookmark_read_status;
+static int bookmark_load(const reader_session_t *session,reader_bookmarks_unbounded_t **out){assert(session==&s_reader_session);++bookmark_reads;*out=NULL;return ESP_ERR_NOT_FOUND;}
+static void bookmark_snapshot_replace(reader_bookmarks_unbounded_t *marks){assert(!marks);}
+static void bookmark_sheet_refresh(const reader_session_t *session,bool titles){assert(session==&s_reader_session && titles);++bookmark_prepares;}
 static void bookmark_selection_clear(void){selection_present=false;}
 static char s_message[64];
 static size_t toc_position;
@@ -56,6 +67,10 @@ static void ui_reader_bg_sheet_open(void){++bg_sheet_opened;}
 static void reader_presets_refresh_from_card(void){++presets_refreshed;}
 static void set_reader_view(int next){view=next;}
 static size_t current_toc_position(void){return toc_position;}
+static size_t s_toc_current;
+static size_t book_navigation_count(void){return 32;}
+static int book_toc_prepare(size_t count,size_t i){assert(count==32);return i==SIZE_MAX ? 0 : (int)(i/BOOK_TOC_ROWS);}
+static void book_toc_warm_page(int page,size_t count){assert(page>=0&&count==32);}
 static bool bookmark_toggle_current(void){++bookmarked;return true;}
 static int app_settings_book_line_spacing(void){return 135;}
 static bool reader_chapter_jump_available(int index){return index?can_next_chapter:can_prev_chapter;}
@@ -64,7 +79,8 @@ static app_redraw_t reader_jump_chapter(app_ctx_t *ctx,int dir){
  ++chapter_jumps;last_jump_dir=dir;return APP_REDRAW_PAGE;
 }
 '''
-for name in ('reader_night_active', 'tool_rect', 'reader_chapter_bar_rect', 'reader_chapter_jump_rect', 'reader_more_rows', 'reader_more_top', 'reader_more_rect', 'reader_sheet_back_rect', 'reader_open_toc'):
+unit += function('reader_bookmarks_open', BOOK.with_name('reader_bookmarks_panel.c')) + '\n'
+for name in ('reader_night_active', 'tool_rect', 'reader_chapter_bar_rect', 'reader_chapter_jump_rect', 'reader_more_rows', 'reader_more_top', 'reader_more_rect', 'reader_sheet_back_rect', 'reader_open_toc','bookmark_sheet_open'):
     unit += function(name, BOOK) + '\n'
 action = function('reader_panel_action', BOOK)
 a = action.index('    if (s_reader_panel == READER_PANEL_TOOLS) {')
@@ -83,7 +99,7 @@ static void reset(void){
  s_toc_jump_open=s_toc_jump_drag=true;strcpy(s_message,"old message");
  s_bookmark_edit=s_bookmark_delete_confirm=s_bookmark_delete_error=true;
  s_bookmark_page=3;s_highlight_list_page=2;s_highlight_list_edit=true;selection_present=true;
- saved=bookmarked=invalidated=chapter_jumps=bg_sheet_opened=presets_refreshed=0;last_jump_dir=0;can_prev_chapter=can_next_chapter=true;view=READING;toc_position=19;
+ saved=bookmarked=invalidated=chapter_jumps=bg_sheet_opened=presets_refreshed=bookmark_reads=bookmark_prepares=0;last_jump_dir=0;can_prev_chapter=can_next_chapter=true;view=READING;toc_position=19;
 }
 static void check_tool(app_ctx_t *ctx,int index){
  assert(invalidated==1&&!s_reader_tools_toggle);
@@ -142,7 +158,7 @@ int main(void){
    app_redraw_t redraw=tap(&ctx,r.x+((corner&1)?r.width-1:0),r.y+((corner&2)?r.height-1:0));
    assert(!saved&&!bookmarked);
    if(i==0)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_STATS);
-   if(i==1)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_BOOKMARKS&&!s_bookmark_page&&!s_bookmark_edit&&!s_bookmark_delete_confirm&&!s_bookmark_delete_error&&!selection_present);
+   if(i==1)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_BOOKMARKS&&!s_bookmark_page&&!s_bookmark_edit&&!s_bookmark_delete_confirm&&!s_bookmark_delete_error&&!selection_present&&s_bookmark_parent==READER_PANEL_MORE&&bookmark_reads==1&&bookmark_prepares==1);
    if(i==2)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_HIGHLIGHTS&&!s_highlight_list_page&&!s_highlight_list_edit);
    if(i==3)assert(redraw==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_BACKGROUND&&bg_sheet_opened==1);
   }
@@ -205,6 +221,12 @@ static size_t loaded_chapter,loaded_source;
 static const char *loaded_anchor;
 static bool fail_load,drop_text_on_load,drop_text_on_skip;
 static bool nav_uncached,txt_nav;
+static bool toc_current_anchor_offset(const char *a,size_t *off){
+ if(!strcmp(a,"one")){*off=3;return true;}
+ if(!strcmp(a,"two")){*off=7;return true;}
+ if(!strcmp(a,"a")){*off=0;return true;}
+ return false;
+}
 static unsigned toc_lookups;
 static size_t book_chapter_count(void){return ch_count;}
 static size_t book_navigation_count(void){++toc_lookups;return nav_count;}
@@ -233,6 +255,9 @@ static esp_err_t book_chapter_title_cached(size_t i,char *out,size_t cap){return
 static void copy_text(char *dst,size_t cap,const char *src){snprintf(dst,cap,"%s",src);}
 static void reader_footer_strip_number(char *dst,size_t cap,const char *src){copy_text(dst,cap,src);}
 static size_t saved_chapter;
+static size_t staged_chapter;
+static void reader_stage_jump_origin(void){staged_chapter=s_reader_session.position.chapter;}
+static void reader_flush_jump_origin(void){++saves;saved_chapter=staged_chapter;}
 static void save_progress(void){++saves;saved_chapter=s_reader_session.position.chapter;}
 static void invalidate_prep(void){++invalidates;}
 static void reader_excerpt_reposition(void){++repositions;}
@@ -243,22 +268,26 @@ static bool load_chapter_at(app_ctx_t *ctx,size_t chapter,size_t off,bool end,co
  loaded_chapter=chapter;loaded_anchor=anchor;loaded_source=source;
  return true;
 }
-static size_t hidden_chapter=SIZE_MAX;
-static size_t book_layout_page_count(void){return 1;}
-static bool book_layout_page_is_hidden_image(size_t page){(void)page;return s_reader_session.position.chapter==hidden_chapter;}
+static size_t hidden_chapter=SIZE_MAX, hidden_first=SIZE_MAX, page_count=1;
+static size_t book_layout_page_count(void){return page_count;}
+static bool book_layout_page_is_hidden_image(size_t page){
+ return s_reader_session.position.chapter==hidden_chapter || (!page && s_reader_session.position.chapter==hidden_first);
+}
 static void free_book(void){s_text=NULL;}
 static void prepare_inline_image(void){}
 static bool load_chapter(app_ctx_t *ctx,size_t chapter,size_t offset,bool last){
- (void)last;return load_chapter_at(ctx,chapter,offset,false,NULL,SIZE_MAX);
+ if(!load_chapter_at(ctx,chapter,offset,false,NULL,SIZE_MAX))return false;
+ if(last)s_reader_session.position.page=page_count-1;
+ return true;
 }
 static void count_skip(int dir){++skips;last_skip_dir=dir;if(drop_text_on_skip)s_text=NULL;}
 '''
-jump_unit += 'typedef struct {' + source.split('} reader_jump_origin_t;', 1)[0].rsplit('typedef struct {', 1)[1] + '} reader_jump_origin_t;\n'
+from reader_reflow_test_code import jump_origin_code
+jump_unit += jump_origin_code(exact_ui=True)
 jump_unit += function('current_toc_position', BOOK).replace('current_toc_position', 'actual_current_toc_position') + '\n'
 jump_unit += function('reader_turn_load', BOOK) + '\n'
 jump_unit += function('reader_scan_hidden_to', BOOK).replace('const reader_turn_ops_t ops', 'count_skip(direction); const reader_turn_ops_t ops') + '\n'
-jump_unit += function('skip_hidden_image_pages', BOOK) + '\n'
-for name in ('reader_jump_origin', 'reader_restore_jump_origin', 'reader_night_active' , 'reader_footer_chapter_name', 'reader_chapter_jump_target', 'reader_chapter_jump_available',
+for name in ('reader_night_active' , 'reader_footer_chapter_name', 'reader_chapter_jump_target', 'reader_chapter_jump_available',
              'reader_chapter_bar_title', 'reader_jump_chapter'):
     jump_unit += function(name, BOOK) + '\n'
 jump_unit += r'''
@@ -270,7 +299,7 @@ static void reset_jump(void){
  s_reader_tools_toggle=true;s_stats_activity_ms=0;s_reader_notice_until=0;s_selected_toc=0;
  s_reader_notice[0]=s_message[0]=s_chapter_heading_title[0]=0;
  memset(&s_reader_session,0,sizeof(s_reader_session));
- saves=invalidates=repositions=loads=skips=0;last_skip_dir=0;
+ staged_chapter=saved_chapter=SIZE_MAX;saves=invalidates=repositions=loads=skips=0;last_skip_dir=0;
  loaded_chapter=SIZE_MAX;loaded_source=SIZE_MAX;loaded_anchor=NULL;
  fail_load=drop_text_on_load=drop_text_on_skip=nav_uncached=txt_nav=false;toc_lookups=0;
 }
@@ -288,7 +317,7 @@ int main(void){
  assert(reader_jump_chapter(&ctx,-1)==APP_REDRAW_NONE&&!loads);
  assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&loads==1&&loaded_chapter==0&&loaded_source==120&&loaded_anchor==NULL);
  assert(s_selected_toc==0&&!strcmp(s_reader_session.book.chapter_title,"  第一章\n\t开端  "));
- assert(skips==1&&last_skip_dir==1&&saves==2&&repositions==1&&!s_reader_tools_toggle&&s_reader_panel==READER_PANEL_TOOLS);
+ assert(skips==1&&last_skip_dir==1&&saves==1&&staged_chapter==0&&repositions==1&&!s_reader_tools_toggle&&s_reader_panel==READER_PANEL_TOOLS);
  cur_toc=0;
  char title[64];reader_chapter_bar_title(title,sizeof(title));
  assert(!strcmp(title,"第一章 开端"));
@@ -350,21 +379,39 @@ int main(void){
  // 3. Load failure: toast error when body remains, return to shelf if body was lost.
  reset_jump();s_reader_session.position.chapter=1;fail_load=true;ctx.now_ms=3000;
  assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&s_view==READING&&s_reader_panel==READER_PANEL_TOOLS);
+ assert(saves==1 && saved_chapter==1);
  assert(strstr(s_reader_notice,"章节加载失败")&&s_reader_notice_until==5000&&!s_reader_tools_toggle);
  reset_jump();s_reader_session.position.chapter=1;fail_load=true;drop_text_on_load=true;
  assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&s_view==SHELF&&s_reader_panel==READER_PANEL_NONE);
+ assert(saves==1 && saved_chapter==1);
  reset_jump();s_reader_session.position.chapter=1;drop_text_on_skip=true;
  assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&s_view==SHELF&&s_reader_panel==READER_PANEL_NONE);
+ assert(saves==1 && saved_chapter==1);
  // 正文 C 按上一章会越过纯隐藏的 B，落到正文 A，目录和进度都改为 A。
  // Previous from prose C crosses hidden-only B and commits prose A and its own TOC metadata.
  reset_jump();nav_count=3;ch_count=3;s_reader_session.position.chapter=2;s_selected_toc=2;use_actual_toc=true;
  nav_items[0]=(nav_entry_t){0,SIZE_MAX,NULL,"Earlier prose"};
  nav_items[1]=(nav_entry_t){1,SIZE_MAX,NULL,"Hidden CSS-only"};
  nav_items[2]=(nav_entry_t){2,SIZE_MAX,NULL,"Current prose"};
- hidden_chapter=1;
+ hidden_chapter=1;hidden_first=0;page_count=3;
  assert(reader_jump_chapter(&ctx,-1)==APP_REDRAW_PAGE);
  assert(s_reader_session.position.chapter==0 && saved_chapter==0 && s_selected_toc==0 && actual_current_toc_position()==0);
  assert(!strcmp(s_reader_session.book.chapter_title,"Earlier prose"));
+ assert(s_reader_session.position.page==1 && loads==3 && skips==3 && saves==1 && staged_chapter==2);
+ // 替代章至少两页可见；先命中章末，再从章首找第一页，不能直接提交章末。
+ // The reverse scan found the tail, but a chapter shortcut must commit the first visible page instead.
+ hidden_chapter=hidden_first=SIZE_MAX;page_count=1;
+ // 原书章节允许乱序；纯分组不参与当前位置，页内选择最近且不超前的锚点。/ Authored entries may be out of spine order; ignore groups, choosing the nearest nonfuture page anchor.
+ nav_count=6;ch_count=3;s_reader_session.position.chapter=1;s_reader_session.position.page=8;s_selected_toc=3;
+ nav_items[0]=(nav_entry_t){SIZE_MAX,SIZE_MAX,NULL,"Volume"};
+ nav_items[1]=(nav_entry_t){2,SIZE_MAX,NULL,"Afterword"};
+ nav_items[2]=(nav_entry_t){1,SIZE_MAX,"missing","Invalid anchor"};
+ nav_items[3]=(nav_entry_t){1,SIZE_MAX,"one","Earlier anchor"};
+ nav_items[4]=(nav_entry_t){1,SIZE_MAX,"two","Later anchor"};
+ nav_items[5]=(nav_entry_t){0,SIZE_MAX,NULL,"Preface"};
+ assert(actual_current_toc_position()==4);
+ s_reader_session.position.page=5;assert(actual_current_toc_position()==3);
+ s_reader_session.position.page=0;assert(actual_current_toc_position()==5);
  puts("PASS: floating chapter jump resolves TOC/anchors/offsets/raw chapters, trims title whitespace, honors boundaries, recovers from load failures and marks bare night jumps");
 }
 '''

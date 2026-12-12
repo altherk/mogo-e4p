@@ -4,10 +4,13 @@
  * English: Exercise source parsing with real files.
  * 冻结：仅供主机验证。/ Frozen: Host validation only.
  */
-#include "book_source.h"
+#include "book_source_internal.h"
 #include "reader_session.h"
 #include "gbk.h"
+#include "book_txt_codec.h"
+#include "gbk_table.h"
 #include <assert.h>
+#include "reader_flow_fixture.h"
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,14 +29,37 @@ static const char *path = "/tmp/book-source-test.txt";
 static void write_bytes(const char *s, size_t n) {
     FILE *f = fopen(path, "wb"); assert(f); assert(fwrite(s, 1, n, f) == n); fclose(f);
 }
+typedef struct { const char *expected; size_t remaining, chunks; bool reject; } txt_stream_probe_t;
+static esp_err_t compare_txt_chunk(void *ctx, const uint8_t *bytes, size_t n) {
+    txt_stream_probe_t *p = ctx;
+    assert(n && n <= 4096u && n <= p->remaining && !memcmp(p->expected, bytes, n));
+    // 转码块不能从 UTF-8 续字节起步。/ A decoded chunk cannot start at a UTF-8 continuation byte.
+    assert((bytes[0] & 0xc0u) != 0x80u);
+    p->expected += n;
+    p->remaining -= n;
+    ++p->chunks;
+    return p->reject ? ESP_ERR_NO_MEM : ESP_OK;
+}
+static void check_txt_stream(size_t chapter, const html_text_t *flat, bool reject) {
+    txt_stream_probe_t probe = {.expected = flat->utf8, .remaining = flat->len, .reject = reject};
+    const re_doc_t *doc = book_active_doc();
+    assert(re_doc_fragment_kind(doc) == RE_FRAGMENT_TEXT_UTF8);
+    esp_err_t err = re_doc_stream_fragment(doc, chapter, compare_txt_chunk, &probe);
+    if (reject) assert(err == ESP_ERR_NO_MEM && probe.chunks == 1);
+    else assert(err == ESP_OK && probe.remaining == 0);
+}
 static void roundtrip(const char *s, size_t n) {
-    size_t seen = 0; char *out; size_t len;
+    size_t seen = 0;
     assert(book_open(path) == ESP_OK); assert(book_total_bytes() == n);
     for (size_t i = 0; i < book_chapter_count(); ++i) {
         assert(book_chapter_byte_offset(i) == seen);
-        assert(book_chapter_load(i, &out, &len) == ESP_OK);
-        assert(len <= 96 * 1024); assert(memcmp(out, s + seen, len) == 0);
-        assert(out[len] == 0); seen += len; free(out);
+        html_text_t out;
+        assert(book_chapter_load_flow(i, &out) == ESP_OK);
+        assert(out.len <= 96 * 1024); assert(memcmp(out.utf8, s + seen, out.len) == 0);
+        assert(out.utf8[out.len] == 0);
+        check_txt_stream(i, &out, false);
+        seen += out.len;
+        html_text_free(&out);
     }
     assert(seen == n); book_close();
 }
@@ -48,7 +74,7 @@ static void session_roundtrip(const char *source) {
     assert(book_chapter_count() == chapters);
     for (size_t i = 0; i < chapters; ++i) {
         html_text_t next = {0};
-        assert(book_chapter_load_blocks(i, &next) == ESP_OK);
+        assert(book_chapter_load_flow(i, &next) == ESP_OK);
         char *text = next.utf8; size_t bytes = next.len;
         reader_session_adopt_chapter(&session, &next);
         assert(next.utf8 == NULL && next.images == NULL);
@@ -57,7 +83,7 @@ static void session_roundtrip(const char *source) {
     }
     const char *held = reader_session_content(&session)->utf8;
     html_text_t failed = {0};
-    assert(book_chapter_load_blocks(chapters, &failed) != ESP_OK);
+    assert(book_chapter_load_flow(chapters, &failed) != ESP_OK);
     html_text_free(&failed);
     assert(reader_session_content(&session)->utf8 == held);
     reader_session_close(&other);
@@ -147,7 +173,7 @@ static void txt_long_toc_regressions(void) {
         if (offset && i) assert(book_navigation_txt_position(part, offset - 1, &selected) && selected == i - 1);
         if (i == 0 || i == 2149 || i == 2199) {
             html_text_t text = {0}; size_t target = SIZE_MAX;
-            assert(book_chapter_load_blocks_target(part, NULL, offset, &target, &text) == ESP_OK);
+            assert(book_chapter_load_flow_target(part, NULL, offset, &target, &text) == ESP_OK);
             const char *heading = strstr(text.utf8 + target, expected);
             const char *newline = strchr(text.utf8 + target, '\n');
             assert(target == offset && heading && newline && heading < newline);
@@ -164,9 +190,9 @@ static void txt_long_toc_regressions(void) {
     assert(book_chapter_count() == 1 && book_navigation_count() == 2);
     html_text_t text = {0}; size_t target;
     assert(book_navigation_source_offset(1) == strlen("中文\r\n8.第1章\r\n中文\r\n"));
-    assert(book_chapter_load_blocks_target(0, NULL, book_navigation_source_offset(1), &target, &text) == ESP_OK);
+    assert(book_chapter_load_flow_target(0, NULL, book_navigation_source_offset(1), &target, &text) == ESP_OK);
     assert(!strcmp(text.utf8 + target, "9.第2章")); html_text_free(&text);
-    assert(book_chapter_load_blocks_target(0, NULL, target + 3, &target, &text) == ESP_ERR_INVALID_SIZE);
+    assert(book_chapter_load_flow_target(0, NULL, target + 3, &target, &text) == ESP_ERR_INVALID_SIZE);
     book_close();
 
     const char *list = "列表\n1. 准备\n2. 开始\n3. 结束";
@@ -176,7 +202,35 @@ static void txt_long_toc_regressions(void) {
     assert(book_navigation_title(0, title, sizeof(title)) == ESP_OK && !strcmp(title, "Part 1"));
     book_close();
 }
+static void packed_pair_regressions(void) {
+    unsigned legacy=0;
+    uint64_t big5=UINT64_C(0xcbf29ce484222325);
+    for (unsigned lead=0x81;lead<=0xfe;++lead) for (unsigned trail=0x40;trail<=0xfe;++trail) {
+        if (trail!=0x7f) assert(gbk_codepoint(lead,trail)==s_gbk_table[legacy++]);
+        if (trail>0x7e && trail<0xa1) continue;
+        const unsigned char pair[]={lead,trail};
+        book_txt_unit_t decoded;
+        (void)book_txt_decode(BOOK_TXT_BIG5,pair,sizeof(pair),&decoded);
+        big5=(big5^decoded.cp)*UINT64_C(0x100000001b3);
+        big5=(big5^decoded.extra)*UINT64_C(0x100000001b3);
+    }
+    // 摘要来自固定 WHATWG 标量表（含四条双标量特例），不是紧凑表输出。
+    // The digest comes from the pinned WHATWG scalar table plus four two-scalar cases, not the compact output.
+    assert(legacy==23940 && big5==UINT64_C(0x56f7c337cd0c73ef));
+    puts("PASS: all 23940 legacy GBK pairs and 19782 Big5 scalar pairs match");
+}
 int main(int argc, char **argv) {
+    const unsigned char raw_utf8[]={0,0xf0,0x90,0x80,0x80,0xed,0xa0,0x80,'x'};
+    char utf8_bytes[4];
+    uint32_t cp=UINT32_MAX;
+    assert(book_txt_utf8_one(raw_utf8,sizeof(raw_utf8),&cp)==1 && cp==0);
+    assert(book_txt_utf8_encode(cp,utf8_bytes)==3 && !memcmp(utf8_bytes,"\xef\xbf\xbd",3));
+    assert(book_txt_utf8_one(raw_utf8+1,3,&cp)==1 && cp==0xfffdu);
+    assert(book_txt_utf8_one(raw_utf8+1,4,&cp)==4 && cp==0x10000u);
+    for (size_t i=5;i<8;++i) assert(book_txt_utf8_one(raw_utf8+i,sizeof(raw_utf8)-i,&cp)==1 && cp==0xfffdu);
+    assert(book_txt_utf8_one(raw_utf8+8,1,&cp)==1 && cp=='x');
+    assert(book_txt_utf8_one(NULL,0,&cp)==0 && cp==0xfffdu);
+    packed_pair_regressions();
     txt_heading_regressions();
     txt_long_toc_regressions();
     const char *s = "Chapter 1 Start\nhello\nChapter 2 End\nworld\n";
@@ -191,23 +245,26 @@ int main(int argc, char **argv) {
     write_bytes(large, 300000); roundtrip(large, 300000); free(large);
     const char gbk[] = { (char)0xd6,(char)0xd0,(char)0xce,(char)0xc4,'\n' };
     write_bytes(gbk, sizeof(gbk)); assert(book_open(path) == ESP_OK);
-    char *out; size_t len; assert(book_chapter_load(0, &out, &len) == ESP_OK);
-    assert(strcmp(out, "中文\n") == 0); free(out); book_close();
+    html_text_t out; assert(book_chapter_load_flow(0, &out) == ESP_OK);
+    assert(strcmp(out.utf8, "中文\n") == 0); check_txt_stream(0, &out, false); html_text_free(&out); book_close();
     char tiny[5] = {0};
     assert(gbk_to_utf8(gbk, sizeof(gbk), tiny, 4) == 3); assert(strcmp(tiny, "中") == 0);
     assert(gbk_to_utf8("\x81", 1, tiny, sizeof(tiny)) == 3); assert(strcmp(tiny, "\xef\xbf\xbd") == 0);
     s = "\xef\xbb\xbf" "Chapter 1\r\nx\xff\nChapter 2\r\ny";
     write_bytes(s, strlen(s)); assert(book_open(path) == ESP_OK); assert(book_chapter_count() == 2);
-    assert(book_chapter_load(0, &out, &len) == ESP_OK);
-    assert(strcmp(out, "Chapter 1\r\nx\xef\xbf\xbd\n") == 0); free(out);
+    assert(book_chapter_load_flow(0, &out) == ESP_OK);
+    assert(strcmp(out.utf8, "Chapter 1\r\nx\xef\xbf\xbd\n") == 0);
+    check_txt_stream(0, &out, false); html_text_free(&out);
     assert(book_chapter_title(0, tiny, sizeof(tiny)) == ESP_ERR_INVALID_SIZE);
-    assert(book_chapter_load(99, &out, &len) == ESP_ERR_INVALID_ARG); assert(!out && !len); book_close();
+    assert(book_chapter_load_flow(99, &out) == ESP_ERR_INVALID_ARG); assert(!out.utf8 && !out.len); book_close();
     large = malloc(70000); assert(large); memset(large, 'a', 65535);
     memcpy(large + 65535, "中\n", 4); write_bytes(large, 65539); roundtrip(large, 65539);
     large[65535] = (char)0xd6; large[65536] = (char)0xd0; large[65537] = '\n';
     write_bytes(large, 65538); assert(book_open(path) == ESP_OK);
-    assert(book_chapter_load(0, &out, &len) == ESP_OK); assert(len == 65539);
-    assert(!memcmp(out + 65535, "中\n", 4)); free(out); free(large); book_close();
+    assert(book_chapter_load_flow(0, &out) == ESP_OK); assert(out.len == 65539);
+    assert(!memcmp(out.utf8 + 65535, "中\n", 4));
+    check_txt_stream(0, &out, true); check_txt_stream(0, &out, false);
+    html_text_free(&out); free(large); book_close();
     s = "preface\nChapter 1\nbody\nChapter 2\nend";
     write_bytes(s, strlen(s)); roundtrip(s, strlen(s));
     write_bytes("", 0); assert(book_open(path) == ESP_OK); assert(book_chapter_count() == 1); book_close();
@@ -224,15 +281,16 @@ int main(int argc, char **argv) {
         assert(book_kind() == (epub ? BOOK_KIND_EPUB : BOOK_KIND_TXT));
         size_t sum = 0;
         for (size_t i = 0; i < book_chapter_count(); ++i) {
-            assert(book_chapter_load(i, &out, &len) == ESP_OK); assert(out[len] == 0);
-            html_text_t blocks = {0}; assert(book_chapter_load_blocks(i, &blocks) == ESP_OK);
-            assert(blocks.len == len && !memcmp(blocks.utf8, out, len));
-            assert(epub ? blocks.blocks != NULL && blocks.count > 0 : blocks.blocks == NULL && blocks.count == 0);
+            html_text_t blocks = {0}; assert(book_chapter_load_flow(i, &blocks) == ESP_OK);
+            assert(blocks.utf8[blocks.len] == 0);
+            if (!epub) check_txt_stream(i, &blocks, false);
+            sum += blocks.len;
+            assert(epub ? blocks.slice_blocks != NULL && blocks.count > 0 : blocks.slice_blocks == NULL && blocks.count == 0);
             if (strstr(argv[a], "河边记事_图文.epub")) {
                 assert(blocks.image_count == 60);
                 size_t images = 0;
-                for (size_t b = 0; b < blocks.count; ++b) if (blocks.blocks[b].image >= 0) {
-                    int image = blocks.blocks[b].image;
+                for (size_t b = 0; b < blocks.count; ++b) if ((fixture_style(&blocks,b).art-1) >= 0) {
+                    int image = (fixture_style(&blocks,b).art-1);
                     assert(image < (int)blocks.image_count);
                     unsigned width = 0, height = 0;
                     assert(book_chapter_image_dimensions(i, blocks.images[image], &width, &height) == ESP_OK);
@@ -251,7 +309,6 @@ int main(int argc, char **argv) {
             if (title[0]) {
                 assert(book_chapter_title_cached(i, cached, sizeof(cached)) == ESP_OK && !strcmp(cached, title));
             }
-            sum += len; free(out);
         }
         printf("fixture %s: %zu chapters, %zu UTF-8 bytes\n", argv[a], book_chapter_count(), sum);
         book_close();

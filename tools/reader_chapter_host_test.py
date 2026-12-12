@@ -4,6 +4,7 @@ English: Use real parsing, chapter transactions and sessions to verify candidate
 """
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +29,7 @@ static esp_err_t read_error, title_error;
 static book_kind_t kind = BOOK_KIND_EPUB;
 static const char *html, *css_text, *title, *expected_anchor;
 static size_t expected_source, expected_chapter;
+static reader_position_t expected_origin;
 static const html_run_t *layout_runs;
 static const html_link_t *layout_links;
 static const char *layout_text;
@@ -75,13 +77,13 @@ esp_err_t book_chapter_title(size_t chapter, char *out, size_t cap) {
     if (title_error) return title_error;
     snprintf(out, cap, "%s", title); return ESP_OK;
 }
-esp_err_t book_chapter_load_blocks_target(size_t chapter, const char *anchor,
+esp_err_t book_chapter_load_flow_target(size_t chapter, const char *anchor,
                                          size_t source, size_t *offset, html_text_t *out) {
     assert(!locked && chapter == expected_chapter && anchor == expected_anchor);
-    assert(source == expected_source && session.position.chapter == 7 && session.position.page == 3);
+    assert(source == expected_source && session.position.chapter == expected_origin.chapter && session.position.page == expected_origin.page);
     if (read_error) return read_error;
     html_font_map_t fonts = {.resolve = resolve_font};
-    return html_to_blocks_with_css_target(html, strlen(html), css_text,
+    return html_to_flow_with_css_target(html, strlen(html), css_text,
                                          css_text ? strlen(css_text) : 0, &fonts,
                                          anchor, source, offset, out);
 }
@@ -95,14 +97,18 @@ void book_layout_set_image_dims(book_layout_image_dims_fn fn, void *ctx) {
     assert(!fn && !ctx); image_content = NULL;
 }
 void book_layout_free(void) { layout_text = NULL; }
-bool book_layout_build_blocks(const char *text, size_t len, const blk_t *table,
-                              size_t count, EpdRect rect, int px) {
-    (void)len; (void)table; (void)count;
+size_t book_layout_page_count(void) { assert(locked && layout_text); return 4; }
+size_t book_layout_page_for_offset(size_t offset) { assert(locked && layout_text); return offset ? 1 : 0; }
+bool book_layout_build_doc(const struct re_doc *doc, uint16_t fragment, const html_text_t *chapter, EpdRect rect, int px) {
+    assert(!doc && fragment == 0);
+    const char *text=chapter->utf8;
     assert(locked && !prefetch_borrowed && rect.height == 900 && px == 59);
     assert(image_content && text == image_content->utf8);
     assert(layout_runs == image_content->runs && layout_links == image_content->links);
     if (rollback_step) {
-        assert(rollback_step == 2 && text == session.content.utf8 && live == initial_live);
+        assert(rollback_step == 1 && text == session.content.utf8 && live == initial_live);
+        assert(!active_candidate->content.utf8 && !active_candidate->content.images);
+        rollback_step = 2;
     }
     ++builds; layout_text = text;
     if (build_failures) { --build_failures; layout_text = NULL; return false; }
@@ -118,245 +124,45 @@ static void restore_images(void *ctx) {
     assert(active_candidate->content.utf8);
     image_content = &session.content; rollback_step = 1;
 }
-static void restore_lead(void *ctx) {
-    assert(ctx == &session && locked && rollback_step == 1 && live == initial_live);
-    assert(!active_candidate->content.utf8 && !active_candidate->content.images);
-    rollback_step = 2;
-}
 static reader_chapter_result_t apply(reader_chapter_t *candidate) {
+    const reader_position_t origin = session.position;
+    const size_t page = candidate->last_page ? 3 : candidate->landing ? 1 : 0;
     active_candidate = candidate; candidate_live = live; rollback_step = 0;
     // 页面先交还预绘，再应用候选布局上下文。/ The page joins prefetch before applying candidate layout context.
     locked = true; prefetch_borrowed = false; image_content = &candidate->content;
-    reader_chapter_rollback_t rollback = {&session, restore_images, restore_lead};
+    reader_chapter_rollback_t rollback = {&session, restore_images};
     reader_chapter_result_t result = reader_chapter_apply_locked(&session, candidate,
                                                  (EpdRect){0, 0, 684, 900}, 59, &rollback);
-    assert(session.position.chapter == 7 && session.position.page == 3);
+    if (result == READER_CHAPTER_APPLIED)
+        assert(session.position.chapter == candidate->fragment && session.position.page == page);
+    else
+        assert(session.position.chapter == origin.chapter && session.position.page == origin.page);
     locked = false; return result;
 }
-static reader_chapter_t read_candidate_styled(bool book_styles, bool images_visible) {
+static reader_chapter_t read_candidate(void) {
+    expected_origin = session.position;
     reader_chapter_t candidate = {0}; prefetch_borrowed = true;
-    assert(reader_chapter_read_styled(&candidate, expected_chapter, expected_anchor, expected_source,
-                                      900, 294, book_styles, images_visible) == ESP_OK);
+    assert(reader_chapter_read_source(&candidate, expected_chapter, expected_anchor, expected_source) == ESP_OK);
     return candidate;
 }
-static reader_chapter_t read_candidate(void) {
-    return read_candidate_styled(true, true);
-}
 static void heading_cases(void) {
-    html = "<h1>第一章</h1><h2>出发</h2><p id='a'>正文</p>"; title = "第一章： 出发";
+    html = "<h1>第一章</h1><h2>出发</h2><p id='a'><a href='#a'>正文</a></p>";
+    title = "第一章： 出发";
     reader_chapter_t c = read_candidate();
-    assert(!strcmp(c.heading, "出发") && !strcmp(c.label, "第一章"));
-    assert(c.lead_skip == c.content.blocks[2].offset && c.lead_height == 294);
+    assert(!strcmp(c.display_title,"出发") && !strcmp(c.display_label,"第一章") && !strcmp(c.toc_title,title));
+    assert(!strcmp(c.content.utf8,"第一章\n出发\n正文") && c.content.count==3 && c.content.link_count==1);
+    assert(c.content.links[0].offset==c.content.slice_blocks[2].start);
     html_text_free(&c.content);
-    html = "<h1>第一章</h1><h2>出发<a class='duokan-footnote' href='#fo1'><img src='n.png'/></a></h2><p>正文</p>";
-    c = read_candidate(); assert(!c.lead_skip && !c.lead_height && c.content.link_count == 1);
-    assert(!strcmp(c.content.utf8, "第一章\n出发[1]\n正文"));
-    // 关闭书内样式时仍保留带图片脚注的原文题头，不吞掉可点热区。
-    // Keep authored headings with image footnotes even when book styles are off.
-    reader_chapter_lead_t lead = {0};
-    reader_chapter_resolve_lead(&c.content, c.toc_title, false, true, 900, 294, &lead);
-    assert(!lead.lead_skip && !lead.lead_height);
-    html_text_free(&c.content);
-    html = "<h1>引言</h1><p>正文</p>";
-    c = read_candidate(); assert(c.lead_skip == 0 && c.lead_height == 294); html_text_free(&c.content);
-    html = "<h1>第一章</h1><img src='a.png'><p>正文</p>";
-    c = read_candidate(); assert(!c.lead_skip && !c.lead_height);
-    // 关闭书内样式时，标题后紧跟插图/分隔图不再清零题头，插图顺排在题头下方。
-    // With book styles off, a post-heading illustration/divider no longer kills the heading band.
-    reader_chapter_resolve_lead(&c.content, c.toc_title, false, true, 900, 294, &lead);
-    assert(lead.lead_skip == c.content.blocks[1].offset && lead.lead_height == 294);
-    html_text_free(&c.content);
-    // 章首装饰图 + h3<br/> 标题（典型精排 EPUB/AZW3/MOBI）：关闭书内样式时折叠装饰图与原文标题并启用标题样式。
-    // Leading decorative banner + split h3 heading: uniform mode folds banner and heading and enables the band.
-    title = "第001章 初生";
-    html = "<div class='top'><img role='presentation' src='../Images/top1.png'/></div>"
-           "<h3 class='head'><span class='num'>第001章</span><br/>初生</h3><p>正文第一段</p>";
-    c = read_candidate_styled(true, true);
-    assert(!c.lead_skip && !c.lead_height);
-    reader_chapter_resolve_lead(&c.content, c.toc_title, false, true, 900, 294, &lead);
-    assert(c.content.blocks[0].decorative_image && !c.content.blocks[0].css_background);
-    assert(!strcmp(lead.label, "第001章") && !strcmp(lead.heading, "初生"));
-    assert(lead.lead_skip == c.content.blocks[3].offset && lead.lead_height == 294);
-    // 开启隐藏插图（含夜间模式）时，即使保留书内样式也能跳过隐藏首图并启用标题样式。
-    // With hidden images (including night mode), skip hidden leading images even when book styles are on.
-    reader_chapter_resolve_lead(&c.content, c.toc_title, true, false, 900, 294, &lead);
-    assert(lead.lead_skip == c.content.blocks[3].offset && lead.lead_height == 294);
-    // 重新开启书内样式与插图后可即时恢复原有状态。/ Re-enabling book styles restores original lead.
-    reader_chapter_resolve_lead(&c.content, c.toc_title, true, true, 900, 294, &lead);
-    assert(!lead.lead_skip && !lead.lead_height);
-    html_text_free(&c.content);
-    // CSS body background-image 注入的卷扉页底图：关闭书内样式时忽略底图并渲染卷标题样式。
-    // Volume divider with CSS body background-image: uniform mode ignores the backdrop and renders the title band.
-    title = "第一卷 萌芽";
-    css_text = "body.qmp4 { background-image: url('../Images/vol.jpg'); }";
-    html = "<body class='qmp4'><h2 class='head'>第一卷 萌芽</h2><div class='content'></div></body>";
-    c = read_candidate_styled(true, true);
-    assert(c.content.blocks[0].image == 0 && c.content.blocks[0].css_background);
-    assert(!c.lead_skip && !c.lead_height);
-    reader_chapter_resolve_lead(&c.content, c.toc_title, false, true, 900, 294, &lead);
-    assert(!strcmp(lead.label, "第一卷") && !strcmp(lead.heading, "萌芽"));
-    assert(lead.lead_skip == c.content.len && lead.lead_height == 294);
-    html_text_free(&c.content);
-    css_text = NULL;
-    // 封面页与纯插图页/无标题插图开篇：关闭书内样式也不得吞图或盖题头。
-    // Cover, illustration-only and untitled illustration-first pages must never lose their image.
-    title = "封面";
-    html = "<div><svg><image href='../Images/cover.webp'/></svg></div>";
-    c = read_candidate_styled(false, true);
-    assert(!c.lead_skip && !c.lead_height);
-    html_text_free(&c.content);
-    html = "<img src='scene.jpg'/><p>韩萧醒来，环顾四周。</p>";
-    title = "第001章 初生";
-    c = read_candidate_styled(false, true);
-    assert(!c.lead_skip && !c.lead_height);
-    html_text_free(&c.content);
-    // 匹配题头也不能把真实图片误认成装饰（包括同名图片或空 alt）。
-    // A matching heading cannot turn a real image into artwork to fold, even with the same name or empty alt.
-    html = "<div class='top'><img alt='' src='../Images/top1.png'/></div>"
-           "<h3>第001章 初生</h3><p>正文</p>";
-    c = read_candidate_styled(false, true);
-    assert(!c.content.blocks[0].decorative_image && c.lead_start == c.content.blocks[1].offset);
-    assert(c.lead_skip == c.content.blocks[2].offset && c.lead_height == 294);
-    html_text_free(&c.content);
-    html = "<img role='none' src='banner.png'/><img src='plate.jpg'/><h3>第001章 初生</h3><p>正文</p>";
-    c = read_candidate_styled(false, true);
-    assert(c.content.blocks[0].decorative_image && !c.content.blocks[1].decorative_image);
-    assert(c.lead_start == c.content.blocks[2].offset && c.lead_skip == c.content.blocks[3].offset);
-    assert(c.lead_height == 294);
-    html_text_free(&c.content);
-    html = "<a href='#plate'><img role='presentation' src='plate.jpg'/></a><h3>第001章 初生</h3><p>正文</p>";
-    c = read_candidate_styled(false, true);
-    assert(!c.content.blocks[0].decorative_image && c.lead_start == c.content.blocks[1].offset);
-    assert(c.lead_skip == c.content.blocks[2].offset && c.lead_height == 294);
-    html_text_free(&c.content);
-    // 隐藏插图下的纯插图页不预留题头，确保跨章跳过路径仍可识别。
-    // Image-only chapter with hidden images reserves nothing so chapter-skip still detects it.
-    html = "<img src='plate.jpg'/>";
-    c = read_candidate_styled(false, false);
-    assert(!c.lead_skip && !c.lead_height);
-    html_text_free(&c.content);
-    // h4-h6 与普通 <p>/<div> 标题在关闭书内样式时折叠，跨 EPUB/MOBI/AZW3 生效且不误吞正文首段。
-    // h4-h6 and plain <p>/<div> titles fold in uniform mode across EPUB/MOBI/AZW3 without swallowing prose.
-    book_kind_t rich_kinds[] = {BOOK_KIND_EPUB, BOOK_KIND_MOBI, BOOK_KIND_AZW3};
-    for (size_t k = 0; k < 3; ++k) {
-        kind = rich_kinds[k];
-        title = "第001章 初生";
-        html = "<h4>第001章 初生</h4><p>正文</p>";
-        c = read_candidate_styled(false, true);
-        assert(c.lead_skip == c.content.blocks[1].offset && c.lead_height == 294);
-        html_text_free(&c.content);
-        html = "<p class='t'>第001章：初生</p><p>正文</p>";
-        c = read_candidate_styled(false, true);
-        assert(c.lead_skip == c.content.blocks[1].offset && c.lead_height == 294);
-        html_text_free(&c.content);
-        html = "<p>第001章</p><p>初生</p><p>正文</p>";
-        c = read_candidate_styled(false, true);
-        assert(c.lead_skip == c.content.blocks[2].offset && c.lead_height == 294);
-        html_text_free(&c.content);
-        html = "<p><a href='#ch1'>第001章 初生</a></p><p>正文</p>";
-        c = read_candidate_styled(false, true);
-        assert(c.lead_skip == 0 && c.lead_height == 294);
-        html_text_free(&c.content);
-        title = "Dawn";
-        html = "<h1>Dawn</h1><p>Dawn.</p><p>She woke.</p>";
-        c = read_candidate_styled(false, true);
-        assert(c.lead_skip == c.content.blocks[1].offset && c.lead_height == 294);
-        html_text_free(&c.content);
-        html = "<h1>Dawn</h1><h2 id='section'>Dawn at Sea</h2><p>She woke.</p>";
-        c = read_candidate_styled(false, true);
-        assert(c.lead_skip == c.content.blocks[1].offset && c.lead_height == 294);
-        html_text_free(&c.content);
-        html = "<h3>Dawn<sup><a epub:type='noteref' href='#note'>[1]</a></sup></h3><p id='note'>Explanation.</p>";
-        c = read_candidate_styled(false, true);
-        assert(c.content.link_count == 1 && !c.content.links[0].image_noteref);
-        assert(!c.lead_skip && !c.lead_height);
-        html_text_free(&c.content);
-        title = "第001章 初生";
-        html = "<h2>第001章</h2><h4 id='section'>初生</h4><p>正文</p>";
-        c = read_candidate_styled(false, true);
-        assert(c.lead_skip == c.content.blocks[1].offset && c.lead_height == 294);
-        html_text_free(&c.content);
-        title = "Dusk";
-        html = "<h1>Dusk</h1><h4>Dusk patrol: a coded signal</h4><p>She woke.</p>";
-        c = read_candidate_styled(false, true);
-        assert(c.lead_skip == c.content.blocks[1].offset && c.lead_height == 294);
-        html_text_free(&c.content);
-        title = "第001章 初生";
-        html = "<h2>第001章</h2><p>初生</p><p>初生。</p>";
-        c = read_candidate_styled(false, true);
-        assert(c.lead_skip == c.content.blocks[2].offset && c.lead_height == 294);
-        html_text_free(&c.content);
-        title = "Dawn";
-        html = "<p>Dawn broke over the bay.</p><p>She woke.</p>";
-        c = read_candidate_styled(false, true);
-        assert(!c.lead_skip && c.lead_height == 294);
-        html_text_free(&c.content);
-        title = "Run";
-        html = "<p>Run.</p><p>He bolted out of the house.</p>";
-        c = read_candidate_styled(false, true);
-        assert(!c.lead_skip && c.lead_height == 294);
-        html_text_free(&c.content);
-        html = "<p>— Run</p><p>He bolted out of the house.</p>";
-        c = read_candidate_styled(false, true);
-        assert(!c.lead_skip && c.lead_height == 294);
-        html_text_free(&c.content);
-        title = "Nowhere";
-        html = "<p>Now here</p><p>Then there, then home.</p>";
-        c = read_candidate_styled(false, true);
-        assert(!c.lead_skip && c.lead_height == 294);
-        html_text_free(&c.content);
-        title = "Now here";
-        html = "<p>Now　here</p><p>Then there, then home.</p>";
-        c = read_candidate_styled(false, true);
-        assert(c.lead_skip == c.content.blocks[1].offset && c.lead_height == 294);
-        html_text_free(&c.content);
-        title = "Run";
-        html = "<p>Run</p><p>He bolted out of the house.</p>";
-        c = read_candidate_styled(false, true);
-        assert(c.lead_skip == c.content.blocks[1].offset && c.lead_height == 294);
-        html_text_free(&c.content);
-        title = "第一章 Run";
-        html = "<h2>第一章</h2><p>Run.</p><p>He bolted out of the house.</p>";
-        c = read_candidate_styled(false, true);
-        assert(c.lead_skip == c.content.blocks[1].offset && c.lead_height == 294);
-        html_text_free(&c.content);
-        title = "Dawn";
-        html = "<nav epub:type='toc'><h4>Dawn</h4><p><a href='#main'>Dawn</a></p></nav>"
-               "<h1 id='main'>Dawn</h1><p>Main text.</p>";
-        c = read_candidate_styled(false, true);
-        assert(c.content.count == 4 && c.content.blocks[0].auxiliary && c.content.blocks[1].auxiliary);
-        assert(!c.content.blocks[2].auxiliary && c.content.link_count == 1);
-        assert(c.content.links[0].offset < c.lead_start && c.lead_start == c.content.blocks[2].offset);
-        assert(c.lead_skip == c.content.blocks[3].offset && c.lead_height == 294);
-        html_text_free(&c.content);
-        html = "<nav epub:type='toc'><h4>Dawn</h4></nav><p>Ordinary body.</p>";
-        c = read_candidate_styled(false, true);
-        assert(!c.lead_skip && !c.lead_height && c.content.blocks[0].auxiliary);
-        html_text_free(&c.content);
-        title = "Across the Bay";
-        html = "<p>the Bay</p><p>She woke.</p>";
-        c = read_candidate_styled(false, true);
-        assert(!c.lead_skip && c.lead_height == 294);
-        html_text_free(&c.content);
-        title = "第005章 轻装动力臂";
-        html = "<p>韩萧看着桌上的轻装动力臂，陷入沉思。</p>";
-        c = read_candidate_styled(false, true);
-        assert(c.lead_skip == 0 && c.lead_height == 294);
-        html_text_free(&c.content);
-    }
-    kind = BOOK_KIND_EPUB; title = "第一章： 出发";
-    html = "<h1>出发</h1><h1>出发</h1><h1>出发</h1><h1>出发</h1><h1>出发</h1>";
-    c = read_candidate(); assert(c.lead_skip == c.content.blocks[4].offset); html_text_free(&c.content);
-    html = "<p>正文</p>"; title_error = ESP_ERR_NOT_FOUND;
-    c = read_candidate(); assert(!strcmp(c.heading, "第 10 节")); html_text_free(&c.content);
-    title_error = ESP_OK; kind = BOOK_KIND_TXT;
-    c = read_candidate(); assert(!*c.heading && !c.lead_height && !c.lead_skip); html_text_free(&c.content);
-    kind = BOOK_KIND_EPUB; title = "第一章： 出发"; html = "";
-    c = read_candidate(); assert(!c.lead_height && !*c.heading); html_text_free(&c.content);
-    html = "<p>正文</p>";
-    c = (reader_chapter_t){0};
-    assert(reader_chapter_read(&c, expected_chapter, NULL, SIZE_MAX, 294, 294) == ESP_OK);
-    assert(!c.lead_height); html_text_free(&c.content);
+    title="第001卷、　潮汐";
+    c=read_candidate();assert(!strcmp(c.display_title,"潮汐") && !strcmp(c.display_label,"第001卷") && !strcmp(c.toc_title,title));
+    assert(!strcmp(c.content.utf8,"第一章\n出发\n正文"));html_text_free(&c.content);
+    title="第002章";
+    c=read_candidate();assert(!strcmp(c.display_title,title));html_text_free(&c.content);
+    title_error=ESP_ERR_NOT_FOUND;
+    c=read_candidate();assert(!strcmp(c.display_title,"第 10 节"));html_text_free(&c.content);
+    title_error=ESP_OK;kind=BOOK_KIND_TXT;
+    c=read_candidate();assert(!*c.display_title && !*c.toc_title);html_text_free(&c.content);
+    kind=BOOK_KIND_EPUB;title="第一章： 出发";
 }
 int main(void) {
     assert(reader_session_open(&session, "test.epub") == ESP_OK);
@@ -371,16 +177,17 @@ int main(void) {
     initial_live = live;
     char *old_text = session.content.utf8;
     unsigned old_builds = builds, old_excerpts = excerpts;
+    expected_origin = session.position;
     read_error = ESP_FAIL;
     reader_chapter_t failed = {0};
-    assert(reader_chapter_read(&failed, 9, NULL, SIZE_MAX, 900, 294) == ESP_FAIL);
+    assert(reader_chapter_read_source(&failed, 9, NULL, SIZE_MAX) == ESP_FAIL);
     assert(session.content.utf8 == old_text && live == initial_live && builds == old_builds);
     read_error = ESP_OK;
     // 逐个击中真实解析分配点，失败输出与原会话都不得泄漏。/ Fail each real parser allocation without leaking output or the old session.
     unsigned oom_cases = 0;
     for (int failure = 0; failure < 80; ++failure) {
         html_test_fail_after = failure; failed = (reader_chapter_t){0};
-        esp_err_t error = reader_chapter_read(&failed, 9, NULL, SIZE_MAX, 900, 294);
+        esp_err_t error = reader_chapter_read_source(&failed, 9, NULL, SIZE_MAX);
         if (error == ESP_OK) { html_text_free(&failed.content); break; }
         assert(error == ESP_ERR_NO_MEM && !failed.content.utf8); ++oom_cases;
         assert(live == initial_live && session.content.utf8 == old_text);
@@ -388,7 +195,7 @@ int main(void) {
     html_test_fail_after = -1; assert(oom_cases > 5);
     expected_anchor = "a";
     reader_chapter_t candidate = read_candidate();
-    assert(candidate.anchor_offset == candidate.content.blocks[1].offset);
+    assert(candidate.anchor_offset == candidate.content.slice_blocks[1].start);
     expected_anchor = NULL; expected_source = 35;
     reader_chapter_t source_target = read_candidate(); html_text_free(&source_target.content);
     expected_source = SIZE_MAX;
@@ -415,7 +222,125 @@ int main(void) {
         assert(apply(&candidate) == READER_CHAPTER_APPLIED && live == initial_live);
         reader_session_close(&session); reader_session_close(&session); assert(!live && !blocks);
     }
-    printf("PASS: heading folding/image-first/TXT, anchor/source targets, %u parser OOM paths, rollback order, failed candidate isolation and 100 zero-allocation exits\n", oom_cases);
+    printf("PASS: display-only headings/TXT, anchor/source targets, %u parser OOM paths, rollback order, failed candidate isolation and 100 zero-allocation exits\n", oom_cases);
+}
+'''
+
+NATIVE = r'''
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "reader_chapter.h"
+#include "reader_session_layout.h"
+#include "book_layout.h"
+#include "book_source_internal.h"
+#include "reader_engine/re_css.h"
+#include "settings.h"
+
+static reader_session_t session;
+static const EpdRect body={0,0,684,900};
+static const char *old;
+static struct book_slice_history *receipt;
+static char *replacement;
+static unsigned builds, lookups, restores;
+static bool fail_flat, fail_restore, replay_enabled;
+static enum { NONE, SLICE, FLAT } layout;
+
+esp_err_t book_open(const char *path) { assert(*path); return ESP_OK; }
+void book_close(void) { assert(layout==NONE && !replay_enabled); }
+bool book_is_epub_comic(void) { return false; }
+const re_doc_t *book_active_doc(void) { return NULL; }
+const re_doc_t *book_active_hybrid_doc(void) { return NULL; }
+const char *book_active_font_family(unsigned slot) { (void)slot; return NULL; }
+uint32_t re_css_family_key(const char *s,size_t n) { (void)s; (void)n; abort(); }
+uint8_t app_settings_book_title_style(void) { return APP_BOOK_TITLE_STYLE_ORIGINAL; }
+uint8_t app_settings_book_title_size(void) { return 0; }
+void book_layout_enable_replay_bank(bool enabled) {
+    assert(layout==NONE && enabled!=replay_enabled); replay_enabled=enabled;
+}
+void book_layout_set_native_heading(uint8_t style,uint8_t px) { assert(!style && !px); }
+void book_layout_set_native_face(unsigned slot,uint32_t key) { assert(slot && !key); }
+void book_layout_set_runs(const html_run_t *runs,size_t count) { assert(!runs && !count); }
+void book_layout_set_links(const html_link_t *links,size_t count) { assert(!links && !count); }
+void book_layout_set_image_dims(book_layout_image_dims_fn fn,void *ctx) { assert(!fn && !ctx); }
+void book_layout_free(void) { layout=NONE; }
+void html_text_free(html_text_t *text) { free(text->utf8); *text=(html_text_t){0}; }
+void html_text_prepare_slice_proof(html_text_t *text) { (void)text; abort(); }
+
+static void check_origin(void) {
+    assert(replay_enabled && session.sliced && session.slice==2 && session.slice_history==receipt && session.slice_meta.len==25);
+    assert(session.position.chapter==7 && session.position.page==3);
+}
+esp_err_t book_layout_prove_history(const re_doc_t *doc,uint16_t fragment,html_text_t *meta,
+    struct book_slice_history **receipt) {
+    assert(!doc && fragment==8 && !meta->utf8 && !*receipt);
+    check_origin();
+    return ESP_ERR_NOT_SUPPORTED;
+}
+bool book_layout_build_hybrid_doc(const re_doc_t *doc,const re_doc_t *alt,uint16_t fragment,
+                                  const html_text_t *text,EpdRect rect,int px) {
+    assert(!doc && !alt && fragment==8 && !strcmp(text->utf8,"new fragment") && rect.height==900 && px==59);
+    check_origin(); ++builds; layout=FLAT; return true;
+}
+esp_err_t book_layout_build_slice_history(const re_doc_t *doc,uint16_t fragment,uint32_t slice,const re_xpointer_t *target,
+    const html_text_t *legacy,size_t old_offset,EpdRect rect,int px,html_text_t *out,size_t *page,struct book_slice_history **history) {
+    assert(history && *history==receipt);
+    assert(layout==NONE && restores==1 && !doc && fragment==7 && slice==2 && !target && old_offset==SIZE_MAX);
+    assert(rect.height==900 && px==59 && legacy && !legacy->utf8 && legacy->len==25);
+    check_origin();
+    replacement=strdup(old);
+    assert(replacement && replacement!=old);
+    *out=(html_text_t){.utf8=replacement,.len=strlen(replacement)};
+    *page=0; layout=SLICE; return ESP_OK;
+}
+bool book_layout_slice_info(uint32_t *slice,uint32_t *count,uint32_t *base) {
+    assert(layout==SLICE && slice && !count && !base); *slice=2; return true;
+}
+size_t book_layout_page_count(void) { assert(layout==FLAT); return 5; }
+size_t book_layout_page_for_offset(size_t offset) { assert(layout==FLAT && offset==6); ++lookups; return 2; }
+bool book_layout_prepare_page(size_t page) {
+    check_origin();
+    if (layout==FLAT) { assert(page==2 && !restores && session.content.utf8==old); return !fail_flat; }
+    assert(layout==SLICE && page==3 && restores==1 && session.content.utf8==replacement);
+    return !fail_restore;
+}
+static void restore_images(void *ctx) {
+    assert(ctx==&session && layout==NONE && restores==0 && session.content.utf8==old);
+    check_origin(); ++restores;
+}
+
+int main(void) {
+    assert(reader_session_open(&session,"sliced.epub")==ESP_OK);
+    session.content=(html_text_t){.utf8=strdup("old local body"),.len=14};
+    session.slice_meta.len=25;
+    old=session.content.utf8; receipt=session.slice_history=malloc(1);
+    assert(old && receipt);
+    session.position=(reader_position_t){7,3};
+    session.layout_owned=session.sliced=true; session.slice=2; layout=SLICE;
+    size_t unchanged_page=SIZE_MAX;
+    assert(reader_session_load_slice(&session,8,BOOK_LAYOUT_PROVE_FIRST,NULL,0,NULL,body,59,&unchanged_page)==ESP_ERR_NOT_SUPPORTED);
+    assert(unchanged_page==SIZE_MAX && layout==SLICE && session.content.utf8==old);
+    check_origin();
+    const reader_chapter_rollback_t rollback={&session,restore_images};
+    for (unsigned i=0;i<3;++i) {
+        reader_chapter_t candidate={.fragment=8,.landing=6,.content={.utf8=strdup("new fragment"),.len=12}};
+        fail_flat=i<2; fail_restore=i==1; restores=0;
+        const reader_chapter_result_t result=reader_chapter_apply_locked(&session,&candidate,body,59,&rollback);
+        assert(!candidate.content.utf8 && builds==i+1 && lookups==builds);
+        if (fail_flat) {
+            assert(result==(fail_restore?READER_CHAPTER_LOST_LAYOUT:READER_CHAPTER_RESTORED));
+            assert(restores==1 && session.content.utf8==replacement && !strcmp(replacement,"old local body"));
+            check_origin(); old=replacement;
+        } else {
+            assert(result==READER_CHAPTER_APPLIED && !restores && layout==FLAT);
+            assert(!session.sliced && !session.slice && !session.slice_history && !session.slice_meta.len && !strcmp(session.content.utf8,"new fragment"));
+            assert(session.position.chapter==8 && session.position.page==2);
+        }
+    }
+    reader_session_close(&session);
+    assert(!session.content.utf8 && !session.slice_history && !session.slice_meta.len);
+    puts("PASS: flat page materialization rollback preserves exact slice, old coordinates and page; valid target commits once");
 }
 '''
 
@@ -430,11 +355,21 @@ with tempfile.TemporaryDirectory() as directory:
              "-I" + str(ROOT / "tools/book_source_host_stubs"),
              "-I" + str(ROOT / "tools/book_layout_stubs")]
     objects = []
-    for name in ("html_text", "reader_session", "reader_chapter"):
-        obj = folder / (name + ".o")
+    for source in ["main/book/html_text.c", "main/reader_engine/re_css_lex.c", "main/reader_engine/re_css_match.c", "main/book/reader_session.c", "main/book/reader_chapter.c",
+                   "main/reader_engine/re_legacy_text.c", "main/reader_engine/re_utf8_scalar.c"]:
+        obj = folder / (Path(source).stem + ".o")
         subprocess.run(flags + ["-Dmalloc=tracked_malloc", "-Drealloc=tracked_realloc",
-                                "-Dfree=tracked_free", "-c", str(ROOT / "main/book" / (name + ".c")),
+                                "-Dfree=tracked_free", "-c", str(ROOT / source),
                                 "-o", str(obj)], check=True)
         objects.append(str(obj))
     subprocess.run(flags + [str(test), *objects, "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
+
+    native, native_binary = folder / "native.c", folder / "native"
+    native.write_text(NATIVE)
+    gc = "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections"
+    subprocess.run(flags + ["-DREADER_NATIVE_TEXT_HOST", "-ffunction-sections", "-fdata-sections", gc,
+                            *["-I" + str(ROOT / f"main{suffix}") for suffix in ("", "/font", "/settings")],
+                            str(ROOT / "main/book/reader_session.c"), str(ROOT / "main/book/reader_chapter.c"),
+                            str(native), "-o", str(native_binary)], check=True)
+    subprocess.run([str(native_binary)], check=True)
