@@ -21,6 +21,8 @@ esp_err_t usb_storage_stop(void) {
 }
 bool usb_storage_active(void) { return test_usb_active; }
 bool usb_storage_connected(void) { return test_usb_active; }
+// 此夹具只模拟稳定的总线连接；枚举抖动由 USB 服务测试覆盖。/ Simulate stable attachment here; the USB service suite covers enumeration bounce.
+bool usb_storage_poll_connected(int64_t now_ms) { (void)now_ms; return test_usb_active; }
 static void tap(app_ctx_t* ctx, EpdRect rect) {
     ui_gesture_event_t ev = {.type = UI_GESTURE_PRESS, .x0 = rect.x + 2, .y0 = rect.y + 2, .x = rect.x + 2, .y = rect.y + 2};
     app_redraw_t pressed = on_gesture(ctx, &ev);

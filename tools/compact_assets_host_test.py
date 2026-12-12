@@ -38,11 +38,13 @@ def fixtures():
                 start += take
             raw.extend(row)
         assert start == end
-    # 既有图标分段校验；三个新设置图标各自锁定，禁止连带更新旧摘要。
-    # Keep the existing digest slices and pin each new Settings icon separately.
+    # Wi-Fi 掩模与固定 SVG 重新同步，单独校验；其余旧图标保留独立基线。
+    # Pin the regenerated Wi-Fi mask separately from the otherwise unchanged legacy icons.
     mask_bytes = 72 * 36
     assert len(raw) == 56 * mask_bytes
-    assert hashlib.sha256(raw[:51 * mask_bytes]).hexdigest() == '2659b226c7b217955403cf98f49c9d948420c299f01ba38c83dd4c2240fb0d11'
+    assert hashlib.sha256(raw[7 * mask_bytes:8 * mask_bytes]).hexdigest() == '08e7b9df7d2b9c73e712896cb913d579e9f466575962f9d874480172ff4eb709'
+    unchanged = raw[:7 * mask_bytes] + raw[8 * mask_bytes:51 * mask_bytes]
+    assert hashlib.sha256(unchanged).hexdigest() == '8d11eda5d5a076c0b29161cc2625a08a7c8e4d3b6765b53dfb31fd07f998c658'
     assert hashlib.sha256(raw[51 * mask_bytes:52 * mask_bytes]).hexdigest() == '93506991fc7cd83a12e2bfbdf8492ec04876fa9bebc22a54f40586f4360ca84f'
     assert hashlib.sha256(raw[52 * mask_bytes:53 * mask_bytes]).hexdigest() == 'eec0301d044f83864caffbed723406cc5bb38078655f751465e9667f62b84f3e'
     settings_hashes = (
