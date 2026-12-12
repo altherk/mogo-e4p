@@ -275,9 +275,13 @@ static void fit_single_note(reader_footnote_ui_t *ui) {
     ui->body.y+=trim;
     ui->body.height-=trim;
 }
-static bool layout_note(reader_footnote_build_t *b,const re_css_t *css,const re_note_view_t *view,bool book_styles) {
+static bool layout_note(reader_footnote_build_t *b,const re_css_t *css,const re_note_view_t *view,uint16_t reader_px,bool book_styles) {
     reader_footnote_ui_t *ui=b->ui;
-    const re_css_prefs_t prefs={.book_style=book_styles,.font_px=32,.line_percent=150,.antialias=ui->fonts.antialias};
+    // 排版前锁定正文的九成字号，防止原书样式或嵌套小字再次缩小注释。
+    // Lock 90% of the reading size before pagination so CSS and nested small text cannot shrink notes again.
+    const unsigned px=(reader_px*9u+5u)/10u;
+    const re_css_prefs_t prefs={.book_style=book_styles,.force_size=true,.font_px=px<36?36:px>56?56:px,
+        .line_percent=150,.antialias=ui->fonts.antialias};
     re_css_styles_t *styles=NULL;
     if (re_css_compute(&ui->layout,css,view->dom,&prefs,&styles)!=ESP_OK) return false;
     const re_layout_geometry_t box={.width=(uint16_t)ui->body.width,.height=(uint16_t)ui->body.height,
@@ -287,7 +291,7 @@ static bool layout_note(reader_footnote_build_t *b,const re_css_t *css,const re_
 }
 
 static re_link_kind_t open_note(reader_footnote_ui_t *ui,const re_doc_t *doc,const re_dom_t *dom,
-    uint16_t fragment,uint16_t legacy,uint32_t link,uint32_t generation,int width,int height,bool book_styles,bool art,
+    uint16_t fragment,uint16_t legacy,uint32_t link,uint32_t generation,int width,int height,uint16_t reader_px,bool book_styles,bool art,
     const reader_native_fonts_t *fonts,const reader_footnote_art_t *io,re_xpointer_t *landing,bool compat) {
     if (!ui || !fonts || !landing || width<300 || height<340 || width>4096 || height>4096) return RE_LINK_MISSING;
     reader_footnote_ui_close(ui);
@@ -320,7 +324,7 @@ static re_link_kind_t open_note(reader_footnote_ui_t *ui,const re_doc_t *doc,con
         const re_doc_t rebased={.ops=&css_ops,.state=&b,.format=RE_DOC_EPUB};
         (void)re_css_add_dom(css,ui->resource_path[0]?&rebased:doc,b.fragment,note.view.dom);
     }
-    bool ready=layout_note(&b,css,&note.view,book_styles);
+    bool ready=layout_note(&b,css,&note.view,reader_px,book_styles);
     re_arena_reset(&rules);
     if (!ready) goto fail;
     if (ui->count==1) fit_single_note(ui);
@@ -333,9 +337,9 @@ fail:
 }
 
 re_link_kind_t reader_footnote_ui_open(reader_footnote_ui_t *ui,const re_doc_t *doc,const re_dom_t *dom,
-    uint16_t fragment,uint16_t legacy,uint32_t link,uint32_t generation,int width,int height,bool book_styles,bool art,
+    uint16_t fragment,uint16_t legacy,uint32_t link,uint32_t generation,int width,int height,uint16_t reader_px,bool book_styles,bool art,
     const reader_native_fonts_t *fonts,const reader_footnote_art_t *io,re_xpointer_t *landing) {
-    return open_note(ui,doc,dom,fragment,legacy,link,generation,width,height,book_styles,art,fonts,io,landing,false);
+    return open_note(ui,doc,dom,fragment,legacy,link,generation,width,height,reader_px,book_styles,art,fonts,io,landing,false);
 }
 
 bool reader_footnote_ui_active(const reader_footnote_ui_t *ui,uint32_t generation) {
@@ -377,7 +381,7 @@ bool reader_footnote_ui_step(reader_footnote_ui_t *ui,int direction,const reader
 
 /* ---- 兼容热区适配 / Compatibility hit adapter ---- */
 bool reader_footnote_ui_open_marker(reader_footnote_ui_t *ui,const re_doc_t *doc,const re_note_marker_t *marker,
-    uint16_t fragment,uint32_t generation,int width,int height,bool book_styles,bool art,
+    uint16_t fragment,uint32_t generation,int width,int height,uint16_t reader_px,bool book_styles,bool art,
     const reader_native_fonts_t *fonts,const reader_footnote_art_t *io) {
     if (!marker || !doc || !marker->href || !marker->href_bytes || marker->href_bytes>HTML_LINK_HREF_MAX ||
         memchr(marker->href,0,marker->href_bytes) || (!marker->icon &&
@@ -404,20 +408,22 @@ bool reader_footnote_ui_open_marker(reader_footnote_ui_t *ui,const re_doc_t *doc
         re_dom_set_attr(dom,node,"href",4,href,len)==ESP_OK &&
         (marker->icon || re_dom_add_text(dom,node,marker->label,marker->label_bytes,0,NULL)==ESP_OK) &&
         re_dom_seal(dom)==ESP_OK && open_note(ui,doc,dom,fragment,fragment,node,generation,
-            width,height,book_styles,art,fonts,io,&landing,true)==RE_LINK_NOTE;
+            width,height,reader_px,book_styles,art,fonts,io,&landing,true)==RE_LINK_NOTE;
     re_arena_reset(&reference);
     return ready;
 }
 
 #ifdef ESP_PLATFORM
 void reader_footnote_ui_sheet_paint(const reader_footnote_ui_t *ui,uint8_t *fb) {
+    // 默认系统字号 120% 时分别为 40、32 像素。/ At 120% system scale these request 40 and 32 pixels.
+    enum { TITLE_PX=31, ACTION_PX=25 };
     EpdRect sheet=ui->sheet;
     ui_fill_rect_fast(sheet,UI_GRAY_WHITE,fb);
     ui_draw_control_frame(fb,sheet,16,0x58);
-    ui_text_box(fb,(EpdRect){sheet.x+40,sheet.y+18,sheet.width-80,58},30,"注释",EPD_DRAW_ALIGN_CENTER,false);
+    ui_text_box(fb,(EpdRect){sheet.x+40,sheet.y+18,sheet.width-80,58},TITLE_PX,"注释",EPD_DRAW_ALIGN_CENTER,false);
     reader_footnote_ui_paint(ui,fb);
     if (ui->plain && ui->count==1) ui_text_box(fb,(EpdRect){42,sheet.y+sheet.height-60,sheet.width-84,44},
-        22,"点击任意处关闭",EPD_DRAW_ALIGN_CENTER,false);
+        ACTION_PX,"点击任意处关闭",EPD_DRAW_ALIGN_CENTER,false);
     static const char *const labels[]={"上一页","下一页","跳转原处"};
     for (reader_footnote_action_t action=READER_NOTE_PREVIOUS;action<=READER_NOTE_JUMP;++action) {
         if ((action==READER_NOTE_PREVIOUS && !ui->page) ||
@@ -426,7 +432,7 @@ void reader_footnote_ui_sheet_paint(const reader_footnote_ui_t *ui,uint8_t *fb) 
         if (!r.width) continue;
         r.x+=12; r.y+=6; r.width-=24; r.height-=14;
         ui_draw_control_frame(fb,r,12,0x58);
-        ui_text_box(fb,r,22,ui_tr(labels[action-READER_NOTE_PREVIOUS]),EPD_DRAW_ALIGN_CENTER,false);
+        ui_text_box(fb,r,ACTION_PX,ui_tr(labels[action-READER_NOTE_PREVIOUS]),EPD_DRAW_ALIGN_CENTER,false);
     }
 }
 #endif

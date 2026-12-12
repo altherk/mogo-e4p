@@ -7,7 +7,7 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 - 「排版 → 精排设置」集中管理书内样式、书内字体和隐藏插图，新增默认开启的「正文黑度优化」，加深浅底灰字，不改变分页和插图。/ Typography → Book formatting groups styles, fonts and illustration visibility. Darker text is on by default and deepens gray text on light backgrounds without changing pagination or images.
 
-- 注释抽屉最多占下半屏。短注释按内容收起，长注释可在抽屉内翻页。/ Footnotes now take at most the lower half of the screen. Short notes fit their content and longer ones page within the sheet.
+- 书内注释字号跟随阅读字号的 90%（36–56 px），不再被原书样式缩小。注释抽屉最多占下半屏，短注释按内容收起，长注释可在抽屉内翻页。/ Footnotes use 90% of the reading size (36–56 px) regardless of the book’s font sizes. The sheet takes at most the lower half of the screen. Short notes fit their content and longer ones page within the sheet.
 
 - 修复开启「书内样式」后部分书籍左右留白过大、将边距调到零仍无法收窄的问题。/ Fixed excessive side insets that persisted even at zero margins in some books with Book Styles enabled.
 

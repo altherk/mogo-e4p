@@ -42,10 +42,11 @@ typedef struct {
 
 typedef enum { READER_NOTE_DISMISS, READER_NOTE_PREVIOUS, READER_NOTE_NEXT, READER_NOTE_JUMP } reader_footnote_action_t;
 
+/// reader_px 为当前阅读字号，非系统字号。/ reader_px is the active reading size, not the system UI size.
 /// 解析并准备首屏；普通内链只返回落点。不保留回调，也不在绘制中执行 I/O。
 /// Resolve and prepare the first sheet page; ordinary links only return a landing. Paint never performs I/O.
 re_link_kind_t reader_footnote_ui_open(reader_footnote_ui_t *ui,const re_doc_t *doc,const re_dom_t *dom,
-    uint16_t fragment,uint16_t legacy,uint32_t link,uint32_t generation,int width,int height,bool book_styles,bool art,
+    uint16_t fragment,uint16_t legacy,uint32_t link,uint32_t generation,int width,int height,uint16_t reader_px,bool book_styles,bool art,
     const reader_native_fonts_t *fonts,const reader_footnote_art_t *io,re_xpointer_t *landing);
 void reader_footnote_ui_close(reader_footnote_ui_t *ui);
 bool reader_footnote_ui_active(const reader_footnote_ui_t *ui,uint32_t generation);
@@ -56,7 +57,7 @@ bool reader_footnote_ui_step(reader_footnote_ui_t *ui,int direction,const reader
 
 /// 从兼容热区重定位原生注释，未确认的交叉引用不会作为脚注打开。/ Resolve a compatibility hit to a native note; don't preview unconfirmed cross-references.
 bool reader_footnote_ui_open_marker(reader_footnote_ui_t *ui,const re_doc_t *doc,const re_note_marker_t *marker,
-    uint16_t fragment,uint32_t generation,int width,int height,bool book_styles,bool art,
+    uint16_t fragment,uint32_t generation,int width,int height,uint16_t reader_px,bool book_styles,bool art,
     const reader_native_fonts_t *fonts,const reader_footnote_art_t *io);
 #ifdef ESP_PLATFORM
 /// 只绘制已准备的注释，不读书源。/ Draw prepared notes without reading the source.

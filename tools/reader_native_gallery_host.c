@@ -6,6 +6,7 @@
  */
 #include "book/reader_native_draw.h"
 #include "book/book_layout.h"
+#include "book/book_font_size.h"
 #include "book/book_mobi_markup.h"
 #include "book/reader_chapter.h"
 #include "book/reader_session_layout.h"
@@ -1663,7 +1664,7 @@ static bool note_from_projection(reader_footnote_ui_t *ui,const re_doc_t *doc,co
     const reader_session_t view={.content=*old};
     re_note_marker_t marker;
     return reader_session_note_marker(&view,link,&marker) &&
-        reader_footnote_ui_open_marker(ui,doc,&marker,fragment,generation,width,height,styles,art,fonts,io);
+        reader_footnote_ui_open_marker(ui,doc,&marker,fragment,generation,width,height,BOOK_READER_PX_DEFAULT,styles,art,fonts,io);
 }
 
 static void assert_native_compat_note(const re_doc_t *doc,const html_text_t *old,uint16_t fragment,int link) {
@@ -1672,6 +1673,7 @@ static void assert_native_compat_note(const re_doc_t *doc,const html_text_t *old
     const size_t held=psram;
     assert(note_from_projection(&ui,doc,old,fragment,link,11,W,H,true,false,&fonts,NULL));
     assert(reader_footnote_ui_active(&ui,11) && ui.count);
+    assert(re_css_prefs(re_page_styles(ui.pages[0]))->font_px==43);
     reader_footnote_ui_close(&ui);
     assert(psram==held);
 }
@@ -1822,7 +1824,7 @@ static void product_linked_raster(const char *fixture) {
                         reader_footnote_ui_t sheet={0};
                         re_xpointer_t jump;
                         assert(reader_footnote_ui_open(&sheet,source,dom,fragment,fragment,hit,book_layout_generation(),
-                            W,H,true,false,&fonts,NULL,&jump)==RE_LINK_JUMP);
+                            W,H,BOOK_READER_PX_DEFAULT,true,false,&fonts,NULL,&jump)==RE_LINK_JUMP);
                         if (image==0) {
                             size_t landing=SIZE_MAX;
                             assert(book_layout_native_landing(&jump,fragment,&landing) && landing==destination);
@@ -2087,7 +2089,7 @@ static void product_rich_note(const char *dir) {
     reader_native_fonts_t fonts={.antialias=true};
     re_xpointer_t landing;
     uint32_t marker=re_dom_find_id(dom,"marker",6);
-    assert(reader_footnote_ui_open(&ui,&doc,dom,0,0,marker,9,W,H,true,true,&fonts,&io,&landing)==RE_LINK_NOTE);
+    assert(reader_footnote_ui_open(&ui,&doc,dom,0,0,marker,9,W,H,BOOK_READER_PX_DEFAULT,true,true,&fonts,&io,&landing)==RE_LINK_NOTE);
     assert(landing.fragment==1 && landing.flags==RE_XP_ELEMENT && ui.count>1 && rich.dimensions==1 && rich.decodes==1);
     assert(ui.sheet.height==H/2 && ui.sheet.y+ui.sheet.height==H);
     assert(reader_footnote_ui_active(&ui,9) && !reader_footnote_ui_active(&ui,8));
@@ -2110,23 +2112,41 @@ static void product_rich_note(const char *dir) {
     assert(memcmp(frames[0],frames[1],FRAME) && rich.reads[1]==1);
     assert(reader_footnote_ui_step(&ui,-1,&io) && rich.decodes==2);
     reader_footnote_ui_close(&ui);
-    assert(reader_footnote_ui_open(&ui,&doc,dom,0,0,re_dom_find_id(dom,"jump",4),10,W,H,true,true,&fonts,&io,&landing)==RE_LINK_JUMP);
+    assert(reader_footnote_ui_open(&ui,&doc,dom,0,0,re_dom_find_id(dom,"jump",4),10,W,H,BOOK_READER_PX_DEFAULT,true,true,&fonts,&io,&landing)==RE_LINK_JUMP);
     assert(landing.fragment==0 && !ui.count);
-    assert(reader_footnote_ui_open(&ui,&doc,dom,0,0,re_dom_find_id(dom,"outside",7),10,W,H,true,true,&fonts,&io,&landing)==RE_LINK_EXTERNAL);
+    assert(reader_footnote_ui_open(&ui,&doc,dom,0,0,re_dom_find_id(dom,"outside",7),10,W,H,BOOK_READER_PX_DEFAULT,true,true,&fonts,&io,&landing)==RE_LINK_EXTERNAL);
     assert(rich.reads[0]==1 && rich.reads[1]==1);
-    assert(reader_footnote_ui_open(&ui,&doc,dom,0,0,re_dom_find_id(dom,"sidecar",7),10,W,H,true,true,&fonts,&io,&landing)==RE_LINK_NOTE);
+    assert(reader_footnote_ui_open(&ui,&doc,dom,0,0,re_dom_find_id(dom,"sidecar",7),10,W,H,BOOK_READER_PX_DEFAULT,true,true,&fonts,&io,&landing)==RE_LINK_NOTE);
     assert(!ui.allow_jump && !reader_footnote_ui_control(&ui,READER_NOTE_JUMP).width && ui.pictures && rich.resources==2);
     assert(ui.count==1 && ui.sheet.height<H/2 && ui.sheet.y+ui.sheet.height==H);
     unsigned res_before=rich.resources;
     reader_footnote_ui_paint(&ui,frames[0]);
     assert(rich.resources==res_before);
     reader_footnote_ui_close(&ui);
+    // 检查实际分页样式：嵌套小字和作者字号均不覆盖阅读字号，其他样式仍生效。
+    // Inspect paginated styles: nested small text and CSS cannot resize the note, but emphasis remains.
+    strcpy(notes,"<aside epub:type='footnote' id='n1' style='font-size:60%'>"
+        "<small id='tiny' style='font-size:8px;font-style:italic'>Tiny</small>"
+        "<strong id='big' style='font-size:120px'>Big</strong></aside>");
+    static const struct { uint16_t reader,expected; } sizes[]={{18,36},{45,41},{48,43},{60,54},{90,56}};
+    for (unsigned i=0;i<sizeof(sizes)/sizeof(sizes[0]);++i) {
+        assert(reader_footnote_ui_open(&ui,&doc,dom,0,0,marker,11,W,H,sizes[i].reader,true,false,&fonts,&io,&landing)==RE_LINK_NOTE);
+        const re_dom_t *target=re_page_dom(ui.pages[0]);
+        const re_css_styles_t *styles=re_page_styles(ui.pages[0]);
+        const re_style_t *tiny=re_css_style(styles,re_dom_find_id(target,"tiny",4));
+        const re_style_t *big=re_css_style(styles,re_dom_find_id(target,"big",3));
+        assert(tiny->value[RE_CSS_FONT_ITALIC] && big->value[RE_CSS_FONT_WEIGHT]>=700);
+        assert(re_css_pixels(tiny->value[RE_CSS_FONT_SIZE],16,16,0,0)==sizes[i].expected);
+        assert(re_css_pixels(big->value[RE_CSS_FONT_SIZE],16,16,0,0)==sizes[i].expected);
+        reader_footnote_ui_close(&ui);
+    }
     // 十一行能放入旧弹层，但半屏须分页；横屏也按旋转后的高度计算。
     // Eleven lines fit the old sheet but must paginate at half height, including after rotation.
     strcpy(notes,"<aside epub:type='footnote' id='n1'><p>1<br>2<br>3<br>4<br>5<br>6<br>7<br>8<br>9<br>10<br>11</p></aside>");
     for (unsigned rotated=0;rotated<2;++rotated) {
         const int width=rotated?H:W,height=rotated?W:H;
-        assert(reader_footnote_ui_open(&ui,&doc,dom,0,0,marker,11,width,height,false,false,&fonts,&io,&landing)==RE_LINK_NOTE);
+        assert(reader_footnote_ui_open(&ui,&doc,dom,0,0,marker,11,width,height,BOOK_READER_PX_MAX,false,false,&fonts,&io,&landing)==RE_LINK_NOTE);
+        assert(re_css_prefs(re_page_styles(ui.pages[0]))->font_px==56);
         assert(ui.count>1 && ui.sheet.height==height/2 && ui.sheet.y+ui.sheet.height==height);
         EpdRect prev=reader_footnote_ui_control(&ui,READER_NOTE_PREVIOUS);
         next=reader_footnote_ui_control(&ui,READER_NOTE_NEXT);
@@ -2170,7 +2190,7 @@ static void product_native_note_positions(void) {
         reader_native_fonts_t fonts={.antialias=true};
         reader_footnote_ui_t ui={0};
         re_xpointer_t pos;
-        assert(reader_footnote_ui_open(&ui,&doc,slice.dom,0,0,link,1,W,H,true,false,&fonts,NULL,&pos)==RE_LINK_NOTE);
+        assert(reader_footnote_ui_open(&ui,&doc,slice.dom,0,0,link,1,W,H,BOOK_READER_PX_DEFAULT,true,false,&fonts,NULL,&pos)==RE_LINK_NOTE);
         assert(pos.fragment==1 && pos.flags==RE_XP_ELEMENT && ui.allow_jump && f.reads[1]==1);
         reader_footnote_ui_close(&ui); re_arena_reset(&source);
         assert(!psram);
@@ -2719,7 +2739,7 @@ static void product_kindle_local_links(char **paths) {
             reader_native_fonts_t fonts={.antialias=true};
             reader_footnote_ui_t ui={0};
             re_xpointer_t p;
-            assert(reader_footnote_ui_open(&ui,hit_doc,dom,0,0,hit,book_layout_generation(),W,H,true,false,
+            assert(reader_footnote_ui_open(&ui,hit_doc,dom,0,0,hit,book_layout_generation(),W,H,BOOK_READER_PX_DEFAULT,true,false,
                 &fonts,NULL,&p)==(is_note?RE_LINK_NOTE:RE_LINK_JUMP));
             if (is_note) assert(ui.count && ui.allow_jump && !memcmp(&p,&ui.landing,sizeof(p)));
             size_t value=SIZE_MAX;
@@ -2786,7 +2806,7 @@ static void product_kindle_shifted_spine(char **paths) {
                 book_layout_native_range(0,&from,&to,&begin,&end) && begin==marker && end==marker+4u);
             reader_native_fonts_t fonts={.antialias=true};
             reader_footnote_ui_t ui={0};
-            assert(reader_footnote_ui_open(&ui,hit_doc,dom,physical,0,hit,book_layout_generation(),W,H,
+            assert(reader_footnote_ui_open(&ui,hit_doc,dom,physical,0,hit,book_layout_generation(),W,H,BOOK_READER_PX_DEFAULT,
                 true,false,&fonts,NULL,&xp)==RE_LINK_NOTE);
             assert(ui.count && ui.allow_jump && xp.fragment==0 && (xp.flags&RE_XP_KF8_SPINE));
             assert(book_layout_native_landing(&xp,0,&at) && at==dest);
@@ -2926,7 +2946,7 @@ static void product_kindle_grouped_links(char **paths) {
             assert(link && dom && hit_doc==alt && physical==1 && book_layout_link_at(0,hit_x,hit_y)==0);
             re_xpointer_t landing,inside;
             reader_footnote_ui_t ui={0};
-            assert(reader_footnote_ui_open(&ui,hit_doc,dom,physical,0,link,book_layout_generation(),W,H,true,false,
+            assert(reader_footnote_ui_open(&ui,hit_doc,dom,physical,0,link,book_layout_generation(),W,H,BOOK_READER_PX_DEFAULT,true,false,
                    &fonts,&io,&landing)==(i?RE_LINK_NOTE:RE_LINK_JUMP));
             assert(!i || (ui.count&&ui.allow_jump));
             size_t at;
@@ -3158,12 +3178,12 @@ static void product_kindle_remote_links(char **paths) {
             if (i && !v) {
                 const size_t baseline=psram;
                 arena_fault=arena_calls+1;
-                assert(reader_footnote_ui_open(&sheet,doc,dom,physical,0,link,book_layout_generation(),W,H,true,false,
+                assert(reader_footnote_ui_open(&sheet,doc,dom,physical,0,link,book_layout_generation(),W,H,BOOK_READER_PX_DEFAULT,true,false,
                     &fonts,&io,&landing)==RE_LINK_MISSING);
                 arena_fault=0;
                 assert(!sheet.count && !sheet.target.committed && psram==baseline);
             }
-            assert(reader_footnote_ui_open(&sheet,doc,dom,physical,0,link,book_layout_generation(),W,H,true,false,
+            assert(reader_footnote_ui_open(&sheet,doc,dom,physical,0,link,book_layout_generation(),W,H,BOOK_READER_PX_DEFAULT,true,false,
                     &fonts,&io,&landing)==(i?RE_LINK_NOTE:RE_LINK_JUMP));
             assert(landing.fragment==1 && re_xpointer_unpack_hybrid(&landing,1,2,&bound));
             if (i) {
@@ -4046,10 +4066,10 @@ static void compatible_linked(const char *path) {
     re_xpointer_t jump;
     sliced_jump_fixture_t fixture={.session=&session,.rect=r};
     assert(book_layout_native_position(book_layout_page_start_offset(0),0,&fixture.origin));
-    assert(reader_footnote_ui_open(&note,doc,dom,0,0,hit[1],book_layout_generation(),W,H,true,false,
+    assert(reader_footnote_ui_open(&note,doc,dom,0,0,hit[1],book_layout_generation(),W,H,BOOK_READER_PX_DEFAULT,true,false,
         &fonts,NULL,&jump)==RE_LINK_NOTE && note.count && note.target.committed);
     reader_footnote_ui_close(&note);
-    assert(reader_footnote_ui_open(&note,doc,dom,0,0,hit[0],book_layout_generation(),W,H,true,false,
+    assert(reader_footnote_ui_open(&note,doc,dom,0,0,hit[0],book_layout_generation(),W,H,BOOK_READER_PX_DEFAULT,true,false,
         &fonts,NULL,&jump)==RE_LINK_JUMP);
     const html_link_t *links=session.slice_meta.links;
     reader_controller_t controller={0};
@@ -4150,7 +4170,7 @@ static void product_streamed_palm_links(const char *path,bool reject,bool compac
             assert(reader_session_note_marker(&session,(int)i,&marker) && marker.label_bytes==a->len &&
                 !memcmp(marker.label,old[0].utf8+a->offset,a->len));
             reader_footnote_ui_t note={0};re_xpointer_t position;
-            const re_link_kind_t kind=reader_footnote_ui_open(&note,doc,dom,0,0,hits[i],book_layout_generation(),W,H,true,false,
+            const re_link_kind_t kind=reader_footnote_ui_open(&note,doc,dom,0,0,hits[i],book_layout_generation(),W,H,BOOK_READER_PX_DEFAULT,true,false,
                 &fonts,NULL,&position);
             if (i<2) { assert(kind==RE_LINK_JUMP && position.fragment==i); targets[i]=position; }
             else assert(kind==RE_LINK_NOTE && note.count && note.landing.fragment==1 && session.position.chapter==0);
@@ -4288,7 +4308,7 @@ static void product_streamed_links(const char *path,bool reject,bool art) {
         assert(marker.label_bytes==old.links[i].len &&
             !memcmp(marker.label,old.utf8+old.links[i].offset,marker.label_bytes));
         reader_footnote_ui_t note={0};
-        assert(reader_footnote_ui_open(&note,doc,dom,0,0,hits[i],book_layout_generation(),W,H,true,false,
+        assert(reader_footnote_ui_open(&note,doc,dom,0,0,hits[i],book_layout_generation(),W,H,BOOK_READER_PX_DEFAULT,true,false,
             &fonts,NULL,&targets[i])==RE_LINK_JUMP);
         reader_footnote_ui_close(&note);
     }
@@ -4334,7 +4354,7 @@ static void product_streamed_links(const char *path,bool reject,bool art) {
             !memcmp(marker.label,old.utf8+old.links[2].offset,marker.label_bytes));
         reader_footnote_ui_t note={0};
         re_xpointer_t map_link;
-        assert(reader_footnote_ui_open(&note,doc,dom,0,0,hit,book_layout_generation(),W,H,true,false,
+        assert(reader_footnote_ui_open(&note,doc,dom,0,0,hit,book_layout_generation(),W,H,BOOK_READER_PX_DEFAULT,true,false,
             &fonts,NULL,&map_link)==RE_LINK_JUMP);
         reader_footnote_ui_close(&note);
         assert(compat_link_load(&fixture,&map_link,true) && !session.slice && flat_source_reads==reads);
@@ -4401,7 +4421,7 @@ static void product_streamed_notes(const char *path,bool reject) {
                 !memcmp(marker.href,old.strings+before->href,marker.href_bytes));
             reader_footnote_ui_t note={0};
             re_xpointer_t landing={0};
-            assert(reader_footnote_ui_open(&note,doc,dom,0,0,hits[i],generation,W,H,true,false,&fonts,NULL,&landing)==RE_LINK_NOTE);
+            assert(reader_footnote_ui_open(&note,doc,dom,0,0,hits[i],generation,W,H,BOOK_READER_PX_DEFAULT,true,false,&fonts,NULL,&landing)==RE_LINK_NOTE);
             assert(reader_footnote_ui_active(&note,generation) && !note.allow_jump && !strcmp(note.resource_path,"notes.xhtml"));
             memset(frames[i],0xff,FRAME); reader_footnote_ui_paint(&note,frames[i]);
             reader_footnote_ui_close(&note);
@@ -4540,7 +4560,7 @@ static void compatible_art(const char *path) {
         const reader_native_fonts_t fonts={.antialias=true};
         reader_footnote_ui_t sheet={0};
         re_xpointer_t jump;
-        assert(reader_footnote_ui_open(&sheet,doc,dom,0,0,hit,book_layout_generation(),W,H,true,false,
+        assert(reader_footnote_ui_open(&sheet,doc,dom,0,0,hit,book_layout_generation(),W,H,BOOK_READER_PX_DEFAULT,true,false,
             &fonts,NULL,&jump)==RE_LINK_JUMP);
         reader_footnote_ui_close(&sheet);
         assert(reader_controller_load_slice(&session,0,RE_CHAPTER_FIRST,&jump,SIZE_MAX,NULL,r,34,false)==ESP_OK && session.slice==0);
@@ -5151,7 +5171,7 @@ static void product_identity_cross_links(reader_session_t *session,const reader_
             re_xpointer_t to={0},back={0};
             const uint32_t generation=book_layout_generation();
             re_link_kind_t kind=reader_footnote_ui_open(&note,doc,dom,(uint16_t)chapters[i],(uint16_t)chapters[i],hit,
-                generation,W,H,true,false,&fonts,NULL,&to);
+                generation,W,H,BOOK_READER_PX_DEFAULT,true,false,&fonts,NULL,&to);
             if (i==2 || i==3 || i>4) {
                 if (i==2 || i==5) assert(kind==RE_LINK_NOTE && !note.allow_jump && note.plain==(i==5) &&
                     reader_footnote_ui_active(&note,generation));
@@ -5238,10 +5258,10 @@ static void product_identity_links(const char *path) {
         reader_footnote_ui_t note={0};
         reader_native_fonts_t fonts={0};
         re_xpointer_t to={0},back={0};
-        assert(reader_footnote_ui_open(&note,doc,dom,0,0,note_hit,book_layout_generation(),W,H,true,false,&fonts,NULL,&to)==RE_LINK_NOTE);
+        assert(reader_footnote_ui_open(&note,doc,dom,0,0,note_hit,book_layout_generation(),W,H,BOOK_READER_PX_DEFAULT,true,false,&fonts,NULL,&to)==RE_LINK_NOTE);
         assert(note.allow_jump && reader_footnote_ui_active(&note,book_layout_generation()));
         reader_footnote_ui_close(&note);
-        assert(reader_footnote_ui_open(&note,doc,dom,0,0,hit,book_layout_generation(),W,H,true,false,&fonts,NULL,&to)==RE_LINK_JUMP);
+        assert(reader_footnote_ui_open(&note,doc,dom,0,0,hit,book_layout_generation(),W,H,BOOK_READER_PX_DEFAULT,true,false,&fonts,NULL,&to)==RE_LINK_JUMP);
         assert(book_layout_native_position(legacy.links[0].offset,0,&back));
         size_t landed=SIZE_MAX;
         assert(book_layout_native_landing(&to,0,&landed) && landed==exact);
@@ -5405,7 +5425,7 @@ static void product_palm_identity(const char *path,bool admit,bool toc,bool reco
             reader_footnote_ui_t note={0};
             const reader_native_fonts_t fonts={0};
             size_t landed=SIZE_MAX;
-            assert(hit && reader_footnote_ui_open(&note,doc,dom,0,0,hit,book_layout_generation(),W,H,true,false,
+            assert(hit && reader_footnote_ui_open(&note,doc,dom,0,0,hit,book_layout_generation(),W,H,BOOK_READER_PX_DEFAULT,true,false,
                 &fonts,NULL,&destination)==RE_LINK_JUMP);
             assert(book_layout_native_landing(&destination,0,&landed) && landed==named);
             request=(reader_chapter_request_t){.source_offset=SIZE_MAX,.saved=&destination};

@@ -72,7 +72,9 @@ typedef struct {
     uint8_t paragraph_align; ///< 对齐覆盖，使用 re_css_align_t / Alignment override, re_css_align_t
     bool plain_text; ///< 纯文本保留原空白与分段，不读作者 CSS / Plain text preserves whitespace and breaks without author CSS
     bool reader_margins; ///< 阅读版心已扣除用户边距，不再叠加书页和普通正文的留白 / Reader geometry already accounts for page and prose insets
-    bool book_style, force_family, force_size, force_space, force_indent, force_align, night, antialias;
+    bool book_style, force_family;
+    bool force_size; ///< 统一为基础字号，覆盖标签默认字号与作者字号 / Use the base size instead of tag and author sizes
+    bool force_space, force_indent, force_align, night, antialias;
 } re_css_prefs_t;
 
 /// 作者规则与计算样式可分配到不同 Arena；各自 reset 前对象/借用有效。

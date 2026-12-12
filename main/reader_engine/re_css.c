@@ -261,7 +261,6 @@ static void compute_node(re_style_t *s, const re_style_t *start, const re_style_
     if (tag == RE_TAG_TEXT) { *s = *parent; return; }
     ua(s, start, parent, (node->flags&RE_NODE_PROJECTED_PARAGRAPH)?RE_TAG_P:tag);
     int32_t *v = s->value;
-    int32_t ua_size = v[RE_CSS_FONT_SIZE];
     if (id && pref->book_style) {
         winner_t w[RE_CSS_PROP_COUNT] = {0};
         author(css, d, id, w);
@@ -273,7 +272,7 @@ static void compute_node(re_style_t *s, const re_style_t *start, const re_style_
         }
     }
     if (pref->force_family) v[RE_CSS_FONT_FAMILY] = (int32_t)pref->font_family;
-    if (pref->force_size) v[RE_CSS_FONT_SIZE] = ua_size;
+    if (pref->force_size) v[RE_CSS_FONT_SIZE] = start->value[RE_CSS_FONT_SIZE];
     const int32_t parent_size = (parent ? parent : start)->value[RE_CSS_FONT_SIZE];
     if (v[RE_CSS_FONT_SIZE] == RE_CSS_LARGER) v[RE_CSS_FONT_SIZE] = EM(77);
     if (v[RE_CSS_FONT_SIZE] == RE_CSS_SMALLER) v[RE_CSS_FONT_SIZE] = EM(53);

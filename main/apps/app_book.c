@@ -2450,7 +2450,7 @@ static bool note_open_link(int link) {
     reader_native_fonts_t fonts={.antialias=ttf_get_antialias(),.stroke=(int8_t)ttf_get_stroke_adjust_fine()};
     for (unsigned i=1;i<TTF_FONT_SLOTS;++i) fonts.family[i]=book_layout_native_family(i);
     bool ready=reader_footnote_ui_open_marker(&s_rich_note,reader_session_document(&s_reader_session),&marker,
-        (uint16_t)s_reader_session.position.chapter,book_layout_generation(),READER_WIDTH,READER_HEIGHT,
+        (uint16_t)s_reader_session.position.chapter,book_layout_generation(),READER_WIDTH,READER_HEIGHT,s_px,
         book_layout_book_styles(),!reader_images_hidden(),&fonts,&s_rich_note_io);
     unlock_draw();
     if (!ready) return false;
@@ -2480,7 +2480,7 @@ static bool reader_follow_native_link(app_ctx_t *ctx,int x,int y) {
     fonts.antialias=ttf_get_antialias(); fonts.stroke=(int8_t)ttf_get_stroke_adjust_fine();
     for (unsigned i=1;i<TTF_FONT_SLOTS;++i) fonts.family[i]=book_layout_native_family(i);
     re_link_kind_t kind=reader_footnote_ui_open(&s_rich_note,doc,dom,physical,(uint16_t)s_reader_session.position.chapter,hit,
-        book_layout_generation(),READER_WIDTH,READER_HEIGHT,book_layout_book_styles(),!reader_images_hidden(),
+        book_layout_generation(),READER_WIDTH,READER_HEIGHT,s_px,book_layout_book_styles(),!reader_images_hidden(),
         &fonts,&s_rich_note_io,&position);
     unlock_draw();
     if (kind==RE_LINK_NOTE) {
