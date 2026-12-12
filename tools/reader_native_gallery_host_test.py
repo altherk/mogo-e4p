@@ -740,7 +740,7 @@ size_t heap_caps_get_largest_free_block(int c){return heap_caps_get_free_size(c)
             book.writestr('pressure-projected-art.xhtml', '<html><body><svg xmlns="http://www.w3.org/2000/svg">'
                           '<path d="M 1 2 L 3 4"/></svg>' + illustrated + end)
             book.writestr('heading.xhtml', heading + '<p>段落正文可继续阅读。</p>' * 40 + '</body></html>')
-            book.writestr('heading-only.xhtml', heading + '</body></html>')
+            book.writestr('heading-only.xhtml', heading.replace('第一章 ', '<span>第一章</span><br/>') + '</body></html>')
             book.writestr('title-note.xhtml', heading.replace('</h2>', '<a epub:type="noteref" href="#fn12">'
                           '<img src="illustration.png"/></a></h2>')
                           + '<p>标题脚注之后的正文</p><p id="fn12">原书题头脚注。</p></body></html>')
@@ -987,7 +987,7 @@ size_t heap_caps_get_largest_free_block(int c){return heap_caps_get_free_size(c)
                         *map(str, images), *map(str, local_links), *map(str, shifted), *map(str, grouped), *map(str, group_links), *map(str, merged), *map(str, remote_links), str(hidden_compat), str(linked_epub), str(linked_kf8), str(illustrated_epub), str(illustrated_kf8)],
                        cwd=ROOT, check=True)
         raw = list(work.glob('*.4bpp'))
-        assert len(raw) == 26 and ({f'vertical-theme-{i}' for i in range(5)} | {'legacy-neutral-horizontal', 'legacy-neutral-vertical',
+        assert len(raw) == 31 and ({'leading-0','leading-10','leading-30'} | {f'theme-{i}' for i in range(1,6)} | {f'vertical-theme-{i}' for i in range(6)} | {'legacy-neutral-horizontal', 'legacy-neutral-vertical',
                                    'legacy-styled-horizontal', 'legacy-styled-vertical',
                                    'styled-retry-horizontal', 'styled-retry-vertical',
                                    'projected-heading-horizontal', 'projected-heading-vertical'}) <= {f.stem for f in raw}

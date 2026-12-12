@@ -236,9 +236,11 @@ esp_err_t nvs_flash_init(void) { return ESP_OK; }
 esp_err_t nvs_flash_erase(void) { return ESP_OK; }
 esp_err_t nvs_open(const char *ns, int mode, nvs_handle_t *h) { (void)ns; if (mode == NVS_READWRITE) assert(flash_depth); *h = 1; return ESP_OK; }
 void nvs_close(nvs_handle_t h) { (void)h; }
+static int loaded_line=-1;
 static bool has_tracking,has_para;static uint8_t loaded_tracking,loaded_para;
 static int loaded_extra[6]={-1,-1,-1,-1,-1,-1};
 esp_err_t nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *value) {
+    if(!strcmp(key,NVS_KEY_BOOK_LINE) && loaded_line>=0){*value=(uint8_t)loaded_line;return ESP_OK;}
     for(unsigned i=0;i<6;++i) if(!strcmp(key,s_extra_names[i]) && loaded_extra[i]>=0){*value=loaded_extra[i];return ESP_OK;}
     for (size_t i = 0; i < sizeof(loaded_portable) / sizeof(loaded_portable[0]); ++i) {
         if (!strcmp(key, portable_test_keys[i]) && loaded_portable[i] >= 0) {
@@ -252,6 +254,7 @@ esp_err_t nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *value) {
     }
     if(!strcmp(key,NVS_KEY_VERTICAL_TURN)&&loaded_vertical>=0){*value=(uint8_t)loaded_vertical;return ESP_OK;} for(unsigned i=0;i<2;++i)if(!strcmp(key,i?NVS_KEY_CHROME_FOOTER_H:NVS_KEY_CHROME_HEADER_H)&&loaded_chrome_heights[i]>=0){*value=loaded_chrome_heights[i];return ESP_OK;} for(unsigned i=0;i<2;++i)if(!strcmp(key,i?NVS_KEY_CHROME_FOOTER_VISIBLE:NVS_KEY_CHROME_HEADER_VISIBLE)&&loaded_chrome_visible[i]>=0){*value=(uint8_t)loaded_chrome_visible[i];return ESP_OK;} (void)h; if(!strcmp(key,NVS_KEY_SHUTDOWN_MODE)&&has_shutdown){*value=loaded_shutdown;return ESP_OK;} if(!strcmp(key,NVS_KEY_AUTO_LOCK)&&has_idle){*value=loaded_idle;return ESP_OK;} if(!strcmp(key,NVS_KEY_BOOK_PARA)&&has_para){*value=loaded_para;return ESP_OK;} if(!strcmp(key,NVS_KEY_BOOK_TRACK)&&has_tracking){*value=loaded_tracking;return ESP_OK;} if(!strcmp(key,NVS_KEY_BOOK_WEIGHT_FINE)&&has_fine){*value=loaded_fine;return ESP_OK;} if(!strcmp(key,NVS_KEY_OPEN_FULL)&&has_open_full){*value=loaded_open_full;return ESP_OK;} if(!strcmp(key,NVS_KEY_HOME_COMPONENT)&&loaded_home>=0){*value=(uint8_t)loaded_home;return ESP_OK;} if(!strcmp(key,NVS_KEY_BOOK_AA)&&has_aa){*value=loaded_aa;return ESP_OK;} if(!strcmp(key,NVS_KEY_READER_KEYS_V2)&&keys_v2){*value=1;return ESP_OK;} if(!strcmp(key,NVS_KEY_BOOK_WEIGHT)&&has_weight){*value=loaded_weight;return ESP_OK;} if(!strcmp(key,NVS_KEY_BOOK_INDENT_ADJUST)&&has_adjust){*value=loaded_adjust;return ESP_OK;} if(!strcmp(key,NVS_KEY_SHELF_STYLE)&&loaded_shelf>=0){*value=(uint8_t)loaded_shelf;return ESP_OK;} if(!strcmp(key,NVS_KEY_SHELF_V22)&&loaded_shelf_v22){*value=1;return ESP_OK;} if(!strcmp(key,NVS_KEY_LOCK_STYLE)&&loaded_lock>=0){*value=(uint8_t)loaded_lock;return ESP_OK;} if(!strcmp(key,NVS_KEY_HOLD_ACTION)&&has_hold){*value=loaded_hold;return ESP_OK;} if(!strcmp(key,NVS_KEY_DOUBLE_ACTION)&&has_double){*value=loaded_double;return ESP_OK;} for(unsigned i=0;i<3;++i) if(!strcmp(key,s_reader_key_names[i])&&has_keys[i]){*value=loaded_keys[i];return ESP_OK;} if (!strcmp(key, NVS_KEY_MAIN_REFRESH) && has_main_mode) { *value=loaded_main_mode;return ESP_OK; } if (!strcmp(key, NVS_KEY_WALLPAPER_MODE) && loaded_wallpaper_mode >= 0) { *value=(uint8_t)loaded_wallpaper_mode; return ESP_OK; } if (!strcmp(key, NVS_KEY_BOOKMARK_MODE) && loaded_bookmark_mode >= 0) { *value=(uint8_t)loaded_bookmark_mode; return ESP_OK; } if (!strcmp(key, "ui_fast")) { *value = test_loaded_fast; return ESP_OK; } if (!strcmp(key, NVS_KEY_SYS_SIZE) && test_loaded_system_size) { *value = test_loaded_system_size; return ESP_OK; } if(!strcmp(key,NVS_KEY_BOOK_MARGIN)&&loaded_margin>=0){*value=(uint8_t)loaded_margin;return ESP_OK;} if(!strcmp(key,NVS_KEY_BOOK_MARGIN_L)&&loaded_margin_l>=0){*value=(uint8_t)loaded_margin_l;return ESP_OK;} if(!strcmp(key,NVS_KEY_BOOK_MARGIN_R)&&loaded_margin_r>=0){*value=(uint8_t)loaded_margin_r;return ESP_OK;} if(!strcmp(key,NVS_KEY_BOOK_MARGIN_T)&&loaded_margin_t>=0){*value=(uint8_t)loaded_margin_t;return ESP_OK;} if(!strcmp(key,NVS_KEY_BOOK_MARGIN_B)&&loaded_margin_b>=0){*value=(uint8_t)loaded_margin_b;return ESP_OK;} return ESP_FAIL; }
 esp_err_t nvs_set_u8(nvs_handle_t h, const char *key, uint8_t value) {
+    if(!strcmp(key,NVS_KEY_BOOK_LINE))loaded_line=value;
     for(unsigned i=0;i<6;++i) if(!strcmp(key,s_extra_names[i])) loaded_extra[i]=value;
     for (size_t i = 0; i < sizeof(loaded_portable) / sizeof(loaded_portable[0]); ++i) {
         if (!strcmp(key, portable_test_keys[i])) {
@@ -2625,7 +2628,13 @@ int main(void) {
     assert(app_settings_set_book_antialias(APP_BOOK_AA_OFF));
     app_settings_set_reader_key_preset(1);assert(app_settings_reader_hold_action()==APP_READER_KEY_HOME);
     assert(app_settings_system_contrast() == 100);
-    assert(app_settings_book_line_spacing() == 130); /* New installations start at the middle slider stop. */
+    assert(app_settings_book_line_spacing() == 130);
+    for (int line=100;line<=110;++line) {
+        app_settings_set_book_line_spacing(line);
+        s_book_line=130;app_settings_init();
+        assert(app_settings_book_line_spacing()==line);
+    }
+    app_settings_set_book_line_spacing(130);
     // 默认 5 分钟；存过 0（关闭）必须保留，不能被默认值覆盖。
     // The default is five minutes; a stored 0 (off) must survive the default.
     has_idle=false;app_settings_init();assert(app_settings_auto_lock_minutes()==5);
@@ -3608,6 +3617,11 @@ int main(void) {
            app_settings_shutdown_style()==APP_SHUTDOWN_STAGED);
     test_book_styles();
     test_reader_progress_bar();
+    app_settings_set_book_line_spacing(100);
+    assert(app_settings_backup_save()==ESP_OK);
+    app_settings_set_book_line_spacing(150);
+    assert(app_settings_backup_restore()==ESP_OK && app_settings_book_line_spacing()==100);
+    app_settings_set_book_line_spacing(130);
     test_home_regions_backup();
     test_device_name_branding();
     test_reader_touch_lock();

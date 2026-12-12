@@ -108,7 +108,12 @@ const re_doc_t *reader_session_document(const reader_session_t *session) {
 }
 static void bind_native_faces(void) {
     unsigned heading=app_settings_book_title_style();
-    book_layout_set_native_heading(heading<APP_BOOK_TITLE_STYLE_ORIGINAL?(uint8_t)(heading+1u):0u,app_settings_book_title_size());
+    static const uint8_t themes[APP_BOOK_TITLE_STYLE_COUNT]={
+        [APP_BOOK_TITLE_STYLE_EMBLEM]=RE_HEADING_EMBLEM, [APP_BOOK_TITLE_STYLE_FRAME]=RE_HEADING_FRAME,
+        [APP_BOOK_TITLE_STYLE_MARK]=RE_HEADING_MARK, [APP_BOOK_TITLE_STYLE_PLAIN]=RE_HEADING_PLAIN,
+        [APP_BOOK_TITLE_STYLE_ORIGINAL]=RE_HEADING_BOOK, [APP_BOOK_TITLE_STYLE_DIAMOND]=RE_HEADING_DIAMOND,
+    };
+    book_layout_set_native_heading(heading<APP_BOOK_TITLE_STYLE_COUNT?themes[heading]:RE_HEADING_BOOK,app_settings_book_title_size());
     for (unsigned slot=1;slot<TTF_FONT_SLOTS;++slot) {
         const char *name=book_active_font_family(slot);
         book_layout_set_native_face(slot,name?re_css_family_key(name,strlen(name)):0);

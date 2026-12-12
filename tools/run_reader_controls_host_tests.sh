@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 python3 tools/reader_resume_controls_host_test.py
 python3 tools/reader_spacing_host_test.py
+python3 tools/reader_size_range_host_test.py
 python3 tools/reader_tap_dismiss_host_test.py
 python3 tools/settings_entry_clock_host_test.py
 python3 tools/reader_controls_host_test.py

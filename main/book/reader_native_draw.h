@@ -27,12 +27,11 @@ typedef struct {
 
 /// 分页时使用当前字库测量真实字身；调用方串行化字体访问。/ Measure with real faces; caller serializes access to fonts.
 re_glyph_metrics_t reader_native_glyph(void *fonts, const re_style_t *style, uint32_t cp);
+/// 收紧行末标点前查询真实左右墨迹。/ Query actual horizontal ink bounds before trimming terminal punctuation.
+bool reader_native_horizontal_ink(void *fonts, const re_style_t *style, uint32_t cp, int edges[2]);
 /// 横排仅为当前样式对应的字体槽预读一小批字框。/ Warm a bounded batch for the current horizontal style's face only.
 size_t reader_native_warm_bounds(void *fonts, const re_style_t *style, const char *text, size_t bytes);
 uint16_t reader_native_vertical_advance(void *fonts, const re_style_t *style, uint32_t cp);
 uint16_t reader_native_vertical_ink(void *fonts,const re_style_t *style,uint32_t cp);
 /// 供直接绘制与预算式预绘共用；不会解码图片或修改分页数据。/ Shared direct and budgeted paint callback; no image decoding or mutation of pagination.
 esp_err_t reader_native_emit(void *ctx, const re_page_t *page, const re_paint_cmd_t *cmd);
-
-/// 设置预览与正文共用装饰几何；不绘制或替换标题文字。/ Preview the same ornament geometry without drawing or replacing title text.
-void reader_native_heading_ornament(uint8_t *fb,EpdRect box,unsigned theme);

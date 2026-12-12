@@ -8,11 +8,8 @@
 #pragma once
 #include "epdiy.h"
 
-// 横排章节题头的整块高度：绘制与排版预留共用。样式与字号都只改绘制、不改这里，
-// 所以两者换档都只重画当前页；加高的部分由正文在章节首页让出。
-// Height of the horizontal chapter heading band, shared by painting and the layout reservation:
-// both the style and the size change the painting only, never this height, so either one repaints
-// the current page; the body yields the added room on a chapter's first page.
+// 四款经典横排题头的参考带高；原书与菱形章徽按内容排版，切换样式后重新分页。
+// Reference band for the four classic previews. Book and diamond heights are dynamic; changing styles reflows.
 #define READER_HEADING_BAND_HEIGHT 294
 // 基准档的题头块：纵向坐标都写在块内（[4, 180]，高 176），块在带内垂直居中，字号缩放以块为基准。
 // The heading block at the reference level: every vertical coordinate is written inside it

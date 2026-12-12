@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-# 中文：锁定题头样式的两条硬约束——四种样式都落在排版预留的题头带内；
+# 中文：锁定题头样式的两条硬约束——五种样式都落在排版预留的题头带内；
 #      默认「静页余白」与历史渲染逐像素一致（老用户升级画面不变）。
-# English: Lock the two hard promises of the heading styles -- every style stays inside the band the
+# English: Lock the two hard promises of the heading styles -- each decorative style stays inside the band the
 # layout reserves, and the plain default is pixel-identical to the historical rendering so upgrading
 # changes nothing on screen.
 import re
@@ -227,6 +227,7 @@ int main(int argc,char **argv){
         int previous[APP_BOOK_TITLE_STYLE_COUNT]={0};
         for(int size=APP_BOOK_TITLE_SIZE_MIN;size<=APP_BOOK_TITLE_SIZE_MAX;size+=APP_BOOK_TITLE_SIZE_STEP){
             for(int style=0;style<APP_BOOK_TITLE_STYLE_COUNT;++style){
+                if(style==APP_BOOK_TITLE_STYLE_ORIGINAL)continue;
                 memset(styled,0xff,FB_BYTES);
                 draw_reader_title_style(styled,band,style,size,s_chapter_heading_label,s_chapter_heading_title);
                 int top,bottom,left,right;ink_bounds(styled,&top,&bottom,&left,&right);
@@ -344,7 +345,7 @@ int main(int argc,char **argv){
         assert(en>0&&latin[en]==' '&&latin[en+1]!=' ');
     }
     printf("PASS: %u heading combinations (%u inputs x %d styles x %d sizes) inside the %d px band; the default %d px is the historical block shifted %d px to the band's centre, the title is synthetically bold, long titles wrap into two lines, supplement lines stay at level/2\n",
-           combos,(unsigned)(sizeof(CASES)/sizeof(CASES[0])),APP_BOOK_TITLE_STYLE_COUNT,
+           combos,(unsigned)(sizeof(CASES)/sizeof(CASES[0])),APP_BOOK_TITLE_STYLE_COUNT-1,
            (APP_BOOK_TITLE_SIZE_MAX-APP_BOOK_TITLE_SIZE_MIN)/APP_BOOK_TITLE_SIZE_STEP+1,
            READER_HEADING_BAND_HEIGHT,APP_BOOK_TITLE_SIZE_DEFAULT,CENTER_SHIFT);
     free(styled);free(plain);

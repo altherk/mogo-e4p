@@ -2804,15 +2804,16 @@ static ttf_bbox_entry_t *bbox_slot(unsigned gid) {
     return &set[(gid / TTF_BOX_SETS) % TTF_BOX_WAYS];
 }
 
-// 只算行高的无光栅化包围盒度量：与 rasterize_glyph 共用同一份打包/重试/笔画扩展口径，
+// 行高与标点共用的字框度量：与 rasterize_glyph 共用同一份打包/重试/笔画扩展口径，
 // 并按槽缓存字形原始包围盒，避免二分适配字号和页面重绘时反复打包与读卡。
-// Raster-free vertical box measurement matching rasterize_glyph's pack, retry and stroke-pad math,
+// Shared line and punctuation bounds matching rasterize_glyph's pack, retry and stroke-pad math,
 // with a per-slot raw-bbox cache to avoid repeated outline packing and card reads during size fitting.
-static bool measure_glyph_vertical(uint32_t codepoint, int pixel_height, int* top_out, int* under_out) {
+static bool measure_glyph_box(uint32_t codepoint, int pixel_height, int* top_out, int* under_out, int *edges) {
     if (!font_ready) return false;
     const glyph_entry_t *cached = cache_lookup(codepoint, pixel_height);
     if (!cached && cff_outline) cached = get_glyph(codepoint, pixel_height);
     if (cached) {
+        if (edges) { edges[0] = cached->left; edges[1] = cached->left + cached->width; }
         *top_out = cached->top;
         *under_out = (int)cached->height - cached->top;
         return true;
@@ -2898,11 +2899,23 @@ static bool measure_glyph_vertical(uint32_t codepoint, int pixel_height, int* to
         int pad = ((s_stroke_adjust < 0 ? -s_stroke_adjust : s_stroke_adjust) + 15) / 16;
         height += 2 * pad;
         y0 -= pad;
+        x0 -= pad;
+        x1 += pad;
     }
+    if (edges) { edges[0] = x0; edges[1] = x1; }
     int top = -y0;
     *top_out = top;
     *under_out = height - top;
     return true;
+}
+
+static bool measure_glyph_vertical(uint32_t cp, int px, int *top, int *under) {
+    return measure_glyph_box(cp, px, top, under, NULL);
+}
+
+bool ttf_horizontal_ink_px(int pixel_height, uint32_t cp, int edges[2]) {
+    int top, under;
+    return edges && measure_glyph_box(cp, clamp_px(pixel_height), &top, &under, edges) && edges[1] > edges[0];
 }
 
 bool ttf_warm_bounds_px(int pixel_height, const uint32_t *codepoints, size_t count) {

@@ -2146,8 +2146,11 @@ static void draw_reader_slider(uint8_t *fb, int slider, bool preview) {
         draw_pill_slider(fb, rect, "小", "大", label,
                          reader_margin_level_for(side, value), reader_margin_choices(side), 21, 21);
     } else if (slider == 5) {
-        const int index = value < 110 ? 0 : value > 150 ? 40 : value - 110;
-        draw_pill_slider(fb, rect, "紧", "松", "行距", index, 41, 21, 21);
+        const int index = value < 100 ? 0 : value > 150 ? 50 : value - 100;
+        snprintf(label, sizeof(label), ui_tr("行距%u%%"), (unsigned)index);
+        // 保留默认 30% 在中点，紧侧 30 档、松侧 20 档。/ Keep the 30% default centered: 30 tighter and 20 looser steps.
+        int position = index <= 30 ? index * 2 : 60 + (index - 30) * 3;
+        draw_pill_slider(fb, rect, "紧", "松", label, position, 121, 21, 21);
     } else if (slider == 6) {
         snprintf(label, sizeof(label), ui_tr("段%d%%"), value);
         draw_pill_slider(fb, rect, "紧", "松", label, app_settings_book_paragraph_level((uint8_t)value), APP_BOOK_PARAGRAPH_COUNT, 21, 21);
@@ -2353,9 +2356,6 @@ static void draw_title_style_picker(uint8_t *fb) {
         .selected=app_settings_book_title_style(),.size=app_settings_book_title_size(),
         .book_has_headings=book_has_chapter_headings(),.vertical=app_settings_book_vertical(),
         .title=s_chapter_heading_title,.label=s_chapter_heading_label,
-#ifdef ESP_PLATFORM
-        .native=book_layout_uses_native(s_reader_session.position.page),
-#endif
     };
     reader_style_heading_paint(fb,&panel);
 }
@@ -5569,7 +5569,10 @@ static void reader_slider_map(int slider, int x) {
         s_reader_preview_margin[slider - 1] =
             reader_margin_value_for(slider - 1,
                 slider_index(reader_slider_rect(slider), x, reader_margin_choices(slider - 1)));
-    else if (slider == 5) s_reader_preview_line = 110 + slider_index(reader_slider_rect(5), x, 41);
+    else if (slider == 5) {
+        const int position = slider_index(reader_slider_rect(5), x, 121);
+        s_reader_preview_line = position <= 60 ? 100 + (position + 1) / 2 : 130 + (position - 60 + 1) / 3;
+    }
     else if (slider == 6) s_reader_preview_para = app_settings_book_paragraph_value((uint8_t)slider_index(reader_slider_rect(6), x, APP_BOOK_PARAGRAPH_COUNT));
     else if (slider == 7) s_reader_preview_tracking = slider_index(reader_slider_rect(7), x, APP_BOOK_TRACK_COUNT);
 }
@@ -5599,7 +5602,7 @@ static void reader_slider_begin(int slider, int x) {
     }
     int *value = slider == 0 ? &s_reader_preview_px : slider == 5 ? &s_reader_preview_line :
                  &s_reader_preview_tracking;
-    int min = slider == 0 ? BOOK_PX_MIN : slider == 5 ? 110 : 0;
+    int min = slider == 0 ? BOOK_PX_MIN : slider == 5 ? 100 : 0;
     int max = slider == 0 ? BOOK_PX_MAX : slider == 5 ? 150 : APP_BOOK_TRACK_COUNT - 1;
     if (x < rect.x + 64) --*value;
     else if (x >= rect.x + rect.width - 64) ++*value;
@@ -6175,7 +6178,8 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         EpdRect paragraph = reader_slider_rect(6);
         EpdRect tracking = reader_slider_rect(7);
         if (ui_rect_hit(line, x, y)) {
-            uint8_t value = (uint8_t)(110 + slider_index(line, x, 41));
+            const int position = slider_index(line, x, 121);
+            uint8_t value = position <= 60 ? 100 + (position + 1) / 2 : 130 + (position - 60 + 1) / 3;
             return apply_reader_layout(ctx, s_px, s_margin, value,
                                        app_settings_book_paragraph_spacing());
         }

@@ -54,15 +54,21 @@ typedef struct {
 } re_style_t;
 typedef struct re_css re_css_t;
 typedef struct re_css_styles re_css_styles_t;
+enum {
+    RE_HEADING_BOOK, ///< 跟随原书 / Follow the book
+    RE_HEADING_EMBLEM, RE_HEADING_FRAME, RE_HEADING_MARK, RE_HEADING_PLAIN,
+    RE_HEADING_DIAMOND ///< 菱形与短线 / Diamond and short rules
+};
 typedef struct {
     uint32_t font_family; ///< 0 为用户默认字体；其它值是名字哈希 / Zero for the default face, or a family-name key
     uint16_t font_px; ///< 用户基础字号；0 使用 16px / User base size; zero means 16px
     uint16_t heading_px; ///< 显式装饰题头的字号；0 保留已算字号 / Explicit decorated heading size; zero keeps the computed size
     uint16_t line_percent; ///< 用户行高倍率；0 保留默认/原书行高 / User line-height percentage; zero preserves normal/author values
     re_css_len_t paragraph_space, paragraph_indent; ///< 显式段距与首行缩进 / Explicit paragraph spacing and first-line indent
+    uint16_t body_em, body_ascent; ///< 横排正文实际字身与基线；0 不启用 / Horizontal body em and baseline; zero em opts out
     uint16_t plain_line_px; ///< 纯文本固定行高；0 保留普通度量 / Fixed plain-text line pitch; zero uses normal metrics
     uint16_t margin_left, margin_right, margin_top, margin_bottom; ///< 版心边距（像素）/ Page content margins in pixels
-    uint8_t heading_theme; ///< 0 跟随原书；1–4 为装饰题头 / 0 follows book, 1–4 request decorated headings
+    uint8_t heading_theme; ///< 0 跟随原书；1–5 为装饰题头 / 0 follows book, 1–5 request decorated headings
     uint8_t paragraph_align; ///< 对齐覆盖，使用 re_css_align_t / Alignment override, re_css_align_t
     bool plain_text; ///< 纯文本保留原空白与分段，不读作者 CSS / Plain text preserves whitespace and breaks without author CSS
     bool book_style, force_family, force_size, force_space, force_indent, force_align, night, antialias;

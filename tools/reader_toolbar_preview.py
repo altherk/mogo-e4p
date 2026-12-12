@@ -240,7 +240,7 @@ static void body_guides(uint8_t *fb,const char *output){
        if(cell->x<first)first=cell->x;
        if(cell->x+cell->width>last)last=cell->x+cell->width;
       }
-      int gy=g->y+ttf_ascender_px(36)+below;
+      int gy=g->y+ttf_em_ascender_px(36)+below;
       if(y!=gy&&y!=gy+1)continue;
       row=true;
       if(x>=first&&x<last)inside=true;
@@ -258,18 +258,19 @@ static void guide_text_ink(uint8_t *fb){
  const char text[]="pgjy\npgjy";EpdRect body={48,176,588,160};
  uint8_t *reference=malloc(684*1216/2);assert(reference);
  book_layout_set_first_line_indent(0);
- for(unsigned spacing=110;spacing<=150;spacing+=40){
+ for(unsigned spacing=100;spacing<=150;spacing+=10){
   book_layout_set_spacing(spacing,50);assert(book_layout_build_plain(text,strlen(text),body,36,0,false,NULL));
   memset(reference,255,684*1216/2);book_layout_set_reading_line(0);book_layout_draw_page(reference,0,body,36);
-  if(spacing==110){
+  if(spacing<=110){
    // 使用真实 1em 作为行距下限；仅在实际字形上下界更高时扩展。
    // Use 1em for minimum line spacing, growing only when actual glyph ink needs room.
    assert(ttf_em_px(48)==33&&ttf_em_ascender_px(48)==29);
    size_t gc=0;const book_layout_glyph_t *gm=book_layout_glyphs(0,&gc);
-   assert(gm&&gc==8&&gm[0].height==36);
-   int row0=gm[0].y,row1=gm[gc-1].y,lh=ttf_em_px(36)*110/100,above=0,below=0;
+   assert(gm&&gc==8&&gm[0].height==ttf_em_px(36));
+   int row0=gm[0].y,row1=gm[gc-1].y,lh=ttf_em_px(36)*spacing/100,above=0,below=0;
    ttf_measure_line_px(36,"pgjy",&above,&below);
-   assert(row1-row0==(lh>above+below?lh:above+below)+lh*50/100);
+   int pitch=lh>above+below+2?lh:above+below+2;
+   assert(row1-row0==pitch+lh*50/100);
   }
   for(unsigned follow=0;follow<2;++follow)for(int offset=-8;offset<=8;offset+=8){
    memset(fb,255,684*1216/2);book_layout_set_reading_line(3);book_layout_set_reading_line_follow_text(follow);

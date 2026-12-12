@@ -39,7 +39,7 @@ typedef struct {
     uint8_t margin_right;                             ///< 右边距 0..96 / Right margin
     uint8_t margin_top;                               ///< 上边距 0..138 / Top margin
     uint8_t margin_bottom;                            ///< 下边距 0..138 / Bottom margin
-    uint8_t line_spacing;                             ///< 行距百分比 110..150 / Line-height percentage
+    uint8_t line_spacing;                             ///< 行高百分比 100..150 / Line-height percentage
     uint8_t paragraph_spacing;                        ///< 段距百分比 0..100（11 档） / Paragraph gap percentage
     uint8_t tracking;                                 ///< 字距索引 0..30（-15..+15 px） / Tracking index
     uint8_t indent;                                   ///< 首行缩进 0..3 字 / First-line indent in em

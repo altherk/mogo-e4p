@@ -284,7 +284,16 @@ static void compute_node(re_style_t *s, const re_style_t *start, const re_style_
     if (v[RE_CSS_FONT_WEIGHT] == RE_CSS_BOLDER) v[RE_CSS_FONT_WEIGHT] = weight < 350 ? 400 : weight < 550 ? 700 : 900;
     if (v[RE_CSS_FONT_WEIGHT] == RE_CSS_LIGHTER) v[RE_CSS_FONT_WEIGHT] = weight < 550 ? 100 : weight < 750 ? 400 : 700;
     if (tag == RE_TAG_HTML) *rem = fs;
-    if (pref->line_percent) v[RE_CSS_LINE_HEIGHT] = FACTOR((pref->line_percent * 64 + 50) / 100);
+    if (pref->line_percent) {
+        // 正文字号是栅格高度，不一定等于字身。与纯文本共用字身倍率，保留作者的相对字号。
+        // Raster height need not equal the em. Match plain-text pitch while respecting relative type sizes.
+        if (pref->body_em && !(tag >= RE_TAG_H1 && tag <= RE_TAG_H6)) {
+            int px = re_css_pixels(fs, 16, 16, 0, pref->font_px);
+            if (px < 1) px = 1;
+            int pitch = pref->body_em * pref->line_percent / 100;
+            v[RE_CSS_LINE_HEIGHT] = PX((pitch * px + pref->font_px / 2) / pref->font_px);
+        } else v[RE_CSS_LINE_HEIGHT] = FACTOR((pref->line_percent * 64 + 50) / 100);
+    }
     if (pref->plain_text && !id) {
         v[RE_CSS_WHITE_SPACE] = RE_CSS_WS_PRE_WRAP;
         if (pref->plain_line_px) v[RE_CSS_LINE_HEIGHT] = PX(pref->plain_line_px);
@@ -364,7 +373,8 @@ static void heading_overlay(re_style_t *style,const re_css_prefs_t *pref) {
     v[RE_CSS_FONT_SIZE]=PX(px);
     v[RE_CSS_LINE_HEIGHT]=PX(px*5u/4u);
     if (v[RE_CSS_FONT_WEIGHT]<600) v[RE_CSS_FONT_WEIGHT]=600;
-    v[RE_CSS_TEXT_ALIGN]=pref->heading_theme==1 || pref->heading_theme==4?RE_CSS_CENTER:RE_CSS_START;
+    v[RE_CSS_TEXT_ALIGN]=pref->heading_theme==RE_HEADING_EMBLEM || pref->heading_theme==RE_HEADING_PLAIN ||
+        pref->heading_theme==RE_HEADING_DIAMOND?RE_CSS_CENTER:RE_CSS_START;
     v[RE_CSS_TEXT_INDENT]=0;
     v[RE_CSS_WIDTH]=v[RE_CSS_HEIGHT]=0;
     v[RE_CSS_BACKGROUND]=RE_CSS_GRAY_TRANSPARENT;
@@ -382,9 +392,11 @@ static esp_err_t compute(re_arena_t *arena, const re_css_t *css, const re_dom_t 
     s->prefs = prefs ? *prefs : (re_css_prefs_t){.book_style = true, .antialias = true};
     if (!s->prefs.font_px) s->prefs.font_px = 16;
     if (s->prefs.font_px > MAX_FONT_PX) s->prefs.font_px = MAX_FONT_PX;
+    if (s->prefs.body_em > s->prefs.font_px) s->prefs.body_em = s->prefs.font_px;
+    if (s->prefs.body_ascent > s->prefs.body_em) s->prefs.body_ascent = s->prefs.body_em;
     if (s->prefs.line_percent > 1000) s->prefs.line_percent = 1000;
     if (s->prefs.paragraph_align > RE_CSS_JUSTIFY) s->prefs.paragraph_align = RE_CSS_START;
-    if (s->prefs.heading_theme > 4) s->prefs.heading_theme = 0;
+    if (s->prefs.heading_theme > RE_HEADING_DIAMOND) s->prefs.heading_theme = 0;
     if (s->prefs.night) s->prefs.antialias = false;
     s->node_count = re_dom_count(dom);
     s->nodes = re_arena_alloc(arena, (size_t)s->node_count * sizeof(*s->nodes));

@@ -12,9 +12,6 @@
 #include "ui/ui_locale.h"
 #include "settings.h"
 #include "font/ttf_font.h"
-#ifdef ESP_PLATFORM
-#include "book/reader_native_draw.h"
-#endif
 #include <stdio.h>
 #include <string.h>
 
@@ -36,13 +33,14 @@ static int title_style_slot_y(int scroll,int slot) {
     return TITLE_STYLE_VIEW_TOP - scroll + slot * TITLE_STYLE_CARD_PITCH;
 }
 
-static const char* const s_title_style_names[] = {"中央章徽", "边框索引", "左锋题签", "静页余白", "跟随原书（默认）"};
+static const char* const s_title_style_names[] = {"中央章徽", "边框索引", "左锋题签", "静页余白", "跟随原书（默认）", "菱形章徽"};
 static const char* const s_title_style_details[] = {
     "胶囊式章节序号居中悬于章名上方",
     "完整细框搭配主题色粗边，结构清晰醒目",
     "左对齐标题，以主题色竖线强调",
     "极简居中标题，以细线收束留白",
     "保留原书章节标题、扉页插图与顺序",
+    "居中章名上方配菱形与两侧短线",
 };
 const char *reader_title_style_name(int style) {
     return style >= 0 && style < APP_BOOK_TITLE_STYLE_COUNT ? ui_tr(s_title_style_names[style]) : "";
@@ -50,7 +48,10 @@ const char *reader_title_style_name(int style) {
 EpdRect reader_controls_heading_card_rect(int scroll,int index) {
     // 原书卡排第一，持久化的旧四档值不重新编号。
     // Show the book option first without changing any persisted decoration value.
-    return (EpdRect){36, title_style_slot_y(scroll,index==APP_BOOK_TITLE_STYLE_ORIGINAL?1:index+2), 612, TITLE_STYLE_CARD_HEIGHT};
+    int slot=index+1;
+    if(index==APP_BOOK_TITLE_STYLE_ORIGINAL)slot=1;
+    else if(index<APP_BOOK_TITLE_STYLE_ORIGINAL)++slot;
+    return (EpdRect){36, title_style_slot_y(scroll,slot), 612, TITLE_STYLE_CARD_HEIGHT};
 }
 static EpdRect title_style_window_rect(int scroll,int index) {
     EpdRect card = reader_controls_heading_card_rect(scroll,index);
@@ -61,7 +62,7 @@ static EpdRect title_style_window_rect(int scroll,int index) {
 // style's description.
 static const char *title_style_note(const reader_controls_heading_t *panel) {
     if (!panel->book_has_headings) return "当前书籍没有章节题头，样式对 EPUB / MOBI / AZW3 生效";
-    if (panel->vertical) return "竖排沿用两列题头，样式对横排生效";
+    if (panel->vertical) return ui_tr("竖排保留原文，按列显示题头装饰");
     return ui_tr(s_title_style_details[panel->selected]);
 }
 // 字号行：左标签加「−／当前值 · 复位／+」三段，与「缩进微调」同款；绘制与命中共用同一组矩形。
@@ -100,7 +101,7 @@ static void draw_heading_size_row(uint8_t *fb,const reader_controls_heading_t *p
 
 void reader_controls_heading_paint(uint8_t *fb,const reader_controls_heading_t *panel) {
     const char *title=panel->title && *panel->title?panel->title:"远方来信";
-    const char *label=panel->label && *panel->label?panel->label:"第十二章";
+    const char *label=panel->title && *panel->title?(panel->label?panel->label:""):"第十二章";
     // 只画完整落在视口里的槽；滚动步长与槽高同为 230，落点永远对齐，不会切出半张卡。
     // Paint only slots fully inside the viewport; the step equals the slot height, so a card is never
     // cut in half.
@@ -117,7 +118,9 @@ void reader_controls_heading_paint(uint8_t *fb,const reader_controls_heading_t *
             ui_text_box(fb,(EpdRect){420,y+160,222,30},19,"上滑查看更多",EPD_DRAW_ALIGN_RIGHT,false);
             continue;
         }
-        int i = slot==1?APP_BOOK_TITLE_STYLE_ORIGINAL:slot-2;
+        int i=slot-1;
+        if(slot==1)i=APP_BOOK_TITLE_STYLE_ORIGINAL;
+        else if(i<=APP_BOOK_TITLE_STYLE_ORIGINAL)--i;
         EpdRect card = reader_controls_heading_card_rect(panel->scroll,i);
         bool active = i == selected;
         // 卡片底 → 预览窗底 → 内容 → 卡片边框：白色预览窗铺到卡片边缘，边框必须最后画，
@@ -138,15 +141,6 @@ void reader_controls_heading_paint(uint8_t *fb,const reader_controls_heading_t *
             ui_text_box(fb,(EpdRect){window.x+28,window.y+98,window.width-56,40},21,
                         ui_tr(s_title_style_details[i]),EPD_DRAW_ALIGN_LEFT,false);
         }
-#ifdef ESP_PLATFORM
-        else if (panel->native && !panel->vertical) {
-            EpdRect ornament={window.x+24,window.y+20,window.width-48,window.height-40};
-            reader_native_heading_ornament(fb,ornament,(unsigned)i+1u);
-            ui_text_box(fb,(EpdRect){ornament.x+18,ornament.y+12,ornament.width-36,ornament.height-24},
-                APP_BOOK_TITLE_SIZE_DEFAULT,title,
-                i==APP_BOOK_TITLE_STYLE_PLAIN || i==APP_BOOK_TITLE_STYLE_EMBLEM?EPD_DRAW_ALIGN_CENTER:EPD_DRAW_ALIGN_LEFT,false);
-        }
-#endif
         else {
             draw_reader_title_style(fb, (EpdRect){window.x, window.y - TITLE_STYLE_BAND_WINDOW_TOP,
                                               window.width, READER_HEADING_BAND_HEIGHT},

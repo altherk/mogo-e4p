@@ -157,6 +157,56 @@ static esp_err_t note_page(void *ctx,uint32_t n,const re_page_t *p){
     paint(p,note->fonts,note->state,9,1,320);
     save(note->dir,"note",frames[0]);return ESP_OK;
 }
+// 用相同字体和版心复现全角连标、半角混排和页尾。/ Reproduce paired closers, mixed widths and page ends with real glyphs.
+static void body_spacing(const char *dir){
+    static const char sentence[]="我不会被杀人灭口吧？！";
+    static const char sample_html[]="<p>我不会被杀人灭口吧？！</p><p>莫非是长官不为人知的爱好？</p>"
+        "<p>黄誉急忙往后退了一步，眼观鼻鼻观心，一副若无其事假装什么也没有看到的神态。</p>";
+    reader_native_fonts_t fonts={.antialias=true};
+    re_chapter_t ch={0};re_doc_t doc={.ops=&ops,.state=(void *)sample_html,.format=RE_DOC_EPUB};
+    const int px=76,em=ttf_em_px(px);
+    re_chapter_options_t opts={.style={.font_px=px,.body_em=em,.body_ascent=ttf_em_ascender_px(px),.line_percent=110,
+        .force_indent=true,.force_space=true,.paragraph_indent=RE_CSS_LENGTH(2*em,RE_CSS_PX),
+        .paragraph_space=RE_CSS_LENGTH(12,RE_CSS_PX),.antialias=true},
+        .geometry={.width=W,.left=24,.right=24,.height=H,.top=48,.bottom=48},
+        .metrics={.ctx=&fonts,.glyph=reader_native_glyph,.horizontal_ink=reader_native_horizontal_ink}};
+    gallery_state_t result={0};
+    for(int percent=100;percent<=130;percent+=10){
+        if(percent==120)continue;
+        opts.style.line_percent=percent;
+        assert(re_chapter_load(&ch,&doc,0,RE_CHAPTER_WHOLE,&opts)==ESP_OK);
+        assert(re_chapter_page_count(&ch)==1);
+        const re_page_t *page=re_chapter_page(&ch,0);
+        paint(page,fonts,&result,16,2,0);
+        char label[24];snprintf(label,sizeof(label),"leading-%d",percent-100);save(dir,label,frames[0]);
+    }
+    re_chapter_reset(&ch);
+    book_layout_set_first_line_indent(2);book_layout_enable_selection(true);
+    book_layout_set_vertical(false);book_layout_set_spacing(100,0);
+    for(int width=636;width>=580;width-=4){
+        EpdRect r={(W-width)/2,0,width,320};
+        book_layout_set_right_slack(width==636?0:r.x);
+        assert(book_layout_build_plain(sentence,strlen(sentence),r,px,0,false,NULL));
+        memset(frames[0],0xff,FRAME);book_layout_draw_page(frames[0],0,r,px);
+        size_t n=0;const book_layout_glyph_t *g=book_layout_glyphs(0,&n);
+        assert(g && n==11 && g[0].x==r.x+em*2);
+        for(unsigned i=0;i<n;++i){
+            assert(g[i].start==3*i && g[i].length==3 && g[i].x+g[i].width<=W);
+            if(i && g[i-1].x<g[i].x)assert(g[i-1].x+g[i-1].width<=g[i].x);
+        }
+        assert(g[8].y==g[9].y && g[9].y==g[10].y);
+        if(width==636)assert(g[0].y==g[10].y && g[10].x+g[10].width==r.x+width && g[9].width<em && g[10].width<em);
+        if(width==580)assert(g[0].y<g[8].y && g[8].x==r.x && g[9].width==em && g[10].width==em);
+    }
+    book_layout_set_right_slack(0);
+    static const char mixed[]="我不会被杀人灭口吧?！";
+    EpdRect r={24,0,636,320};
+    assert(book_layout_build_plain(mixed,strlen(mixed),r,px,0,false,NULL));
+    memset(frames[0],0xff,FRAME);book_layout_draw_page(frames[0],0,r,px);
+    size_t count=0;const book_layout_glyph_t *glyphs=book_layout_glyphs(0,&count);
+    assert(glyphs && count==11 && glyphs[0].y==glyphs[10].y && glyphs[9].length==1 && glyphs[10].start==28);
+    book_layout_set_spacing(150,50);book_layout_free();
+}
 static void product_plain(const char *dir){
     static const char row[]="Far hills and the north pier, after the rain. 远方来信。 Tabs\tstay.\r\n\r\n";
     static char text[8192];
@@ -598,7 +648,7 @@ static void product_markup(const char *dir) {
     memset(frames,0xff,sizeof(frames));
     book_layout_draw_page(frames[0],0,rect,42);
     save(dir,"vertical-theme-0",frames[0]);
-    for(unsigned theme=1;theme<=4;++theme){
+    for(unsigned theme=1;theme<=RE_HEADING_DIAMOND;++theme){
         book_layout_set_native_heading(theme,44);
         assert(book_layout_build_doc(&doc,0,&content,rect,42) && book_layout_uses_native(0));
         assert(book_layout_native_resolve(&xp,0,&rest)&&rest==trip&&!book_layout_page_start_offset(0));
@@ -1117,8 +1167,12 @@ static void product_markup_pressure(const char *fixture,bool projected,bool illu
         if (illustrated) {
             assert(probe.probes==(projected?3u:1u) && pressure_image_pages(&chapter_text,pages,art_pages,true,projected)==2);
             const size_t art=art_pages[1];
+            // 不同行高下倒数第三页也可能含第二张图。拒绝分配前先确保跨页。
+            // The third-last page can now contain the second image. Require a real transition before denying allocation.
+            const size_t previous=art==page?page-1:page;
+            assert(book_layout_prepare_page(previous) && !book_layout_page_ready(art));
             arena_denied=true;
-            assert(!book_layout_prepare_page(art) && book_layout_page_ready(page));
+            assert(!book_layout_prepare_page(art) && book_layout_page_ready(previous));
             arena_denied=false;
             assert(book_layout_prepare_page(art) && book_layout_native_images(art)!=projected);
             if (projected) assert(book_layout_page_image(art)==1);
@@ -1167,14 +1221,15 @@ static void product_legacy_heading(const char *fixture) {
     re_doc_t doc={0};html_text_t old={0},only={0};
     assert(re_doc_open(&doc,fixture,select_epub)==ESP_OK);
     assert(re_fmt_epub.load(doc.state,4,NULL,SIZE_MAX,NULL,&old,HTML_BODY_FLOW)==ESP_OK && old.count==41 && (old.slice_blocks[0].end_flags&HTML_FLOW_HEADING));
-    assert(re_fmt_epub.load(doc.state,5,NULL,SIZE_MAX,NULL,&only,HTML_BODY_FLOW)==ESP_OK && only.count==1 && (only.slice_blocks[0].end_flags&HTML_FLOW_HEADING));
+    assert(re_fmt_epub.load(doc.state,5,NULL,SIZE_MAX,NULL,&only,HTML_BODY_FLOW)==ESP_OK && only.count==2);
+    assert((only.slice_blocks[0].end_flags&HTML_FLOW_BREAK) && (only.slice_blocks[1].end_flags&HTML_FLOW_HEADING));
     const EpdRect rect={56,64,572,1060};
     uint8_t *neutral=malloc(FRAME);assert(neutral);
     book_layout_set_book_styles(true);book_layout_set_first_line_indent(0);book_layout_enable_selection(true);
     for (unsigned v=0;v<2;++v) {
         book_layout_set_vertical(v!=0);
         const int px=v?42:36;
-        for(unsigned theme=0;theme<=4;++theme){
+        for(unsigned theme=0;theme<=RE_HEADING_DIAMOND;++theme){
             book_layout_set_native_heading(theme,56);
             assert(book_layout_build_doc(&doc,4,&old,rect,px) && book_layout_uses_native(0));
             assert(book_layout_page_start_offset(0)==0);
@@ -1185,13 +1240,21 @@ static void product_legacy_heading(const char *fixture) {
             else memcpy(neutral,frames[0],FRAME);
             assert_projected_byte(old.slice_blocks[1].start,rect,px);
             assert(book_layout_build_doc(&doc,5,&only,rect,px) && book_layout_page_count()==1);
+            if(!v && theme>=RE_HEADING_EMBLEM && theme<=RE_HEADING_PLAIN){
+                // 对照上一份分步绘制：空格和 br 分隔的章号须生成逐像素一致的经典题头。
+                // Compare with the previous sliced paint: a space and br must yield identical classic heading pixels.
+                const size_t band=(size_t)rect.y*W/2;
+                memset(frames[0],0xff,FRAME);book_layout_draw_page(frames[0],0,rect,px);
+                assert(!memcmp(frames[0]+band,frames[1]+band,294u*W/2));
+            }
             assert_projected_byte(0,rect,px);
+            assert_projected_byte(only.slice_blocks[1].start,rect,px);
         }
     }
     free(neutral);book_layout_set_vertical(false);book_layout_set_first_line_indent(2);book_layout_set_native_heading(0,0);
     book_layout_free();html_text_free(&old);html_text_free(&only);re_doc_close(&doc);
     assert(!psram);
-    puts("PASS: projected EPUB headings keep every original anchor for all five horizontal and vertical heading settings");
+    puts("PASS: projected EPUB headings keep every original anchor for all six horizontal and vertical heading settings");
 }
 
 static void product_heading_links(const char *fixture) {
@@ -5642,6 +5705,7 @@ int main(int argc,char **argv){
         ttf_font_unload(); return 0;
     }
     if (argc==2) { product_many_art_pressure(argv[1]); ttf_font_unload(); return 0; }
+    body_spacing(argv[1]);
     compatible_hidden_range(argv[56]);
     compatible_linked(argv[57]);
     compatible_linked(argv[58]);
@@ -5690,12 +5754,15 @@ int main(int argc,char **argv){
     re_layout_geometry_t g=o.geometry;g.height=330;g.top=32;
     note_ctx_t n={argv[1],fonts,&result};
     assert(re_layout_h(note.view.dom,re_chapter_styles(&ch),0,&note.view,&g,&o.metrics,note_page,&n)==ESP_OK);
-    for(unsigned theme=1;theme<=4;++theme){
+    doc.state=(void *)"<h1><span>第十二章</span> 远方来信</h1><p>远方的信在雨后送到。</p>";
+    o.style.heading_px=48;
+    for(unsigned theme=1;theme<=RE_HEADING_DIAMOND;++theme){
         o.style.heading_theme=(uint8_t)theme;
         assert(re_chapter_load(&ch,&doc,0,RE_CHAPTER_WHOLE,&o)==ESP_OK);
-        paint(re_chapter_page(&ch,0),fonts,&result,16,1,0);
+        paint(re_chapter_page(&ch,0),fonts,&result,16,2,0);
         char label[16];snprintf(label,sizeof(label),"theme-%u",theme);save(argv[1],label,frames[0]);
     }
+    doc.state=(void *)sample;o.style.heading_px=0;
     o.style.book_style=false;o.style.heading_theme=0;
     assert(re_chapter_load(&ch,&doc,0,RE_CHAPTER_WHOLE,&o)==ESP_OK);
     paint(re_chapter_page(&ch,0),fonts,&result,16,1,0);

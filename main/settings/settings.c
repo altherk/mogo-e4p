@@ -963,7 +963,7 @@ void app_settings_init(void) {
         ? indent_adjust : 20;
     uint8_t line = 130, para = 50;
     if (nvs_get_u8(h, NVS_KEY_BOOK_LINE, &line) == ESP_OK) {
-        if (line >= 110 && line <= 150) s_book_line = line;
+        if (line >= 100 && line <= 150) s_book_line = line;
         else if (line == 180) s_book_line = 150;
     }
     if (nvs_get_u8(h, NVS_KEY_BOOK_PARA, &para) == ESP_OK && app_settings_book_paragraph_value(app_settings_book_paragraph_level(para)) == para) s_book_para = para;
@@ -2083,7 +2083,7 @@ void app_settings_set_book_reading_line_offset(int8_t offset_px) {
 }
 uint8_t app_settings_book_line_spacing(void) { return s_book_line; }
 void app_settings_set_book_line_spacing(uint8_t percent) {
-    if (percent < 110 || percent > 150) return;
+    if (percent < 100 || percent > 150) return;
     if (s_book_line == percent) return;
     s_book_line = percent;
     nvs_put_u8(NVS_KEY_BOOK_LINE, percent);
@@ -3288,7 +3288,7 @@ static bool backup_valid(const settings_backup_v1_t *backup) {
                             f[BK_FULL_PAGES] != 30) ||
         f[BK_TURN] > 1 || f[BK_POWER_TURN] > 1 || f[BK_IMMERSIVE] > 1 ||
         f[BK_TRACKING] > (legacy_local_layout ? 4 : version>=20 ? APP_BOOK_TRACK_COUNT-1 : version==19 ? 20 : 4) || f[BK_READING_LINE] > (version >= 41 ? 7 : 2) ||
-        f[BK_LINE_SPACING] < 110 || f[BK_LINE_SPACING] > 150 ||
+        f[BK_LINE_SPACING] < 100 || f[BK_LINE_SPACING] > 150 ||
         f[BK_MARGIN] > (legacy_local_layout ? 60 : 48) ||
         (version>=20 ?
          app_settings_book_paragraph_value(app_settings_book_paragraph_level(f[BK_PARAGRAPH])) != f[BK_PARAGRAPH] :

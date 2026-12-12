@@ -80,7 +80,7 @@ bool book_layout_slice_text_offset(uint32_t local,uint32_t *logical);
 bool book_layout_slice_info(uint32_t *index,uint32_t *count,uint32_t *text_base);
 /// 读取切片在原章文件中的范围，不是文本游标。/ Fetch the slice range in the source fragment, not a text cursor.
 bool book_layout_slice_bytes(uint32_t *begin,uint32_t *end);
-/// 0 跟随书内样式；1–4 选择装饰题头。/ Zero follows the book; 1–4 choose a decorated heading.
+/// 0 跟随书内样式；1–5 选择装饰题头。/ Zero follows the book; 1–5 choose a decorated heading.
 void book_layout_set_native_heading(uint8_t theme,uint8_t px);
 /// 分页前写入实际书内槽的 CSS 字体族键；0 清除。/ Bind the loaded face's CSS family key before pagination; zero clears it.
 void book_layout_set_native_face(unsigned slot,uint32_t key);

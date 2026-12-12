@@ -10,6 +10,7 @@
 #include <string.h>
 
 #define LINE_LIMIT 640u
+#define CLOSER_LIMIT 8u
 #define PAGE_BUDGET (768u * 1024u)
 #define MAX_GAP 768
 #define BOX_FRAME_LIMIT RE_DOM_MAX_DEPTH
@@ -20,7 +21,7 @@ enum { I_SPACE = 1, I_UNBREAK = 2 };
 typedef struct {
     uint32_t node, offset, cp, link;
     uint16_t width, ascent, descent;
-    uint16_t note; // 注音子项在临时池的编号。/ Ruby atom scratch index.
+    uint16_t note; // 注音索引、列表序号或文字左裁白量加一。/ Ruby index, list ordinal or text left trim + 1.
     int16_t rise;
     // 只存四字节 UTF-8 长度与封闭枚举，避免行缓冲跨过 20 KiB。/ Pack scalar lengths and bounded enums to stay below 20 KiB.
     unsigned char bytes:3, kind:3;
@@ -37,7 +38,7 @@ typedef struct {
     uint32_t node;
     int outer_x, outer_w, x, w, start, last_margin, first_indent;
     int border[4];
-    bool first_line;
+    bool first_line, prose;
 } box_t;
 typedef struct {
     const re_dom_t *dom;
@@ -200,10 +201,10 @@ static bool justify_gap(const inline_t *a,const inline_t *b,bool cjk_only) {
 static void fire_hit(layout_t *l,const inline_t *i,re_rect_t r) {
     if(!l->measure_only && i->link && l->err==ESP_OK)failure(l,re_page_add_hit(l->page,i->link,r,i->kind==I_IMG || i->kind==I_GENERATED));
 }
-static void glyph_run(layout_t *l,const inline_t *i,uint32_t len,int x,int baseline,int w,const re_style_t *s,unsigned kind,unsigned flags) {
+static void glyph_run(layout_t *l,const inline_t *i,uint32_t len,int x,int baseline,int w,const re_style_t *s,unsigned kind,unsigned flags,int cell_above) {
     const re_rect_t r=rect(x,baseline-ascent(i),w,ascent(i)+descent(i));
     push_cmd(l,(re_paint_cmd_t){.kind=(uint8_t)kind,.flags=(uint8_t)flags,.gray=(uint8_t)color(s),.node=i->node,
-             .offset=i->offset,.length=len,.baseline=(int16_t)(baseline-i->rise),.box=r},NULL);
+             .pattern=(uint8_t)cell_above,.aux=i->kind==I_TEXT?i->note:0,.offset=i->offset,.length=len,.baseline=(int16_t)(baseline-i->rise),.box=r},NULL);
     if(kind==RE_PAINT_TEXT_RUN || kind==RE_PAINT_RUBY)fire_hit(l,i,r);
 }
 static void ruby_draw(layout_t *l,const inline_t *i,int x,int base) {
@@ -214,8 +215,8 @@ static void ruby_draw(layout_t *l,const inline_t *i,int x,int base) {
     a.node=r->rb;a.offset=0;a.ascent=r->body_up;a.rise=0;
     b.node=r->rt;b.offset=0;b.ascent=(uint16_t)max(1,r->note_h-h2/5);b.descent=(uint16_t)(h2/5);b.rise=0;
     a.descent=(uint16_t)max(0,h1-a.ascent);
-    glyph_run(l,&a,node(l,r->rb)->text_len,x+(i->width-r->body_w)/2,base,r->body_w,parent,RE_PAINT_TEXT_RUN,0);
-    glyph_run(l,&b,node(l,r->rt)->text_len,x+(i->width-r->note_w)/2,base-r->body_up-b.descent-2,r->note_w,small,RE_PAINT_RUBY,0);
+    glyph_run(l,&a,node(l,r->rb)->text_len,x+(i->width-r->body_w)/2,base,r->body_w,parent,RE_PAINT_TEXT_RUN,0,0);
+    glyph_run(l,&b,node(l,r->rt)->text_len,x+(i->width-r->note_w)/2,base-r->body_up-b.descent-2,r->note_w,small,RE_PAINT_RUBY,0,0);
 }
 static void emit_line(layout_t *l,unsigned take,bool wrapped,bool hyphen,bool force) {
     if(l->err!=ESP_OK)return;
@@ -226,24 +227,38 @@ static void emit_line(layout_t *l,unsigned take,bool wrapped,bool hyphen,bool fo
     }
     box_t *b=box(l);
     const re_style_t *bs=b->style;
+    const re_css_prefs_t *pref=re_css_prefs(l->styles);
+    bool prose=b->prose && n && !l->table_row && !l->measure_only && !l->view;
     int up=0,down=0,used=(int)width(l,n),gaps=0;
     for(unsigned i=0;i<n;++i){up=max(up,ascent(&l->line[i]));down=max(down,descent(&l->line[i]));
+        if(l->line[i].kind!=I_TEXT || l->line[i].rise || (prose &&
+           (font(style(l,l->line[i].node))!=pref->font_px || val(style(l,l->line[i].node),RE_CSS_TEXT_DECORATION))))prose=false;
         if(i+1<n && word_gap(&l->line[i],&l->line[i+1]))++gaps;}
     int hyw=hyphen&&n?measure(l,style(l,l->line[n-1].node),'-').advance:0;
     used+=hyw;
-    int h=max(normal_line(bs),up+down);
-    reserve_y(l,h);
+    // 同一字身给出稳定基线，实际墨迹过高时才扩行；页尾只可省掉墨迹以下的余白。
+    // Anchor to the em, growing for tall ink. Only blank space below the last ink may fall off the page.
+    prose=prose && up+down>0 && !hyphen;
+    int h=max(normal_line(bs),up+down+(prose?2:0));
+    int baseline=(h-up-down)/2+up;
+    if(prose)baseline=clamp((h-pref->body_em)/2+pref->body_ascent,up+1,h-down-1);
+    // 即使下伸字母迫使基线上移，选区字格也要在每行的相同位置。
+    // Keep selection cells centered on each row even when descenders lift the ink baseline.
+    int cell_above=prose?clamp(baseline-(h-pref->body_em)/2,1,255):0;
+    reserve_y(l,prose?min(h,baseline+down+2):h);
     if(l->err!=ESP_OK)return;
     int x=edge_left(l), spare=max(0,room(l)-used);
-    int base=l->y+(h-up-down)/2+up;
+    int base=l->y+baseline;
     int align=val(bs,RE_CSS_TEXT_ALIGN), distributed=0;
     if(align==RE_CSS_CENTER)x+=spare/2;
     else if(align==RE_CSS_END)x+=spare;
-    else if(align==RE_CSS_JUSTIFY && wrapped && !gaps){
+    else if(wrapped && !gaps && (align==RE_CSS_JUSTIFY || (prose && !pref->book_style && align==RE_CSS_START))){
         for(unsigned i=0;i+1<n;++i)if(cjk_gap(&l->line[i],&l->line[i+1]))++distributed;
         gaps=distributed;
+        // 禁则回退造成的大空白不能全部摊到少量汉字之间。/ Never stretch a handful of ideographs across a large kinsoku retreat.
+        if(pref->body_em)spare=min(spare,distributed*max(1,pref->body_em/8));
     }
-    const bool justify=align==RE_CSS_JUSTIFY && wrapped && gaps && spare;
+    const bool justify=(align==RE_CSS_JUSTIFY || distributed) && wrapped && gaps && spare;
     if (l->g->reading_guides && !l->measure_only) {
         bool text=false;
         for (unsigned i=0;i<n && !text;++i) {
@@ -267,15 +282,15 @@ static void emit_line(layout_t *l,unsigned take,bool wrapped,bool hyphen,bool fo
         int w=it->width;unsigned span=1;
         if(it->kind==I_TEXT){
             uint32_t len=it->bytes;
-            while(i+span<n && !(it->flags&I_SPACE) && it->cp!='\t'){
+            while(i+span<n && !it->note && !(it->flags&I_SPACE) && it->cp!='\t'){
                 const inline_t *j=&l->line[i+span];
                 if(justify && justify_gap(j-1,j,distributed!=0))break;
-                if(j->kind!=I_TEXT || (j->flags&I_SPACE) || j->cp=='\t' || j->node!=it->node || j->offset!=it->offset+len || j->rise!=it->rise ||
+                if(j->kind!=I_TEXT || j->note || (j->flags&I_SPACE) || j->cp=='\t' || j->node!=it->node || j->offset!=it->offset+len || j->rise!=it->rise ||
                    j->ascent!=it->ascent || j->descent!=it->descent)break;
                 w+=j->width;len+=j->bytes;++span;
             }
             unsigned flags=(it->flags&I_SPACE)?RE_PAINT_COLLAPSED_SPACE:(it->cp=='\t'||it->cp=='\r'||it->cp=='\n')?RE_PAINT_TAB:0;
-            glyph_run(l,it,len,x,base,w,s,RE_PAINT_TEXT_RUN,flags);
+            glyph_run(l,it,len,x,base,w,s,RE_PAINT_TEXT_RUN,flags,cell_above);
         } else if(it->kind==I_RUBY) ruby_draw(l,it,x,base);
         else if(it->kind==I_IMG){
             re_rect_t image=rect(x,base-ascent(it),w,ascent(it)+descent(it));
@@ -294,7 +309,7 @@ static void emit_line(layout_t *l,unsigned take,bool wrapped,bool hyphen,bool fo
     }
     if(hyw && n){
         inline_t i=l->line[n-1];i.offset+=i.bytes;
-        glyph_run(l,&i,0,x,base,hyw,style(l,i.node),RE_PAINT_TEXT_RUN,RE_PAINT_GENERATED_HYPHEN);
+        glyph_run(l,&i,0,x,base,hyw,style(l,i.node),RE_PAINT_TEXT_RUN,RE_PAINT_GENERATED_HYPHEN,0);
     }
     b->first_line=false;++l->visual;
     l->y=l->measure_only ? l->y+h : min(bottom(l),l->y+h);
@@ -323,15 +338,75 @@ static unsigned hyphen_at(layout_t *l,unsigned fit) {
     size_t best=re_line_hyphen_fit(l->m->hyphen(word,b-a),1,fit-a,room(l),native_hyphen_width,&state,NULL);
     return best?a+(unsigned)best:0;
 }
+// 只在溢出时查询标点的实际字框。先试算整串，失败时不改变下一行的字格。
+// Query real bounds only on overflow. Plan the whole cluster before changing any cell.
+static bool fit_closers(layout_t *l,unsigned first,unsigned end,int excess){
+    const re_css_prefs_t *p=re_css_prefs(l->styles);
+    const box_t *b=box(l);
+    if(!p->body_em)return end-first==1 && excess<=max(1,font(style(l,l->line[first].node))/2);
+    if(!first || end-first>CLOSER_LIMIT || !b->prose || l->table_row || l->view ||
+       !cjk(l->line[first-1].cp) || (l->line[first-1].flags&I_UNBREAK))return false;
+    struct { int left,right,amount; } plan[CLOSER_LIMIT]={0};
+    int total=0;
+    for(unsigned k=first;k<end;++k){
+        const inline_t *t=&l->line[k];
+        int ink[2];
+        if(t->kind!=I_TEXT || (t->flags&I_UNBREAK))return false;
+        if(!l->m || !l->m->horizontal_ink || !l->m->horizontal_ink(l->m->ctx,style(l,t->node),t->cp,ink))continue;
+        int left=max(0,ink[0]-2),right=max(0,t->width-ink[1]-2);
+        int amount=min(t->width/2,left+right);
+        plan[k-first].left=left;plan[k-first].right=right;plan[k-first].amount=amount;
+        total+=amount;
+    }
+    // 只借最外侧真实右边距，最多悬出四分之一字身；内嵌块不能借用相邻区域。
+    // Only the outermost edge can borrow up to a quarter em from the physical right margin.
+    int hang=b->x+b->w==l->g->width-l->g->right ? min(p->margin_right,p->body_em/4) : 0;
+    hang=min(hang,l->line[end-1].width/2);
+    // 标点收白还不够时，仅在相邻汉字的空白处收 1 px。先核算，再统一落位。
+    // Before hanging, reclaim at most one blank pixel per adjacent CJK pair. Commit only a complete fit.
+    unsigned tighten[CLOSER_LIMIT],count=0;
+    int need=excess-total;
+    if(need>hang+(int)CLOSER_LIMIT)return false;
+    if(need>0 && l->m && l->m->horizontal_ink){
+        for(unsigned i=1;i<first && i<=CLOSER_LIMIT && (int)count<need;++i){
+            const inline_t *t=&l->line[first-i-1];
+            int ink[2];
+            if(t->kind!=I_TEXT || t->edge!=RE_LINE_FREE || !cjk_gap(t,t+1))break;
+            if(l->m->horizontal_ink(l->m->ctx,style(l,t->node),t->cp,ink) && ink[1]>0 && ink[1]+2<=t->width)
+                tighten[count++]=first-i-1;
+        }
+    }
+    if(need>hang+(int)count)return false;
+    for(unsigned i=0;i<count;++i){
+        inline_t *t=&l->line[tighten[i]];
+        --t->width;t->note=1;
+    }
+    int remaining=min(excess,total);
+    for(unsigned k=first;k<end && remaining;++k){
+        int i=k-first,limit=plan[i].amount;
+        int trim=(remaining*limit+total-1)/total;
+        total-=limit;remaining-=trim;
+        if(!trim)continue;
+        int left=clamp(trim/2,max(0,trim-plan[i].right),plan[i].left);
+        l->line[k].width-=trim;
+        l->line[k].note=(uint16_t)(1+left);
+    }
+    return true;
+}
 static void wrap(layout_t *l,bool finish) {
     while(l->err==ESP_OK&&l->count){
         unsigned cap=(unsigned)room(l),fit=l->count,sum=0;
         for(unsigned i=0;i<l->count;++i){sum+=l->line[i].width;if(sum>cap){fit=i;break;}}
         if(fit==l->count) {if(finish||l->count==LINE_LIMIT)emit_line(l,l->count,false,false,false);break;}
         if(!fit){emit_line(l,1,true,false,false);continue;}
-        if(l->line[fit].edge==RE_LINE_CLOSE && sum <= cap + (unsigned)max(1,font(style(l,l->line[fit].node))/2)){
-            if(fit+1==l->count&&!finish&&l->count<LINE_LIMIT)break;
-            emit_line(l,fit+1,true,false,false);continue;
+        if(l->line[fit].edge==RE_LINE_CLOSE){
+            unsigned first=fit,end=fit+1;
+            while(first && l->line[first-1].edge==RE_LINE_CLOSE)--first;
+            while(end<l->count && l->line[end].edge==RE_LINE_CLOSE)sum+=l->line[end++].width;
+            if(end==l->count && !finish && end<LINE_LIMIT && end-first<=CLOSER_LIMIT)break;
+            if(fit_closers(l,first,end,(int)(sum-cap))){
+                emit_line(l,end,end<l->count,false,false);continue;
+            }
         }
         unsigned split=0;
         for(unsigned k=fit;k;--k) if(can_break(&l->line[k-1],&l->line[k])){split=k;break;}
@@ -569,6 +644,151 @@ static unsigned number_of(layout_t *l,uint32_t id){
     int explicit_n=authored_int(re_dom_attr(l->dom,id,"value"));
     return explicit_n?(unsigned)explicit_n:i+(unsigned)max(0,start-1);
 }
+/* ---- 经典横排题头 / Classic horizontal headings ---- */
+
+// 借用刚清空的行缓冲，保留每个标量的原节点和偏移；复杂内容仍按原书流排版。
+// Reuse the flushed line buffer, keeping each scalar's node and offset. Rich content stays in flow.
+static bool heading_items(layout_t *l,uint32_t id,unsigned *count,unsigned *break_at) {
+    for(uint32_t c=node(l,id)->first_child;c;c=node(l,c)->next_sibling){
+        const re_node_t *n=node(l,c);
+        if(skip(l,c))continue;
+        if(n->flags&(RE_NODE_CONTINUED|RE_NODE_TAIL_OPEN))return false;
+        if(n->tag==RE_TAG_BR){
+            // 先记下唯一的换行位置，收齐文字后再核对是否恰好分隔章号和章名。
+            // Record a single break; verify its position against the label after collecting all text.
+            if(!*count || *break_at)return false;
+            *break_at=*count;
+            continue;
+        }
+        if(n->tag!=RE_TAG_TEXT){
+            if(val(style(l,c),RE_CSS_DISPLAY)!=RE_CSS_INLINE || n->tag==RE_TAG_RUBY ||
+               n->tag==RE_TAG_SUP || n->tag==RE_TAG_SUB || !heading_items(l,c,count,break_at))return false;
+            continue;
+        }
+        const char *p=re_dom_text(l->dom,c);
+        int ws=val(style(l,c),RE_CSS_WHITE_SPACE);
+        if(ws!=RE_CSS_WS_NORMAL && ws!=RE_CSS_WS_PRE_WRAP)return false;
+        for(uint32_t at=0;at<n->text_len;){
+            uint32_t cp;unsigned bytes=re_utf8_read_nonzero(p+at,n->text_len-at,&cp);
+            if(!bytes || *count>=128)return false;
+            // 兼容投影以 pre-wrap 保留字节；显式换行和制表符仍交给正文流。
+            // Projected headings use pre-wrap. Leave explicit breaks and tabs to regular flow.
+            if(ws==RE_CSS_WS_PRE_WRAP && ascii_space(cp) && cp!=' ')return false;
+            if(ws==RE_CSS_WS_PRE_WRAP || !ascii_space(cp) || (*count && l->line[*count-1].cp!=' ')){
+                if(ascii_space(cp))cp=' ';
+                l->line[(*count)++]=(inline_t){.node=c,.offset=at,.cp=cp,.bytes=bytes,.edge=re_line_edge(cp,false)};
+            }
+            at+=bytes;
+        }
+    }
+    return true;
+}
+static int heading_scale(int n,int px){return (n*px+24)/48;}
+static int heading_width(layout_t *l,unsigned a,unsigned b,int px,int *up,int *down){
+    int w=0;*up=*down=0;
+    for(unsigned i=a;i<b;++i){
+        inline_t *t=&l->line[i];
+        re_style_t s=*style(l,t->node);s.value[RE_CSS_FONT_SIZE]=RE_CSS_LENGTH(px,RE_CSS_PX);
+        re_glyph_metrics_t g=measure(l,&s,t->cp);
+        t->width=g.advance;t->ascent=g.ascent;t->descent=g.descent;
+        *up=max(*up,g.ascent);*down=max(*down,g.descent);w+=g.advance;
+    }
+    return w;
+}
+static void heading_run(layout_t *l,unsigned a,unsigned b,int px,int x,int cy,bool centered,bool label,bool reverse){
+    int up=0,down=0,w=0;
+    for(unsigned i=a;i<b;++i){up=max(up,l->line[i].ascent);down=max(down,l->line[i].descent);w+=l->line[i].width;}
+    if(centered)x-=w/2;
+    int base=cy+(up-down)/2;
+    while(a<b){
+        const inline_t *t=&l->line[a++];
+        unsigned len=t->bytes;int width=t->width;
+        while(a<b && l->line[a].node==t->node && l->line[a].offset==t->offset+len && l->line[a].cp!=' ' && t->cp!=' '){
+            len+=l->line[a].bytes;width+=l->line[a++].width;
+        }
+        push_cmd(l,(re_paint_cmd_t){.kind=RE_PAINT_TEXT_RUN,.flags=RE_PAINT_CLASSIC_HEADING|(t->cp==' '?RE_PAINT_COLLAPSED_SPACE:0),
+            .node=t->node,.offset=t->offset,.length=len,.aux=(uint16_t)px,.pattern=label,.gray=reverse?15:0,
+            .box=rect(x,base-up,width,up+down),.baseline=(int16_t)base},NULL);
+        x+=width;
+    }
+}
+static bool classic_heading(layout_t *l,uint32_t id){
+    const re_css_prefs_t *pref=re_css_prefs(l->styles);
+    // 与旧预览的 48 px 基准、176 px 内容块及 294 px 题头带对齐；正文仍按原节点封页。
+    // Match the preview's 48 px reference, 176 px block and 294 px band; keep the original nodes for paging.
+    const int theme=pref->heading_theme,px=pref->heading_px,band=294;
+    box_t *parent=box(l);
+    if(theme<RE_HEADING_EMBLEM || theme>RE_HEADING_PLAIN || px<36 || px>78 ||
+       bottom(l)-l->g->top<band || parent->w<160 || l->table_row || (node(l,id)->flags&RE_NODE_TAIL_OPEN))return false;
+    unsigned n=0,break_at=0;
+    if(!heading_items(l,id,&n,&break_at))return false;
+    while(n && l->line[n-1].cp==' ')--n;
+    if(!n)return false;
+    // 只拆原文中的章号，不用目录替换标题。/ Split only a source label, never substitute the TOC.
+    unsigned label=0,start=0;
+    for(unsigned k=0;k+1<n && k<8;++k){
+        uint32_t cp=l->line[k].cp;
+        if(cp==0x7ae0 || (l->line[0].cp==0x7b2c && (cp==0x5377 || cp==0x56de || cp==0x8282))){
+            label=start=k+1;
+            while(start<n && (l->line[start].cp==' ' || l->line[start].cp==0x3000 || l->line[start].cp==0xa0))++start;
+            if(start==n)label=start=0;
+            break;
+        }
+    }
+    // 经典样式已将章号单独排一行；其他位置的换行必须由原书流保留。
+    // Classic labels already occupy a separate line. Preserve other breaks in authored flow.
+    if(break_at && (!label || break_at<label || break_at>start))return false;
+    const bool frame=theme==RE_HEADING_FRAME,mark=theme==RE_HEADING_MARK,emblem=theme==RE_HEADING_EMBLEM;
+    const bool centered=!frame&&!mark;
+    const int x=parent->x,w=parent->w,mid=x+w/2,tx=centered?mid:x+(frame?58:44),room=w-(frame?102:mark?68:0)-2;
+    // 两行也放不下时退回原文流，不截断标题。/ Fall back to normal flow rather than truncating a third line.
+    int size=px,up,down;
+    unsigned split=n;
+    for(;;){
+        int total=heading_width(l,start,n,size,&up,&down);
+        split=n;
+        if(total<=room && up+down<=heading_scale(frame && label?56:68,px))break;
+        if(total<=2*room && 2*(up+down)+heading_scale(6,px)<=heading_scale(label?116:148,px)){
+            int used=0;
+            for(unsigned k=start;k+1<n;++k){
+                used+=l->line[k].width;
+                if(used>room)break;
+                if(total-used<=room && can_break(&l->line[k],&l->line[k+1]))split=k+1;
+            }
+            if(split<n)break;
+        }
+        if(size<=28)return false;
+        size=max(28,min(size-2,total>2*room?size*2*room/total:size-2));
+    }
+    const bool wrapped=split<n;
+    const int pitch=up+down+heading_scale(6,px),small=wrapped?max(16,size/2):px/2;
+    int label_w=heading_width(l,0,label,small,&up,&down);
+    int pill_w=label_w+heading_scale(wrapped?36:44,px),pill_h=heading_scale(wrapped?40:54,px);
+    if(label_w>room || up+down>pill_h || (emblem && label && pill_w>w))return false;
+    if(!l->visual && l->y+band>bottom(l))return false;
+    if(l->float_bottom>l->y)l->y=l->float_bottom;
+    if(l->visual)spacing(l,parent->last_margin);
+    parent->last_margin=0;
+    reserve_y(l,band+normal_line(parent->style)*2);
+    if(l->err!=ESP_OK)return true;
+    const int top=l->y+(band-heading_scale(176,px))/2;
+    int ly=top+heading_scale(wrapped?26:theme==RE_HEADING_PLAIN?25:mark?46:48,px);
+    int ty=top+heading_scale(theme==RE_HEADING_PLAIN?108:label?(mark?132:136):frame?87:103,px);
+    if(wrapped)ty=top+heading_scale(label?110:94,px)-pitch/2;
+    re_rect_t r={0};
+    if(emblem && label)r=rect(mid-pill_w/2,ly-pill_h/2,pill_w,pill_h);
+    else if(frame)r=rect(x+24,top+heading_scale(6,px),w-48,heading_scale(162,px));
+    else if(mark)r=rect(x+16,top+heading_scale(label?22:wrapped?20:55,px),8,heading_scale(label||wrapped?146:96,px));
+    else if(!emblem){int len=min(w,heading_scale(264,px));r=rect(mid-len/2,top+heading_scale(170,px),len,1);}
+    push_cmd(l,(re_paint_cmd_t){.kind=RE_PAINT_DECORATED_HEADING,.node=id,.flags=RE_PAINT_CLASSIC_HEADING,
+        .aux=(uint16_t)theme,.box=r},NULL);
+    heading_run(l,0,label,small,tx,ly,centered,true,emblem);
+    heading_run(l,start,split,size,tx,ty,centered,false,false);
+    if(wrapped)heading_run(l,split,n,size,tx,ty+pitch,centered,false,false);
+    l->y+=band;++l->visual;
+    return true;
+}
+
 static void block(layout_t *l,uint32_t id,uint32_t link,unsigned depth){
     if(l->depth>=BOX_FRAME_LIMIT)return;
     const re_style_t *s=style(l,id);const re_node_t *n=node(l,id);
@@ -581,7 +801,12 @@ static void block(layout_t *l,uint32_t id,uint32_t link,unsigned depth){
     if(l->err!=ESP_OK)return;
     if(val(s,RE_CSS_CLEAR) && l->float_bottom>l->y)l->y=l->float_bottom;
     if(val(s,RE_CSS_BREAK_BEFORE)==RE_CSS_BREAK_ALWAYS && l->visual && !continued)new_page(l);
-    int title_height=!l->view && !l->measure_only && id==re_css_heading(l->styles)?measure_title(l,id,depth):0;
+    bool decorated=!l->view && !l->measure_only && id==re_css_heading(l->styles);
+    if(decorated && !link && classic_heading(l,id)){
+        if(val(s,RE_CSS_BREAK_AFTER)==RE_CSS_BREAK_ALWAYS && l->err==ESP_OK)new_page(l);
+        return;
+    }
+    int title_height=decorated?measure_title(l,id,depth):0;
     int margin[4],padding[4];
     box_t *b=&l->stack[l->depth];
     *b=(box_t){.style=s,.node=id,.first_line=!continued};
@@ -606,7 +831,13 @@ static void block(layout_t *l,uint32_t id,uint32_t link,unsigned depth){
     int need=title_height?title_height:lead+normal_line(s);
     if(heading||val(s,RE_CSS_BREAK_INSIDE)==RE_CSS_BREAK_AVOID)need+=normal_line(parent->style)*2;
     if (title_height && l->float_bottom>l->y) l->y=l->float_bottom;
-    reserve_y(l,need);
+    const re_css_prefs_t *pref=re_css_prefs(l->styles);
+    b->prose=pref->body_em && size==pref->font_px && !heading && !decorated && !lead && !padding[2] &&
+        !b->border[2] && !b->border[1] && !b->border[3] && !l->table_row &&
+        val(s,RE_CSS_BREAK_INSIDE)!=RE_CSS_BREAK_AVOID && val(s,RE_CSS_BACKGROUND)==RE_CSS_GRAY_TRANSPARENT &&
+        (n->tag==RE_TAG_P || n->tag==RE_TAG_DIV || n->tag==RE_TAG_BODY || (n->flags&RE_NODE_PROJECTED_PARAGRAPH));
+    // 在取得首行墨迹前不预扣整行；有装饰的盒子仍整体预留。/ Defer plain first lines until ink is known, not decorated boxes.
+    if(!b->prose)reserve_y(l,need);
     if(l->err!=ESP_OK)return;
     ++l->depth;
     borders_open(l,b,false);
@@ -825,7 +1056,7 @@ static bool float_text(layout_t *l,uint32_t id,uint32_t link){
     borders_open(l,&floating,false);
     int base=l->y+inset_t+(h-inset_t-inset_b-up-down)/2+up;
     inline_t item={.node=child,.link=link,.width=(uint16_t)w,.ascent=(uint16_t)up,.descent=(uint16_t)down};
-    glyph_run(l,&item,node(l,child)->text_len,x+inset_l,base,w,style(l,child),RE_PAINT_TEXT_RUN,0);
+    glyph_run(l,&item,node(l,child)->text_len,x+inset_l,base,w,style(l,child),RE_PAINT_TEXT_RUN,0,0);
     borders_close(&floating,l->y+h,false);
     l->float_x=x+used_w+max(2,em/5);l->float_bottom=l->y+h;
     ++l->visual;
@@ -889,6 +1120,7 @@ esp_err_t re_layout_h(const re_dom_t *d,const re_css_styles_t *styles,uint16_t f
     l->scratch=&scratch;l->dom=d;l->styles=styles;l->fragment=frag;l->view=view;l->g=g;l->m=m;l->visit=visit;l->ctx=ctx;l->depth=1;
     l->stack[0]=(box_t){.style=style(l,0),.x=g->left,.w=g->width-g->left-g->right,.first_line=true};
     const re_css_prefs_t *pref=re_css_prefs(styles);
+    l->stack[0].prose=pref->body_em && pref->plain_text;
     if(pref->plain_text)l->stack[0].first_indent=clamp(dim(pref->paragraph_indent,font(style(l,0)),l->stack[0].w,0),
                                                     0,l->stack[0].w/2);
     re_arena_init(&l->page_memory,RE_ARENA_BLOCK_SMALL,

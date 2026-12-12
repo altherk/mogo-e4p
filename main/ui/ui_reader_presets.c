@@ -114,7 +114,7 @@ static void format_line_secondary(const reader_preset_t *p, char *out, size_t ca
         ++traits;
     }
     char spacing[28];
-    snprintf(spacing, sizeof(spacing), ui_tr("行距%u%%"), (unsigned)p->line_spacing);
+    snprintf(spacing, sizeof(spacing), ui_tr("行距%u%%"), p->line_spacing > 100 ? p->line_spacing - 100u : 0u);
     append_part(out, cap, spacing);
     ++traits;
 
@@ -278,7 +278,7 @@ static void draw_mini_page(uint8_t *fb, EpdRect page, const reader_preset_t *p, 
 
     if (p->vertical_text) {
         // 竖排正文：从右向左排列纵列，列距随行距变化。/ Vertical body columns from right to left.
-        int col_step = 5 + (int)(p->line_spacing > 110 ? p->line_spacing - 110 : 0) * 4 / 40;
+        int col_step = 5 + (int)(p->line_spacing > 100 ? p->line_spacing - 100 : 0) * 4 / 50;
         if (col_step < 5) col_step = 5;
         int col = 0;
         for (int cx = bx + bw - stroke; cx >= bx && col < 7; cx -= col_step, ++col) {
@@ -297,10 +297,19 @@ static void draw_mini_page(uint8_t *fb, EpdRect page, const reader_preset_t *p, 
         return;
     }
 
-    // 横排题头微特征（按 4 种标题样式区分）。/ Mini heading accent reflecting the 4 title styles.
+    // 横排题头微特征。/ Mini horizontal heading accents.
     int cur_y = by;
     if (bh >= 28) {
-        if (p->title_style == APP_BOOK_TITLE_STYLE_EMBLEM) {
+        if (p->title_style == APP_BOOK_TITLE_STYLE_DIAMOND) {
+            const int mid = bx + bw / 2;
+            ui_hairline(fb, cur_y + 2, mid - 9, 19, 0x70);
+            for (int i = -2; i <= 2; ++i) {
+                int half = 2 - (i < 0 ? -i : i);
+                ui_fill_rect_fast((EpdRect){mid - half, cur_y + 2 + i, 2 * half + 1, 1}, UI_GRAY_BLACK, fb);
+            }
+            ui_fill_rect_fast((EpdRect){bx + bw / 4, cur_y + 7, bw / 2, 2}, UI_GRAY_BLACK, fb);
+            cur_y += 12;
+        } else if (p->title_style == APP_BOOK_TITLE_STYLE_EMBLEM) {
             ui_fill_round_rect_raw(fb, (EpdRect){bx + bw / 2 - 7, cur_y, 14, 4}, 2, 0x30);
             ui_fill_rect_fast((EpdRect){bx + bw / 4, cur_y + 6, bw / 2, 2}, UI_GRAY_BLACK, fb);
             cur_y += 12;
@@ -321,7 +330,7 @@ static void draw_mini_page(uint8_t *fb, EpdRect page, const reader_preset_t *p, 
     }
 
     // 横排正文行：行距与首行缩进、阅读线直观可见。/ Horizontal body lines showing leading, indent and guide lines.
-    int line_step = 6 + (int)(p->line_spacing > 110 ? p->line_spacing - 110 : 0) * 5 / 40;
+    int line_step = 6 + (int)(p->line_spacing > 100 ? p->line_spacing - 100 : 0) * 5 / 50;
     if (line_step < 6) line_step = 6;
     int row = 0;
     for (int ly = cur_y; ly + stroke <= by + bh && row < 6; ly += line_step, ++row) {

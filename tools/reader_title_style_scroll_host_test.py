@@ -59,8 +59,6 @@ unit = r'''
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
 enum EpdDrawMode {MODE_GC16,MODE_GL16,MODE_DU};
 #define UI_LOCK_WIDTH 684
-#define APP_BOOK_TITLE_STYLE_ORIGINAL 4
-#define APP_BOOK_TITLE_STYLE_COUNT 5
 #define READING 1
 #define READER_PANEL_TITLE_STYLE 15
 static int s_view=READING,s_reader_panel=READER_PANEL_TITLE_STYLE,s_pressed_control=-1;
@@ -73,6 +71,7 @@ static EpdRect pushed;
 static enum EpdDrawMode pushed_mode;
 static void render(app_ctx_t *ctx,uint8_t *fb){(void)ctx;(void)fb;++renders;}
 '''
+unit += re.search(r'typedef enum \{\s*APP_BOOK_TITLE_STYLE_EMBLEM[^}]+\} app_book_title_style_t;', (root / 'main/settings/settings.h').read_text())[0] + '\n'
 unit += ''.join(m + '\n' for m in re.findall(r'#define TITLE_STYLE_\w+ \d+', header + controls))
 for name in ('title_style_slot_y', 'reader_controls_heading_card_rect', 'title_style_window_rect',
              'reader_controls_heading_size_rect'):
@@ -123,14 +122,15 @@ static void whole_or_outside(void){
 }
 int main(void){
  // 几何：三分之二屏面板、三槽视口，四档落点可见卡数 2/3/3/3。
- // Geometry: a two-thirds sheet with a three-slot viewport; 2/3/3/3 cards visible at the four landings.
+ // Geometry: a two-thirds sheet with a three-slot viewport; 2/3/3/3/3 cards visible at the five landings.
+ assert(APP_BOOK_TITLE_STYLE_ORIGINAL==4 && APP_BOOK_TITLE_STYLE_DIAMOND==5 && APP_BOOK_TITLE_STYLE_COUNT==6);
  assert(TITLE_STYLE_SHEET_TOP==1216/3);
  assert(TITLE_STYLE_VIEW_TOP+TITLE_STYLE_VIEW_HEIGHT==TITLE_STYLE_VIEW_BOTTOM);
  assert(TITLE_STYLE_VIEW_HEIGHT==TITLE_STYLE_VIEW_SLOTS*TITLE_STYLE_CARD_PITCH);
- int offsets[]={0,TITLE_STYLE_CARD_PITCH,2*TITLE_STYLE_CARD_PITCH,3*TITLE_STYLE_CARD_PITCH};
- int expect[]={2,3,3,3};
+ int offsets[]={0,TITLE_STYLE_CARD_PITCH,2*TITLE_STYLE_CARD_PITCH,3*TITLE_STYLE_CARD_PITCH,4*TITLE_STYLE_CARD_PITCH};
+ int expect[]={2,3,3,3,3};
  assert(reader_controls_heading_card_rect(s_heading.scroll,APP_BOOK_TITLE_STYLE_ORIGINAL).y==TITLE_STYLE_VIEW_TOP+TITLE_STYLE_CARD_PITCH);
- for(int s=0;s<4;++s){
+ for(int s=0;s<5;++s){
   s_heading.scroll=offsets[s];whole_or_outside();
   int visible=0;
   for(int i=0;i<APP_BOOK_TITLE_STYLE_COUNT;++i){
@@ -160,7 +160,7 @@ int main(void){
   assert(reader_style_heading_tap(r.x,r.y,&value)==READER_STYLE_HEADING_SIZE);
   assert(value==(i==0?APP_BOOK_TITLE_SIZE_MIN:i==1?APP_BOOK_TITLE_SIZE_DEFAULT:APP_BOOK_TITLE_SIZE_MAX));
  }
- for(int offset=0;offset<=3*TITLE_STYLE_CARD_PITCH;offset+=TITLE_STYLE_CARD_PITCH){
+ for(int offset=0;offset<=4*TITLE_STYLE_CARD_PITCH;offset+=TITLE_STYLE_CARD_PITCH){
   s_heading.scroll=offset;
   for(int i=0;i<APP_BOOK_TITLE_STYLE_COUNT;++i){
    EpdRect r=reader_controls_heading_card_rect(offset,i);
@@ -194,8 +194,8 @@ int main(void){
  reset(0);feed(300,600,true,true,0);
  assert(feed(300,800,true,false,100)==APP_REDRAW_NONE&&s_heading.scroll==0);
  feed(300,800,false,false,200);
- reset(3*TITLE_STYLE_CARD_PITCH);feed(300,900,true,true,0);
- assert(feed(300,600,true,false,100)==APP_REDRAW_NONE&&s_heading.scroll==3*TITLE_STYLE_CARD_PITCH);
+ reset(4*TITLE_STYLE_CARD_PITCH);feed(300,900,true,true,0);
+ assert(feed(300,600,true,false,100)==APP_REDRAW_NONE&&s_heading.scroll==4*TITLE_STYLE_CARD_PITCH);
  feed(300,600,false,false,200);
 
  // 视口外起手、横向拖动、短拖都不接管。
@@ -219,7 +219,7 @@ int main(void){
  reset(0);feed(300,800,true,true,0);
  assert(feed(300,800,false,false,100)==APP_REDRAW_NONE&&s_heading.scroll==0);
 
- puts("PASS: two-thirds heading-style sheet keeps every card whole at all three landings, moves one "
+ puts("PASS: two-thirds heading-style sheet keeps every card whole at all five landings, moves one "
       "or two slots per gesture with a latch, clamps at both ends and pushes only the 690 px viewport");
 }
 '''

@@ -20,14 +20,15 @@ typedef enum {
     RE_PAINT_READING_GUIDE ///< 用户指南占位，offset/length 为轴向文本区间起止 / Optional guide; offset/length hold text span edges
 } re_paint_kind_t;
 enum { RE_PAINT_GENERATED_HYPHEN = 1, RE_PAINT_ROTATE_CW = 2, RE_PAINT_NOTE_FALLBACK = 4, RE_PAINT_CONTINUATION = 8,
-       RE_PAINT_COLLAPSED_SPACE = 16, RE_PAINT_TAB = 32, RE_PAINT_VERTICAL = 64 };
+       RE_PAINT_COLLAPSED_SPACE = 16, RE_PAINT_TAB = 32, RE_PAINT_VERTICAL = 64,
+       RE_PAINT_CLASSIC_HEADING = 128 }; ///< 经典横排题头：文字 aux 为字号，pattern 标记章号 / Classic heading: text aux is size, pattern marks the label
 
 typedef struct {
     re_rect_t box; ///< 页坐标；文本框含行内视觉范围 / Page coordinates including inline visual extents
     uint32_t node, offset, length; ///< DOM 节点与 UTF-8 字节切片 / Borrowed DOM node and UTF-8 byte slice
     int16_t baseline; ///< 像素基线；竖排由指令标志解释 / Pixel baseline, interpreted with vertical flags
-    uint16_t aux; ///< 题头主题、列表编号等操作码特定值 / Opcode-specific theme, ordinal, etc.
-    uint8_t kind, flags, gray, pattern; ///< 类型、标志、4bpp 灰度与线条样式 / Opcode, flags, 4bpp gray and stroke pattern
+    uint16_t aux; ///< 主题、列表编号；普通横排缩格为左裁白量加一 / Theme, ordinal, or left trim + 1 for a compressed horizontal cell
+    uint8_t kind, flags, gray, pattern; ///< 类型、标志、灰度；pattern 为线型或正文选区基线上距 / Opcode, flags, gray; stroke pattern or body cell ascent
 } re_paint_cmd_t;
 
 typedef struct re_page re_page_t;

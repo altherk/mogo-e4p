@@ -5,9 +5,11 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 横排正文按阅读字体的实际字身计算行高，行距可调 0%～50%，旧设置与预设保留原倍率。行尾「？！」等连续标点优先收紧空白，页底在整行字迹能安全放下时不再为行下留白提前翻页。/ Horizontal text uses the reading font’s em and offers 0–50% extra leading. Existing settings and presets retain their multipliers. Closing punctuation can share spare space, and trailing line padding alone no longer forces a page turn when the ink fits safely.
+
 - 用卡上大字体阅读时，开书和跨章会复用字框和字形位图，横排还会按字体文件顺序分批读取字框，减少读卡时来回跳转；手动切换上、下一章时只保存一次进度，关书时减少进度与书摘的文件操作。/ Opening books and changing chapters reuse glyph bounds and bitmaps for large card fonts. Horizontal layout also batches glyph bounds in file order to reduce backward seeks. Manual chapter changes save the position once, and closing a book needs fewer file operations for progress and excerpts.
 
-- 兼容章节支持行内插图与文内跳转返回，EPUB、MOBI6 和 KF8 脚注统一使用可翻页弹层，不显示注释中单独隐藏的内容；未设置过标题样式时默认「跟随原书」，已选的样式不改。原书标题和已识别的兼容标题在横排、竖排均可使用四款装饰，保留原文。/ Compatible chapters support inline images and return from in-book jumps. EPUB, MOBI6 and KF8 share multi-page note sheets that omit explicitly hidden note content. Unset heading preferences now follow the book; saved choices are retained. The four decorations keep the original heading text in authored and recognized compatibility chapters, in both reading directions.
+- 兼容章节支持行内插图与文内跳转返回，EPUB、MOBI6 和 KF8 脚注统一使用可翻页弹层，不显示注释中单独隐藏的内容；未设置过标题样式时默认「跟随原书」，已选的样式不改。横排恢复「中央章徽」「边框索引」「左锋题签」「静页余白」，章号和章名分行时也能套用，菱形配短线的样式单独保留为「菱形章徽」。/ Compatible chapters support inline images and return from in-book jumps. EPUB, MOBI6 and KF8 share multi-page note sheets that omit explicitly hidden note content. Unset heading preferences now follow the book; saved choices are retained. Restored the four classic horizontal heading styles, including for chapter numbers separated from titles by a line break, and kept the diamond between two short rules as a separate Diamond crest option.
 
 - 非漫画 EPUB 超过 4 MiB 且不超过 8 MiB 的大章、超出旧 1 MiB 整章上限的 KF8 正文，以及段落过密的兼容 EPUB／MOBI6／KF8 可按切片阅读；支持切片内选字、书签、划线及目录定位。可核对旧正文的长文字章也能用切片，同时保留原有进度、书签与划线的字节位置。切换书内字体或排版预设时保留当前片内书位。/ Non-comic EPUB chapters over 4 MiB and up to 8 MiB, KF8 chapters over the old 1 MiB full-load limit, and compatible dense EPUB/MOBI6/KF8 chapters can open in slices, with selection, bookmarks, highlights and TOC navigation. Verified long text chapters can also use slices without losing legacy progress, bookmark or highlight locations. Changing embedded fonts or typography presets keeps the current reading position within the slice.
 

@@ -1000,6 +1000,69 @@ static re_glyph_metrics_t fixed_justify_glyph(void *ctx,const re_style_t *style,
     (void)ctx;(void)style;(void)cp;
     return (re_glyph_metrics_t){.advance=12,.ascent=12,.descent=2};
 }
+static bool fixed_ink(void *ctx,const re_style_t *style,uint32_t cp,int edges[2]) {
+    (void)ctx;(void)style;
+    bool closer=cp==0xff1f || cp==0xff01;
+    edges[0]=closer?5:0;edges[1]=closer?7:10;
+    return true;
+}
+static void body_closers(void) {
+    // 连标跨节点；回退、只裁白、微收字距和借用真实右边距分别覆盖。
+    // Exercise retreat, side bearings, tracking and real margin slack across adjacent text nodes.
+    static const char html[]="<p>甲乙丙丁？<span>！</span></p>";
+    re_arena_t a,b;init(&a);init(&b);
+    re_dom_t *d=NULL;re_css_styles_t *s=NULL;
+    assert(parse(&a,html,sizeof(html)-1,RE_FRAGMENT_HTML_UTF8,1,&d)==ESP_OK);
+    re_layout_metrics_t m={.glyph=fixed_justify_glyph,.horizontal_ink=fixed_ink};
+    geometry_test_t *seen=calloc(1,sizeof(*seen));assert(seen);
+    for(int margin=0;margin<=1;++margin){
+        re_css_prefs_t pref={.font_px=24,.body_em=16,.body_ascent=13,.line_percent=150,.force_space=true,.margin_right=margin};
+        assert(re_css_compute(&b,NULL,d,&pref,&s)==ESP_OK);
+        for(int cap=55;cap<=72;++cap){
+            re_layout_geometry_t g={.width=cap,.height=160};
+            memset(seen,0,sizeof(*seen));
+            assert(re_layout_h(d,s,0,NULL,&g,&m,page_capture,seen)==ESP_OK && seen->pages==1);
+            const re_paint_cmd_t *last=&seen->cmd[seen->used-1];
+            bool fit=cap+margin>=57;
+            assert((last->baseline==seen->cmd[0].baseline)==fit && last->length==3);
+            unsigned bytes=0;
+            for(unsigned i=0;i<seen->used;++i){
+                const re_paint_cmd_t *c=&seen->cmd[i];
+                bytes+=c->length;
+                if(bytes>9)assert(c->baseline==last->baseline);
+                assert(c->box.x+c->box.w<=cap+margin);
+                if(!fit)assert(!c->aux);
+            }
+            assert(bytes==18 && (!fit || last->box.x+last->box.w==(cap<57?57:cap)));
+        }
+    }
+    free(seen);reset(&b);reset(&a);assert(!blocks);
+}
+static void body_last_line(void) {
+    // 24 px 行高，基线 17，下伸 2，安全区 2。最后一行只可省下 3 px。
+    // Pitch 24, baseline 17, descent 2, safety 2. Only 3 px can be omitted from the last line.
+    static const char html[]="<p>甲</p><p>乙</p><p>丙</p><p>丁</p>";
+    re_arena_t a,b;init(&a);init(&b);
+    re_dom_t *d=NULL;re_css_styles_t *s=NULL;
+    assert(parse(&a,html,sizeof(html)-1,RE_FRAGMENT_HTML_UTF8,1,&d)==ESP_OK);
+    re_css_prefs_t pref={.font_px=24,.body_em=16,.body_ascent=13,.line_percent=150,.force_space=true};
+    assert(re_css_compute(&b,NULL,d,&pref,&s)==ESP_OK);
+    re_layout_metrics_t m={.glyph=fixed_justify_glyph};
+    geometry_test_t *seen=calloc(1,sizeof(*seen));assert(seen);
+    for(unsigned available=68;available<=72;++available){
+        re_layout_geometry_t g={.width=160,.height=available+10,.top=4,.bottom=6};
+        memset(seen,0,sizeof(*seen));
+        assert(re_layout_h(d,s,0,NULL,&g,&m,page_capture,seen)==ESP_OK);
+        assert(seen->pages==2 && seen->used==4 && seen->page[2]==(available<69) && seen->page[3]==1);
+        for(unsigned i=0;i<4;++i){
+            const re_paint_cmd_t *c=&seen->cmd[i];
+            assert(c->box.y>=g.top && c->box.y+c->box.h+2<=g.height-g.bottom);
+            if(!i || seen->page[i]!=seen->page[i-1])assert(c->baseline==21);
+            else assert(c->baseline==seen->cmd[i-1].baseline+24);
+        }
+    }
+    free(seen);reset(&b);reset(&a);assert(!blocks);
+}
 static void justify_mixed_without_spaces(void) {
     static const char input[]="A-甲乙丙丁";
     re_arena_t a,b;init(&a);init(&b);
@@ -1021,6 +1084,59 @@ static void justify_mixed_without_spaces(void) {
     free(seen);reset(&b);reset(&a);assert(!blocks);
 }
 static uint64_t hyphen(const char *word,size_t n){return n==13&&!memcmp(word,"international",13)?UINT64_C(1)<<5:0;}
+static void classic_heading_case(const char *html,bool classic){
+    re_arena_t a,b;init(&a);init(&b);
+    re_dom_t *d=NULL;
+    assert(parse(&a,html,strlen(html),RE_FRAGMENT_HTML_UTF8,5,&d)==ESP_OK);
+    const uint32_t title=anchor(d,"t"),label=node(d,anchor(d,"no"))->first_child;
+    const uint32_t name=node(d,anchor(d,"name"))->first_child,body=node(d,anchor(d,"p"))->first_child;
+    geometry_test_t *v=calloc(1,sizeof(*v));assert(v);
+    for(unsigned theme=0;theme<=RE_HEADING_DIAMOND;++theme){
+        for(unsigned px=36;px<=78;px+=6){
+            re_css_styles_t *styles=NULL;
+            re_css_prefs_t prefs={.book_style=true,.font_px=36,.heading_px=px,.heading_theme=theme};
+            assert(re_css_compute(&b,NULL,d,&prefs,&styles)==ESP_OK);
+            re_layout_geometry_t g={.width=612,.height=1024};
+            memset(v,0,sizeof(*v));
+            assert(re_layout_h(d,styles,0,NULL,&g,NULL,page_capture,v)==ESP_OK && v->pages==1);
+            const re_paint_cmd_t *orn=find_cmd(v,RE_PAINT_DECORATED_HEADING,title,NULL);
+            const re_paint_cmd_t *num=find_cmd(v,RE_PAINT_TEXT_RUN,label,NULL),*text=find_cmd(v,RE_PAINT_TEXT_RUN,name,NULL);
+            const re_paint_cmd_t *after=find_cmd(v,RE_PAINT_TEXT_RUN,body,NULL);
+            assert(num && text && after);
+            unsigned number_bytes=0,title_bytes=0;
+            for(unsigned i=0;i<v->used;++i){
+                const re_paint_cmd_t *cmd=&v->cmd[i];
+                if(cmd->kind!=RE_PAINT_TEXT_RUN)continue;
+                if(cmd->node==label){assert(cmd->offset==number_bytes);number_bytes+=cmd->length;}
+                if(cmd->node==name){assert(cmd->offset==title_bytes);title_bytes+=cmd->length;}
+            }
+            assert(number_bytes==strlen("第十二章") && title_bytes==strlen("远方来信"));
+            if(!theme)assert(!orn);
+            else if(!classic || theme==RE_HEADING_DIAMOND)assert(orn && orn->aux==theme && !(orn->flags&RE_PAINT_CLASSIC_HEADING));
+            else {
+                assert(orn && orn->aux==theme && (orn->flags&RE_PAINT_CLASSIC_HEADING));
+                assert(num->aux==px/2 && text->aux==px && num->box.y+num->box.h<=text->box.y);
+                assert(orn->box.y>=0 && orn->box.y+orn->box.h<=294 && text->box.y+text->box.h<=294 && after->box.y>=294);
+                if(theme==RE_HEADING_EMBLEM)assert(num->gray==15 && orn->box.w>num->box.w && orn->box.x<num->box.x);
+                if(theme==RE_HEADING_FRAME)assert(orn->box.w==564 && text->box.x==58);
+                if(theme==RE_HEADING_MARK)assert(orn->box.w==8 && text->box.x==44);
+                if(theme==RE_HEADING_PLAIN)assert(orn->box.h==1 && orn->box.y>=text->box.y+text->box.h);
+            }
+            reset(&b);init(&b);
+        }
+    }
+    free(v);reset(&b);reset(&a);assert(!blocks);
+}
+static void classic_headings(void){
+    classic_heading_case("<h1 id=t style='white-space:pre-wrap'><span id=no>第十二章</span>"
+                         "<span id=name>远方来信</span></h1><p id=p>正文</p>",true);
+    classic_heading_case("<h3 id=t><span id=no>第十二章</span><br/><span id=name>远方来信</span></h3><p id=p>正文</p>",true);
+    classic_heading_case("<h3 id=t><span id=no>第十二章</span> \n<br/>　<span id=name>远方来信</span></h3><p id=p>正文</p>",true);
+    classic_heading_case("<h3 id=t><span id=no>第十二章</span><br/><br/><span id=name>远方来信</span></h3><p id=p>正文</p>",false);
+    classic_heading_case("<h3 id=t><span id=no>第十二章</span><span id=name>远方来信</span><br/>副题</h3><p id=p>正文</p>",false);
+    puts("PASS: classic headings accept label separators but preserve authored breaks elsewhere at every size");
+}
+
 static void horizontal_boxes(void) {
     static const char markup[]="<html><body><img id=cover src=cover.png width=210 height=60 style='display:block'>"
        "<h1 id=title>Heading</h1><p id=subtitle>subtitle</p>"
@@ -1128,7 +1244,7 @@ static void vertical_decorated_heading(void){
     const uint32_t body=node(d,anchor(d,"body"))->first_child;
     const re_layout_geometry_t g={.width=136,.height=156,.top=7,.bottom=9,.left=11,.right=13};
     geometry_test_t *v=calloc(1,sizeof(*v));assert(v);
-    for (unsigned mode=0;mode<5;++mode) {
+    for (unsigned mode=0;mode<=RE_HEADING_DIAMOND;++mode) {
         re_css_prefs_t opts={.book_style=mode!=3,.font_px=20,.heading_theme=(uint8_t)mode,.heading_px=34};
         re_css_styles_t *styles;
         assert(re_css_compute(&b,NULL,d,&opts,&styles)==ESP_OK);
@@ -2355,5 +2471,5 @@ static void position_map_pages(void) {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
-    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); horizontal_boxes(); justify_mixed_without_spaces(); table_grid(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages();
+    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); classic_headings(); horizontal_boxes(); body_closers(); body_last_line(); justify_mixed_without_spaces(); table_grid(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages();
 }

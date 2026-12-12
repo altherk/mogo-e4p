@@ -11,10 +11,10 @@
 #include "settings.h"
 
 // 用户 2026-11-08 修订：取消底部返回按钮后，面板仍占三分之二屏，内容按 230 一槽整槽滚动；视口正好三槽，卡片永远整张可见，
-// 不需要给 ui_kit 加裁剪。槽 0 是说明与字号行，槽 1..5 是原书与四张装饰卡。
+// 不需要给 ui_kit 加裁剪。槽 0 是说明与字号行，槽 1..6 是原书与五张装饰卡。
 // User revision 2026-11-08: without a footer button the sheet keeps two thirds of the screen and scrolls in 230 px slots; the
 // viewport is exactly three slots, so every card stays whole and ui_kit needs no clipping. Slot 0
-// holds the note and size row, slots 1..5 the original and four decorative cards.
+// holds the note and size row, slots 1..6 the original and five decorative cards.
 #define TITLE_STYLE_SHEET_TOP 405
 #define TITLE_STYLE_VIEW_TOP 501
 #define TITLE_STYLE_VIEW_BOTTOM 1191
@@ -30,7 +30,7 @@
 #define TITLE_STYLE_BAND_WINDOW_TOP 59
 typedef struct {
     int scroll,selected,size;
-    bool book_has_headings,vertical,native;
+    bool book_has_headings,vertical;
     const char *title,*label;
 } reader_controls_heading_t;
 

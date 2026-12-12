@@ -24,6 +24,7 @@ typedef struct { uint16_t advance, ascent, descent; } re_glyph_metrics_t;
 typedef struct {
     void *ctx; ///< 调用者提供的字体、图片头或语言适配 / Caller-owned metrics and language adapter
     re_glyph_metrics_t (*glyph)(void *ctx, const re_style_t *style, uint32_t codepoint); ///< 字形度量 / Glyph metrics
+    bool (*horizontal_ink)(void *ctx, const re_style_t *style, uint32_t cp, int edges[2]); ///< 可选字形墨迹左右界 / Optional horizontal ink bounds
     uint16_t (*vertical_advance)(void *ctx, const re_style_t *style, uint32_t codepoint); ///< 可选竖排推进 / Optional vertical advance
     uint16_t (*vertical_ink)(void *ctx, const re_style_t *style, uint32_t codepoint); ///< 可选旋转字形横向墨迹 / Optional cross-column ink of rotated glyphs
     bool (*image)(void *ctx, uint32_t node, const re_dom_image_t *source, uint16_t *w, uint16_t *h); ///< 固有尺寸 / Intrinsic dimensions

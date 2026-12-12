@@ -199,6 +199,9 @@ re_glyph_metrics_t reader_native_glyph(void *ctx,const re_style_t *style,uint32_
  char text[5]={0};re_utf8_encode_scalar(cp,text);
  return (re_glyph_metrics_t){.advance=ttf_text_width_px(px,text)+(fonts?fonts->tracking:0),.ascent=px};
 }
+bool reader_native_horizontal_ink(void *ctx,const re_style_t *style,uint32_t cp,int edges[2]){
+ (void)ctx;(void)style;(void)cp;(void)edges;return false;
+}
 uint16_t reader_native_vertical_advance(void *ctx,const re_style_t *style,uint32_t cp){return reader_native_glyph(ctx,style,cp).advance;}
 uint16_t reader_native_vertical_ink(void *ctx,const re_style_t *style,uint32_t cp){return reader_native_glyph(ctx,style,cp).advance;}
 static bool orientation_attempt_plain(const char *text,size_t len,EpdRect rect,int px,size_t offset,bool last,size_t *page){

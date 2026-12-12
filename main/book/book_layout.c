@@ -45,6 +45,7 @@ static book_layout_draw_cursor_t *s_idle_draw;
 static size_t s_line_source_bytes;
 static EpdRect s_rect;
 static int s_px;
+static uint16_t s_right_slack;
 static unsigned s_line_percent = 150, s_paragraph_percent = 50;
 #define NATIVE_PARTS_MAX 4u
 #define NATIVE_IMAGE_PROBE_MAX 16u
@@ -449,7 +450,7 @@ void book_layout_free(void) {
 }
 
 void book_layout_set_spacing(unsigned line_percent, unsigned paragraph_percent) {
-    s_line_percent = line_percent >= 110 && line_percent <= 200 ? line_percent : 150;
+    s_line_percent = line_percent >= 100 && line_percent <= 200 ? line_percent : 150;
     s_paragraph_percent = paragraph_percent <= 100 ? paragraph_percent : 50;
 }
 void book_layout_set_typography(int tracking_px) {
@@ -489,7 +490,7 @@ void book_layout_set_legacy_art_top_gap(int px) {
 }
 
 void book_layout_set_right_slack(int px) {
-    (void)px;
+    s_right_slack = (uint16_t)(px > 0 && px <= UINT16_MAX ? px : 0);
 }
 
 EpdRect book_layout_image_rect(void) {
@@ -787,11 +788,24 @@ static esp_err_t native_flow_link_text(flow_style_t *style,re_dom_t *dom,uint32_
     }
     return native_flow_run_text(style,dom,parent,begin,end);
 }
+// 只拼回由同一题头内单次 br 拆出的两个文本区间，不跨段、图片、前置目录或多次换行。
+// Rejoin only two ranges from one heading separated by br, never distinct blocks, art, front matter or multiple breaks.
+static bool native_flow_heading_pair(size_t i) {
+    if (i+1>=s_range_count) return false;
+    const html_slice_block_t *head=&s_ranges[i],*tail=&s_ranges[i+1];
+    const unsigned mask=HTML_SLICE_IMAGE|HTML_SLICE_AUX|HTML_FLOW_HEADING|HTML_FLOW_BREAK;
+    return (head->end_flags&mask)==(HTML_FLOW_HEADING|HTML_FLOW_BREAK) &&
+           (tail->end_flags&mask)==HTML_FLOW_HEADING && html_span_level(tail)==html_span_level(head) &&
+           tail->start==html_span_end(head)+1;
+}
 static esp_err_t native_flow_populate(void *ctx,re_dom_t *dom) {
     flow_style_t *style=ctx;
     style->dom=dom;
     esp_err_t bound=re_dom_bind_text(dom,s_text,s_len);
     if (bound!=ESP_OK) return bound;
+    // 兼容读取把题头内的 br 写成两个带原文偏移的段。只在经典横排章首还原这个边界。
+    // Legacy flow splits a heading at br. Reconstruct the boundary only for a classic horizontal opener.
+    bool opener=!s_vertical && s_native_heading>=RE_HEADING_EMBLEM && s_native_heading<=RE_HEADING_PLAIN;
     int trailing=0;
     size_t next=0;
     html_flow_change_t attrs={0};
@@ -837,6 +851,19 @@ static esp_err_t native_flow_populate(void *ctx,re_dom_t *dom) {
         if (err==ESP_OK) err=native_flow_link_text(style,dom,node,begin,end);
         if (err==ESP_OK && end<s_len) err=native_flow_leaves(dom,node,s_text,end,end+1,true);
         if (err!=ESP_OK) return err;
+        if (opener && native_flow_heading_pair(i)) {
+            // 原 LF 已由隐藏叶保留；br 仅负责布局，两段文字仍使用各自的偏移和链接。
+            // The hidden leaf retains the LF. The br adds layout only; text keeps its offsets and links.
+            uint32_t br;
+            err=re_dom_add_element(dom,node,RE_TAG_BR,NULL,0,0,(uint32_t)end,&br);
+            span=&s_ranges[++i];
+            if (next<s_change_count && s_changes[next].first==i) attrs=s_changes[next++];
+            const size_t stop=html_span_end(span);
+            if (err==ESP_OK) err=native_flow_link_text(style,dom,node,span->start,stop);
+            if (err==ESP_OK && stop<s_len) err=native_flow_leaves(dom,node,s_text,stop,stop+1,true);
+            if (err!=ESP_OK) return err;
+        }
+        if (!aux) opener=false;
         trailing=(span->end_flags&HTML_FLOW_BREAK)?0:gap_for(pitch,heading)+
             (s_book_styles?em*attrs.after/100:0);
     }
@@ -880,6 +907,7 @@ static esp_err_t record_native_page_images(void *ctx,uint32_t index,const re_pag
 
 static bool prepare_bounded_page(uint32_t page,bool compat_breaks) {
     const re_chapter_options_t options={.metrics={.ctx=&s_native_fonts,.glyph=reader_native_glyph,.warm_bounds=reader_native_warm_bounds,
+        .horizontal_ink=reader_native_horizontal_ink,
         .vertical_advance=reader_native_vertical_advance,.vertical_ink=reader_native_vertical_ink,
         .hyphen=book_hyphen_en_breaks,.image=s_native_asset_count?bounded_image_dimensions:NULL,
         .plain_no_paragraph_gap=compat_breaks?native_flow_no_paragraph_gap:NULL}};
@@ -912,6 +940,7 @@ static __attribute__((noinline)) void native_text_options(re_chapter_options_t *
     const bool styled=style->content!=NULL;
     *options=(re_chapter_options_t){
         .style={.plain_text=!styled,.book_style=styled,.font_px=(uint16_t)style->px,.plain_line_px=(uint16_t)style->pitch,
+                .body_em=s_vertical?0:style->em,.body_ascent=ttf_em_ascender_px(style->px),.margin_right=s_right_slack,
                 .paragraph_indent=RE_CSS_LENGTH(style->indent,RE_CSS_PX),
                 .paragraph_space=RE_CSS_LENGTH(gap_for(style->pitch,false),RE_CSS_PX),
                 .force_align=!styled,.paragraph_align=RE_CSS_JUSTIFY,.antialias=style->fonts.antialias,
@@ -919,6 +948,7 @@ static __attribute__((noinline)) void native_text_options(re_chapter_options_t *
         .geometry={.width=(uint16_t)rect.width,.height=(uint16_t)rect.height,.english_hyphen=true,.reading_guides=true,
                    .art_width=styled?(uint16_t)s_image_rect.width:0,.art_x=styled?(int16_t)(s_image_rect.x-rect.x):0},
         .metrics={.ctx=styled?(void *)style:&style->fonts,.glyph=reader_native_glyph,.warm_bounds=reader_native_warm_bounds,
+                  .horizontal_ink=reader_native_horizontal_ink,
                   .vertical_advance=reader_native_vertical_advance,
                   .image=styled?native_flow_image_dimensions:NULL,
                   .vertical_ink=reader_native_vertical_ink,
@@ -1043,7 +1073,7 @@ bool book_layout_build_plain(const char *text,size_t len,EpdRect rect,int px,siz
     re_chapter_view_t view={0};
     uint32_t selected=0,pages=0;
     flow_style_t style={.fonts={.tracking=(int8_t)s_tracking_px,.stroke=(int8_t)ttf_get_stroke_adjust_fine(),
-        .antialias=ttf_get_antialias()},.px=px,.pitch=pitch,
+        .antialias=ttf_get_antialias()},.px=px,.pitch=pitch,.em=line_em_for(px),
         .indent=(int)s_first_line_indent_em*ttf_text_width_px(px,"　")+s_first_line_indent_adjust_px};
     if (pitch>rect.height) goto reject;
     if (len) {
@@ -1416,12 +1446,14 @@ static void native_markup_options(native_markup_metrics_t *metrics,EpdRect rect,
     int indent=(int)s_first_line_indent_em*ttf_text_width_px(px,"　")+s_first_line_indent_adjust_px;
     *options=(re_chapter_options_t){
         .style={.font_px=(uint16_t)px,.line_percent=(uint16_t)s_line_percent,.book_style=s_book_styles,
+            .body_em=s_vertical?0:line_em_for(px),.body_ascent=ttf_em_ascender_px(px),.margin_right=s_right_slack,
             .paragraph_indent=RE_CSS_LENGTH(indent,RE_CSS_PX),.paragraph_space=RE_CSS_LENGTH(gap_for(pitch,false),RE_CSS_PX),
             .force_indent=!s_book_styles,.force_space=!s_book_styles,.antialias=metrics->fonts.antialias,
             .heading_theme=s_native_heading,.heading_px=s_native_heading_px},
         .geometry={.width=(uint16_t)rect.width,.height=(uint16_t)rect.height,.hide_images=!s_images_visible,.english_hyphen=true,.reading_guides=true,
                    .art_width=(uint16_t)s_image_bleed_width,.art_x=(int16_t)-rect.x},
         .metrics={.ctx=metrics,.glyph=reader_native_glyph,.warm_bounds=reader_native_warm_bounds,
+                  .horizontal_ink=reader_native_horizontal_ink,
                   .vertical_advance=reader_native_vertical_advance,
                   .vertical_ink=reader_native_vertical_ink,
             .hyphen=book_hyphen_en_breaks,.image=native_image_dimensions},
@@ -3082,7 +3114,7 @@ bool book_layout_slice_bytes(uint32_t *begin,uint32_t *end) {
 }
 
 void book_layout_set_native_heading(uint8_t theme,uint8_t px) {
-    s_native_heading=theme<=4?theme:0;
+    s_native_heading=theme<=RE_HEADING_DIAMOND?theme:0;
     s_native_heading_px=px;
 }
 

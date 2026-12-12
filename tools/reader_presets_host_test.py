@@ -499,6 +499,8 @@ int main(void) {
     app_settings_set_book_background_path("/sdcard/pictures/paper.png");
     app_settings_set_book_reading_line(2);
     app_settings_set_reader_chrome_visibility(false, true);
+    app_settings_set_book_line_spacing(100);
+    app_settings_set_book_title_style(APP_BOOK_TITLE_STYLE_DIAMOND);
     reader_preset_capture_current(&store.slots[3], "  古籍竖排  ");
     assert(!strcmp(store.slots[3].name, "古籍竖排"));
     assert(reader_preset_used_count(&store) == 2);
@@ -527,6 +529,8 @@ int main(void) {
     assert(reloaded.slots[0].chrome_items[0][1] == APP_READER_SLOT_DATE);
     assert(reloaded.slots[0].progress_bar == 0);
     assert(!strcmp(reloaded.slots[3].name, "古籍竖排") && reloaded.slots[3].vertical_text == 1);
+    assert(reloaded.slots[3].title_style == APP_BOOK_TITLE_STYLE_DIAMOND);
+    assert(reloaded.slots[3].line_spacing == 100);
     assert(reloaded.slots[3].margin_top == 138 && reloaded.slots[3].margin_bottom == 132);
 
     // 回退只改应用副本，不改原槽位。/ A fallback touches the trial copy, not the saved slot.

@@ -54,6 +54,13 @@ re_glyph_metrics_t reader_native_glyph(void *ctx,const re_style_t *s,uint32_t cp
     return (re_glyph_metrics_t){(uint16_t)max(0,min(4096,width+(f?f->tracking:0))),
                               (uint16_t)max(0,above),(uint16_t)max(0,below)};
 }
+bool reader_native_horizontal_ink(void *ctx,const re_style_t *s,uint32_t cp,int edges[2]){
+    if(!s || s->value[RE_CSS_FONT_ITALIC])return false;
+    int old=ttf_font_select(face(ctx,s));
+    bool ok=ttf_horizontal_ink_px(font_px(s),cp,edges);
+    ttf_font_select(old);
+    return ok;
+}
 uint16_t reader_native_vertical_advance(void *ctx,const re_style_t *s,uint32_t cp){
     if(!s)return 0;
     char text[5];scalar(text,cp);
@@ -93,6 +100,27 @@ static void rule(reader_native_draw_t *d,re_rect_t r,uint8_t gray,unsigned patte
         else solid(d,r.x+i,r.y,segment,weight,gray);
     }
 }
+// 用扫描行画胶囊和双层边框，避免在引擎中引入 UI 依赖。/ Rasterize pills and frames without UI dependencies in the engine.
+static void round_fill(reader_native_draw_t *d,re_rect_t r,int radius,uint8_t gray){
+    int edge=min(radius,min(r.w,r.h)/2),inset=edge;
+    for(int y=0;y<edge;++y){
+        int dy=edge-y-1;
+        while(inset>0 && (edge-inset+1)*(edge-inset+1)+dy*dy<=edge*edge)--inset;
+        solid(d,r.x+inset,r.y+y,r.w-2*inset,1,gray);
+        solid(d,r.x+inset,r.y+r.h-1-y,r.w-2*inset,1,gray);
+    }
+    solid(d,r.x,r.y+edge,r.w,r.h-2*edge,gray);
+}
+static void classic_ornament(reader_native_draw_t *d,re_rect_t r,unsigned theme){
+    if(!r.w || !r.h)return;
+    if(theme==RE_HEADING_EMBLEM)round_fill(d,r,r.h/2,0);
+    else if(theme==RE_HEADING_FRAME){
+        round_fill(d,r,14,0);
+        r.x+=2;r.y+=2;r.w-=4;r.h-=4;
+        round_fill(d,r,12,15);
+        r.w=14;round_fill(d,r,7,0);
+    }else solid(d,r.x,r.y,r.w,r.h,theme==RE_HEADING_PLAIN&&!d->night_ink?9:0);
+}
 static void ornament_fill(reader_native_draw_t *d,bool rotated,int x,int y,int w,int h,uint8_t gray){
     if(rotated)solid(d,-y-h,x,h,w,gray);
     else solid(d,x,y,w,h,gray);
@@ -105,7 +133,14 @@ static void decorate(const reader_native_draw_t *d,re_rect_t r,unsigned theme,ui
     if (r.w<20 || r.h<12) return;
     const int mid=r.x+r.w/2,y=r.y+r.h;
     switch (theme) {
-        case 1: {
+        case RE_HEADING_EMBLEM: {
+            // 竖排和需保留原文流的复杂标题只画胶囊，不抽走章号。/ Keep labels in flow for vertical or rich headings.
+            int width=min(52,r.w/3),h=min(10,r.h/6);
+            re_rect_t pill=rotated?(re_rect_t){-h,mid-width/2,h,width}:(re_rect_t){mid-width/2,0,width,h};
+            round_fill(&ink,pill,h/2,gray);
+            break;
+        }
+        case RE_HEADING_DIAMOND: {
             int mark=min(8,r.h/10),line=min(64,r.w/6);
             for (int i=0;i<2*mark-1;++i) {
                 int reach=i<mark?i:2*mark-2-i;
@@ -115,24 +150,20 @@ static void decorate(const reader_native_draw_t *d,re_rect_t r,unsigned theme,ui
             ornament_fill(&ink,rotated,mid+2*mark,r.y+mark-1,line,1,gray);
             break;
         }
-        case 2:
+        case RE_HEADING_FRAME:
             ornament_fill(&ink,rotated,r.x,r.y,r.w,1,gray); ornament_fill(&ink,rotated,r.x,y-1,r.w,1,gray);
             ornament_fill(&ink,rotated,r.x,r.y,1,r.h,gray); ornament_fill(&ink,rotated,r.x+r.w-1,r.y,1,r.h,gray);
             ornament_fill(&ink,rotated,r.x+6,r.y,min(44,r.w/5),3,gray);
             break;
-        case 3:
+        case RE_HEADING_MARK:
             ornament_fill(&ink,rotated,r.x,r.y+6,4,r.h-12,gray);
             ornament_fill(&ink,rotated,r.x+4,y-7,min(56,r.w/4),1,gray);
             break;
-        case 4:
+        case RE_HEADING_PLAIN:
             ornament_fill(&ink,rotated,mid-min(20,r.w/8),y-3,2*min(20,r.w/8),1,gray);
             break;
         default: break;
     }
-}
-void reader_native_heading_ornament(uint8_t *fb,EpdRect box,unsigned theme) {
-    reader_native_draw_t paint={.fb=fb};
-    decorate(&paint,(re_rect_t){box.x,box.y,box.width,box.height},theme,0,false);
 }
 static void image(reader_native_draw_t *d,const re_page_t *page,const re_paint_cmd_t *cmd){
     re_img_view_t v={0};
@@ -192,10 +223,12 @@ static uint8_t background(const re_page_t *page,uint32_t id){
     return 15;
 }
 
-typedef struct {reader_native_draw_t *draw;uint32_t node,offset;} observe_t;
+typedef struct {reader_native_draw_t *draw;uint32_t node,offset;int cell_x,cell_w,cell_y,cell_h;} observe_t;
 static void observe(void *ctx,const ttf_glyph_position_t *cell){
     observe_t *o=ctx;
     ttf_glyph_position_t c=*cell;c.start+=o->offset;c.end+=o->offset;
+    if(o->cell_h){c.y=o->cell_y;c.height=o->cell_h;}
+    if(o->cell_w){c.x=o->cell_x;c.width=o->cell_w;}
     o->draw->glyph(o->draw->ctx,o->node,&c);
 }
 static void text_run(reader_native_draw_t *d,const re_page_t *page,const re_paint_cmd_t *c,const char *text,bool original){
@@ -204,12 +237,24 @@ static void text_run(reader_native_draw_t *d,const re_page_t *page,const re_pain
     const reader_native_fonts_t *fonts=d->fonts;
     int old=ttf_font_select(face(fonts,s)), stroke=ttf_get_stroke_adjust_fine();
     bool aa=ttf_get_antialias();
-    int add=s->value[RE_CSS_FONT_WEIGHT]>=600?6:0;
+    const bool classic=(c->flags&RE_PAINT_CLASSIC_HEADING)!=0;
+    int add=classic?(c->pattern?0:8):s->value[RE_CSS_FONT_WEIGHT]>=600?6:0;
     if(fonts){ttf_set_antialias(fonts->antialias&&!d->night_ink);add+=fonts->stroke;}
     ttf_set_stroke_adjust_fine_scoped(add);
-    int px=font_px(s),x=d->x+c->box.x,y=d->y+c->baseline;
+    int px=classic?c->aux:font_px(s),x=d->x+c->box.x,y=d->y+c->baseline;
     uint8_t fg=d->night_ink?0:(uint8_t)min(15,c->gray), bg=d->night_ink?15:background(page,c->node);
-    observe_t state={d,c->node,c->offset}; ttf_glyph_observer_t ob={observe,&state};
+    if(classic){fg=c->gray;bg=15-fg;}
+    observe_t state={.draw=d,.node=c->node,.offset=c->offset}; ttf_glyph_observer_t ob={observe,&state};
+    if(c->kind==RE_PAINT_TEXT_RUN && !(c->flags&RE_PAINT_VERTICAL) && !classic){
+        // 选区按横排字身定位，避免首行栅格框伸入页眉、后续行互相覆盖。
+        // Use the horizontal em for selection, not a taller raster cell crossing the header or adjacent lines.
+        const re_css_prefs_t *p=re_css_prefs(re_page_styles(page));
+        if(p->body_em && px==p->font_px){
+            state.cell_y=max(d->y,y-(c->pattern?c->pattern:p->body_ascent));
+            state.cell_h=p->body_em;
+        }
+        if(c->aux){state.cell_x=x;state.cell_w=c->box.w;x-=c->aux-1;}
+    }
     const ttf_glyph_observer_t *sink=original&&d->glyph?&ob:NULL;
     int spacing=fonts?fonts->tracking:0;
     if(c->flags&RE_PAINT_VERTICAL)
@@ -240,7 +285,10 @@ esp_err_t reader_native_emit(void *ctx,const re_page_t *page,const re_paint_cmd_
     switch(c->kind){
         case RE_PAINT_RECT_FILL: if(!d->night_ink)solid(d,c->box.x,c->box.y,c->box.w,c->box.h,c->gray);break;
         case RE_PAINT_LINE_RULE: rule(d,c->box,d->night_ink?0:c->gray,c->pattern);break;
-        case RE_PAINT_DECORATED_HEADING: decorate(d,c->box,c->aux,d->night_ink?0:c->gray,(c->flags&RE_PAINT_VERTICAL)!=0);break;
+        case RE_PAINT_DECORATED_HEADING:
+            if(c->flags&RE_PAINT_CLASSIC_HEADING)classic_ornament(d,c->box,c->aux);
+            else decorate(d,c->box,c->aux,d->night_ink?0:c->gray,(c->flags&RE_PAINT_VERTICAL)!=0);
+            break;
         case RE_PAINT_READING_GUIDE: break; // 正文适配器按用户偏好绘制。/ The body adapter applies user guide preferences.
         case RE_PAINT_INLINE_IMG: case RE_PAINT_BLOCK_IMG: if(!d->night_ink)image(d,page,c);break;
         case RE_PAINT_LIST_MARKER:{

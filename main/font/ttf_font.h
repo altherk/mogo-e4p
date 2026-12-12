@@ -267,6 +267,8 @@ int ttf_vertical_rotated_ink_width_px(int pixel_height, const char *text);
 /// Warm missing bounds for one batch in the active large face. False disables hints; always measure in source order.
 bool ttf_warm_bounds_px(int pixel_height, const uint32_t *codepoints, size_t count);
 void ttf_measure_line(int size, const char* text, int* above, int* below);
+/// 相对落笔点的墨迹半开区间，复用纵向度量的字框与描边。/ Pen-relative half-open ink bounds using the same box and stroke as vertical metrics.
+bool ttf_horizontal_ink_px(int pixel_height, uint32_t cp, int edges[2]);
 void ttf_measure_line_px(int pixel_height, const char* text, int* above, int* below);
 int ttf_text_width_px(int pixel_height, const char* text);
 

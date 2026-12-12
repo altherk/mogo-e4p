@@ -374,6 +374,25 @@ void draw_reader_title_style(uint8_t *fb, EpdRect band, int style, int scale_px,
     // zero or negative level would collapse every vertical coordinate onto the band's top edge.
     if (scale_px < APP_BOOK_TITLE_SIZE_MIN || scale_px > APP_BOOK_TITLE_SIZE_MAX)
         scale_px = APP_BOOK_TITLE_SIZE_DEFAULT;
+    // 菱形章徽保留一行完整原题；仅预览需要把已拆分的章号和章名重新拼合。
+    // The diamond keeps the original heading together; only the preview needs to rejoin the two samples.
+    if (style == APP_BOOK_TITLE_STYLE_DIAMOND) {
+        const int cx = band.x + band.width / 2, cy = band.y + band.height / 2;
+        const int y = cy - heading_len(48, scale_px);
+        ui_hairline(fb, y, cx - 80, 64, UI_GRAY_BLACK);
+        ui_hairline(fb, y, cx + 16, 64, UI_GRAY_BLACK);
+        for (int i = -7; i <= 7; ++i) {
+            int half = 7 - (i < 0 ? -i : i);
+            ui_fill_rect_fast((EpdRect){cx - half, y + i, 2 * half + 1, 1}, UI_GRAY_BLACK, fb);
+        }
+        char sample[READER_HEADING_LABEL_BYTES + READER_HEADING_TITLE_BYTES + 1];
+        snprintf(sample, sizeof(sample), "%s%s%s", label_sample ? label_sample : "",
+                 label_sample && *label_sample ? " " : "", title_sample);
+        char fitted[sizeof(sample)];
+        int px = reader_heading_fit(fitted, sizeof(fitted), sample, scale_px, band.width - 48, scale_px / 2);
+        ui_text_title_bold_vc(fb, cx, cy, px, fitted, sample, EPD_DRAW_ALIGN_CENTER);
+        return;
+    }
     int text_x = band.x + band.width / 2, text_w = ui_content_width();
     if (style == APP_BOOK_TITLE_STYLE_FRAME) {
         text_x = band.x + 58;

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-# 中文：用真实绘制代码渲染四种「章节标题样式」和「标题样式」选择面板，生成 PNG 供设计核对。
-# English: Render the four chapter heading styles and the heading-style picker with the real drawing
+# 中文：用真实绘制代码渲染五种「章节标题样式」和「标题样式」选择面板，生成 PNG 供设计核对。
+# English: Render the five chapter heading styles and the heading-style picker with the real drawing
 # code as PNGs for review.
 import argparse
 import re
@@ -24,12 +24,13 @@ FONT = ROOT / 'main/assets/builtin.ttf'
 # Band top: the windowed body with the status bar on, matching the reader page.
 BAND_TOP = 176
 CROP = (0, 150, 684, 410)
-# 卡片里贴的是题头带的窗口 [y+4, y+176]：四种样式的内容都落在这 172 像素里（含静页余白的下横线）。
+# 卡片里贴的是题头带的窗口 [y+4, y+176]：五种样式的内容都落在这 172 像素里（含静页余白的下横线）。
 # Cards hold the band window [y+4, y+176]: all four styles fit in those 172 pixels, hairline included.
 BAND_WINDOW_TOP = 4
 BAND_CROP_HEIGHT = 172
 STYLES = [('0-emblem', '中央章徽', 0), ('1-frame', '边框索引', 1),
-          ('2-mark', '左锋题签', 2), ('3-plain', '静页余白', 3)]
+          ('2-mark', '左锋题签', 2), ('3-plain', '静页余白', 3),
+          ('5-diamond', '菱形章徽', 5)]
 
 
 def function(name, path):
@@ -127,7 +128,7 @@ static void save(const char *path,uint8_t *frame){FILE *f=fopen(path,"wb");asser
 
 
 def geometry_slices():
-    """题头带与四款样式的绘制函数：阅读页与面板预览用的是同一份。"""
+    """题头带与五款样式的绘制函数：阅读页与面板预览用的是同一份。"""
     return ''.join(function(n, HEADING) + '\n' for n in (
         'copy_text', 'reader_heading_band', 'heading_len', 'heading_line', 'reader_heading_fit',
         'draw_heading_plain', 'draw_heading_emblem', 'draw_heading_frame', 'draw_heading_mark',
@@ -202,7 +203,7 @@ void *heap_caps_realloc(void *old,size_t n,int caps){
 
 
 def style_unit():
-    """四款样式各自整页画一次，存原始像素。"""
+    """五款样式各自整页画一次，存原始像素。"""
     unit = host_preamble() + epdiy_slices() + kit_slices()
     unit += enum_block(ROOT / 'main/settings/settings.h', 'APP_BOOK_TITLE_STYLE_EMBLEM',
                        'app_book_title_style_t')
