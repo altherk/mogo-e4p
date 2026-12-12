@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 注释抽屉最多占下半屏。短注释按内容收起，长注释可在抽屉内翻页。/ Footnotes now take at most the lower half of the screen. Short notes fit their content and longer ones page within the sheet.
+
 - 修复开启「书内样式」后部分书籍左右留白过大、将边距调到零仍无法收窄的问题。/ Fixed excessive side insets that persisted even at zero margins in some books with Book Styles enabled.
 
 - 横排正文按阅读字体的实际字身计算行高，行距可调 0%～50%，旧设置与预设保留原倍率。行尾「？！」等连续标点优先收紧空白，页底在整行字迹能安全放下时不再为行下留白提前翻页。/ Horizontal text uses the reading font’s em and offers 0–50% extra leading. Existing settings and presets retain their multipliers. Closing punctuation can share spare space, and trailing line padding alone no longer forces a page turn when the ink fits safely.

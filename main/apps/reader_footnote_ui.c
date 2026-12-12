@@ -247,9 +247,33 @@ static void prepare_page(reader_footnote_ui_t *ui,const reader_footnote_art_t *i
 static void note_geometry(reader_footnote_ui_t *ui,uint32_t generation,int width,int height,const reader_native_fonts_t *fonts) {
     ui->generation=generation;
     ui->fonts=*fonts;
-    ui->sheet=(EpdRect){0,100,width,height-100};
-    ui->body=(EpdRect){44,ui->sheet.y+84,width-88,height-ui->sheet.y-84-76};
+    // 标题和底部操作区计入半屏上限，先按剩余高度分页。/ Include the header and controls in the half-screen pagination budget.
+    const int cap=height/2;
+    ui->sheet=(EpdRect){0,height-cap,width,cap};
+    ui->body=(EpdRect){44,ui->sheet.y+84,width-88,cap-84-76};
     re_arena_init(&ui->layout,RE_ARENA_BLOCK_SMALL,NOTE_LAYOUT_BYTES,RE_ARENA_READER_RESERVE);
+}
+static esp_err_t note_bottom(void *ctx,const re_page_t *page,const re_paint_cmd_t *cmd) {
+    (void)page;
+    int *bottom=ctx;
+    const int edge=cmd->box.y+cmd->box.h;
+    if (edge>*bottom) *bottom=edge;
+    return ESP_OK;
+}
+// 单页按已排好的图文收起多余空白；多页不随末页变高或变矮，按钮始终贴底。
+// Trim only a single page using sealed text and image bounds. Keep multi-page sheets stable and controls bottom-aligned.
+static void fit_single_note(reader_footnote_ui_t *ui) {
+    re_paint_cursor_t cursor;
+    re_paint_begin(ui->pages[0],&cursor);
+    int bottom=0;
+    bool done=false;
+    if (re_paint_replay(&cursor,UINT32_MAX,note_bottom,&bottom,&done)!=ESP_OK || !done) return;
+    const int trim=ui->body.height-bottom-12;
+    if (trim<=0) return;
+    ui->sheet.y+=trim;
+    ui->sheet.height-=trim;
+    ui->body.y+=trim;
+    ui->body.height-=trim;
 }
 static bool layout_note(reader_footnote_build_t *b,const re_css_t *css,const re_note_view_t *view,bool book_styles) {
     reader_footnote_ui_t *ui=b->ui;
@@ -299,6 +323,7 @@ static re_link_kind_t open_note(reader_footnote_ui_t *ui,const re_doc_t *doc,con
     bool ready=layout_note(&b,css,&note.view,book_styles);
     re_arena_reset(&rules);
     if (!ready) goto fail;
+    if (ui->count==1) fit_single_note(ui);
     prepare_page(ui,io);
     *landing=note.landing;
     return RE_LINK_NOTE;

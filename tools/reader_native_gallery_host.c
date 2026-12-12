@@ -2045,14 +2045,19 @@ static void product_rich_note(const char *dir) {
     uint32_t marker=re_dom_find_id(dom,"marker",6);
     assert(reader_footnote_ui_open(&ui,&doc,dom,0,0,marker,9,W,H,true,true,&fonts,&io,&landing)==RE_LINK_NOTE);
     assert(landing.fragment==1 && landing.flags==RE_XP_ELEMENT && ui.count>1 && rich.dimensions==1 && rich.decodes==1);
+    assert(ui.sheet.height==H/2 && ui.sheet.y+ui.sheet.height==H);
     assert(reader_footnote_ui_active(&ui,9) && !reader_footnote_ui_active(&ui,8));
     EpdRect next=reader_footnote_ui_control(&ui,READER_NOTE_NEXT);
+    assert(ui.body.y>=ui.sheet.y && ui.body.y+ui.body.height<=next.y && next.y+next.height==H);
     assert(reader_footnote_ui_hit(&ui,next.x+1,next.y+1)==READER_NOTE_NEXT);
     assert(reader_footnote_ui_hit(&ui,2,2)==READER_NOTE_DISMISS);
     memset(frames[0],0xff,FRAME); reader_footnote_ui_paint(&ui,frames[0]);
     assert(rich.reads[0]==1 && rich.reads[1]==1 && rich.decodes==1);
     unsigned first=0;
-    for(size_t i=0;i<FRAME;++i) first+=frames[0][i]!=255;
+    for(size_t i=0;i<FRAME;++i) if (frames[0][i]!=255) {
+        assert(i*2/W>=(size_t)ui.sheet.y && i*2/W<(size_t)next.y);
+        ++first;
+    }
     assert(first>300);
     save(dir,"product-rich-note",frames[0]);
     assert(!reader_footnote_ui_step(&ui,-1,&io));
@@ -2067,10 +2072,32 @@ static void product_rich_note(const char *dir) {
     assert(rich.reads[0]==1 && rich.reads[1]==1);
     assert(reader_footnote_ui_open(&ui,&doc,dom,0,0,re_dom_find_id(dom,"sidecar",7),10,W,H,true,true,&fonts,&io,&landing)==RE_LINK_NOTE);
     assert(!ui.allow_jump && !reader_footnote_ui_control(&ui,READER_NOTE_JUMP).width && ui.pictures && rich.resources==2);
+    assert(ui.count==1 && ui.sheet.height<H/2 && ui.sheet.y+ui.sheet.height==H);
     unsigned res_before=rich.resources;
     reader_footnote_ui_paint(&ui,frames[0]);
     assert(rich.resources==res_before);
     reader_footnote_ui_close(&ui);
+    // 十一行能放入旧弹层，但半屏须分页；横屏也按旋转后的高度计算。
+    // Eleven lines fit the old sheet but must paginate at half height, including after rotation.
+    strcpy(notes,"<aside epub:type='footnote' id='n1'><p>1<br>2<br>3<br>4<br>5<br>6<br>7<br>8<br>9<br>10<br>11</p></aside>");
+    for (unsigned rotated=0;rotated<2;++rotated) {
+        const int width=rotated?H:W,height=rotated?W:H;
+        assert(reader_footnote_ui_open(&ui,&doc,dom,0,0,marker,11,width,height,false,false,&fonts,&io,&landing)==RE_LINK_NOTE);
+        assert(ui.count>1 && ui.sheet.height==height/2 && ui.sheet.y+ui.sheet.height==height);
+        EpdRect prev=reader_footnote_ui_control(&ui,READER_NOTE_PREVIOUS);
+        next=reader_footnote_ui_control(&ui,READER_NOTE_NEXT);
+        assert(ui.body.y+ui.body.height<=next.y && next.y+next.height==height);
+        while (ui.page+1<ui.count) {
+            assert(reader_footnote_ui_hit(&ui,next.x+1,next.y+1)==READER_NOTE_NEXT);
+            assert(reader_footnote_ui_step(&ui,1,&io));
+        }
+        assert(!reader_footnote_ui_step(&ui,1,&io) && ui.sheet.height==height/2);
+        while (ui.page) {
+            assert(reader_footnote_ui_hit(&ui,prev.x+1,prev.y+1)==READER_NOTE_PREVIOUS);
+            assert(reader_footnote_ui_step(&ui,-1,&io));
+        }
+        reader_footnote_ui_close(&ui);
+    }
     re_arena_reset(&source); assert(!psram);
     puts("PASS: cross-spine rich note sheet, long note pages, in-book image, no paint I/O, ordinary and external links");
 }
@@ -5542,6 +5569,7 @@ static void product_compat_note(const char *path) {
         if (result) {
             ++opened;
             assert(reader_footnote_ui_active(&ui,11) && ui.count);
+            assert(ui.sheet.height<H/2 && ui.sheet.y+ui.sheet.height==H);
             memset(frames[0],0xff,FRAME);
             reader_footnote_ui_paint(&ui,frames[0]);
             bool ink=false;
