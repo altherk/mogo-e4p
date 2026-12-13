@@ -24,8 +24,8 @@ The local component is `device_power`, derived from `mindreset/read_pico_pmu`; r
 电压补偿采用 BQ27220 的有符号电流：正向充电减压、负向放电加压，内阻按 180 mΩ、补偿封顶 150 mV。CX 状态仍决定充电标志，但不决定补偿方向，避免插拔时两个芯片读数暂时不同步导致反向补偿。日志 `comp` 与实际滤波共用同一换算。
 Compensate voltage using signed BQ27220 current: subtract while charging and add while discharging, using 180 milliohms capped at 150 mV. CX still selects the charging flag but not the compensation sign, avoiding reversed compensation when chip readings temporarily disagree during cable changes. Logged `comp` uses the same conversion as the filter.
 
-普通区间每 60 秒最多变化 1%，充放电切换后重新计时；确认充满仍直接对齐 100%。放电目标不高于 14% 时保留每 10 秒最多下降 1%，空电目标允许清掉不足 1% 的尾数，不让死区长期显示 1%。这是显示平滑，不是延长实际续航。
-Normal levels move at most 1% every 60 seconds, rearming after charging transitions; confirmed full still aligns directly to 100%. Discharge targets at or below 14% retain 1% steps every ten seconds, and an empty target can clear a sub-1% remainder. Smoothing does not extend physical runtime.
+普通区间每 60 秒最多变化 1%，充放电切换后重新计时；确认充满仍直接对齐 100%。放电目标不高于 14% 时保留每 10 秒最多下降 1%，空电（0%）与满电（100%）目标都允许清掉不足 1% 的尾数，不让死区长期停在 1% 或 99%。这是显示平滑，不是延长实际续航。
+Normal levels move at most 1% every 60 seconds, rearming after charging transitions; confirmed full still aligns directly to 100%. Discharge targets at or below 14% retain 1% steps every ten seconds, and both empty (0%) and full (100%) targets clear sub-1% remainders so the deadband never stalls at 1% or 99%. Smoothing does not extend physical runtime.
 
 曲线使用负载补偿和 EMA 后的电压，不是静置实测 OCV。4.38 V 满电平台及 4.30/4.20/4.10 V 的 95.5/87.5/79% 保留；它们来自早期满电平台和回充对账。4.10 V / 79% 是沿用的相对基准，并非本次实测的绝对电量。
 The curve uses load-compensated, EMA-filtered voltage, not measured rested OCV. Retain the 4.38 V full plateau and 95.5/87.5/79% at 4.30/4.20/4.10 V from earlier plateau/refill observations. The 4.10 V / 79% anchor remains a relative reference, not an absolute SOC measurement from this calibration.
@@ -51,8 +51,8 @@ For each target voltage, linearly interpolate `out_uah_est` in the first adjacen
 3.30 V 以下到欠压记录仍采到约 13.165 mAh，保留为显示余量；欠压命令不代表已观察到物理断电。最新这一轮只校正连续清醒、约 76–173 mA 放电条件下的曲线形状；容量老化、温度、其他负载、充电阶段及新曲线设备体验仍须验证，不能据此宣称绝对电量准确度或续航已提高。
 About 13.165 mAh is recorded below 3.30 V through the undervoltage row, retained as display reserve; the command is not proof of observed physical power loss. This cycle refines the curve shape under continuous awake discharge at roughly 76–173 mA only. Aging, temperature, other loads, charging and the new display still require validation, with no claim of absolute SOC accuracy or improved runtime.
 
-高压近零电流判满需要连续有效采样；超过 5 秒的采样空白、读数失败或明显放电会重新确认，保留硬件 top-off 和原电压门槛。显示算法不修改充电电流、截止电压、终止策略或欠压保护。
-High-voltage near-zero-current full confirmation requires continuous valid sampling. Gaps longer than five seconds, read failures or material discharge restart confirmation, retaining hardware top-off and existing voltage gates. Display logic does not change charge current, regulation voltage, termination policy or undervoltage protection.
+高压尾充判满需要连续有效采样：充电中原始电压 ≥4360 mV、电流小于 150 mA 且未明显放电（> −25 mA）连续保持 30 秒即对齐 100%，保留硬件 top-off 和原电压门槛；超过 5 秒的采样空白、读数失败、正向电流 ≥150 mA 或明显放电（≤ −25 mA）会重新确认。显示 100% 时若芯片仍在充电仍保留充电标志，充停或拔线后消失。显示算法不修改放电曲线、充电电流、截止电压、终止策略或欠压保护。
+High-voltage taper-full confirmation requires continuous valid sampling: while charging at raw voltage ≥4360 mV with current below 150 mA and no material discharge (> −25 mA) held continuously for 30 seconds, the display aligns to 100%, retaining hardware top-off and existing voltage gates. Gaps longer than five seconds, read failures, charge current ≥150 mA or material discharge (≤ −25 mA) restart confirmation. The charging indicator remains active at 100% while the charger is still charging and clears upon termination or unplug. Display logic does not change the discharge curve, charge current, regulation voltage, termination policy or undervoltage protection.
 
 NVS 电量算法版本当前为3；无版本、版本1/2和不兼容记录不恢复，首次按当前曲线估算，不清空其他设置。五分钟周期、充电状态变化、累计变化至少2%（至少隔一分钟）及正常重启/关机前保存有效值；值和模型身份都相同时不重复写。保存失败不记作成功，意外断电可能丢失最近变化；启动仍检查电压容差。当前原子记录与旧键兼容边界见下文。
 The NVS SOC algorithm revision is 3. Ignore unversioned, revision-1/2 and incompatible records, estimating from the active curve without erasing other settings. Save valid values every five minutes, on charger changes, after at least 2% movement (at least one minute apart) and before normal restart/shutdown. Skip writes only when both value and model identity match. Failed saves are not cached as successes; unexpected power loss may lose recent movement. Boot restoration still checks voltage tolerance. The atomic record and legacy-key compatibility are defined below.
@@ -158,7 +158,7 @@ Metadata identifies the firmware/ELF/build/boot/reset, curve and state versions,
 | `valid` | 位 1 电压、2 电流、4 CX、8 芯片 SOC。无效数字为 -1；有效 -1 mA 仍须由位图区分。/ Bits 1 voltage, 2 current, 4 CX, 8 gauge SOC; flags distinguish invalid -1 from a real -1 mA. |
 | `raw`, `ma`, `cx`, `chg` | 原始 mV、有符号 mA（正充负放）、完整 CX 状态字节、现有充电判断；低三位保留输入编码。/ Raw mV, signed mA, full charger status and existing charging decision, including low-three-bit input code. |
 | `done`, `done_src` | 软件判满及来源：0 无、1 CX top-off、2 高压低电流持续判定。不是容量真值。/ Software full decision and source: none, CX top-off, or sustained taper; not capacity ground truth. |
-| `full_hold_ms`, `full_gate` | 连续判满窗口已满足时长（封顶 300000 ms，未开始为 -1）及本轮阻断位图，见下文。/ Continuous full-confirmation time, capped at 300000 ms and -1 when inactive, plus blockers below. |
+| `full_hold_ms`, `full_gate` | 连续判满窗口已满足时长（封顶 30000 ms，未开始为 -1）及本轮阻断位图，见下文。/ Continuous full-confirmation time, capped at 30000 ms and -1 when inactive, plus blockers below. |
 | `comp`, `ocv`, `curve`, `disp` | 负载补偿 mV、EMA mV、曲线目标和显示千分比。欠压紧急快照尚未计算滤波和判满时这些值及 `done` 为 -1；`ocv` 不是静置 OCV。/ Compensation/EMA mV and target/display permille; uncomputed emergency filter/full values are -1, and EMA is not rested OCV. |
 | `restore` | 首次有效采样的恢复决策：0 待判定、1 接受保存值、2 无记录/读取失败、3 版本不符、4 值非法、5 超出曲线容差。后续行保留本次启动决定。/ Boot restore: pending, accepted, missing/read error, wrong version, invalid value, or outside tolerance; retained on subsequent samples. |
 | `ic_soc`, `ic_age_ms` | 每分钟独立读取的芯片 SOC 及年龄；只读对照，失败为 -1。/ Separate minute gauge-SOC sample and age, comparison only, -1 after failure. |
@@ -174,8 +174,8 @@ Metadata identifies the firmware/ELF/build/boot/reset, curve and state versions,
 | `dropped`, `io_errors`, `file_missed` | 采样队列丢弃数、文件/格式失败尝试数、文件积压溢出或格式错误导致的未交付数。暂时无卡但仍缓冲的行不计丢失。/ Producer drops, I/O/format failure attempts, and permanent backlog/format losses; buffered rows are not yet losses. |
 | `file_seq`, `checkpoint_errors` | 本行输出前同一启动最后确认写入并同步关闭成功的序号（不保证之前无缺口），以及 NVS 检查点保存失败数。/ Last confirmed file sequence before this output, not a gap-free watermark, and NVS checkpoint failures. |
 
-`full_gate/full_reset_mask` 位图：1 未充电、2 电压无效、4 电流无效、8 电压低于 4360 mV、16 电流 ≥25 mA、32 电流 ≤−25 mA、64 采样空白超过 5 秒或时间倒退。CX 硬件 top-off 优先，阻断位是软件涓流条件的诊断，不覆盖硬件判定。
-Full blockers: 1 not charging, 2 invalid voltage, 4 invalid current, 8 below 4360 mV, 16 at least 25 mA, 32 at most −25 mA, 64 sample gap over five seconds or time reversal. These diagnose taper confirmation; CX top-off remains authoritative for the existing algorithm.
+`full_gate/full_reset_mask` 位图：1 未充电、2 电压无效、4 电流无效、8 电压低于 4360 mV、16 电流 ≥150 mA、32 电流 ≤−25 mA、64 采样空白超过 5 秒或时间倒退。CX 硬件 top-off 优先，阻断位是软件涓流条件的诊断，不覆盖硬件判定。
+Full blockers: 1 not charging, 2 invalid voltage, 4 invalid current, 8 below 4360 mV, 16 at least 150 mA, 32 at most −25 mA, 64 sample gap over five seconds or time reversal. These diagnose taper confirmation; CX top-off remains authoritative for the existing algorithm.
 
 `event` 位图保留 1 定期/首次采样、2 开启、4 关闭、8 充电/CX 变化、16 判满变化、32 有效性变化、64 清醒长空白、128 锁屏开始、256 锁屏结束、512 关机请求、1024 重启请求、2048 欠压请求，新增 4096 低电提前点。请求不证明设备已断电；3.1 V 保护仍立即执行，日志可能来不及落盘。提前点也可能由瞬时负载触发，应结合区间极值分析。
 The existing event bits 1–2048 retain their meanings; 4096 adds low-voltage milestones. Requests do not prove shutdown. The 3.1 V protection still executes immediately and may precede persistence; low milestones can also reflect transient loads.

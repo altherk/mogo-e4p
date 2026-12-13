@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 优化充电末段电量显示：修复 99%（991–994‰）受 1% 死区限制无法步进到 100% 的问题，并将高压尾充判满条件由 <25 mA 保持 5 分钟放宽为 ≥4360 mV 且 <150 mA 保持 30 秒（明显放电 ≤−25 mA 仍重计），放电曲线、充电图标逻辑与本机自动电量校准数据均保持不变。/ Improve top-end charging display: let the 100% endpoint clear the 1% deadband so charging does not stall at 99% (991–994‰), and relax high-voltage taper-full confirmation from <25 mA for 5 minutes to ≥4360 mV and <150 mA for 30 seconds (material discharge ≤−25 mA still resets), leaving the discharge curve, charging indicator and local automatic calibration intact.
+
 - 阅读页水波纹翻页支持上下与四个 45° 对角线共 8 个方向跟手动画（统一 8 带 44 拍并同扫合并顶底栏，20 MHz 扫描零欠载）；全部 4 种翻页模式均支持上下与斜向滑动翻页（左斜下一页、右斜上一页；竖排正文在非滑动翻页模式下镜像水平与斜向，纯上下不变），底部 120 px 仅纯垂直上滑呼出工具栏，非滑动触发保持原有左右波纹。/ Reader ripple page turns now support 8 finger-following directions (4 cardinal + 4 45-degree diagonals, 8 bands / 44 ticks with joined chrome at 20 MHz). All four turn modes accept vertical and diagonal swipes (left-diagonals advance, right-diagonals go back; vertical text mirrors horizontal/diagonal swipes outside swipe-only mode while keeping vertical fixed). Bottom 120 px opens tools only on pure vertical swipe-up, and non-swipe triggers keep default horizontal ripples.
 
 - 阅读「设置 → 操作」新增「自动翻页」，支持 5/10/15/20/30 秒自动向后翻页；记忆间隔秒数，退出阅读、锁屏或翻到末页自动停止，手动翻页重置倒计时，打开面板/划词时暂停。/ Reader Settings → Input adds Auto Page Turn with 5/10/15/20/30-second intervals; remembers the interval, stops on exit, lock or end of book, resets on manual turns and pauses for overlays or selection.

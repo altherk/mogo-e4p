@@ -105,33 +105,36 @@ int main(void) {
  reset(); step(0, 3800, 800, true, true, false, -1);   assert(s_mv==3656);
  // 9) 涓流判满 / taper-full
  s_since=-1;
- assert(full(0,4380,0,true,false)==false);              // 立即不算满 / not full instantly
- assert(full(299999999,4380,10,true,false)==false);    // 差 1µs 不算 / 1µs short stays unfilled
- assert(full(300000000,4380,10,true,false)==true);     // 满 5 分钟判满 / held 5 min: full
- assert(full(300000001,4380,-80,true,false)==false && s_since==-1); // 明显放电撤销确认 / discharge restarts confirmation
+ assert(full(0,4380,0,true,false)==false);             // 立即不算满 / not full instantly
+ assert(full(29999999,4380,149,true,false)==false);    // 差 1µs 不算 / 1µs short stays unfilled
+ assert(full(30000000,4380,149,true,false)==true);     // 满 30 秒且 <150 mA 判满 / held 30 s below 150 mA: full
+ assert(full(30000001,4380,-25,true,false)==false && s_since==-1); // 明显放电撤销确认 / discharge restarts confirmation
  s_since=-1;
- assert(full(100000000,4380,-80,true,false)==false && s_since==-1);
- assert(full(400000000,4380,5,true,false)==false);     // 放电不算尾充 / discharge cannot count as taper
- assert(full(700000000,4380,5,true,false)==true);
+ assert(full(0,4380,-24,true,false)==false && s_since==0);
+ assert(full(30000000,4380,-24,true,false)==true);
  s_since=-1;
- assert(full(0,4380,117,true,false)==false&&s_since==-1);  // 大电流重置 / real charge current resets
+ assert(full(10000000,4380,-80,true,false)==false && s_since==-1);
+ assert(full(40000000,4380,100,true,false)==false);    // 放电不算尾充 / discharge cannot count as taper
+ assert(full(70000000,4380,100,true,false)==true);
+ s_since=-1;
+ assert(full(0,4380,150,true,false)==false&&s_since==-1);  // >=150 mA 重置 / >=150 mA charge current resets
  assert(full(0,4340,0,true,false)==false&&s_since==-1);    // 电压不够重置 / low voltage resets
  assert(full(0,4380,0,false,false)==false&&s_since==-1);   // 未充电重置 / not charging resets
  assert(full(0,4380,0,true,true)==true);                   // CX done 位优先 / a real done bit wins
- // 中途真充电清窗后重新累计 / a mid-window real charge restarts the accrual
+ // 中途高电流清窗后重新累计 / a mid-window high charge current restarts the accrual
  s_since=-1;
- assert(full(0,4380,5,true,false)==false);
- assert(full(60000000,4380,80,true,false)==false&&s_since==-1);
- assert(full(60000001,4380,5,true,false)==false);
- assert(full(360000001,4380,5,true,false)==true);
+ assert(full(0,4380,120,true,false)==false);
+ assert(full(15000000,4380,180,true,false)==false&&s_since==-1);
+ assert(full(15000001,4380,120,true,false)==false);
+ assert(full(45000001,4380,120,true,false)==true);
  // 判满对齐穿过整只滤波器：涓流窗口内 done 仍为假，窗口满后轮询侧喂 done=true，
  // 显示对齐 100% / taper-full through the whole filter: done stays false inside the
  // window, the poll side feeds done=true once it completes, and the display snaps
  reset();
- step(0, 4370, 10, true, true, false, -1);
- step(299999999, 4370, 10, true, true, false, -1);
+ step(0, 4370, 100, true, true, false, -1);
+ step(29999999, 4370, 100, true, true, false, -1);
  assert(s_pm<1000);
- step(300000000, 4370, 10, true, true, true, -1);
+ step(30000000, 4370, 100, true, true, true, -1);
  assert(s_pm==1000);
  // 10) 满电平台与拔线瞬间（2026-10-25 卡上日志）
  // Full plateau and the unplug instant (2026-10-25 card log)
@@ -221,6 +224,13 @@ int main(void) {
  before=s_pm;step(10000000,3300,0,true,false,false,-1);assert(s_pm==before-10);
  reset();step(0,3300,0,true,false,false,5);
  step(10000000,3300,0,true,false,false,-1);assert(s_pm==0);
+ // 100% 端点同样豁免 10‰ 死区，避免充电卡在 991..994‰（显示 99%）；放电不上升。
+ // The 100% endpoint also clears the 10-permille deadband so charging never stalls at 991..994 (99%); discharge never rises.
+ reset();step(0,4400,0,true,true,false,994);assert(s_pm==994);
+ step(59999999,4400,0,true,true,false,-1);assert(s_pm==994);
+ step(60000000,4400,0,true,true,false,-1);assert(s_pm==1000);
+ reset();step(0,4400,0,true,false,false,994);assert(s_pm==994);
+ step(60000000,4400,0,true,false,false,-1);assert(s_pm==994);
  // 有符号极值不会溢出，无电流时不补偿。/ Signed extremes cannot overflow; missing current disables compensation.
  assert(batt_compensated_mv(4000,true,INT16_MIN)==4150);
  assert(batt_compensated_mv(4000,true,INT16_MAX)==3850);

@@ -457,14 +457,16 @@ static esp_err_t bq_read_current(int16_t* ma) {
 #define BATT_RESTORE_TOL_PERMILLE 150    // 开机恢复容差。 / Boot-restore tolerance.
 #define BATT_STATE_VERSION 3            // 中低段重标后不恢复旧百分比。 / Reject saved percentages from the previous curve.
 #define BATT_DONE_MIN_MV 4300            // 判满电压门槛，防状态位误判。 / Voltage gate for the done snap.
-// 涓流判满：原厂在充电期间关掉终止，STATUS1 停在恒压码 2，top-off 码 3 不会出现，
-// done 路径可能永不触发；高电压下持续近零电流即视为充满。
-// Taper-full: the vendor keeps termination off while charging, so STATUS1 stays on the CV
-// code 2 and the top-off code 3 never appears; the done path may never fire, so sustained
-// near-zero current at a high voltage counts as full.
+// 涓流判满：原厂在低于 VREG 时关掉终止，STATUS1 停在恒压码 2，top-off 码 3 往往不出现，
+// 且硬件终止电流 ITERM 约 60 mA；高电压下进入恒压尾充小电流（<150 mA）持续 30 秒即视为充满，
+// 避免最后 99% 久等或在 60 mA 充停前未及判满。明显放电仍按原阈值（≤-25 mA）重置确认。
+// Taper-full: termination stays off below VREG so STATUS1 remains on CV code 2 without top-off code 3,
+// and hardware ITERM is ~60 mA; sustained high-voltage CV taper current (<150 mA) for 30 s counts as full
+// so 99%->100% neither stalls nor misses hardware termination. Material discharge (<= -25 mA) still resets.
 #define BATT_FULL_MV 4360                // 涓流判满的电压门槛。 / Voltage gate for the taper-full call.
-#define BATT_FULL_MA 25                  // 高于该正向电流视为还在真充电。 / Above this positive current the pack is still really charging.
-#define BATT_FULL_CONFIRM_MS 300000      // 持续近零电流多久判满。 / How long near-zero current must hold.
+#define BATT_FULL_MA 150                 // 达到该正向电流视为仍在明显充电。 / At/above this positive current the pack is still meaningfully charging.
+#define BATT_FULL_DISCHARGE_MA 25        // 达到该负向放电电流即中断判满确认。 / At/above this discharge current, restart full confirmation.
+#define BATT_FULL_CONFIRM_MS 30000       // 持续尾充小电流多久判满。 / How long taper current must hold.
 #define BATT_SAVE_INTERVAL_MS 300000     // NVS 周期保存间隔。 / Periodic NVS save cadence.
 #define BATT_SAVE_CHANGE_PERMILLE 20     // 相差 2% 时提前保存，仍至少间隔一分钟。 / Save a 2% change early, at most once per minute.
 #define BATT_FULL_MAX_GAP_US 5000000     // 未观测时段不算持续判满。 / Unobserved gaps do not count toward full confirmation.
@@ -590,13 +592,13 @@ static void batt_filter_step(batt_filter_t* f, int64_t now_us, uint16_t raw_mv, 
             target = f->disp_permille;
         }
         const int32_t delta = target - f->disp_permille;
-        // 正常每分钟一格；低电量按原速度跟随，0% 不被死区卡在 1%。
-        // Normal steps sit a minute apart; retain low-level responsiveness and let 0% clear the deadband.
+        // 正常每分钟一格；低电量按原速度跟随，0% 与 100% 端点不被死区卡在 1% 或 99%。
+        // Normal steps sit a minute apart; retain low-level responsiveness and let 0%/100% endpoints clear the deadband.
         if (delta != 0) {
             const int32_t abs_delta = delta < 0 ? -delta : delta;
             const int32_t interval_ms = !charging && target <= BATT_LOW_PERMILLE
                 ? BATT_LOW_STEP_INTERVAL_MS : BATT_MIN_STEP_INTERVAL_MS;
-            if ((abs_delta >= BATT_DEADBAND_PERMILLE || target == 0) &&
+            if ((abs_delta >= BATT_DEADBAND_PERMILLE || target == 0 || target == 1000) &&
                 now_us - f->last_move_us >= (int64_t)interval_ms * 1000) {
                 const int32_t step =
                     abs_delta > BATT_MAX_STEP_PERMILLE ? BATT_MAX_STEP_PERMILLE : abs_delta;
@@ -610,12 +612,12 @@ static void batt_filter_step(batt_filter_t* f, int64_t now_us, uint16_t raw_mv, 
     *out_permille = f->disp_permille;
 }
 
-// 涓流判满的纯判定，便于主机对拍：CX done 位优先；否则充电中、高电压且正向电流
-// 在近零范围持续满 BATT_FULL_CONFIRM_MS 才算满；明显放电必须重新确认。
+// 涓流判满的纯判定，便于主机对拍：CX done 位优先；否则充电中、高电压且电流低于
+// BATT_FULL_MA（且未明显放电）持续满 BATT_FULL_CONFIRM_MS 才算满；明显放电必须重新确认。
 // 状态经 *since_us 传入传出；采样长空白由 poll_battery 清窗。
 // Pure taper-full decision for host replay: a real CX done bit wins; otherwise
-// charging at a high voltage with positive current under the gate must hold for
-// BATT_FULL_CONFIRM_MS. Material discharge restarts confirmation; state travels via
+// charging at a high voltage with current below BATT_FULL_MA (and not materially discharging)
+// must hold for BATT_FULL_CONFIRM_MS. Material discharge restarts confirmation; state travels via
 // *since_us, and poll_battery resets the window across long sampling gaps.
 static bool batt_full_now(bool charge_done, bool charging, bool have_v, int32_t raw_mv,
                           bool have_i, int16_t raw_ma, int64_t now_us, int64_t *since_us) {
@@ -624,7 +626,7 @@ static bool batt_full_now(bool charge_done, bool charging, bool have_v, int32_t 
         return true;
     }
     if (!charging || !have_v || !have_i || raw_mv < BATT_FULL_MV ||
-        raw_ma >= BATT_FULL_MA || raw_ma <= -BATT_FULL_MA) {
+        raw_ma >= BATT_FULL_MA || raw_ma <= -BATT_FULL_DISCHARGE_MA) {
         *since_us = -1;
         return false;
     }
@@ -1422,7 +1424,7 @@ static void poll_battery(void) {
             .full_gate = (charging ? 0 : BATT_LOG_FULL_NOT_CHARGING) |
                 (have_v ? (mv < BATT_FULL_MV ? BATT_LOG_FULL_LOW_V : 0) : BATT_LOG_FULL_NO_V) |
                 (have_i ? ((ma >= BATT_FULL_MA ? BATT_LOG_FULL_HIGH_I : 0) |
-                           (ma <= -BATT_FULL_MA ? BATT_LOG_FULL_DISCHARGE : 0)) : BATT_LOG_FULL_NO_I) |
+                           (ma <= -BATT_FULL_DISCHARGE_MA ? BATT_LOG_FULL_DISCHARGE : 0)) : BATT_LOG_FULL_NO_I) |
                 (full_gap ? BATT_LOG_FULL_GAP : 0),
             .full_reset = was_confirming && !charge_done_cx &&
                           (full_gap || s_batt_full_since_us < 0),

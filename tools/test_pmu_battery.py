@@ -162,26 +162,31 @@ int main(void) {
     assert(soc_reads == 1 && s_batt_log.latest.ic_us == now_us - 2000000);
     batt_log_set_enabled(&s_batt_log, false, now_us, batt_log_wall());
     now_us += BATT_LOG_PERIOD_US; poll_battery(); assert(soc_reads == 1);
-    // 判满必须有连续有效采样；丢读数、长空白和持续放电均重新确认。
-    // Full confirmation requires continuous valid samples; failures, gaps and discharge restart it.
-    reset(); raw_mv=4370; raw_ma=10; charger_state=2; poll_battery();
-    for (int i=1;i<=300;i++) {now_us=(int64_t)i*1000000;poll_battery();}
+    // 判满必须有连续有效采样；丢读数、长空白、高电流和明显放电均重新确认。
+    // Full confirmation requires continuous valid samples; failures, gaps, high current and discharge restart it.
+    reset(); raw_mv=4370; raw_ma=149; charger_state=2; poll_battery();
+    for (int i=1;i<=29;i++) {now_us=(int64_t)i*1000000;poll_battery();}
+    assert(pmu_battery_percent(&s_snap)<100);
+    now_us=30000000; poll_battery();
     assert(pmu_battery_percent(&s_snap)==100);
     reset(); raw_mv=4370; raw_ma=10; charger_state=2; poll_battery();
-    now_us=300000000;poll_battery();assert(pmu_battery_percent(&s_snap)<100);
-    for(int i=1;i<=299;i++){now_us+=1000000;poll_battery();}
+    now_us=30000000;poll_battery();assert(pmu_battery_percent(&s_snap)<100);
+    for(int i=1;i<=29;i++){now_us+=1000000;poll_battery();}
     assert(pmu_battery_percent(&s_snap)<100);
     now_us+=1000000;poll_battery();assert(pmu_battery_percent(&s_snap)==100);
     reset(); raw_mv=4370; raw_ma=10; charger_state=2; poll_battery();
     now_us=1000000;current_fail=true;poll_battery();assert(s_batt_full_since_us==-1);
-    current_fail=false;raw_ma=-100;now_us+=1000000;poll_battery();assert(s_batt_full_since_us==-1);
-    // 日志使用真正的确认窗口，短暂高电流和长空白均保留中断原因。
-    reset();raw_mv=4370;raw_ma=10;charger_state=2;
+    current_fail=false;raw_ma=-25;now_us+=1000000;poll_battery();assert(s_batt_full_since_us==-1);
+    // 日志使用真正的确认窗口，高电流（>=150 mA）、明显放电（<=-25 mA）和长空白均保留中断原因。
+    reset();raw_mv=4370;raw_ma=100;charger_state=2;
     batt_log_set_enabled(&s_batt_log,true,0,batt_log_wall());poll_battery();
     now_us=1000000;poll_battery();assert(s_batt_log.latest.full_hold_ms==1000);
-    raw_ma=100;now_us+=1000000;poll_battery();
+    raw_ma=150;now_us+=1000000;poll_battery();
     assert(s_batt_log.latest.full_reset && (s_batt_log.latest.full_gate&BATT_LOG_FULL_HIGH_I));
     assert(s_batt_log.latest.full_hold_ms==-1);
+    raw_ma=10;now_us+=1000000;poll_battery();
+    raw_ma=-25;now_us+=1000000;poll_battery();
+    assert(s_batt_log.latest.full_reset && (s_batt_log.latest.full_gate&BATT_LOG_FULL_DISCHARGE));
     raw_ma=10;now_us+=1000000;poll_battery();
     now_us+=6000000;poll_battery();
     assert(s_batt_log.latest.full_reset && (s_batt_log.latest.full_gate&BATT_LOG_FULL_GAP));
