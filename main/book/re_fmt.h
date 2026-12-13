@@ -26,6 +26,7 @@ typedef struct {
                      size_t *text_offset, html_text_t *out, html_body_output_t output); ///< 正文与定位 / Body data and target
     esp_err_t (*image)(void *state, size_t i, const char *src, uint8_t **data, size_t *size, bool *png); ///< 图像数据 / Image bytes
     esp_err_t (*dimensions)(void *state, size_t i, const char *src, unsigned *w, unsigned *h); ///< 图像尺寸 / Image size
+    uint64_t (*image_key)(void *state, size_t i, const char *src); ///< 规范包内插图资源键，0 表示无跨章键 / Canonical in-book image resource key, or 0
     const char *(*font_family)(const void *state,unsigned slot); ///< 借用已装载槽的字体族 / Borrow resident slot family
     void (*fonts)(void *state, bool on); ///< 书内字体开关 / Embedded font toggle
     bool (*comic)(const void *state); ///< 漫画模式 / Comic mode

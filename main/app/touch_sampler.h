@@ -37,6 +37,9 @@ bool touch_sampler_active(void);
 // 当前积压帧数（读者视角，含覆盖钳制）。/ Frames buffered, reader's view.
 unsigned touch_sampler_pending(void);
 
+// 积压帧中是否存在实际触碰（忽略未接触的周期空帧）。/ True if any buffered frame has active touch contact (ignores untouched periodic frames).
+bool touch_sampler_has_touch(void);
+
 // 非阻塞弹出一帧；false = 队列空。仅主循环（唯一读者）调用。
 // / Non-blocking pop; false when empty. Main loop is the only reader.
 bool touch_sampler_pop(touch_frame_t* out);

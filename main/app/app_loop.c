@@ -773,6 +773,13 @@ static app_redraw_t ble_dispatch_action(app_ctx_t *ctx, const app_desc_t *curren
     }
 }
 
+static bool loop_input_pending(void) {
+    if (touch_sampler_has_touch()) return true;
+    bool up = false;
+    if (board_read_up_key(&up) == ESP_OK && up) return true;
+    return false;
+}
+
 void app_loop_run(const app_loop_config_t* config) {
     s_presented_main = NULL;
     memset(&s_last_frame, 0, sizeof(s_last_frame));
@@ -789,6 +796,7 @@ void app_loop_run(const app_loop_config_t* config) {
         .hl = config->hl,
         .fb = config->fb,
         .read_touch = config->tp ? s31_input_read_touch : NULL,
+        .input_pending = loop_input_pending,
         .touch_context = config->tp,
         .touch = &latest,
         .acc = config->acc,

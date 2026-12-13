@@ -34,6 +34,17 @@ bool book_layout_build_hybrid_doc(const struct re_doc *doc,const struct re_doc *
 /// scratch 为空时仅试排，保留同章预绘帧。/ A null scratch requests pagination only, preserving a same-chapter frame.
 bool book_layout_warm_neighbor(const struct re_doc *doc,uint16_t fragment,bool last,EpdRect rect,int px,
                                uint8_t *scratch,bool (*cancelled)(void *),void *ctx);
+/// 查询邻章缓存是否已持有匹配片段的切片候选。/ Query whether the neighbor cache holds a slice candidate for this fragment.
+bool book_layout_has_neighbor_slice(const struct re_doc *doc,uint16_t fragment);
+/// 查询邻章缓存是否已按当前版心和字体就绪。/ Query whether the neighbor cache is ready for the current layout rect and font.
+bool book_layout_neighbor_ready(const struct re_doc *doc,uint16_t fragment,EpdRect rect,int px);
+typedef struct {
+    const char *src; ///< 借用自邻章 DOM，直到邻章被替换或释放 / Borrowed from neighbor DOM until discarded or adopted
+    int width, height; ///< 目标排版像素尺寸 / Target layout pixel dimensions
+} book_layout_neighbor_art_t;
+/// 提取已就绪邻章目标页的可见插图清单，供空闲预解码使用。/ Collect visible art descriptors from the target page of a ready neighbor for idle predecode.
+size_t book_layout_neighbor_page_images(const struct re_doc *doc,uint16_t fragment,bool last,
+                                        book_layout_neighbor_art_t *out,size_t max_out);
 /// 预绘已交还后丢弃未提交的章树。/ Drop the uncommitted tree after worker handoff.
 void book_layout_discard_neighbor(void);
 

@@ -81,6 +81,9 @@ typedef struct {
     /// 慢速加载时同步轮询导航；缺省表示没有触摸设备。
     /// Synchronous navigation polling during long loads; absent when no touch device is bound.
     app_touch_read_t read_touch;
+    /// 非阻塞查询是否有待处理输入（触摸队列或实体键），供空闲预热即时让路；可为空。
+    /// Non-blocking check for pending touch/key input so idle warmup yields immediately; may be NULL.
+    bool (*input_pending)(void);
     /// 输入适配器借用的设备上下文，页面不得释放。/ Borrowed input context; pages must not free it.
     void *touch_context;
     int64_t now_ms;

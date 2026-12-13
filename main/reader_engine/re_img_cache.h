@@ -29,6 +29,8 @@ typedef struct {
     re_img_entry_t item[RE_IMG_CACHE_COUNT]; ///< 缓存持有的像素块 / Owned cache allocations
     uint32_t counter; ///< LRU 时序 / LRU sequence
     size_t used, reserve; ///< 阅读 PSRAM 使用与保留 / Reader PSRAM usage and reserve
+    size_t limit_bytes; ///< 可选容量上限，0 表示沿用 RE_IMG_CACHE_BYTES / Optional byte ceiling; 0 uses RE_IMG_CACHE_BYTES
+    uint16_t limit_edge; ///< 可选单边上限，0 表示沿用 RE_IMG_CACHE_EDGE / Optional edge ceiling; 0 uses RE_IMG_CACHE_EDGE
 } re_img_cache_t;
 typedef esp_err_t (*re_img_small_load_fn)(void *ctx, re_img_key_t key, uint8_t *dest, size_t bytes, uint16_t stride);
 

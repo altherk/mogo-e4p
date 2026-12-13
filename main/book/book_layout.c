@@ -420,8 +420,7 @@ static __attribute__((noinline)) bool valid_layout_rect(EpdRect rect) {
         rect.x<=INT_MAX-rect.width && rect.y<=INT_MAX-rect.height;
 }
 
-void book_layout_free(void) {
-    book_layout_discard_neighbor();
+static void book_layout_free_active(void) {
     ++s_generation;
     re_arena_reset(&s_bounded_view.storage);s_bounded_view.page=NULL;
     for (unsigned i=0;i<(s_native_parts?s_native_parts:1u);++i) {
@@ -449,6 +448,11 @@ void book_layout_free(void) {
     // The link table is borrowed like the run table: a re-layout keeps it and the caller owns
     // its lifetime.
     s_image_rect = (EpdRect){0, 0, 0, 0};
+}
+
+void book_layout_free(void) {
+    book_layout_discard_neighbor();
+    book_layout_free_active();
 }
 
 void book_layout_set_spacing(unsigned line_percent, unsigned paragraph_percent) {
@@ -1220,6 +1224,7 @@ typedef struct {
     size_t probe_cap;
     unsigned next_probe;
     bool missing;
+    uint16_t neighbor_fragment;
 } native_markup_metrics_t;
 
 static bool native_asset_matches(const native_markup_metrics_t *m,const char *uri,const char *alias) {
@@ -1480,20 +1485,23 @@ static struct {
     re_css_prefs_t style;
     re_layout_geometry_t geometry;
     bool vertical;
+    bool whole;
 } s_neighbor;
 
 void book_layout_discard_neighbor(void) {
     re_chapter_reset(&s_neighbor.chapter);
     s_neighbor.doc=NULL;
+    s_neighbor.whole=false;
 }
 
-static bool neighbor_matches(const re_doc_t *doc,uint16_t fragment,const re_chapter_options_t *options,
-                             const reader_native_fonts_t *fonts) {
+static bool neighbor_matches_any(const re_doc_t *doc,uint16_t fragment,const re_chapter_options_t *options,
+                                 const reader_native_fonts_t *fonts) {
     if (s_neighbor.doc!=doc || s_neighbor.fragment!=fragment) return false;
     const re_css_prefs_t *a=&s_neighbor.style,*b=&options->style;
     const re_layout_geometry_t *g=&s_neighbor.geometry,*h=&options->geometry;
     return s_neighbor.font_key==ttf_font_layout_key() && s_neighbor.vertical==options->vertical &&
         g->width==h->width && g->height==h->height && g->hide_images==h->hide_images &&
+        g->art_width==h->art_width && g->art_x==h->art_x &&
         a->font_px==b->font_px && a->line_percent==b->line_percent && a->book_style==b->book_style &&
         a->heading_px==b->heading_px && a->heading_theme==b->heading_theme && a->margin_right==b->margin_right &&
         a->paragraph_indent==b->paragraph_indent && a->paragraph_space==b->paragraph_space &&
@@ -1502,6 +1510,80 @@ static bool neighbor_matches(const re_doc_t *doc,uint16_t fragment,const re_chap
         !memcmp(s_neighbor.fonts.family,fonts->family,sizeof(fonts->family));
 }
 
+static bool neighbor_matches(const re_doc_t *doc,uint16_t fragment,const re_chapter_options_t *options,
+                             const reader_native_fonts_t *fonts,bool want_whole) {
+    return s_neighbor.whole==want_whole && neighbor_matches_any(doc,fragment,options,fonts);
+}
+
+bool book_layout_has_neighbor_slice(const re_doc_t *doc,uint16_t fragment) {
+    return doc && s_neighbor.doc==doc && s_neighbor.fragment==fragment && !s_neighbor.whole;
+}
+
+bool book_layout_neighbor_ready(const re_doc_t *doc,uint16_t fragment,EpdRect rect,int px) {
+    if (!doc || s_neighbor.doc!=doc || s_neighbor.fragment!=fragment || !valid_layout_rect(rect) ||
+        px<BOOK_READER_PX_MIN || px>BOOK_READER_PX_MAX) return false;
+    int previous=ttf_font_selected();
+    native_markup_metrics_t metrics={.doc=doc};
+    re_chapter_options_t options;
+    native_markup_options(&metrics,rect,px,line_height_for(px),&options);
+    ttf_font_select(previous);
+    return neighbor_matches_any(doc,fragment,&options,&metrics.fonts);
+}
+
+typedef struct {
+    book_layout_neighbor_art_t *out;
+    size_t cap, count;
+} neighbor_art_collect_t;
+
+static esp_err_t collect_neighbor_art(void *ctx,const re_page_t *page,const re_paint_cmd_t *c) {
+    neighbor_art_collect_t *a=ctx;
+    if ((c->kind!=RE_PAINT_INLINE_IMG && c->kind!=RE_PAINT_BLOCK_IMG) || a->count>=a->cap ||
+        c->box.w<=0 || c->box.h<=0) return ESP_OK;
+    re_dom_image_t image;
+    if (re_dom_image(re_page_dom(page),c->node,&image) && image.src && *image.src) {
+        a->out[a->count++]=(book_layout_neighbor_art_t){image.src,c->box.w,c->box.h};
+    }
+    return ESP_OK;
+}
+
+size_t book_layout_neighbor_page_images(const re_doc_t *doc,uint16_t fragment,bool last,
+                                        book_layout_neighbor_art_t *out,size_t max_out) {
+    if (!doc || !out || !max_out || s_neighbor.doc!=doc || s_neighbor.fragment!=fragment) return 0;
+    const uint32_t pages=re_chapter_page_count(&s_neighbor.chapter);
+    if (!pages) return 0;
+    const re_page_t *page=re_chapter_page(&s_neighbor.chapter,last?pages-1u:0u);
+    if (!page) return 0;
+    neighbor_art_collect_t collect={out,max_out,0};
+    re_paint_cursor_t cursor;
+    bool done=false;
+    re_paint_begin(page,&cursor);
+    (void)re_paint_replay(&cursor,UINT32_MAX,collect_neighbor_art,&collect,&done);
+    return collect.count;
+}
+
+#if defined(ESP_PLATFORM) || defined(READER_NATIVE_TEXT_HOST)
+static bool neighbor_image_dimensions(void *ctx,uint32_t node,const re_dom_image_t *image,uint16_t *w,uint16_t *h) {
+    (void)node;
+    native_markup_metrics_t *m=ctx;
+    if (image->src) {
+        native_probe_t *probe=native_image_probe(m,image->src);
+        if (probe && probe->path) {
+            *w=probe->width; *h=probe->height;
+            return true;
+        }
+        unsigned width=0,height=0;
+        if (book_chapter_image_dimensions(m->neighbor_fragment,image->src,&width,&height)==ESP_OK &&
+            width>0 && height>0 && width<=UINT16_MAX && height<=UINT16_MAX) {
+            if (!probe) probe=&m->probes[m->next_probe++%NATIVE_IMAGE_PROBE_MAX];
+            *probe=(native_probe_t){image->src,*w=(uint16_t)width,*h=(uint16_t)height};
+            return true;
+        }
+    }
+    m->missing=true;
+    return false;
+}
+#endif
+
 bool book_layout_warm_neighbor(const re_doc_t *doc,uint16_t fragment,bool last,EpdRect rect,int px,
                                uint8_t *scratch,bool (*cancelled)(void *),void *ctx) {
     if (!doc || doc->format!=RE_DOC_EPUB || !cancelled || cancelled(ctx) || !valid_layout_rect(rect) ||
@@ -1509,34 +1591,48 @@ bool book_layout_warm_neighbor(const re_doc_t *doc,uint16_t fragment,bool last,E
         px<BOOK_READER_PX_MIN || px>BOOK_READER_PX_MAX || fragment>=re_doc_count(doc)) return false;
     const uint32_t start=re_doc_offset(doc,fragment);
     const uint32_t end=fragment+1u<re_doc_count(doc)?re_doc_offset(doc,fragment+1u):re_doc_total(doc);
-    if (end<=start || end-start>48u*1024u) return false;
+    if (end<=start || end-start>64u*1024u) return false;
     int previous=ttf_font_selected();
-    native_markup_metrics_t metrics={.doc=doc};
+    native_markup_metrics_t metrics={.doc=doc,.neighbor_fragment=fragment};
     re_chapter_options_t options;
     native_markup_options(&metrics,rect,px,line_height_for(px),&options);
     ttf_font_select(previous);
-    if (!neighbor_matches(doc,fragment,&options,&metrics.fonts)) {
+    if (!neighbor_matches_any(doc,fragment,&options,&metrics.fonts)) {
         book_layout_discard_neighbor();
-        // 不借用当前章的图片上下文，也不动低内存重放储备。/ Never use the visible chapter's image context or recovery reserve.
+        bool whole=false;
+#if defined(ESP_PLATFORM) || defined(READER_NATIVE_TEXT_HOST)
+        // 先用轻量语法探测区分切片恒等章与普通原生章，并借用无副作用的邻章图尺寸探针。
+        // Classify slice-identity vs whole-native chapters up front and probe neighbor art without touching current-chapter state.
+        size_t probe_len=0;
+        esp_err_t prose=book_chapter_prose_landing(fragment,NULL,SIZE_MAX,&probe_len);
+        if (cancelled(ctx)) goto reject;
+        whole=(prose==ESP_ERR_NOT_SUPPORTED);
+        options.metrics.image=neighbor_image_dimensions;
+#else
         options.metrics.image=NULL;
+#endif
         options.arena_budget=1024u*1024u;
         options.cancelled=cancelled;
         options.cancel_ctx=ctx;
         re_chapter_t *next=&s_neighbor.chapter;
-        esp_err_t err=re_chapter_load(next,doc,fragment,RE_CHAPTER_FIRST,&options);
+        esp_err_t err=re_chapter_load(next,doc,fragment,whole?RE_CHAPTER_WHOLE:RE_CHAPTER_FIRST,&options);
         ttf_font_select(previous);
-        if (err!=ESP_OK || re_chapter_slice_count(next)!=1 || !re_chapter_page(next,0)) goto reject;
+        if (err!=ESP_OK || (!whole && re_chapter_slice_count(next)!=1) || !re_chapter_page(next,0) || metrics.missing)
+            goto reject;
+#if !defined(ESP_PLATFORM) && !defined(READER_NATIVE_TEXT_HOST)
         const re_dom_t *dom=re_chapter_dom(next);
         for (uint32_t i=1;i<re_dom_count(dom);++i) {
             const re_node_t *node=re_dom_node(dom,i);
             if (node->tag==RE_TAG_IMG || node->tag==RE_TAG_IMAGE) goto reject;
         }
+#endif
         s_neighbor.doc=doc;
         s_neighbor.fragment=fragment;
         s_neighbor.font_key=ttf_font_layout_key();
         s_neighbor.style=options.style;
         s_neighbor.geometry=options.geometry;
         s_neighbor.vertical=options.vertical;
+        s_neighbor.whole=whole;
         s_neighbor.fonts=metrics.fonts;
     }
     if (!scratch) return true;
@@ -1768,7 +1864,18 @@ static bool build_native_markup(const re_doc_t *doc,uint16_t fragment,uint16_t p
     // 混合章与原书页共用尺寸快照；仍在采用前逐图核对旧记录和旧文字节。
     // Hybrid and authored pages share frozen dimensions; still verify each legacy art record and text byte before adopting a hybrid.
     options.index_on_pressure=!s_images_visible || total<=NATIVE_IMAGE_PROBE_MAX || metrics.all_probes;
-    esp_err_t loaded=re_chapter_load(&s_native[0].chapter,doc,physical,RE_CHAPTER_WHOLE,&options);
+    esp_err_t loaded;
+    if (!shadow && neighbor_matches(doc,physical,&options,&metrics.fonts,true)) {
+        s_native[0].chapter=s_neighbor.chapter;
+        s_neighbor.chapter=(re_chapter_t){0};
+        s_neighbor.doc=NULL;
+        s_neighbor.whole=false;
+        s_native[0].chapter.storage.budget=RE_ARENA_CHAPTER_BUDGET;
+        loaded=ESP_OK;
+    } else {
+        book_layout_discard_neighbor();
+        loaded=re_chapter_load(&s_native[0].chapter,doc,physical,RE_CHAPTER_WHOLE,&options);
+    }
     // 无图整章可从原始流重建同一作者树，保留 CSS，不先降格到平铺投影。
     // A text-only whole chapter may rebuild the authored DOM and CSS instead of immediately degrading to projected text.
     for (unsigned attempt=0;loaded==ESP_ERR_NO_MEM && !total && content->len<=48u*1024u &&
@@ -2700,10 +2807,11 @@ static esp_err_t build_slice_candidate(const re_doc_t *doc,uint16_t fragment,uin
     bool capture_history=history && !receipt;
     slice_history_work_t work={0};
     esp_err_t err;
-    if (identity && !target && !comic && neighbor_matches(doc,fragment,&options,&metrics.fonts)) {
+    if (identity && !target && !comic && neighbor_matches(doc,fragment,&options,&metrics.fonts,false)) {
         next=s_neighbor.chapter;
         s_neighbor.chapter=(re_chapter_t){0};
         s_neighbor.doc=NULL;
+        s_neighbor.whole=false;
         // 后续映射使用正式章预算，不让试排上限改变准入。/ Restore the normal map budget after speculative admission.
         next.storage.budget=RE_ARENA_CHAPTER_BUDGET;
         err=ESP_OK;
@@ -3033,35 +3141,37 @@ static bool __attribute__((cold)) build_flow(const html_text_t *content,EpdRect 
 #if CONFIG_READER_PERF
     READER_PERF_SCOPE(READER_PERF_LAYOUT);
 #endif
-    book_layout_free();
+    const bool keep_neighbor=doc && count && !alternate && s_neighbor.doc==doc && s_neighbor.fragment==fragment && s_neighbor.whole;
+    if (keep_neighbor) book_layout_free_active();
+    else book_layout_free();
     if ((!utf8 && len) || len == SIZE_MAX ||
         px <= 0 || px > INT_MAX / 3 ||
-        !valid_layout_rect(rect)) return false;
+        !valid_layout_rect(rect)) { book_layout_discard_neighbor(); return false; }
     ttf_font_select(TTF_FONT_SLOT_SYSTEM);
     int line_height = line_height_for(px);
-    if (line_height > rect.height) return false;
+    if (line_height > rect.height) { book_layout_discard_neighbor(); return false; }
     for (size_t off = 0; off < len;) {
         size_t n = re_utf8_read_nonzero(utf8 + off, len - off, NULL);
-        if (!n) return false;
+        if (!n) { book_layout_discard_neighbor(); return false; }
         off += n;
     }
     if ((count && !ranges) || count>HTML_TEXT_MAX_BLOCKS || content->change_count>count ||
-        (content->change_count && !content->changes)) return false;
+        (content->change_count && !content->changes)) { book_layout_discard_neighbor(); return false; }
     size_t expected=0,next=0,art=0;
     html_flow_change_t attrs={0};
     for (size_t i=0;i<count;++i) {
         const html_slice_block_t *span=&ranges[i];
         const size_t end=html_span_end(span);
         if (span->start!=expected || expected>=end || end>len || ((uint8_t)utf8[expected]&0xc0)==0x80 ||
-            (i+1<count?(end==len || utf8[end]!='\n'):end!=len) || html_span_level(span)>6) return false;
+            (i+1<count?(end==len || utf8[end]!='\n'):end!=len) || html_span_level(span)>6) { book_layout_discard_neighbor(); return false; }
         if (next<content->change_count && content->changes[next].first==i) attrs=content->changes[next++];
-        if (attrs.align>2) return false;
+        if (attrs.align>2) { book_layout_discard_neighbor(); return false; }
         if (span->end_flags&HTML_SLICE_IMAGE) {
-            if (attrs.art!=++art) return false;
-        } else if (attrs.art) return false;
+            if (attrs.art!=++art) { book_layout_discard_neighbor(); return false; }
+        } else if (attrs.art) { book_layout_discard_neighbor(); return false; }
         expected=end+1;
     }
-    if (next!=content->change_count || art!=content->image_count || art>INT16_MAX || (art && !content->images)) return false;
+    if (next!=content->change_count || art!=content->image_count || art>INT16_MAX || (art && !content->images)) { book_layout_discard_neighbor(); return false; }
     s_ranges=ranges;
     s_range_count=count;
     s_changes=content->changes;

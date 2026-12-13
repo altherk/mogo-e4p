@@ -16,6 +16,11 @@ static unsigned s_test_rd, s_test_wr;
 bool touch_sampler_start(cst836u_handle_t tp) { (void)tp; return false; }
 bool touch_sampler_active(void) { return s_test_active; }
 unsigned touch_sampler_pending(void) { return s_test_wr - s_test_rd; }
+bool touch_sampler_has_touch(void) {
+    for (unsigned i = s_test_rd; i != s_test_wr; ++i)
+        if (s_test_queue[i % TEST_QUEUE_LEN].touched) return true;
+    return false;
+}
 bool touch_sampler_pop(touch_frame_t* out) {
     if (s_test_rd == s_test_wr) return false;
     *out = s_test_queue[s_test_rd++ % TEST_QUEUE_LEN];

@@ -466,12 +466,21 @@ reader_load_result_t reader_controller_load_chapter(reader_session_t *session,co
     const uint32_t raw=chapter_raw_bytes(r->chapter),limit=flat_source_limit();
     const bool can_prove=ops->load_slice && doc && !doc->hybrid && raw &&
         (doc->format==RE_DOC_EPUB || doc->format==RE_DOC_MOBI6 || doc->format==RE_DOC_KF8);
+    bool prose_rejected=false;
     if (can_prove && raw<=BOOK_PROSE_IDENTITY_BYTES && (!authored || !r->last)) {
         const reader_proportional_seek_t *seek=r->last?NULL:r->seek;
         size_t old=r->offset;
-        // 只计数，不构造旧正文；与旧比例跳转使用同一规范字节域。/ Count without building the old body; use the same projected byte domain as the legacy seek.
-        esp_err_t direct=(authored || seek)?book_chapter_prose_landing(r->chapter,seek?NULL:r->anchor,
-            seek?SIZE_MAX:r->source_offset,&old):ESP_OK;
+        // 只计数，不构造旧正文；未命中邻章切片预排时先做轻量语法预检，避免白排整章后再因校验失败丢弃。
+        // Count without building the old body; pre-check prose eligibility before cold pagination to avoid wasting a full layout.
+        esp_err_t direct=ESP_OK;
+        if (authored || seek) {
+            direct=book_chapter_prose_landing(r->chapter,seek?NULL:r->anchor,
+                seek?SIZE_MAX:r->source_offset,&old);
+        } else if (!book_layout_has_neighbor_slice(doc,(uint16_t)r->chapter)) {
+            size_t probe_len=0;
+            direct=book_chapter_prose_landing(r->chapter,NULL,SIZE_MAX,&probe_len);
+            if (direct==ESP_ERR_NOT_SUPPORTED) prose_rejected=true;
+        }
         if (direct==ESP_OK) {
             if (seek) old=book_offset_from_bytes(seek->start,seek->end,seek->target,old);
             const re_xpointer_t *saved=authored || r->last || seek?NULL:r->saved;
@@ -489,7 +498,7 @@ reader_load_result_t reader_controller_load_chapter(reader_session_t *session,co
             return (reader_load_result_t){READER_LOAD_TARGET_FAILED,replay};
     }
     // 不按章长猜测兼容性；单片或多片均须通过完整历史验证。/ Do not infer compatibility from chapter length; one or many slices must prove the full history.
-    if (can_prove && raw<=limit) {
+    if (can_prove && raw<=limit && !(prose_rejected && doc->format==RE_DOC_EPUB)) {
         const uint32_t attempt=r->last?BOOK_LAYOUT_PROVE_LAST:BOOK_LAYOUT_PROVE_FIRST;
         size_t bytes=r->offset;
         esp_err_t proved=r->seek && !r->last && !authored?book_chapter_prose_landing(r->chapter,NULL,SIZE_MAX,&bytes):ESP_OK;

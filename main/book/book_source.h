@@ -90,3 +90,6 @@ static inline bool book_has_chapter_headings(void) {
 }
 
 esp_err_t book_chapter_image_dimensions(size_t chapter, const char *src, unsigned *width, unsigned *height);
+/// 返回同书跨章规范化的插图资源键（不执行 I/O）；未知时返回 0。
+/// Return a canonical cross-chapter image resource key for the active book without I/O; 0 if unavailable.
+uint64_t book_chapter_image_key(size_t chapter, const char *src);

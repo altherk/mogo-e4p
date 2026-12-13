@@ -2791,11 +2791,79 @@ static bool kick_prep(void) {
     size_t target;
     return reader_prefetch_target(&target) && reader_prefetch_start(target, body_rect(), s_px, fb_bytes());
 }
+#ifdef ESP_PLATFORM
+static struct {
+    const re_doc_t *doc;
+    uint16_t fragment;
+    uint32_t generation;
+    bool layout_done;
+    bool art_done;
+} s_idle_neighbor;
+
+static bool idle_input_pending(void *ctx) {
+    const app_ctx_t *app = ctx;
+    return app && app->input_pending && app->input_pending();
+}
+
+static void reader_prefetch_neighbor_idle(app_ctx_t *ctx) {
+    if (s_view != READING || !s_text || s_toolbar || s_clear_confirm || s_landscape_notice_open ||
+        s_dictionary_selection.active || s_dictionary_view.open || s_reader_notice[0] ||
+        s_highlight_menu.mode != UI_HL_MENU_NONE || s_reader_panel != READER_PANEL_NONE) return;
+    if (ctx->now_ms - s_last_turn_ms < 200 || idle_input_pending(ctx)) return;
+    const size_t pages = book_layout_page_count(), page = s_reader_session.position.page;
+    const size_t chapter = s_reader_session.position.chapter;
+    if (!pages || page >= pages) return;
+    // 在末页或倒数第二页（且末页已预绘就绪）时利用空闲预热下一章布局与首页插图。
+    // Warm next-chapter layout and page-0 art during idle on the last page, or on the penultimate page once the last page frame is ready.
+    const bool near_end = (page + 1 == pages) || (pages >= 2 && page + 2 == pages && reader_prefetch_frame(page + 1) != NULL);
+    if (!near_end) return;
+    uint32_t slice_idx, slice_cnt;
+    if (book_layout_slice_info(&slice_idx, &slice_cnt, NULL) && slice_idx + 1 < slice_cnt) return;
+    const size_t target = chapter + 1;
+    const re_doc_t *doc = reader_session_document(&s_reader_session);
+    if (!doc || doc->format != RE_DOC_EPUB || book_is_epub_comic() ||
+        target >= book_chapter_count() || target > UINT16_MAX) return;
+    const uint32_t gen = book_layout_generation();
+    if (s_idle_neighbor.doc != doc || s_idle_neighbor.fragment != (uint16_t)target ||
+        s_idle_neighbor.generation != gen) {
+        s_idle_neighbor.doc = doc;
+        s_idle_neighbor.fragment = (uint16_t)target;
+        s_idle_neighbor.generation = gen;
+        s_idle_neighbor.layout_done = false;
+        s_idle_neighbor.art_done = false;
+    }
+    const EpdRect body = body_rect();
+    if (!book_layout_neighbor_ready(doc, (uint16_t)target, body, s_px)) {
+        if (s_idle_neighbor.layout_done) return;
+        if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < 4u * 1024u * 1024u) return;
+        const bool ok = book_layout_warm_neighbor(doc, (uint16_t)target, false, body, s_px, NULL, idle_input_pending, ctx);
+        if (ok || !idle_input_pending(ctx)) s_idle_neighbor.layout_done = true;
+        return;
+    }
+    s_idle_neighbor.layout_done = true;
+    if (s_idle_neighbor.art_done || reader_images_hidden()) return;
+    book_layout_neighbor_art_t arts[4];
+    const size_t art_count = book_layout_neighbor_page_images(doc, (uint16_t)target, false, arts, 4);
+    for (size_t i = 0; i < art_count; ++i) {
+        const esp_err_t err = reader_art_predecode_cached(target, arts[i].src, arts[i].width, arts[i].height,
+                                                          idle_input_pending, ctx);
+        if (err == ESP_ERR_NOT_FINISHED) return;
+    }
+    s_idle_neighbor.art_done = true;
+}
+#endif
+
 static void reader_prefetch_idle(app_ctx_t *ctx) {
     size_t target;
     if (ctx->consumed || ctx->request_app || ctx->request_menu || ctx->request_return ||
-        (ctx->touch && ctx->touch->touched) || !reader_prefetch_target(&target)) return;
-    reader_prefetch_work_idle(target);
+        (ctx->touch && ctx->touch->touched)) return;
+    if (reader_prefetch_target(&target) && !reader_prefetch_frame(target)) {
+        reader_prefetch_work_idle(target);
+        return;
+    }
+#ifdef ESP_PLATFORM
+    reader_prefetch_neighbor_idle(ctx);
+#endif
 }
 static bool toc_current_anchor_offset(const char *anchor, size_t *offset) {
     return html_text_find_anchor(reader_session_content(&s_reader_session), anchor, strlen(anchor), offset);
@@ -3538,6 +3606,9 @@ static void free_book(void) {
     s_reader_dims_ctx = (reader_dims_ctx_t){0};
     s_chapter_heading_title[0] = s_chapter_heading_label[0] = 0;
     s_reader_image_refresh_pending = false;
+#ifdef ESP_PLATFORM
+    memset(&s_idle_neighbor, 0, sizeof(s_idle_neighbor));
+#endif
     s_selected_toc = s_toc_current = SIZE_MAX;
     book_toc_clear();
     s_jump_offset = SIZE_MAX;

@@ -495,24 +495,32 @@ static bool png_gray_input(const uint8_t *data, size_t size, FILE *file, unsigne
 }
 
 static bool image_grayscale(const uint8_t *data, size_t size, bool png,
-                            unsigned out_width, unsigned out_height, uint8_t *out, bool comic) {
+                            unsigned out_width, unsigned out_height, uint8_t *out, bool comic,
+                            image_cancel_fn cancelled, void *context) {
     if (!data || !size || !out || !out_width || !out_height ||
         out_width > 1216 || out_height > 1216 || (size_t)out_width * out_height > 684u * 1216u)
         return false;
+    if (cancelled && cancelled(context)) return false;
     if (size >= 12 && !memcmp(data, "RIFF", 4) && !memcmp(data + 8, "WEBP", 4))
         return book_webp_grayscale(data, size, out_width, out_height, out);
-    return png ? png_gray_input(data, size, NULL, out_width, out_height, out, NULL)
+    return png ? png_gray_input_cancel(data, size, NULL, out_width, out_height, out, NULL, cancelled, context)
                : jpeg_gray(data, size, out_width, out_height, out, comic);
 }
 
 bool book_image_grayscale(const uint8_t *data, size_t size, bool png,
                           unsigned out_width, unsigned out_height, uint8_t *out) {
-    return image_grayscale(data, size, png, out_width, out_height, out, false);
+    return image_grayscale(data, size, png, out_width, out_height, out, false, NULL, NULL);
+}
+
+bool book_image_grayscale_cancel(const uint8_t *data, size_t size, bool png,
+                                 unsigned out_width, unsigned out_height, uint8_t *out,
+                                 image_cancel_fn cancelled, void *context) {
+    return image_grayscale(data, size, png, out_width, out_height, out, false, cancelled, context);
 }
 
 bool image_comic_grayscale(const uint8_t *data, size_t size, bool png,
                            unsigned out_width, unsigned out_height, uint8_t *out) {
-    return image_grayscale(data, size, png, out_width, out_height, out, true);
+    return image_grayscale(data, size, png, out_width, out_height, out, true, NULL, NULL);
 }
 
 void image_enhance_comic(uint8_t *gray, unsigned width, unsigned height, bool downscaled) {

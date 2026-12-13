@@ -21,6 +21,7 @@ static esp_err_t title_cached(void *b, size_t i, char *out, size_t n) { return b
 static const char *family(const void *b,unsigned slot) { return book_epub_font_family(b,slot); }
 static void fonts(void *b, bool on) { book_epub_set_fonts_enabled(b, on); }
 static bool comic(const void *b) { return book_epub_is_comic(b); }
+static uint64_t image_key(void *b, size_t i, const char *src) { return book_epub_image_key(b, i, src); }
 
 #if CONFIG_READER_PERF && CONFIG_READER_MEMORY
 static void memory_stats(const void *b, reader_source_memory_stats_t *s) { book_epub_memory_stats(b, s); }
@@ -28,7 +29,7 @@ static void memory_stats(const void *b, reader_source_memory_stats_t *s) { book_
 
 const book_fmt_t re_fmt_epub = {
     BOOK_FMT_CORE_RES_PATH_LINK_ASSET_SIZE(resource,path,NULL,NULL,resource_size), BOOK_FMT_MARKUP_OPS,
-    .nav_anchor = anchor, .nav_cached = nav_cached, .title_cached = title_cached, .fonts = fonts, .font_family = family, .comic = comic,
+    .nav_anchor = anchor, .nav_cached = nav_cached, .title_cached = title_cached, .fonts = fonts, .font_family = family, .comic = comic, .image_key = image_key,
 #if CONFIG_READER_PERF && CONFIG_READER_MEMORY
     .memory_stats = memory_stats,
 #endif

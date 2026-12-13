@@ -3447,6 +3447,13 @@ esp_err_t book_epub_image_dimensions(book_epub_t *book, size_t chapter, const ch
     return err;
 }
 
+uint64_t book_epub_image_key(book_epub_t *book, size_t chapter, const char *src) {
+    if (!book || chapter >= book->count || !src) return 0;
+    const int entry = epub_resource_index(book, chapter, src);
+    if (entry < 0) return 0;
+    return UINT64_C(0x4550554200000000) | (uint64_t)(unsigned)entry;
+}
+
 #if CONFIG_READER_PERF && CONFIG_READER_MEMORY
 void book_epub_memory_stats(const book_epub_t *book, reader_source_memory_stats_t *stats) {
     if (!book) return;

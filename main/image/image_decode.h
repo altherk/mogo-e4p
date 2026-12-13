@@ -75,6 +75,11 @@ bool book_png_file_layer(const char *path,unsigned width,unsigned height,uint8_t
 /// 可取消的文件解码；回调只查询当前请求是否已过期，不绘屏、不访问字库。
 /// Cancellable file decoding; the callback only checks request lifetime.
 typedef bool (*image_cancel_fn)(void *context);
+/// 可取消的内存图像灰阶解码；PNG 逐行响应取消，JPEG/WebP 在解码前检查。
+/// Cancellable in-memory grayscale decode; PNG checks per row, JPEG/WebP before decode.
+bool book_image_grayscale_cancel(const uint8_t *data, size_t size, bool png,
+                                 unsigned out_width, unsigned out_height, uint8_t *out,
+                                 image_cancel_fn cancelled, void *context);
 bool book_image_file_grayscale_cancel(const char *path, bool png, unsigned width, unsigned height,
                                       uint8_t *out, image_cancel_fn cancelled, void *context);
 bool book_png_file_layer_cancel(const char *path, unsigned width, unsigned height,

@@ -90,6 +90,17 @@ unsigned touch_sampler_pending(void) {
     return wr - rd;
 }
 
+bool touch_sampler_has_touch(void) {
+    if (s_task == NULL) return false;
+    unsigned wr = atomic_load_explicit(&s_wr, memory_order_acquire);
+    unsigned rd = s_rd;
+    if (wr - rd > TS_QUEUE_LEN) rd = wr - TS_QUEUE_LEN;
+    for (unsigned i = rd; i != wr; ++i) {
+        if (s_queue[i & TS_QUEUE_MASK].touched) return true;
+    }
+    return false;
+}
+
 bool touch_sampler_pop(touch_frame_t* out) {
     if (out == NULL || s_task == NULL) return false;
     unsigned wr = atomic_load_explicit(&s_wr, memory_order_acquire);

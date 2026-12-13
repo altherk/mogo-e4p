@@ -29,7 +29,12 @@ static int s_page_image_count;
 static size_t s_page_images_for = SIZE_MAX;
 static uint32_t s_page_images_generation;
 #ifdef ESP_PLATFORM
-static re_img_cache_t s_inline_image_cache;
+#define READER_ART_CACHE_BYTES (1024u * 1024u)
+#define READER_ART_CACHE_EDGE 1216u
+static re_img_cache_t s_inline_image_cache = {
+    .limit_bytes = READER_ART_CACHE_BYTES,
+    .limit_edge = READER_ART_CACHE_EDGE,
+};
 #endif
 
 // PR9 未知尺寸整页图没有混排槽；在调用侧适配原有位图缓存。/ PR9's unknown-size page has no inline slot; adapt the bitmap cache here.
@@ -118,7 +123,7 @@ bool reader_art_cached(size_t chapter,size_t page,unsigned index,re_img_view_t *
     int w=0,h=0;
     const char *path=book_layout_native_image_path(page,index);
     if (!path || !reader_art_slot(page,(int)index,NULL,NULL,&w,&h) || w<=0 || h<=0 ||
-        w>(int)RE_IMG_CACHE_EDGE || h>(int)RE_IMG_CACHE_EDGE) return false;
+        w>(int)READER_ART_CACHE_EDGE || h>(int)READER_ART_CACHE_EDGE) return false;
     re_img_key_t key={.resource=reader_native_image_key(path,chapter),
         .width=(uint16_t)w,.height=(uint16_t)h};
     return re_img_cache_find(&s_inline_image_cache,key,out);
@@ -145,19 +150,24 @@ const uint8_t *reader_art_native_pixels(size_t chapter,size_t page,unsigned slot
     return view.data;
 }
 
-esp_err_t reader_art_decode_at(size_t chapter,const char *path,re_img_key_t key,uint8_t *dest,size_t size,uint16_t stride) {
+static esp_err_t reader_art_decode_impl(size_t chapter,const char *path,re_img_key_t key,uint8_t *dest,size_t size,
+                                        uint16_t stride,bool (*cancelled)(void *),void *cancel_ctx) {
     if (size!=(size_t)stride*key.height || stride!=(key.width+1u)/2u) return ESP_ERR_INVALID_ARG;
+    if (cancelled && cancelled(cancel_ctx)) return ESP_ERR_NOT_FINISHED;
     uint8_t *encoded=NULL;
     size_t encoded_size=0;
     bool png=false;
     esp_err_t err=book_chapter_image(chapter,path,&encoded,&encoded_size,&png);
     if (err!=ESP_OK) { free(encoded); return err; }
+    if (cancelled && cancelled(cancel_ctx)) { free(encoded); return ESP_ERR_NOT_FINISHED; }
     size_t pixels=(size_t)key.width*key.height;
     uint8_t *gray=heap_caps_malloc(pixels,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if (!gray) { free(encoded); return ESP_ERR_NO_MEM; }
-    bool ok=book_image_grayscale(encoded,encoded_size,png,key.width,key.height,gray);
+    bool ok=book_image_grayscale_cancel(encoded,encoded_size,png,key.width,key.height,gray,cancelled,cancel_ctx);
     free(encoded);
+    if (!ok && cancelled && cancelled(cancel_ctx)) { free(gray); return ESP_ERR_NOT_FINISHED; }
     if (ok) for (unsigned y=0;y<key.height;++y) {
+        if (cancelled && (y & 31u) == 0 && cancelled(cancel_ctx)) { free(gray); return ESP_ERR_NOT_FINISHED; }
         const uint8_t *row=gray+(size_t)y*key.width;
         uint8_t *packed=dest+(size_t)y*stride;
         for (unsigned x=0;x<key.width;x+=2) {
@@ -170,20 +180,42 @@ esp_err_t reader_art_decode_at(size_t chapter,const char *path,re_img_key_t key,
     return ok?ESP_OK:ESP_FAIL;
 }
 
-typedef struct { size_t chapter; const char *path; } art_decode_t;
+esp_err_t reader_art_decode_at(size_t chapter,const char *path,re_img_key_t key,uint8_t *dest,size_t size,uint16_t stride) {
+    return reader_art_decode_impl(chapter,path,key,dest,size,stride,NULL,NULL);
+}
+
+typedef struct { size_t chapter; const char *path; bool (*cancelled)(void *); void *cancel_ctx; } art_decode_t;
 
 static esp_err_t reader_native_image_decode(void *ctx,re_img_key_t key,uint8_t *dest,size_t size,uint16_t stride) {
     const art_decode_t *request=ctx;
-    return reader_art_decode_at(request->chapter,request->path,key,dest,size,stride);
+    return reader_art_decode_impl(request->chapter,request->path,key,dest,size,stride,request->cancelled,request->cancel_ctx);
 }
 
 static uint64_t reader_native_image_key(const char *path,size_t chapter) {
-    // 同一章的解析后资源路径与尺寸共同标识缓存；关书或失卡时清空。
-    // Resolved chapter-relative spelling and dimensions key the cache; clear on close or media loss.
+    // 优先使用同包跨章规范化的书内资源键；缺失时回退为章内路径哈希，关书或失卡时清空。
+    // Prefer canonical cross-chapter in-book asset keys; fall back to chapter-relative hash. Cleared on close or media loss.
+    const uint64_t canonical=book_chapter_image_key(chapter,path);
+    if (canonical) return canonical;
     uint64_t hash=UINT64_C(14695981039346656037)^(uint64_t)chapter;
     for (const unsigned char *at=(const unsigned char *)path;*at;++at)
         hash=(hash^*at)*UINT64_C(1099511628211);
     return hash?hash:1;
+}
+
+esp_err_t reader_art_predecode_cached(size_t chapter,const char *path,int width,int height,
+                                      bool (*cancelled)(void *),void *ctx) {
+    if (!path || width<=0 || height<=0 || width>(int)READER_ART_CACHE_EDGE || height>(int)READER_ART_CACHE_EDGE)
+        return ESP_ERR_INVALID_ARG;
+    const uint16_t stride=(uint16_t)((width+1)/2);
+    const size_t bytes=(size_t)stride*(size_t)height;
+    if (bytes>READER_ART_CACHE_BYTES) return ESP_ERR_INVALID_SIZE;
+    re_img_key_t key={.resource=reader_native_image_key(path,chapter),
+        .width=(uint16_t)width,.height=(uint16_t)height};
+    re_img_view_t existing;
+    if (re_img_cache_find(&s_inline_image_cache,key,&existing)) return ESP_OK;
+    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT)<3u*1024u*1024u) return ESP_ERR_NO_MEM;
+    art_decode_t request={chapter,path,cancelled,ctx};
+    return re_img_cache_prepare(&s_inline_image_cache,key,reader_native_image_decode,&request);
 }
 
 static void prepare_native_page_images(size_t chapter,size_t page,int count,size_t psram_before) {
@@ -199,15 +231,20 @@ static void prepare_native_page_images(size_t chapter,size_t page,int count,size
         uint16_t stride=(uint16_t)((w+1)/2);
         size_t bytes=(size_t)stride*h;
         if (bytes>bytes_left) continue;
-        const bool small=w<=RE_IMG_CACHE_EDGE && h<=RE_IMG_CACHE_EDGE;
+        const bool cacheable=w<=(int)READER_ART_CACHE_EDGE && h<=(int)READER_ART_CACHE_EDGE && bytes<=READER_ART_CACHE_BYTES;
         re_img_view_t view;
-        art_decode_t request={chapter,path};
-        if (small && re_img_cache_prepare(&s_inline_image_cache,key,reader_native_image_decode,&request)!=ESP_OK)
-            continue;
+        bool hit=cacheable && re_img_cache_find(&s_inline_image_cache,key,&view);
+        art_decode_t request={chapter,path,NULL,NULL};
+        if (cacheable && !hit) {
+            // 缓存内存不足时仍允许直接解码到页位图，避免压力下插图消失。
+            // Fall back to direct page decode if the LRU cannot admit under pressure.
+            esp_err_t cerr=re_img_cache_prepare(&s_inline_image_cache,key,reader_native_image_decode,&request);
+            if (cerr!=ESP_OK && cerr!=ESP_ERR_NO_MEM) continue;
+        }
         uint8_t *pixels=heap_caps_malloc(bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
         if (!pixels) continue;
-        if (small && re_img_cache_find(&s_inline_image_cache,key,&view)) {
-            // 当前页须在 LRU 回收后仍有效：拷贝小图，位图预算仍按整页算。
+        if (cacheable && re_img_cache_find(&s_inline_image_cache,key,&view)) {
+            // 当前页须在 LRU 回收后仍有效：拷贝缓存像素，位图预算仍按整页算。
             // Keep this page stable through later LRU eviction; copies stay within the page bitmap budget.
             memcpy(pixels,view.data,bytes);
         } else if (reader_art_decode_at(chapter,path,key,pixels,bytes,stride)!=ESP_OK) {
@@ -216,7 +253,7 @@ static void prepare_native_page_images(size_t chapter,size_t page,int count,size
         s_page_images[i]=(reader_art_bitmap_t){pixels,w,h,false};
         bytes_left-=bytes;
         ++decoded;
-        if (!small) vTaskDelay(1);
+        if (!hit && (w>(int)RE_IMG_CACHE_EDGE || h>(int)RE_IMG_CACHE_EDGE)) vTaskDelay(1);
     }
     if (decoded<count) ESP_LOGW(TAG,"inline page %u: %d/%d decoded, psram %u->%u KB",
         (unsigned)page,decoded,count,(unsigned)(psram_before/1024),

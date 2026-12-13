@@ -165,15 +165,146 @@ static void decorate(const reader_native_draw_t *d,re_rect_t r,unsigned theme,ui
         default: break;
     }
 }
-static void image(reader_native_draw_t *d,const re_page_t *page,const re_paint_cmd_t *cmd){
+#ifdef ESP_PLATFORM
+static void blit_4bpp_1to1(uint8_t *fb,const re_img_view_t *v,int ox,int oy,int x0,int x1,int y0,int y1){
+    const int pw=epd_width(),ph=epd_height(),fb_stride=pw/2;
+    const enum EpdRotation rot=epd_get_rotation();
+    if(rot==EPD_ROT_PORTRAIT){
+        for(int y=y0;y<y1;){
+            const int px=pw-1-(oy+y);
+            const size_t bx=(size_t)(px>>1);
+            if(y+1<y1 && (px&1)){
+                const uint8_t *ra=v->data+(size_t)y*v->stride;
+                const uint8_t *rb=ra+v->stride;
+                uint8_t *dst=fb+(size_t)(ox+x0)*fb_stride+bx;
+                int x=x0;
+                if(x&1){
+                    *dst=(uint8_t)((rb[x>>1]>>4)|(ra[x>>1]&0xf0u));
+                    dst+=fb_stride;++x;
+                }
+                for(;x+1<x1;x+=2){
+                    const uint8_t ba=ra[x>>1],bb=rb[x>>1];
+                    *dst=(uint8_t)((bb&0x0fu)|((ba&0x0fu)<<4));
+                    dst+=fb_stride;
+                    *dst=(uint8_t)((bb>>4)|(ba&0xf0u));
+                    dst+=fb_stride;
+                }
+                if(x<x1) *dst=(uint8_t)((rb[x>>1]&0x0fu)|((ra[x>>1]&0x0fu)<<4));
+                y+=2;
+            }else{
+                const uint8_t *row=v->data+(size_t)y*v->stride;
+                const uint8_t keep=(px&1)?0x0fu:0xf0u;
+                const unsigned shift=(px&1)?4u:0u;
+                uint8_t *dst=fb+(size_t)(ox+x0)*fb_stride+bx;
+                for(int x=x0;x<x1;++x){
+                    const uint8_t ink=(uint8_t)((row[x>>1]>>(4*(x&1)))&0x0fu);
+                    *dst=(uint8_t)((*dst&keep)|(ink<<shift));
+                    dst+=fb_stride;
+                }
+                ++y;
+            }
+        }
+        return;
+    }
+    if(rot==EPD_ROT_INVERTED_PORTRAIT){
+        for(int y=y0;y<y1;){
+            const int px=oy+y;
+            const size_t bx=(size_t)(px>>1);
+            if(y+1<y1 && !(px&1)){
+                const uint8_t *ra=v->data+(size_t)y*v->stride;
+                const uint8_t *rb=ra+v->stride;
+                uint8_t *dst=fb+(size_t)(ph-1-(ox+x0))*fb_stride+bx;
+                int x=x0;
+                if(x&1){
+                    *dst=(uint8_t)((ra[x>>1]>>4)|(rb[x>>1]&0xf0u));
+                    dst-=fb_stride;++x;
+                }
+                for(;x+1<x1;x+=2){
+                    const uint8_t ba=ra[x>>1],bb=rb[x>>1];
+                    *dst=(uint8_t)((ba&0x0fu)|((bb&0x0fu)<<4));
+                    dst-=fb_stride;
+                    *dst=(uint8_t)((ba>>4)|(bb&0xf0u));
+                    dst-=fb_stride;
+                }
+                if(x<x1) *dst=(uint8_t)((ra[x>>1]&0x0fu)|((rb[x>>1]&0x0fu)<<4));
+                y+=2;
+            }else{
+                const uint8_t *row=v->data+(size_t)y*v->stride;
+                const uint8_t keep=(px&1)?0x0fu:0xf0u;
+                const unsigned shift=(px&1)?4u:0u;
+                uint8_t *dst=fb+(size_t)(ph-1-(ox+x0))*fb_stride+bx;
+                for(int x=x0;x<x1;++x){
+                    const uint8_t ink=(uint8_t)((row[x>>1]>>(4*(x&1)))&0x0fu);
+                    *dst=(uint8_t)((*dst&keep)|(ink<<shift));
+                    dst-=fb_stride;
+                }
+                ++y;
+            }
+        }
+        return;
+    }
+    if(rot==EPD_ROT_LANDSCAPE){
+        for(int y=y0;y<y1;++y){
+            const uint8_t *row=v->data+(size_t)y*v->stride;
+            uint8_t *dst_row=fb+(size_t)(oy+y)*fb_stride;
+            int x=x0;
+            if(!(ox&1)){
+                if(x&1){
+                    const uint8_t ink=(uint8_t)(row[x>>1]>>4);
+                    uint8_t *p=dst_row+((ox+x)>>1);
+                    *p=(uint8_t)((*p&0x0fu)|(ink<<4));
+                    ++x;
+                }
+                const int pairs=(x1-x)>>1;
+                if(pairs>0){
+                    memcpy(dst_row+((ox+x)>>1),row+(x>>1),(size_t)pairs);
+                    x+=pairs*2;
+                }
+                if(x<x1){
+                    const uint8_t ink=(uint8_t)(row[x>>1]&0x0fu);
+                    uint8_t *p=dst_row+((ox+x)>>1);
+                    *p=(uint8_t)((*p&0xf0u)|ink);
+                }
+            }else{
+                for(;x<x1;++x){
+                    const uint8_t ink=(uint8_t)((row[x>>1]>>(4*(x&1)))&0x0fu);
+                    const int px=ox+x;
+                    uint8_t *p=dst_row+(px>>1);
+                    *p=(px&1)?(uint8_t)((*p&0x0fu)|(ink<<4)):(uint8_t)((*p&0xf0u)|ink);
+                }
+            }
+        }
+        return;
+    }
+    for(int y=y0;y<y1;++y){
+        const uint8_t *row=v->data+(size_t)y*v->stride;
+        uint8_t *dst_row=fb+(size_t)(ph-1-(oy+y))*fb_stride;
+        for(int x=x0;x<x1;++x){
+            const uint8_t ink=(uint8_t)((row[x>>1]>>(4*(x&1)))&0x0fu);
+            const int px=pw-1-(ox+x);
+            uint8_t *p=dst_row+(px>>1);
+            *p=(px&1)?(uint8_t)((*p&0x0fu)|(ink<<4)):(uint8_t)((*p&0xf0u)|ink);
+        }
+    }
+}
+#endif
+
+static void image(reader_native_draw_t *d,const re_page_t *page,const re_paint_cmd_t *c){
     re_img_view_t v={0};
-    const re_rect_t r=cmd->box;
-    if(r.w<=0||r.h<=0||!d->image||!d->image(d->ctx,page,cmd,&v)||!v.data||!v.width||!v.height||
+    const re_rect_t r=c->box;
+    if(r.w<=0||r.h<=0||!d->image||!d->image(d->ctx,page,c,&v)||!v.data||!v.width||!v.height||
        v.stride<(v.width+1u)/2u)return;
     const int sw=epd_rotated_display_width(),sh=epd_rotated_display_height(),ox=d->x+r.x,oy=d->y+r.y;
-    for(int y=max(0,-oy),end=min(r.h,sh-oy);y<end;++y){
+    const int y0=max(0,-oy),y1=min(r.h,sh-oy),x0=max(0,-ox),x1=min(r.w,sw-ox);
+    if(x0>=x1||y0>=y1)return;
+#ifdef ESP_PLATFORM
+    if(r.w==(int)v.width && r.h==(int)v.height){
+        blit_4bpp_1to1(d->fb,&v,ox,oy,x0,x1,y0,y1);
+    }else
+#endif
+    for(int y=y0;y<y1;++y){
         const uint8_t *row=v.data+(size_t)(y*v.height/r.h)*v.stride;
-        for(int x=max(0,-ox),endx=min(r.w,sw-ox);x<endx;++x){
+        for(int x=x0;x<x1;++x){
             unsigned sx=(unsigned)(x*v.width/r.w);
             uint8_t ink=(uint8_t)((row[sx/2u]>>(4*(sx%2u)))&15u);
             epd_draw_pixel(ox+x,oy+y,(uint8_t)(ink<<4),d->fb);

@@ -111,6 +111,9 @@ esp_err_t book_epub_metadata_cached(const char *path, char *title, size_t title_
 
 /// 有界头部读取，仅探测插图尺寸。/ Probe image dimensions from a bounded header.
 esp_err_t book_epub_image_dimensions(book_epub_t *book, size_t chapter, const char *src, unsigned *width, unsigned *height);
+/// 返回插图在 ZIP 中的规范资源键（不执行 I/O），同包跨章复用相同键；未命中返回 0。
+/// Return the canonical in-ZIP resource key for an illustration without I/O so chapters sharing an asset reuse one key; 0 on miss.
+uint64_t book_epub_image_key(book_epub_t *book, size_t chapter, const char *src);
 
 /// 片段的标记/原编码。/ Fragment markup and source encoding.
 re_fragment_kind_t book_epub_fragment_kind(const book_epub_t *book);

@@ -50,4 +50,8 @@ bool reader_art_cached_ready(size_t chapter,size_t page);
 const uint8_t *reader_art_native_pixels(size_t chapter,size_t page,unsigned slot,uint16_t *w,uint16_t *h);
 /// 在页面准备阶段解码原生 4 bpp 位图（也供富脚注）。 / Decode native 4 bpp pixels during page preparation (also used by rich notes).
 esp_err_t reader_art_decode_at(size_t chapter,const char *path,re_img_key_t key,uint8_t *dest,size_t size,uint16_t stride);
+/// 在空闲阶段可取消地预解码一张插图进 4 bpp 缓存；已命中时直接返回 ESP_OK。
+/// Cancellably pre-decode one illustration into the 4 bpp cache during idle; returns ESP_OK immediately on hit.
+esp_err_t reader_art_predecode_cached(size_t chapter,const char *path,int width,int height,
+                                      bool (*cancelled)(void *),void *ctx);
 #endif

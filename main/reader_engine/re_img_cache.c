@@ -10,8 +10,11 @@
 
 static uint16_t stride(re_img_key_t k) { return (uint16_t)((k.width+1u)/2u); }
 static size_t bytes(re_img_key_t k) { return (size_t)stride(k) * k.height; }
-static bool valid(re_img_key_t k) {
-    return k.resource && k.width && k.height && k.width <= RE_IMG_CACHE_EDGE && k.height <= RE_IMG_CACHE_EDGE;
+static uint16_t cache_edge(const re_img_cache_t *c) { return c && c->limit_edge ? c->limit_edge : RE_IMG_CACHE_EDGE; }
+static size_t cache_bytes(const re_img_cache_t *c) { return c && c->limit_bytes ? c->limit_bytes : RE_IMG_CACHE_BYTES; }
+static bool valid(const re_img_cache_t *c, re_img_key_t k) {
+    const uint16_t edge = cache_edge(c);
+    return k.resource && k.width && k.height && k.width <= edge && k.height <= edge;
 }
 static bool equal(re_img_key_t a, re_img_key_t b) {
     return a.resource == b.resource && a.variant == b.variant && a.width == b.width && a.height == b.height;
@@ -58,18 +61,20 @@ void re_img_cache_reset(re_img_cache_t *c) {
     c->counter = 0;
 }
 bool re_img_cache_find(const re_img_cache_t *c, re_img_key_t k, re_img_view_t *view) {
-    if (!c || !view || !valid(k)) return false;
+    if (!c || !view || !valid(c, k)) return false;
     unsigned i = lookup(c,k);
     if (i == RE_IMG_CACHE_COUNT) return false;
     *view = (re_img_view_t){.data = c->item[i].data, .width = k.width, .height = k.height, .stride = stride(k)};
     return true;
 }
 esp_err_t re_img_cache_prepare(re_img_cache_t *c, re_img_key_t k, re_img_small_load_fn load, void *ctx) {
-    if (!c || !load || !valid(k)) return ESP_ERR_INVALID_ARG;
+    if (!c || !load || !valid(c, k)) return ESP_ERR_INVALID_ARG;
     unsigned i = lookup(c,k);
     if (i != RE_IMG_CACHE_COUNT) { c->item[i].age = next_age(c); return ESP_OK; }
     size_t n = bytes(k);
-    while (c->used > RE_IMG_CACHE_BYTES - n) drop(c, oldest(c));
+    size_t limit = cache_bytes(c);
+    if (n > limit) return ESP_ERR_INVALID_SIZE;
+    while (c->used > limit - n) drop(c, oldest(c));
     i = vacant(c);
     if (i == RE_IMG_CACHE_COUNT) { i = oldest(c); drop(c,i); }
     uint8_t *data = mm_alloc(MM_OWNER_READER, MM_POOL_PSRAM, n, _Alignof(max_align_t),

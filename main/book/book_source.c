@@ -233,6 +233,12 @@ esp_err_t book_chapter_image_dimensions(size_t i, const char *src, unsigned *wid
     const book_fmt_t *a = adapter();
     return a && a->dimensions ? a->dimensions(s_doc.state, i, src, width, height) : ESP_ERR_NOT_SUPPORTED;
 }
+uint64_t book_chapter_image_key(size_t i, const char *src) {
+    const book_fmt_t *a = adapter();
+    if (!a || !src) return 0;
+    if (a->image_key) return a->image_key(s_doc.state, i, src);
+    return a->doc.asset_key ? a->doc.asset_key(s_doc.state, src) : 0;
+}
 
 #if CONFIG_READER_PERF && CONFIG_READER_MEMORY
 void book_source_memory_stats(reader_source_memory_stats_t *stats) {
