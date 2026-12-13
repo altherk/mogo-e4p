@@ -6,6 +6,7 @@
  */
 #include "re_css_values.h"
 #include <string.h>
+#include <strings.h>
 
 #define S(a,b) ((re_css_span_t){a, (size_t)((b) - (a))})
 #define PX(n) RE_CSS_LENGTH(n, RE_CSS_PX)
@@ -254,6 +255,182 @@ static int32_t em_value(int32_t n, int32_t em, int32_t rem, bool pc) {
     if (q < INT32_MIN / 8 + 1) q = INT32_MIN / 8 + 1;
     return RE_CSS_FRACTION(q, RE_CSS_PX);
 }
+static bool substantive_text(const re_dom_t *dom,uint32_t id) {
+    const unsigned char *p=(const unsigned char *)re_dom_text(dom,id);
+    const unsigned char *end=p+re_dom_node(dom,id)->text_len;
+    while (p<end && re_css_space(*p)) ++p;
+    return p<end;
+}
+static bool has_token(const char *s, const char *word) {
+    while (s && *s) {
+        while (re_css_space(*s)) ++s;
+        const char *p = s;
+        while (*s && !re_css_space(*s)) ++s;
+        if (re_css_eq(S(p, s), word)) return true;
+    }
+    return false;
+}
+static bool has_any_token(const char *s, const char *const *words, size_t count) {
+    for (size_t i = 0; i < count; ++i) if (has_token(s, words[i])) return true;
+    return false;
+}
+static bool note_href_external(const char *href) {
+    if (*href == '/' || *href == '\\') return true;
+    const char *p = href;
+    while (*p && *p != '/' && *p != '\\' && *p != '#' && *p != '?' && *p != ':') ++p;
+    if (*p != ':') return false;
+    return strncasecmp(href, "kindle:pos:fid:", 15) && strncasecmp(href, "mobi-pos:", 9) &&
+           strncasecmp(href, "kf8-pos:", 8);
+}
+static bool note_href_target_like(const char *href, const char *filepos) {
+    if (filepos && *filepos) return true;
+    if (!href || !*href) return false;
+    if (strchr(href, '#')) return true;
+    if (!strncasecmp(href, "kindle:pos:fid:", 15) || !strncasecmp(href, "mobi-pos:", 9) ||
+        !strncasecmp(href, "kf8-pos:", 8)) return true;
+    const char *base = href;
+    for (const char *p = href; *p && *p != '?'; ++p) if (*p == '/' || *p == '\\') base = p + 1;
+    static const char *const files[] = {"notes", "note", "footnotes", "endnotes", "rearnotes", "annotations"};
+    for (size_t i = 0; i < sizeof(files) / sizeof(*files); ++i) {
+        size_t n = strlen(files[i]);
+        if (!strncasecmp(base, files[i], n) &&
+            (base[n] == '.' || base[n] == '_' || base[n] == '-' || (base[n] >= '0' && base[n] <= '9'))) return true;
+    }
+    return false;
+}
+static bool note_marker_text(const char *s, size_t n) {
+    if (!n || n > 20) return false;
+    if ((s[0] == '[' && s[n - 1] == ']') || (s[0] == '(' && s[n - 1] == ')')) { ++s; n -= 2; }
+    else if (n >= 6 &&
+             ((!memcmp(s, "\xe3\x80\x94", 3) && !memcmp(s + n - 3, "\xe3\x80\x95", 3)) ||
+              (!memcmp(s, "\xe3\x80\x90", 3) && !memcmp(s + n - 3, "\xe3\x80\x91", 3)) ||
+              (!memcmp(s, "\xef\xbc\x88", 3) && !memcmp(s + n - 3, "\xef\xbc\x89", 3)) ||
+              (!memcmp(s, "\xef\xbc\xbb", 3) && !memcmp(s + n - 3, "\xef\xbc\xbd", 3)))) {
+        s += 3; n -= 6;
+    }
+    if (!n) return false;
+    if ((n == 1 && *s == '*') || (n == 2 && !memcmp(s, "**", 2))) return true;
+    if (n == 3) {
+        const unsigned char b0 = (unsigned char)s[0], b1 = (unsigned char)s[1], b2 = (unsigned char)s[2];
+        if (!memcmp(s, "\xe2\x80\xa0", 3) || !memcmp(s, "\xe2\x80\xa1", 3) || !memcmp(s, "\xe2\x80\xbb", 3) ||
+            (b0 == 0xe2 && b1 == 0x91 && b2 >= 0xa0 && b2 <= 0xb3) ||
+            (b0 == 0xe3 && b1 == 0x89 && b2 >= 0x91 && b2 <= 0x9f) ||
+            (b0 == 0xe3 && b1 == 0x8a && b2 >= 0xb1 && b2 <= 0xbf)) return true;
+    }
+    if (n > 3 && (!memcmp(s, "\xe6\xb3\xa8", 3) || !memcmp(s, "\xe8\xa8\xbb", 3))) { s += 3; n -= 3; }
+    if (n > 4) return false;
+    for (size_t i = 0; i < n; ++i) if (s[i] < '0' || s[i] > '9') return false;
+    return true;
+}
+static bool has_script_ancestor(const re_dom_t *dom, uint32_t id) {
+    for (uint32_t p = re_dom_node(dom, id)->parent; p; p = re_dom_node(dom, p)->parent) {
+        unsigned t = re_dom_node(dom, p)->tag;
+        if (t == RE_TAG_SUP || t == RE_TAG_SUB) return true;
+        if (t == RE_TAG_P || t == RE_TAG_DIV || t == RE_TAG_LI || t == RE_TAG_BODY || t == RE_TAG_HTML) break;
+    }
+    return false;
+}
+static void note_scan_subtree(const re_dom_t *dom, uint32_t root, char *label, size_t cap,
+                              size_t *label_len, bool *overflow, bool *has_text, bool *has_script) {
+    uint32_t cur = root;
+    unsigned left = 48;
+    while (cur && left--) {
+        const re_node_t *n = re_dom_node(dom, cur);
+        if (cur != root && (n->tag == RE_TAG_SUP || n->tag == RE_TAG_SUB)) *has_script = true;
+        if (n->tag == RE_TAG_TEXT) {
+            const char *s = re_dom_text(dom, cur);
+            for (const char *end = s + n->text_len; s < end; ++s) {
+                if (re_css_space(*s)) continue;
+                *has_text = true;
+                if (*label_len + 1 < cap) label[(*label_len)++] = *s;
+                else *overflow = true;
+            }
+        }
+        if (n->first_child) cur = n->first_child;
+        else {
+            while (cur != root && !n->next_sibling) { cur = n->parent; n = re_dom_node(dom, cur); }
+            cur = cur == root ? 0 : n->next_sibling;
+        }
+    }
+    if (cur) *overflow = true;
+    label[*label_len] = 0;
+}
+static bool subtree_has_visible(const re_dom_t *dom, uint32_t root, unsigned *left) {
+    uint32_t cur = root;
+    while (cur && *left) {
+        --*left;
+        const re_node_t *n = re_dom_node(dom, cur);
+        if (!(n->flags & (RE_NODE_HIDDEN | RE_NODE_FLOW_MARK))) {
+            if (n->tag == RE_TAG_TEXT && substantive_text(dom, cur)) return true;
+            if (n->tag == RE_TAG_IMG || n->tag == RE_TAG_IMAGE || n->tag == RE_TAG_SVG) return true;
+        }
+        if (n->first_child && !(n->flags & RE_NODE_HIDDEN)) cur = n->first_child;
+        else {
+            while (cur != root && !n->next_sibling) { cur = n->parent; n = re_dom_node(dom, cur); }
+            cur = cur == root ? 0 : n->next_sibling;
+        }
+    }
+    return false;
+}
+static bool note_block_tag(unsigned tag) {
+    return tag == RE_TAG_P || tag == RE_TAG_DIV || tag == RE_TAG_LI || tag == RE_TAG_DD || tag == RE_TAG_ASIDE ||
+           tag == RE_TAG_SECTION || tag == RE_TAG_ARTICLE || tag == RE_TAG_BLOCKQUOTE || tag == RE_TAG_FIGURE ||
+           tag == RE_TAG_TD || tag == RE_TAG_TH || (tag >= RE_TAG_H1 && tag <= RE_TAG_H6);
+}
+static bool leading_id_block_backlink(const re_dom_t *dom, uint32_t id) {
+    uint32_t blk = 0;
+    for (uint32_t p = re_dom_node(dom, id)->parent; p; p = re_dom_node(dom, p)->parent) {
+        unsigned tag = re_dom_node(dom, p)->tag;
+        if (tag == RE_TAG_BODY || tag == RE_TAG_HTML) break;
+        if (note_block_tag(tag)) { blk = p; break; }
+    }
+    if (!blk || !(re_dom_node(dom, blk)->flags & RE_NODE_HAS_ID)) return false;
+    unsigned left = 64;
+    for (uint32_t cur = id; cur && cur != blk && left; cur = re_dom_node(dom, cur)->parent) {
+        for (uint32_t prev = re_dom_node(dom, cur)->prev_sibling; prev && left; prev = re_dom_node(dom, prev)->prev_sibling)
+            if (subtree_has_visible(dom, prev, &left)) return false;
+    }
+    return true;
+}
+static bool note_ref_classify(const re_dom_t *dom, uint32_t id, bool *has_text_out, bool *has_script_out) {
+    const re_node_t *n = dom ? re_dom_node(dom, id) : NULL;
+    if (!n || n->tag != RE_TAG_A) return false;
+    const char *href = re_dom_attr(dom, id, "href"), *filepos = re_dom_attr(dom, id, "filepos");
+    if ((!href || !*href) && (!filepos || !*filepos)) return false;
+    if (href && *href && note_href_external(href)) return false;
+    if (has_token(re_dom_attr(dom, id, "role"), "doc-backlink")) return false;
+    static const char *const target_epub[] = {"footnote", "endnote", "rearnote"};
+    static const char *const target_role[] = {"doc-footnote", "doc-endnote", "doc-rearnote"};
+    for (uint32_t p = n->parent; p; p = re_dom_node(dom, p)->parent) {
+        const re_node_t *pn = re_dom_node(dom, p);
+        if (pn->tag == RE_TAG_NAV) return false;
+        if (has_any_token(re_dom_attr(dom, p, "epub:type"), target_epub, sizeof(target_epub) / sizeof(*target_epub)) ||
+            has_any_token(re_dom_attr(dom, p, "role"), target_role, sizeof(target_role) / sizeof(*target_role)))
+            return false;
+    }
+    static const char *const ref_cls[] = {"noteref", "footnote", "endnote", "rearnote", "duokan-footnote", "calibre_footnote"};
+    const uint32_t parent = n->parent;
+    const bool semantic = (n->flags & RE_NODE_NOTEREF) ||
+        has_token(re_dom_attr(dom, id, "epub:type"), "noteref") ||
+        has_token(re_dom_attr(dom, id, "role"), "doc-noteref") ||
+        has_any_token(re_dom_attr(dom, id, "class"), ref_cls, sizeof(ref_cls) / sizeof(*ref_cls)) ||
+        (parent && ((re_dom_node(dom, parent)->flags & RE_NODE_NOTEREF) ||
+                    has_token(re_dom_attr(dom, parent, "epub:type"), "noteref") ||
+                    has_token(re_dom_attr(dom, parent, "role"), "doc-noteref")));
+    char label[28];
+    size_t label_len = 0;
+    bool overflow = false, has_text = false, has_script = false;
+    note_scan_subtree(dom, id, label, sizeof(label), &label_len, &overflow, &has_text, &has_script);
+    if (has_text_out) *has_text_out = has_text;
+    if (has_script_out) *has_script_out = has_script;
+    if (semantic) return true;
+    if (!note_href_target_like(href, filepos) || leading_id_block_backlink(dom, id)) return false;
+    if (has_script || has_script_ancestor(dom, id)) return true;
+    return !overflow && note_marker_text(label, label_len);
+}
+bool re_css_note_ref_link(const re_dom_t *dom, uint32_t id) {
+    return note_ref_classify(dom, id, NULL, NULL);
+}
 static void compute_node(re_style_t *s, const re_style_t *start, const re_style_t *parent, const re_css_prefs_t *pref,
                           const re_css_t *css, const re_dom_t *d, uint32_t id, int32_t *rem) {
     const re_node_t *node = re_dom_node(d, id);
@@ -269,6 +446,17 @@ static void compute_node(re_style_t *s, const re_style_t *start, const re_style_
             if (x == RE_CSS_INHERIT || (x == RE_CSS_UNSET && inherited(p))) v[p] = (parent ? parent : start)->value[p];
             else if (x == RE_CSS_INITIAL || x == RE_CSS_UNSET) v[p] = start->value[p];
             else if (x != RE_CSS_REVERT) v[p] = x;
+        }
+    } else if (id && !pref->force_size && !pref->plain_text && tag == RE_TAG_A) {
+        // 关闭书内样式时，行内注释引用保持角标形态并与正文区分，避免与已有上下标叠缩。
+        // With book styles off, render inline note references as superscripts without double-shrinking sup/sub.
+        bool has_text = false, has_script = false;
+        if (note_ref_classify(d, id, &has_text, &has_script)) {
+            v[RE_CSS_TEXT_DECORATION] &= ~RE_CSS_UNDERLINE;
+            if (has_text && !has_script && !has_script_ancestor(d, id)) {
+                v[RE_CSS_FONT_SIZE] = EM(48);
+                v[RE_CSS_VERTICAL_ALIGN] = RE_CSS_SUPER;
+            }
         }
     }
     if (pref->force_family) v[RE_CSS_FONT_FAMILY] = (int32_t)pref->font_family;
@@ -336,21 +524,6 @@ static bool intern(re_arena_t *arena, re_css_styles_t *out, uint32_t *buckets, c
     *entry(out, id) = (style_entry_t){.style = *s, .hash = h, .next = *b};
     *b = ++out->used; out->nodes[node] = id;
     return true;
-}
-static bool substantive_text(const re_dom_t *dom,uint32_t id) {
-    const unsigned char *p=(const unsigned char *)re_dom_text(dom,id);
-    const unsigned char *end=p+re_dom_node(dom,id)->text_len;
-    while (p<end && re_css_space(*p)) ++p;
-    return p<end;
-}
-static bool has_token(const char *s, const char *word) {
-    while (s && *s) {
-        while (re_css_space(*s)) ++s;
-        const char *p = s;
-        while (*s && !re_css_space(*s)) ++s;
-        if (re_css_eq(S(p, s), word)) return true;
-    }
-    return false;
 }
 // 只穿过普通正文容器。引用、列表、表格、诗节和装饰盒内的段落仍使用局部留白。
 // Only cross plain prose containers. Preserve local insets inside quotes, lists, tables, verse and decorated boxes.

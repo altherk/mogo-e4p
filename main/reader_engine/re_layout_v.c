@@ -138,7 +138,13 @@ static void paint_column(vertical_t *l,unsigned take){
             unsigned kind=(a->flags&RE_PAINT_NOTE_FALLBACK)?RE_PAINT_LIST_MARKER:RE_PAINT_TEXT_RUN;
             fail(l,re_page_append(l->page,&(re_paint_cmd_t){.kind=(uint8_t)kind,.node=a->node,.offset=a->at,.length=len,
                 .flags=(uint8_t)(a->flags|RE_PAINT_VERTICAL),.gray=(uint8_t)min(15,vprop(l,a->node,RE_CSS_COLOR)),.box=r}));
-            if(a->link&&l->err==ESP_OK)fail(l,re_page_add_hit(l->page,a->link,r,kind==RE_PAINT_LIST_MARKER));
+            if(a->link&&l->err==ESP_OK) {
+                const int node_va=vprop(l,a->node,RE_CSS_VERTICAL_ALIGN),link_va=vprop(l,a->link,RE_CSS_VERTICAL_ALIGN);
+                const bool expanded=kind==RE_PAINT_LIST_MARKER ||
+                    node_va==RE_CSS_SUPER || node_va==RE_CSS_SUB || link_va==RE_CSS_SUPER || link_va==RE_CSS_SUB ||
+                    re_css_note_ref_link(l->dom,a->link);
+                fail(l,re_page_add_hit(l->page,a->link,r,expanded));
+            }
             y+=h;i=end;
         }
         l->right-=pitch;++l->count;

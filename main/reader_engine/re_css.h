@@ -99,3 +99,6 @@ uint32_t re_css_unique_styles(const re_css_styles_t *styles);
 const re_css_prefs_t *re_css_prefs(const re_css_styles_t *styles);
 /// 用户装饰应用到的唯一语义标题，找不到则为 0。/ The sole semantic heading selected for decoration, or zero.
 uint32_t re_css_heading(const re_css_styles_t *styles);
+/// 判定行内注释引用链接（显式语义、上下标或常见角标文字）；不执行目标 I/O。
+/// Classify an inline note-reference link by semantics, script markup or marker label without target I/O.
+bool re_css_note_ref_link(const re_dom_t *dom, uint32_t node);

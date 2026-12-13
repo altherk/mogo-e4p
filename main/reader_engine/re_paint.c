@@ -143,19 +143,23 @@ uint32_t re_page_command_count(const re_page_t *p) { return p ? p->commands : 0;
 uint32_t re_page_hit_count(const re_page_t *p) { return p ? p->hit_count : 0; }
 static bool includes(re_rect_t a, int x, int y) { return x >= a.x && x < a.x+a.w && y >= a.y && y < a.y+a.h; }
 uint32_t re_page_hit(const re_page_t *p, int x, int y) {
-    if (!p || x < 0 || y < 0 || x >= p->width || y >= p->height) return 0;
+    if (!p || x < -(int)RE_PAINT_EDGE_MAX || y < -(int)RE_PAINT_EDGE_MAX ||
+        x > (int)p->width + (int)RE_PAINT_EDGE_MAX || y > (int)p->height + (int)RE_PAINT_EDGE_MAX) return 0;
     uint32_t found = 0; int best = INT_MAX;
     for (const hit_block_t *b = p->hits; b; b = b->next) for (unsigned i = 0; i < b->used; ++i) {
         const hit_t *h = &b->hit[i];
         re_rect_t v = h->visual;
         if (includes(v, x, y)) return h->node;
         if (!h->icon) continue;
-        int w = min(p->width, max(v.w, RE_PAINT_MIN_TOUCH)), height = min(p->height, max(v.h, RE_PAINT_MIN_TOUCH));
-        int l = max(0, min(p->width - w, v.x - (w-v.w)/2));
-        int t = max(0, min(p->height - height, v.y - (height-v.h)/2));
-        if (x < l || x >= l+w || y < t || y >= t+height) continue;
-        int dx = max(v.x-x, max(0, x-v.x-v.w+1)), dy = max(v.y-y, max(0, y-v.y-v.h+1));
-        int nearest = dx*dx + dy*dy;
+        // 脚注和行内小图标按中心对称扩充热区，并保证四边最小留白，避免边缘角标点偏翻页。
+        // Expand note markers and small icons symmetrically with minimum edge padding so corner taps still land.
+        int w = max(v.w + 2 * RE_PAINT_TOUCH_PAD, RE_PAINT_MIN_TOUCH);
+        int height = max(v.h + 2 * RE_PAINT_TOUCH_PAD, RE_PAINT_MIN_TOUCH);
+        int l = v.x - (w - v.w) / 2;
+        int t = v.y - (height - v.h) / 2;
+        if (x < l || x >= l + w || y < t || y >= t + height) continue;
+        int dx = max(v.x - x, max(0, x - v.x - v.w + 1)), dy = max(v.y - y, max(0, y - v.y - v.h + 1));
+        int nearest = dx * dx + dy * dy;
         if (nearest < best) { best = nearest; found = h->node; }
     }
     return found;

@@ -11,7 +11,8 @@
 #define RE_PAINT_EDGE_MAX 4096u
 #define RE_PAINT_COMMAND_LIMIT 16384u
 #define RE_PAINT_HIT_LIMIT 2048u
-#define RE_PAINT_MIN_TOUCH 44
+#define RE_PAINT_MIN_TOUCH 96
+#define RE_PAINT_TOUCH_PAD 24
 
 typedef struct { int16_t x, y, w, h; } re_rect_t;
 typedef enum {

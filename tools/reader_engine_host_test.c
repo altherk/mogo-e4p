@@ -610,7 +610,9 @@ static void cascade(void) {
     assert(prop(s, dom, "next", RE_CSS_TEXT_INDENT) == CV_PX(40));
     assert(prop(s, dom, "next", RE_CSS_MARGIN_B) == CV_PX(6));
     assert(re_css_pixels(prop(s, dom,"next", RE_CSS_LINE_HEIGHT),20,20,0,0) == 30);
-    assert(prop(s, dom, "note", RE_CSS_VERTICAL_ALIGN) == RE_CSS_BASELINE);
+    assert(prop(s, dom, "note", RE_CSS_VERTICAL_ALIGN) == RE_CSS_SUPER);
+    assert(prop(s, dom, "note", RE_CSS_FONT_SIZE) == CV_PX(15));
+    assert(prop(s, dom, "note", RE_CSS_TEXT_DECORATION) == 0);
     assert(node(dom, anchor(dom, "note"))->flags & RE_NODE_NOTEREF);
     assert(prop(s, dom, "pic", RE_CSS_DISPLAY) == RE_CSS_INLINE_BLOCK);
     assert(!strcmp(re_dom_attr(dom, anchor(dom, "pic"), "src"), "cover.png"));
@@ -915,9 +917,9 @@ static void commands(void) {
     assert(re_page_add_hit(page,large,(re_rect_t){21,5,18,18},false) == ESP_OK);
     assert(re_page_add_hit(page,large,(re_rect_t){39,5,9,18},false) == ESP_OK);
     assert(re_page_hit_count(page)==2);
-    assert(re_page_hit(page,0,0) == small && re_page_hit(page,3,24) == small && re_page_hit(page,43,40) == small);
+    assert(re_page_hit(page,0,0) == small && re_page_hit(page,-20,10) == small && re_page_hit(page,3,24) == small && re_page_hit(page,57,61) == small);
     assert(re_page_hit(page,21,10) == large && re_page_hit(page,47,10) == large);
-    assert(!re_page_hit(page,44,43) && !re_page_hit(page,684,0));
+    assert(!re_page_hit(page,58,61) && !re_page_hit(page,57,62) && !re_page_hit(page,684,0));
     re_paint_cursor_t cursor;
     re_paint_begin(page,&cursor);
     bool done=false;
@@ -949,7 +951,7 @@ static void commands(void) {
     re_paint_begin(copy,&cursor);test=(replay_test_t){.fail=UINT32_MAX};
     assert(re_paint_replay(&cursor,1,draw_test,&test,&done)==ESP_OK && done && test.n==1);
     reset(&small_storage); reset(&dom); assert(!blocks);
-    puts("PASS: compact page commands, UTF-8 boundaries, 44px edge-clamped hits and cost-free replay slices with retry");
+    puts("PASS: compact page commands, UTF-8 boundaries, expanded symmetric hits and cost-free replay slices with retry");
 }
 typedef struct { size_t decoded; bool fail; } cache_test_t;
 static esp_err_t small_decode(void *ctx, re_img_key_t key, uint8_t *dst, size_t bytes, uint16_t stride) {
@@ -2502,7 +2504,102 @@ static void position_map_pages(void) {
     puts("PASS: paged legacy coordinate spans preserve all word and whitespace boundaries and roll back a partial allocation");
 }
 
+typedef struct {
+    uint32_t cls_link, cls_text, plain_link, plain_text;
+    bool checked;
+} note_hit_check_t;
+static esp_err_t check_note_hits(void *ctx, uint32_t page_index, const re_page_t *page) {
+    note_hit_check_t *t = ctx;
+    if (page_index) return ESP_OK;
+    geometry_test_t cap = {0};
+    assert(page_capture(&cap, 0, page) == ESP_OK);
+    const re_paint_cmd_t *nc = find_cmd(&cap, RE_PAINT_TEXT_RUN, t->cls_text, NULL);
+    const re_paint_cmd_t *pc = find_cmd(&cap, RE_PAINT_TEXT_RUN, t->plain_text, NULL);
+    assert(nc && pc);
+    const re_rect_t cls_box = nc->box, plain_box = pc->box;
+    assert(re_page_hit(page, cls_box.x + cls_box.w / 2, cls_box.y + cls_box.h / 2) == t->cls_link);
+    assert(re_page_hit(page, cls_box.x + cls_box.w / 2, cls_box.y + cls_box.h + 20) == t->cls_link);
+    assert(re_page_hit(page, cls_box.x + cls_box.w / 2, cls_box.y - 20) == t->cls_link);
+    assert(re_page_hit(page, cls_box.x - 20, cls_box.y + cls_box.h / 2) == t->cls_link);
+    assert(re_page_hit(page, cls_box.x + cls_box.w + 20, cls_box.y + cls_box.h / 2) == t->cls_link);
+    assert(re_page_hit(page, plain_box.x + plain_box.w / 2, plain_box.y + plain_box.h / 2) == t->plain_link);
+    assert(re_page_hit(page, plain_box.x + plain_box.w / 2, plain_box.y + plain_box.h + 20) == 0);
+    t->checked = true;
+    return ESP_OK;
+}
+static void note_superscript_and_hits(void) {
+    static const char html[] =
+        "<html><head><style>.fn{font-size:.7em;vertical-align:super;text-decoration:none}</style></head><body>"
+        "<p id=body>命后稷予众庶难得之食<a id=sem epub:type=noteref href='#n1'>26</a>，"
+        "以贡<a id=cls class=fn href='#n2'>27</a>，"
+        "始<a id=br href='#n3'>〔28〕</a>，"
+        "口<a id=circ href='#n4'>①</a>，"
+        "原<sup><a id=sup_out href='#n5'>29</a></sup>，"
+        "功<a id=sup_in href='#n6'><sup id=sup_child>30</sup></a>，"
+        "见<a id=plain href='ch2.xhtml'>第二章</a>。</p>"
+        "<nav><p><a id=nav_num href='ch26.xhtml'>26</a></p></nav>"
+        "<p id=n1><a id=back1 href='#body'>26</a> 索隐注释。</p>"
+        "<aside id=n2 epub:type=footnote><p><a id=back2 href='#body'>27</a> 注释正文。</p></aside>"
+        "<p><a id=back3 role=doc-backlink href='#body'>28</a> 返回。</p>"
+        "</body></html>";
+    re_arena_t a, rules, computed; init(&a); init(&rules); init(&computed);
+    re_dom_t *dom;
+    assert(parse(&a, html, sizeof(html) - 1, RE_FRAGMENT_HTML_UTF8, 183, &dom) == ESP_OK);
+    re_css_t *css = re_css_create(&rules); assert(css && re_css_add_dom(css, NULL, 0, dom) == ESP_OK);
+    re_css_styles_t *s = NULL;
+    re_css_prefs_t prefs = {.book_style = false, .font_px = 40, .line_percent = 140};
+    assert(re_css_compute(&computed, css, dom, &prefs, &s) == ESP_OK);
+    // 关闭书内样式时，语义和角标形态注释转为角标并去掉默认下划线，已有 sup 不叠缩。
+    // With book styles off, semantic and marker notes render as superscripts without underline or double-shrinking.
+    const char *sup_ids[] = {"sem", "cls", "br", "circ"};
+    for (size_t i = 0; i < sizeof(sup_ids) / sizeof(*sup_ids); ++i) {
+        assert(prop(s, dom, sup_ids[i], RE_CSS_FONT_SIZE) == CV_PX(30));
+        assert(prop(s, dom, sup_ids[i], RE_CSS_VERTICAL_ALIGN) == RE_CSS_SUPER);
+        assert(prop(s, dom, sup_ids[i], RE_CSS_TEXT_DECORATION) == 0);
+    }
+    assert(prop(s, dom, "sup_out", RE_CSS_FONT_SIZE) == CV_PX(30));
+    assert(prop(s, dom, "sup_out", RE_CSS_VERTICAL_ALIGN) == RE_CSS_BASELINE);
+    assert(prop(s, dom, "sup_out", RE_CSS_TEXT_DECORATION) == 0);
+    assert(prop(s, dom, "sup_in", RE_CSS_FONT_SIZE) == CV_PX(40));
+    assert(prop(s, dom, "sup_in", RE_CSS_VERTICAL_ALIGN) == RE_CSS_BASELINE);
+    assert(prop(s, dom, "sup_in", RE_CSS_TEXT_DECORATION) == 0);
+    assert(prop(s, dom, "sup_child", RE_CSS_FONT_SIZE) == CV_PX(30));
+    assert(prop(s, dom, "sup_child", RE_CSS_VERTICAL_ALIGN) == RE_CSS_SUPER);
+    assert(prop(s, dom, "sup_child", RE_CSS_TEXT_DECORATION) == 0);
+    // 普通链接、目录数字与注释回跳链接保持正文样式。
+    // Ordinary links, nav numbers and note backlinks remain normal inline links.
+    const char *plain_ids[] = {"plain", "nav_num", "back1", "back2", "back3"};
+    for (size_t i = 0; i < sizeof(plain_ids) / sizeof(*plain_ids); ++i) {
+        assert(prop(s, dom, plain_ids[i], RE_CSS_FONT_SIZE) == CV_PX(40));
+        assert(prop(s, dom, plain_ids[i], RE_CSS_VERTICAL_ALIGN) == RE_CSS_BASELINE);
+        assert(prop(s, dom, plain_ids[i], RE_CSS_TEXT_DECORATION) == RE_CSS_UNDERLINE);
+    }
+    // 注释弹层的统一字号模式不受影响。/ Size-locked note sheets are unaffected.
+    reset(&computed);
+    prefs.force_size = true;
+    assert(re_css_compute(&computed, css, dom, &prefs, &s) == ESP_OK);
+    assert(prop(s, dom, "sem", RE_CSS_FONT_SIZE) == CV_PX(40));
+    assert(prop(s, dom, "sem", RE_CSS_VERTICAL_ALIGN) == RE_CSS_BASELINE);
+    // 横竖排下正文注释标记（无论开关书内样式）都获得扩充触控热区，普通长链接保持原盒。
+    // Both horizontal and vertical layouts expand note-marker touch targets regardless of book_style, leaving ordinary links exact.
+    const uint32_t cls_link = anchor(dom, "cls"), plain_link = anchor(dom, "plain");
+    const uint32_t cls_text = node(dom, cls_link)->first_child, plain_text = node(dom, plain_link)->first_child;
+    const re_layout_geometry_t geo = {.width = 600, .height = 800};
+    for (unsigned v = 0; v < 2; ++v) for (unsigned styled = 0; styled < 2; ++styled) {
+        reset(&computed);
+        re_css_prefs_t p = {.book_style = styled != 0, .font_px = 40, .line_percent = 140};
+        assert(re_css_compute(&computed, styled ? css : NULL, dom, &p, &s) == ESP_OK);
+        note_hit_check_t chk = {.cls_link = cls_link, .cls_text = cls_text, .plain_link = plain_link, .plain_text = plain_text};
+        assert((v ? re_layout_v(dom, s, 183, &geo, NULL, check_note_hits, &chk)
+                  : re_layout_h(dom, s, 183, NULL, &geo, NULL, check_note_hits, &chk)) == ESP_OK);
+        assert(chk.checked);
+    }
+    reset(&computed); reset(&rules); reset(&a);
+    assert(!blocks);
+    puts("PASS: book-style-off superscript note styling and expanded horizontal/vertical note hit targets");
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
-    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); reader_margins(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); classic_headings(); horizontal_boxes(); body_closers(); body_last_line(); justify_mixed_without_spaces(); table_grid(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages();
+    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); reader_margins(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); classic_headings(); horizontal_boxes(); body_closers(); body_last_line(); justify_mixed_without_spaces(); table_grid(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages(); note_superscript_and_hits();
 }

@@ -198,8 +198,11 @@ static bool cjk_gap(const inline_t *a,const inline_t *b) {
 static bool justify_gap(const inline_t *a,const inline_t *b,bool cjk_only) {
     return cjk_only ? cjk_gap(a,b) : word_gap(a,b);
 }
+static bool expanded_hit(const layout_t *l,const inline_t *i) {
+    return i->kind==I_IMG || i->kind==I_GENERATED || i->rise!=0 || re_css_note_ref_link(l->dom,i->link);
+}
 static void fire_hit(layout_t *l,const inline_t *i,re_rect_t r) {
-    if(!l->measure_only && i->link && l->err==ESP_OK)failure(l,re_page_add_hit(l->page,i->link,r,i->kind==I_IMG || i->kind==I_GENERATED));
+    if(!l->measure_only && i->link && l->err==ESP_OK)failure(l,re_page_add_hit(l->page,i->link,r,expanded_hit(l,i)));
 }
 static void glyph_run(layout_t *l,const inline_t *i,uint32_t len,int x,int baseline,int w,const re_style_t *s,unsigned kind,unsigned flags,int cell_above) {
     const re_rect_t r=rect(x,baseline-ascent(i),w,ascent(i)+descent(i));

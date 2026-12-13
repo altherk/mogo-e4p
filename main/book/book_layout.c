@@ -779,12 +779,15 @@ static esp_err_t native_flow_link_text(flow_style_t *style,re_dom_t *dom,uint32_
         size_t start=link->offset>begin?link->offset:begin, stop=after<end?after:end;
         esp_err_t err=native_flow_run_text(style,dom,parent,begin,start);
         uint32_t node;
-        if (err==ESP_OK) err=re_dom_add_element(dom,parent,RE_TAG_A,NULL,0,0,(uint32_t)start,&node);
+        if (err==ESP_OK) err=re_dom_add_element(dom,parent,RE_TAG_A,NULL,0,link->image_noteref?RE_NODE_NOTEREF:0,(uint32_t)start,&node);
         if (err==ESP_OK) err=re_dom_set_attr(dom,node,"href",4,content->strings+link->href,link->href_len);
-        // 旧链接只增加热区，不加原书样式的下划线。/ Legacy links only add hit areas, not authored underline styling.
-        static const char ink[]="text-decoration:none";
-        if (err==ESP_OK) err=re_dom_set_attr(dom,node,"style",5,ink,sizeof(ink)-1u);
         if (err==ESP_OK) err=native_flow_run_text(style,dom,node,start,stop);
+        // 旧链接只增加热区，不加原书样式的下划线；关闭书内样式时注释标记以角标显示。
+        // Legacy links add hit areas without authored underlines; with book styles off, note markers render as superscripts.
+        static const char ink[]="text-decoration:none";
+        static const char note_sup[]="text-decoration:none;font-size:0.75em;vertical-align:super";
+        const bool sup=!s_book_styles && err==ESP_OK && re_css_note_ref_link(dom,node);
+        if (err==ESP_OK) err=re_dom_set_attr(dom,node,"style",5,sup?note_sup:ink,sup?sizeof(note_sup)-1u:sizeof(ink)-1u);
         if (err!=ESP_OK) return err;
         begin=stop;
         if (after<=end) ++style->next_link;
