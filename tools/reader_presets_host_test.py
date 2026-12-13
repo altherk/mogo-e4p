@@ -36,6 +36,7 @@ typedef int esp_err_t;
 
 SETTINGS_STUB_C = r'''
 #include "settings.h"
+#include "book/book_font_size.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -537,6 +538,13 @@ int main(void) {
     assert(reloaded.slots[3].title_style == APP_BOOK_TITLE_STYLE_DIAMOND);
     assert(reloaded.slots[3].line_spacing == 100);
     assert(reloaded.slots[3].margin_top == 138 && reloaded.slots[3].margin_bottom == 132);
+
+    reader_preset_store_t wide = reloaded;
+    wide.slots[0].line_spacing = 200;
+    assert(reader_preset_store_save(&wide) == ESP_OK);
+    reader_preset_store_init(&wide);
+    assert(reader_preset_store_load(&wide) == ESP_OK && wide.slots[0].line_spacing == 200);
+    assert(reader_preset_store_save(&reloaded) == ESP_OK);
 
     // 回退只改应用副本，不改原槽位。/ A fallback touches the trial copy, not the saved slot.
     reader_preset_t fallback = reloaded.slots[0];

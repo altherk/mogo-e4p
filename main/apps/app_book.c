@@ -2147,6 +2147,17 @@ static int reader_slider_value(int slider, bool preview) {
     return preview ? s_reader_preview_tracking : app_settings_book_tracking();
 }
 
+// 默认 30% 保持居中，两半分别映射 3 和 7 档；旧设置仍按原值显示。
+// Keep 30% centered with 3/7 steps. Display legacy values without rounding them to a stop.
+static int reader_line_position(int value, int span) {
+    const int mid = span / 2;
+    const int tight = BOOK_READER_LINE_DEFAULT - BOOK_READER_LINE_MIN;
+    const int loose = BOOK_READER_LINE_MAX - BOOK_READER_LINE_DEFAULT;
+    if (value <= BOOK_READER_LINE_DEFAULT)
+        return ((value - BOOK_READER_LINE_MIN) * mid + tight / 2) / tight;
+    return mid + ((value - BOOK_READER_LINE_DEFAULT) * (span - mid) + loose / 2) / loose;
+}
+
 static void draw_reader_slider(uint8_t *fb, int slider, bool preview) {
     const int value = reader_slider_value(slider, preview);
     const EpdRect rect = reader_slider_rect(slider);
@@ -2160,11 +2171,9 @@ static void draw_reader_slider(uint8_t *fb, int slider, bool preview) {
         draw_pill_slider(fb, rect, "小", "大", label,
                          reader_margin_level_for(side, value), reader_margin_choices(side), 21, 21);
     } else if (slider == 5) {
-        const int index = value < 100 ? 0 : value > 150 ? 50 : value - 100;
-        snprintf(label, sizeof(label), ui_tr("行距%u%%"), (unsigned)index);
-        // 保留默认 30% 在中点，紧侧 30 档、松侧 20 档。/ Keep the 30% default centered: 30 tighter and 20 looser steps.
-        int position = index <= 30 ? index * 2 : 60 + (index - 30) * 3;
-        draw_pill_slider(fb, rect, "紧", "松", label, position, 121, 21, 21);
+        const int span = rect.width - 128;
+        snprintf(label, sizeof(label), ui_tr("行距%u%%"), (unsigned)(value - BOOK_READER_LINE_MIN));
+        draw_pill_slider(fb, rect, "紧", "松", label, reader_line_position(value, span), span + 1, 21, 21);
     } else if (slider == 6) {
         snprintf(label, sizeof(label), ui_tr("段%d%%"), value);
         draw_pill_slider(fb, rect, "紧", "松", label, app_settings_book_paragraph_level((uint8_t)value), APP_BOOK_PARAGRAPH_COUNT, 21, 21);
@@ -5633,6 +5642,30 @@ static int slider_index(EpdRect rect, int x, int count) {
     if (index >= count) index = count - 1;
     return index;
 }
+
+// 仅在调节时按 10 个百分点分档；旧值不在档位上时，点两端取该方向的相邻档。
+// Snap only on input. From a legacy value between stops, step to the next 10-point mark in the tapped direction.
+static int reader_line_input_for(EpdRect rect, int x, int current, bool dragging) {
+    const int step = 10;
+    const int span = rect.width - 128;
+    const int mid = span / 2;
+    const int pos = x - rect.x - 64;
+    if (pos < 0) {
+        if (dragging || current <= BOOK_READER_LINE_MIN) return BOOK_READER_LINE_MIN;
+        return BOOK_READER_LINE_MIN + (current - BOOK_READER_LINE_MIN - 1) / step * step;
+    }
+    if (pos >= span) {
+        if (dragging || current >= BOOK_READER_LINE_MAX) return BOOK_READER_LINE_MAX;
+        return BOOK_READER_LINE_MIN + ((current - BOOK_READER_LINE_MIN) / step + 1) * step;
+    }
+    const int base = pos < mid ? BOOK_READER_LINE_MIN : BOOK_READER_LINE_DEFAULT;
+    const int end = pos < mid ? BOOK_READER_LINE_DEFAULT : BOOK_READER_LINE_MAX;
+    const int offset = pos < mid ? pos : pos - mid;
+    const int width = pos < mid ? mid : span - mid;
+    const int stops = (end - base) / step;
+    return base + (offset * stops + width / 2) / width * step;
+}
+
 static int reader_margin_input_for(int side, EpdRect rect, int x, int current) {
     int level = reader_margin_level_for(side, current);
     if (x < rect.x + 64) --level;
@@ -5679,10 +5712,8 @@ static void reader_slider_map(int slider, int x) {
         s_reader_preview_margin[slider - 1] =
             reader_margin_value_for(slider - 1,
                 slider_index(reader_slider_rect(slider), x, reader_margin_choices(slider - 1)));
-    else if (slider == 5) {
-        const int position = slider_index(reader_slider_rect(5), x, 121);
-        s_reader_preview_line = position <= 60 ? 100 + (position + 1) / 2 : 130 + (position - 60 + 1) / 3;
-    }
+    else if (slider == 5)
+        s_reader_preview_line = reader_line_input_for(reader_slider_rect(5), x, s_reader_preview_line, true);
     else if (slider == 6) s_reader_preview_para = app_settings_book_paragraph_value((uint8_t)slider_index(reader_slider_rect(6), x, APP_BOOK_PARAGRAPH_COUNT));
     else if (slider == 7) s_reader_preview_tracking = slider_index(reader_slider_rect(7), x, APP_BOOK_TRACK_COUNT);
 }
@@ -5710,10 +5741,13 @@ static void reader_slider_begin(int slider, int x) {
         s_reader_preview_para = app_settings_book_paragraph_value((uint8_t)level);
         return;
     }
-    int *value = slider == 0 ? &s_reader_preview_px : slider == 5 ? &s_reader_preview_line :
-                 &s_reader_preview_tracking;
-    int min = slider == 0 ? BOOK_PX_MIN : slider == 5 ? 100 : 0;
-    int max = slider == 0 ? BOOK_PX_MAX : slider == 5 ? 150 : APP_BOOK_TRACK_COUNT - 1;
+    if (slider == 5) {
+        s_reader_preview_line = reader_line_input_for(rect, x, s_reader_preview_line, false);
+        return;
+    }
+    int *value = slider == 0 ? &s_reader_preview_px : &s_reader_preview_tracking;
+    int min = slider == 0 ? BOOK_PX_MIN : 0;
+    int max = slider == 0 ? BOOK_PX_MAX : APP_BOOK_TRACK_COUNT - 1;
     if (x < rect.x + 64) --*value;
     else if (x >= rect.x + rect.width - 64) ++*value;
     else reader_slider_map(slider, x);
@@ -6307,8 +6341,7 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         EpdRect paragraph = reader_slider_rect(6);
         EpdRect tracking = reader_slider_rect(7);
         if (ui_rect_hit(line, x, y)) {
-            const int position = slider_index(line, x, 121);
-            uint8_t value = position <= 60 ? 100 + (position + 1) / 2 : 130 + (position - 60 + 1) / 3;
+            uint8_t value = reader_line_input_for(line, x, app_settings_book_line_spacing(), false);
             return apply_reader_layout(ctx, s_px, s_margin, value,
                                        app_settings_book_paragraph_spacing());
         }

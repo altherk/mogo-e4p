@@ -40,7 +40,7 @@ static int reader_margin_value_for(int side,int level){(void)side;return level*6
 static int reader_margin_input(EpdRect r,int x,int current){(void)r;(void)x;return current;}
 static int reader_margin_input_for(int side,EpdRect r,int x,int current){(void)side;return reader_margin_input(r,x,current);}
 '''
-for name in ['slider_index','reader_slider_map','reader_slider_begin']:unit+=function(name)
+for name in ['slider_index','reader_line_position','reader_line_input_for','reader_slider_map','reader_slider_begin']:unit+=function(name)
 unit+=r'''
 int main(void){
  bool seen[91]={0};int previous=18;
@@ -52,19 +52,30 @@ int main(void){
  }
  s_px=48;reader_slider_begin(0,342);assert(s_reader_preview_px==54);
  assert(BOOK_READER_PX_DEFAULT==48);
- bool lines[51]={0};previous=100;
- for(int x=36;x<330;++x){
+ EpdRect rail=reader_slider_rect(5);
+ bool lines[11]={0};previous=100;
+ for(int x=rail.x;x<rail.x+rail.width;++x){
   reader_slider_map(5,x);
-  assert(s_reader_preview_line>=previous&&s_reader_preview_line<=150);
-  lines[s_reader_preview_line-100]=true;previous=s_reader_preview_line;
+  assert(s_reader_preview_line>=previous&&s_reader_preview_line<=200&&s_reader_preview_line%10==0);
+  lines[(s_reader_preview_line-100)/10]=true;previous=s_reader_preview_line;
  }
- for(int line=100;line<=150;++line){
-  assert(lines[line-100]);s_line_spacing=line;
-  reader_slider_begin(5,40);assert(s_reader_preview_line==(line==100?100:line-1));
-  reader_slider_begin(5,329);assert(s_reader_preview_line==(line==150?150:line+1));
+ for(int line=100;line<=200;line+=10){
+  assert(lines[(line-100)/10]);s_line_spacing=line;
+  int x=rail.x+64+reader_line_position(line,rail.width-128);
+  reader_slider_map(5,x);assert(s_reader_preview_line==line);
+  reader_slider_begin(5,x);assert(s_reader_preview_line==line);
+  reader_slider_begin(5,40);assert(s_reader_preview_line==(line==100?100:line-10));
+  reader_slider_begin(5,329);assert(s_reader_preview_line==(line==200?200:line+10));
+ }
+ for(int line=101;line<200;++line){
+  if(line%10==0)continue;
+  s_line_spacing=line;
+  reader_slider_begin(0,342);assert(s_reader_preview_line==line);
+  reader_slider_begin(5,40);assert(s_reader_preview_line==line-line%10);
+  reader_slider_begin(5,329);assert(s_reader_preview_line==line-line%10+10);
  }
  reader_slider_begin(5,183);assert(s_reader_preview_line==130);
- puts("PASS: all 73 reader sizes reachable monotonically on the real rail; 1px endpoint steps, clamped 18/90 and unchanged 48px default");
+ puts("PASS: 73 sizes and 11 line stops; 10-point steps, centered 30% default and directional snapping from legacy values");
 }
 '''
 with tempfile.TemporaryDirectory(prefix='kiiko-size-') as tmp:

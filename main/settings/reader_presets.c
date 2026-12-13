@@ -6,6 +6,7 @@
  * English: Reader typography preset model, normalization, live-setting matching and atomic TF-card storage.
  */
 #include "reader_presets.h"
+#include "book/book_font_size.h"
 #include "settings.h"
 
 #include <errno.h>
@@ -31,9 +32,6 @@
 #define READER_PRESET_PX_DEFAULT 48
 #define READER_PRESET_MARGIN_MAX 96
 #define READER_PRESET_MARGIN_V_MAX 138
-#define READER_PRESET_LINE_MIN 100
-#define READER_PRESET_LINE_MAX 150
-#define READER_PRESET_LINE_DEFAULT 130
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
@@ -218,8 +216,8 @@ void reader_preset_sanitize(reader_preset_t *preset) {
     preset->margin_top = clamp_margin(preset->margin_top, READER_PRESET_MARGIN_V_MAX);
     preset->margin_bottom = clamp_margin(preset->margin_bottom, READER_PRESET_MARGIN_V_MAX);
 
-    if (preset->line_spacing < READER_PRESET_LINE_MIN || preset->line_spacing > READER_PRESET_LINE_MAX) {
-        preset->line_spacing = READER_PRESET_LINE_DEFAULT;
+    if (preset->line_spacing < BOOK_READER_LINE_MIN || preset->line_spacing > BOOK_READER_LINE_MAX) {
+        preset->line_spacing = BOOK_READER_LINE_DEFAULT;
     }
     preset->paragraph_spacing = app_settings_book_paragraph_value(
         app_settings_book_paragraph_level(preset->paragraph_spacing));

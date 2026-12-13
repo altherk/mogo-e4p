@@ -516,7 +516,7 @@ void app_settings_set_book_reading_line_follow_text(bool enabled);
 /// 阅读线相对默认位置 -8..+8 像素，2 像素一步，默认 0。/ Guide offset in 2 px steps.
 int8_t app_settings_book_reading_line_offset(void);
 void app_settings_set_book_reading_line_offset(int8_t offset_px);
-/// 存储行高倍率 100..150，显示额外行距 0..50%。/ Store 100..150% pitch; display 0..50% extra leading.
+/// 存储行高倍率 100..200，显示额外行距 0..100%。/ Store 100..200% pitch; display 0..100% extra leading.
 uint8_t app_settings_book_line_spacing(void);
 void app_settings_set_book_line_spacing(uint8_t percent);
 /// 阅读页四向边距，左右 0..96 像素、上下 0..138 像素；界面按 6 像素一档。默认左/右 24、上/下 0。

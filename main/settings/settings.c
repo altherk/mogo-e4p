@@ -353,7 +353,7 @@ static app_book_antialias_t s_book_antialias = APP_BOOK_AA_STANDARD;
 static char s_book_background[288];
 static uint8_t s_reader_full_pages = DISPLAY_REFRESH_READER_CLEANUP_DEFAULT;
 static uint8_t s_reader_turn_effect;
-static uint8_t s_book_line = 130, s_book_para = 50;
+static uint8_t s_book_line = BOOK_READER_LINE_DEFAULT, s_book_para = 50;
 // 四向边距默认左右 24、上下 0，与旧单一边距的横排观感一致。
 // Four margins default to 24 px left/right and 0 top/bottom, matching the old horizontal look.
 static uint8_t s_book_margin_l = 24, s_book_margin_r = 24;
@@ -965,11 +965,9 @@ void app_settings_init(void) {
         s_book_indent = indent;
     s_book_indent_adjust = nvs_get_u8(h, NVS_KEY_BOOK_INDENT_ADJUST, &indent_adjust) == ESP_OK && indent_adjust <= 200
         ? indent_adjust : 20;
-    uint8_t line = 130, para = 50;
-    if (nvs_get_u8(h, NVS_KEY_BOOK_LINE, &line) == ESP_OK) {
-        if (line >= 100 && line <= 150) s_book_line = line;
-        else if (line == 180) s_book_line = 150;
-    }
+    uint8_t line = BOOK_READER_LINE_DEFAULT, para = 50;
+    if (nvs_get_u8(h, NVS_KEY_BOOK_LINE, &line) == ESP_OK &&
+        line >= BOOK_READER_LINE_MIN && line <= BOOK_READER_LINE_MAX) s_book_line = line;
     if (nvs_get_u8(h, NVS_KEY_BOOK_PARA, &para) == ESP_OK && app_settings_book_paragraph_value(app_settings_book_paragraph_level(para)) == para) s_book_para = para;
     // 旧单一边距只在左右两个新键都缺失时整体接管；只写过一边时，另一边回到默认值，
     // 不能被左边距同步写回的旧键带跑。上下缺省为 0。
@@ -2087,7 +2085,7 @@ void app_settings_set_book_reading_line_offset(int8_t offset_px) {
 }
 uint8_t app_settings_book_line_spacing(void) { return s_book_line; }
 void app_settings_set_book_line_spacing(uint8_t percent) {
-    if (percent < 100 || percent > 150) return;
+    if (percent < BOOK_READER_LINE_MIN || percent > BOOK_READER_LINE_MAX) return;
     if (s_book_line == percent) return;
     s_book_line = percent;
     nvs_put_u8(NVS_KEY_BOOK_LINE, percent);
@@ -2171,7 +2169,7 @@ void app_settings_set_book_paragraph_spacing(uint8_t percent) {
     X(NVS_KEY_BOOK_MARGIN_R, s_book_margin_r, margin_right, 24) \
     X(NVS_KEY_BOOK_MARGIN_T, s_book_margin_t, margin_top, 0) \
     X(NVS_KEY_BOOK_MARGIN_B, s_book_margin_b, margin_bottom, 0) \
-    X(NVS_KEY_BOOK_LINE, s_book_line, line_spacing, 130) \
+    X(NVS_KEY_BOOK_LINE, s_book_line, line_spacing, BOOK_READER_LINE_DEFAULT) \
     X(NVS_KEY_BOOK_PARA, s_book_para, paragraph_spacing, 50) \
     X(NVS_KEY_BOOK_INDENT, s_book_indent, indent, 2) \
     X(NVS_KEY_BOOK_VERTICAL, s_book_vertical, vertical_text, 0) \
@@ -3306,7 +3304,7 @@ static bool backup_valid(const settings_backup_v1_t *backup) {
                             f[BK_FULL_PAGES] != 30) ||
         f[BK_TURN] > 1 || f[BK_POWER_TURN] > 1 || f[BK_IMMERSIVE] > 1 ||
         f[BK_TRACKING] > (legacy_local_layout ? 4 : version>=20 ? APP_BOOK_TRACK_COUNT-1 : version==19 ? 20 : 4) || f[BK_READING_LINE] > (version >= 41 ? 7 : 2) ||
-        f[BK_LINE_SPACING] < 100 || f[BK_LINE_SPACING] > 150 ||
+        f[BK_LINE_SPACING] < BOOK_READER_LINE_MIN || f[BK_LINE_SPACING] > BOOK_READER_LINE_MAX ||
         f[BK_MARGIN] > (legacy_local_layout ? 60 : 48) ||
         (version>=20 ?
          app_settings_book_paragraph_value(app_settings_book_paragraph_level(f[BK_PARAGRAPH])) != f[BK_PARAGRAPH] :
@@ -3372,7 +3370,7 @@ static bool restore_boot_default(const restore_setting_t *item) {
         {NVS_KEY_IMMERSIVE,0}, {NVS_KEY_STATUS,1}, {NVS_KEY_BOOK_TITLE_STYLE,APP_BOOK_TITLE_STYLE_DEFAULT}, {NVS_KEY_BOOK_TITLE_SIZE,APP_BOOK_TITLE_SIZE_DEFAULT},
         {NVS_KEY_BOOK_TRACK,192-APP_BOOK_TRACK_MIN}, {NVS_KEY_BOOK_INDENT,2}, {NVS_KEY_BOOK_INDENT_ADJUST,20}, {NVS_KEY_BOOK_WEIGHT,2},
         {NVS_KEY_BOOK_AA,1}, {NVS_KEY_BOOK_RULE,0}, {NVS_KEY_BOOK_RULE_TEXT,0}, {NVS_KEY_BOOK_RULE_OFFSET,4},
-        {NVS_KEY_BOOK_LINE,130}, {NVS_KEY_BOOK_MARGIN,24}, {NVS_KEY_BOOK_MARGIN_T,0}, {NVS_KEY_BOOK_MARGIN_B,0},
+        {NVS_KEY_BOOK_LINE,BOOK_READER_LINE_DEFAULT}, {NVS_KEY_BOOK_MARGIN,24}, {NVS_KEY_BOOK_MARGIN_T,0}, {NVS_KEY_BOOK_MARGIN_B,0},
         {NVS_KEY_BOOK_PARA,50}, {NVS_KEY_SHELF_STYLE,2}, {NVS_KEY_GESTURES,GESTURES_DEFAULT}, {NVS_KEY_BOOKMARK_MODE,APP_BOOKMARK_MODE_FIT},
         {NVS_KEY_AUTO_TIME,1}, {NVS_KEY_AUTO_OTA,1}, {NVS_KEY_SHELF_TITLES,0}, {NVS_KEY_SHELF_PROGRESS,SHELF_PROGRESS_DEFAULT},
         {NVS_KEY_FRONTLIGHT_ON,0}, {NVS_KEY_FRONTLIGHT_BRI,40}, {NVS_KEY_FRONTLIGHT_CCT,50},

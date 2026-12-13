@@ -2651,7 +2651,7 @@ int main(void) {
     app_settings_set_reader_key_preset(1);assert(app_settings_reader_hold_action()==APP_READER_KEY_HOME);
     assert(app_settings_system_contrast() == 100);
     assert(app_settings_book_line_spacing() == 130);
-    for (int line=100;line<=110;++line) {
+    for (int line=100;line<=200;++line) {
         app_settings_set_book_line_spacing(line);
         s_book_line=130;app_settings_init();
         assert(app_settings_book_line_spacing()==line);
@@ -3640,10 +3640,14 @@ int main(void) {
     test_book_styles();
     test_book_text_ink();
     test_reader_progress_bar();
-    app_settings_set_book_line_spacing(100);
-    assert(app_settings_backup_save()==ESP_OK);
-    app_settings_set_book_line_spacing(150);
-    assert(app_settings_backup_restore()==ESP_OK && app_settings_book_line_spacing()==100);
+    for (int line=100;line<=200;line+=50) {
+        app_settings_set_book_line_spacing(line);
+        assert(app_settings_backup_save()==ESP_OK);
+        app_settings_set_book_line_spacing(130);
+        assert(app_settings_backup_restore()==ESP_OK && app_settings_book_line_spacing()==line);
+    }
+    app_settings_set_book_line_spacing(201);
+    assert(app_settings_book_line_spacing()==200);
     app_settings_set_book_line_spacing(130);
     test_home_regions_backup();
     test_device_name_branding();

@@ -60,6 +60,7 @@ typedef enum { UI_GESTURE_SWIPE_L, UI_GESTURE_SWIPE_R, UI_GESTURE_SWIPE_U, UI_GE
 #include "book_shelf_model.h"
 #include "book_file_path.h"
 #include "book_policy.h"
+#include "book_font_size.h"
 #define ESP_OK 0
 #define ESP_FAIL -1
 #define ESP_ERR_NVS_NOT_FOUND -2
@@ -657,7 +658,7 @@ for name in ("shelf_turn_page", "app_book_remote_action", "shelf_page_arrow_rect
 unit += "static unsigned app_settings_system_font_size(void){return 100;}\n"
 from reader_reflow_test_code import reflow_code
 unit += reflow_code("layout", "option_locked")
-for name in ("apply_reader_layout", "reader_ui_extra", "reader_slider_rect", "reader_slider_map", "reader_slider_begin", "reader_slider_move", "reader_slider_commit"):
+for name in ("apply_reader_layout", "reader_ui_extra", "reader_slider_rect", "reader_line_input_for", "reader_slider_map", "reader_slider_begin", "reader_slider_move", "reader_slider_commit"):
     unit += function(name, source.with_name('reader_typography_ui.c') if name in ('reader_ui_extra','reader_slider_rect') else source) + "\n"
 scan_source = source.parents[1] / "book/book_shelf_scan.c"
 manage_source = source.parents[1] / "book/book_shelf_manage.c"

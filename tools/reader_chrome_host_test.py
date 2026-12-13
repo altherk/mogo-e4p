@@ -544,7 +544,7 @@ int main(void){
  char text[4097];for(size_t i=0;i<sizeof(text)-1;++i)text[i]="abcdefghijklmnopqrstuvxyz"[i%25];text[4096]=0;
  const int sizes[]={18,24,36,48,60,72,90};unsigned gained[4]={0};uint8_t fb=0;
  for(unsigned full=0;full<2;++full)for(unsigned size=0;size<sizeof(sizes)/sizeof(sizes[0]);++size)
- for(unsigned line=100;line<=150;line+=10)for(int footer=57;footer<=121;footer+=64)
+ for(unsigned line=100;line<=200;line+=10)for(int footer=57;footer<=121;footer+=64)
  for(unsigned variant=0;variant<4;++variant){
   s_chrome_visible[0]=s_chrome_visible[1]=true;
   int px=sizes[size];statusbar=full;s_chrome_height[1]=footer;s_reader_progress_bar=true;

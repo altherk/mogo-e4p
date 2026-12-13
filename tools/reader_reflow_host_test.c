@@ -262,7 +262,7 @@ int main(void) {
     assert(!reader_reflow_layout(&reflow, 17, next, 130, 25));
     assert(!reader_reflow_layout(&reflow, 91, next, 130, 25));
     assert(!reader_reflow_layout(&reflow, 48, next, 99, 25));
-    assert(!reader_reflow_layout(&reflow, 48, next, 151, 25));
+    assert(!reader_reflow_layout(&reflow, 48, next, 201, 25));
     assert(!reader_reflow_layout(&reflow, 48, next, 130, 1));
     for (int i = 0; i < 4; ++i) {
         int bad[4] = {0}; bad[i] = -1;
@@ -276,7 +276,8 @@ int main(void) {
         reset(); assert(reader_reflow_layout(&reflow, 48, tall, 130, 25));
         assert(margins[2] == 138 && margins[3] == 138 && stored_margins[2] == 138 && stored_margins[3] == 138);
     }
-    for (unsigned line=100; line<=110; ++line) {
+    for (unsigned line=100; line<=200; ++line) {
+        if (line == 130) continue;
         reset(); assert(reader_reflow_layout(&reflow, 48, margins, line, 25));
         assert(stored_line==line && layout_line==(int)line && line_spacing==(int)line);
     }

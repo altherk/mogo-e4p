@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 正文行距改为 0%～100%，每档 10 个百分点，默认仍为 30%。已有设置和预设保留原值。书内注释按实际字身固定增加 20% 行距，不随正文行距变化。/ Body spacing now ranges from 0% to 100% in 10-point steps, with a 30% default. Existing settings and presets retain their values. Footnotes use 20% extra leading based on the font’s em, independently of body spacing.
+
 - 翻到或翻过大幅插图时，图片区域使用完整灰阶刷新，其他区域只更新变化的像素；纯文字翻页不变。/ Entering or leaving a large illustration refreshes its full grayscale region and only changed pixels elsewhere. Text-only turns are unchanged.
 
 ## v1.3.2 · 2026-12-13

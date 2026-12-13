@@ -286,7 +286,8 @@ static void compute_node(re_style_t *s, const re_style_t *start, const re_style_
     if (pref->line_percent) {
         // 正文字号是栅格高度，不一定等于字身。与纯文本共用字身倍率，保留作者的相对字号。
         // Raster height need not equal the em. Match plain-text pitch while respecting relative type sizes.
-        if (pref->body_em && !(tag >= RE_TAG_H1 && tag <= RE_TAG_H6)) {
+        // 注释统一字号时，标题标签同样使用注释字身。/ Size-locked note headings use the same em as the note text.
+        if (pref->body_em && (pref->force_size || !(tag >= RE_TAG_H1 && tag <= RE_TAG_H6))) {
             int px = re_css_pixels(fs, 16, 16, 0, pref->font_px);
             if (px < 1) px = 1;
             int pitch = pref->body_em * pref->line_percent / 100;

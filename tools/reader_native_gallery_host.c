@@ -1676,7 +1676,8 @@ static void assert_native_compat_note(const re_doc_t *doc,const html_text_t *old
     const size_t held=psram;
     assert(note_from_projection(&ui,doc,old,fragment,link,11,W,H,true,false,&fonts,NULL));
     assert(reader_footnote_ui_active(&ui,11) && ui.count);
-    assert(re_css_prefs(re_page_styles(ui.pages[0]))->font_px==43);
+    const re_css_prefs_t *prefs=re_css_prefs(re_page_styles(ui.pages[0]));
+    assert(prefs->font_px==43 && prefs->body_em==ttf_em_px(43) && prefs->line_percent==120);
     reader_footnote_ui_close(&ui);
     assert(psram==held);
 }
@@ -2132,7 +2133,8 @@ static void product_rich_note(const char *dir) {
     // 检查实际分页样式：嵌套小字和作者字号均不覆盖阅读字号，其他样式仍生效。
     // Inspect paginated styles: nested small text and CSS cannot resize the note, but emphasis remains.
     strcpy(notes,"<aside epub:type='footnote' id='n1' style='font-size:60%'>"
-        "<small id='tiny' style='font-size:8px;font-style:italic'>Tiny</small>"
+        "<h3 id='head' style='line-height:3'>Heading</h3>"
+        "<small id='tiny' style='font-size:8px;font-style:italic;line-height:4'>Tiny</small>"
         "<strong id='big' style='font-size:120px'>Big</strong></aside>");
     static const struct { uint16_t reader,expected; } sizes[]={{18,36},{45,41},{48,43},{60,54},{90,56}};
     for (unsigned i=0;i<sizeof(sizes)/sizeof(sizes[0]);++i) {
@@ -2144,6 +2146,11 @@ static void product_rich_note(const char *dir) {
         assert(tiny->value[RE_CSS_FONT_ITALIC] && big->value[RE_CSS_FONT_WEIGHT]>=700);
         assert(re_css_pixels(tiny->value[RE_CSS_FONT_SIZE],16,16,0,0)==sizes[i].expected);
         assert(re_css_pixels(big->value[RE_CSS_FONT_SIZE],16,16,0,0)==sizes[i].expected);
+        const re_style_t *head=re_css_style(styles,re_dom_find_id(target,"head",4));
+        const int px=sizes[i].expected, pitch=ttf_em_px(px)*120/100;
+        assert(re_css_pixels(tiny->value[RE_CSS_LINE_HEIGHT],px,px,px,0)==pitch);
+        assert(re_css_pixels(big->value[RE_CSS_LINE_HEIGHT],px,px,px,0)==pitch);
+        assert(re_css_pixels(head->value[RE_CSS_LINE_HEIGHT],px,px,px,0)==pitch);
         reader_footnote_ui_close(&ui);
     }
     // 十一行能放入旧弹层，但半屏须分页；横屏也按旋转后的高度计算。
@@ -2152,7 +2159,8 @@ static void product_rich_note(const char *dir) {
     for (unsigned rotated=0;rotated<2;++rotated) {
         const int width=rotated?H:W,height=rotated?W:H;
         assert(reader_footnote_ui_open(&ui,&doc,dom,0,0,marker,11,width,height,BOOK_READER_PX_MAX,false,false,&fonts,&io,&landing)==RE_LINK_NOTE);
-        assert(re_css_prefs(re_page_styles(ui.pages[0]))->font_px==56);
+        const re_css_prefs_t *prefs=re_css_prefs(re_page_styles(ui.pages[0]));
+        assert(prefs->font_px==56 && prefs->body_em==ttf_em_px(56) && prefs->line_percent==120);
         assert(ui.count>1 && ui.sheet.height==height/2 && ui.sheet.y+ui.sheet.height==height);
         EpdRect prev=reader_footnote_ui_control(&ui,READER_NOTE_PREVIOUS);
         next=reader_footnote_ui_control(&ui,READER_NOTE_NEXT);

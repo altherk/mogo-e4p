@@ -452,7 +452,7 @@ void book_layout_free(void) {
 }
 
 void book_layout_set_spacing(unsigned line_percent, unsigned paragraph_percent) {
-    s_line_percent = line_percent >= 100 && line_percent <= 200 ? line_percent : 150;
+    s_line_percent = line_percent >= BOOK_READER_LINE_MIN && line_percent <= BOOK_READER_LINE_MAX ? line_percent : 150;
     s_paragraph_percent = paragraph_percent <= 100 ? paragraph_percent : 50;
 }
 void book_layout_set_typography(int tracking_px) {

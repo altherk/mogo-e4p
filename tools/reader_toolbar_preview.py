@@ -259,10 +259,10 @@ static void guide_text_ink(uint8_t *fb){
  const char text[]="pgjy\npgjy";EpdRect body={48,176,588,160};
  uint8_t *reference=malloc(684*1216/2);assert(reference);
  book_layout_set_first_line_indent(0);
- for(unsigned spacing=100;spacing<=150;spacing+=10){
+ for(unsigned spacing=100;spacing<=200;spacing+=10){
   book_layout_set_spacing(spacing,50);assert(book_layout_build_plain(text,strlen(text),body,36,0,false,NULL));
   memset(reference,255,684*1216/2);book_layout_set_reading_line(0);book_layout_draw_page(reference,0,body,36);
-  if(spacing<=110){
+  if(spacing<=110 || spacing==200){
    // 使用真实 1em 作为行距下限；仅在实际字形上下界更高时扩展。
    // Use 1em for minimum line spacing, growing only when actual glyph ink needs room.
    assert(ttf_em_px(48)==33&&ttf_em_ascender_px(48)==29);

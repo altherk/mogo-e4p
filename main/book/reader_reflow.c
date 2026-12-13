@@ -14,7 +14,7 @@ bool reader_reflow_layout(const reader_reflow_t *reflow, int next_px,
                           const int next_margins[READER_REFLOW_MARGINS],
                           uint8_t next_line, uint8_t next_paragraph) {
     if (next_px < BOOK_READER_PX_MIN || next_px > BOOK_READER_PX_MAX ||
-        next_line < 100 || next_line > 150 ||
+        next_line < BOOK_READER_LINE_MIN || next_line > BOOK_READER_LINE_MAX ||
         app_settings_book_paragraph_value(app_settings_book_paragraph_level(next_paragraph)) != next_paragraph)
         return false;
     bool margins_changed = false;
