@@ -257,6 +257,7 @@ bool app_settings_set_quick_layout(const app_quick_layout_t *layout) {
 #define NVS_KEY_READER_PROGRESS "rd_progress"
 #define NVS_KEY_VERTICAL_TURN "rd_vertical"
 #define NVS_KEY_TAP_CONFIG "rd_tap_grid"
+#define NVS_KEY_AUTO_TURN "rd_auto_sec"
 #define NVS_KEY_BLE_TURNER "ble_turn"
 #define NVS_KEY_SHELF_RECENT "shelf_recent"
 #define NVS_KEY_BOOK_LINE "bk_line"
@@ -363,6 +364,7 @@ static bool s_reader_volume_turn;
 static bool s_reader_volume_reverse;
 static bool s_reader_landscape_notice_muted;
 static bool s_reader_shake_turn;
+static uint8_t s_reader_auto_turn_sec = APP_READER_AUTO_TURN_DEFAULT_SEC;
 static bool s_reader_touch_disabled;
 static bool s_reader_statusbar = true;
 static bool s_reader_hide_images;
@@ -423,8 +425,11 @@ bool app_settings_reader_tap_action_valid(app_reader_key_action_t action) {
             action == APP_READER_KEY_TOGGLE_BOOKMARK || action == APP_READER_KEY_SCREENSHOT) &&
         action != APP_READER_KEY_LEGACY_FULLSCREEN;
 }
+static bool reader_auto_turn_valid(uint8_t seconds) {
+    return seconds == 5 || seconds == 10 || seconds == 15 || seconds == 20 || seconds == 30;
+}
 static bool reader_tap_valid(unsigned mode, const uint8_t *actions) {
-    if (mode > APP_READER_TAP_GRID || !actions) return false;
+    if (mode > APP_READER_TAP_SWIPE || !actions) return false;
     for (unsigned i = 0; i < APP_READER_TAP_CELLS; ++i)
         if (!app_settings_reader_tap_action_valid((app_reader_key_action_t)actions[i])) return false;
     return true;
@@ -432,7 +437,7 @@ static bool reader_tap_valid(unsigned mode, const uint8_t *actions) {
 // 先按原字节校验旧存储，再迁移动作；公开设置入口不接纳退役编号。
 // Validate original stored bytes before migration; public setters reject retired IDs.
 static bool reader_tap_stored_valid(unsigned mode, const uint8_t *actions) {
-    if (mode > APP_READER_TAP_GRID || !actions) return false;
+    if (mode > APP_READER_TAP_SWIPE || !actions) return false;
     for (unsigned i = 0; i < APP_READER_TAP_CELLS; ++i)
         if (actions[i] != APP_READER_KEY_LEGACY_FULLSCREEN &&
             !app_settings_reader_tap_action_valid((app_reader_key_action_t)actions[i])) return false;
@@ -827,6 +832,10 @@ void app_settings_init(void) {
     if (nvs_get_u8(h, NVS_KEY_LANDSCAPE_NOTICE, &landscape_notice) == ESP_OK) s_reader_landscape_notice_muted = landscape_notice == 1;
     uint8_t shake_turn = 0;
     if (nvs_get_u8(h, NVS_KEY_SHAKE_TURN, &shake_turn) == ESP_OK) s_reader_shake_turn = shake_turn == 1;
+    uint8_t auto_turn_sec = APP_READER_AUTO_TURN_DEFAULT_SEC;
+    s_reader_auto_turn_sec = (nvs_get_u8(h, NVS_KEY_AUTO_TURN, &auto_turn_sec) == ESP_OK &&
+                              reader_auto_turn_valid(auto_turn_sec))
+        ? auto_turn_sec : APP_READER_AUTO_TURN_DEFAULT_SEC;
     // 状态栏显隐：新键优先；老固件只有沉浸位，沉浸=1 迁移为隐藏，两键皆无则默认显示。
     // Status visibility prefers the new key; firmwares before it only had the immersive bit,
     // where 1 meant hidden. With neither key present the bar defaults to shown.
@@ -1692,6 +1701,15 @@ void app_settings_set_reader_shake_turn(bool on) {
     if (s_reader_shake_turn == on) return;
     s_reader_shake_turn = on;
     nvs_put_u8(NVS_KEY_SHAKE_TURN, on ? 1 : 0);
+}
+uint8_t app_settings_reader_auto_turn_sec(void) { return s_reader_auto_turn_sec; }
+bool app_settings_set_reader_auto_turn_sec(uint8_t seconds) {
+    if (!reader_auto_turn_valid(seconds)) return false;
+    if (seconds != s_reader_auto_turn_sec &&
+        preference_save_u8(NVS_KEY_AUTO_TURN, seconds) != ESP_OK)
+        return false;
+    s_reader_auto_turn_sec = seconds;
+    return true;
 }
 bool app_settings_reader_statusbar(void) { return s_reader_statusbar; }
 bool app_settings_reader_touch_disabled(void) { return s_reader_touch_disabled; }
@@ -2741,8 +2759,10 @@ static bool backup_home_valid(const settings_backup_home_t *v) {
 static unsigned backup_version(const settings_backup_v1_t *backup) {
     if (memcmp(backup->magic, "PICOSET", 7)) return 0;
     unsigned char c = backup->magic[7];
-    // v62 追加正文黑度与反码。/ V62 adds the text contrast flag and its complement.
+    // v62 追加正文黑度与反码；v63 追加自动翻页间隔秒数与反码。
+    // V62 adds the text contrast flag and complement; V63 adds the auto-turn interval and complement.
     if (c == '+') return 62;
+    if (c == ',') return 63;
     // W 追加 v32 信息栏高度；X 追加 v33 首页布局；Y 追加 v34 进度条显隐；Z 追加 v35 书内样式。
     // W appends v32 bar heights; X appends v33 Home regions; Y appends v34 progress visibility; Z appends v35 book styles.
     // a/b/c/d追加禁触、票根背景、日历子样式与九宫格；e允许时钟，f在阅读线低两位保存样式、bit2保存跟随正文，无新尾块。
@@ -2959,7 +2979,7 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     // v42：追加移动网络开关及业务路由；v43 追加页眉页脚独立显隐。
     // V42 appends cellular and business-route settings; V43 appends independent chrome visibility.
     // v50 仅备份目录显示偏好，不恢复书籍文件布局。/ V50 backs up folder preferences, never file placement.
-    memcpy(backup.magic, portable_format ? "PICOSET+" : "PICOSETl", sizeof(backup.magic));
+    memcpy(backup.magic, portable_format ? "PICOSET," : "PICOSETl", sizeof(backup.magic));
     uint8_t *f = backup.flags;
     f[BK_SLEEP] = s_sleep;
     f[BK_PICKUP] = s_pickup_wake;
@@ -3238,6 +3258,10 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
         const uint8_t ink[2] = {s_book_text_ink, (uint8_t)~(uint8_t)s_book_text_ink};
         ok = fwrite(ink, 1, sizeof(ink), file) == sizeof(ink);
     }
+    if (ok && portable_format) {
+        const uint8_t auto_turn[2] = {s_reader_auto_turn_sec, (uint8_t)~s_reader_auto_turn_sec};
+        ok = fwrite(auto_turn, 1, sizeof(auto_turn), file) == sizeof(auto_turn);
+    }
     esp_err_t failure = ESP_FAIL;
     if (ok && portable_format) {
         esp_err_t journal = app_reading_journal_backup_write(file);
@@ -3358,7 +3382,7 @@ static bool restore_boot_default(const restore_setting_t *item) {
         {NVS_KEY_TOUCH_DISABLED,0}, {NVS_KEY_HOLD_ACTION,APP_READER_KEY_HOME}, {NVS_KEY_DOUBLE_ACTION,APP_READER_KEY_NONE},
         {NVS_KEY_SLEEP,APP_SLEEP_DEEP}, {NVS_KEY_SHUTDOWN_MODE,APP_SHUTDOWN_LIGHT}, {NVS_KEY_AUTO_LOCK,5},
         {NVS_KEY_BLE_TURNER,0}, {NVS_KEY_HOLD_REFRESH,0}, {NVS_KEY_VERTICAL_TURN,0}, {NVS_KEY_VOLUME_TURN,0},
-        {NVS_KEY_VOLUME_REVERSE,0}, {NVS_KEY_LANDSCAPE_NOTICE,0}, {NVS_KEY_SHAKE_TURN,0},
+        {NVS_KEY_VOLUME_REVERSE,0}, {NVS_KEY_LANDSCAPE_NOTICE,0}, {NVS_KEY_SHAKE_TURN,0}, {NVS_KEY_AUTO_TURN,APP_READER_AUTO_TURN_DEFAULT_SEC},
         {NVS_KEY_CHROME_HEADER_H,APP_READER_HEADER_HEIGHT_DEFAULT}, {NVS_KEY_CHROME_FOOTER_H,APP_READER_FOOTER_HEIGHT_DEFAULT},
         {NVS_KEY_READER_PROGRESS,1}, {NVS_KEY_UP_ACTION,APP_READER_KEY_NONE}, {NVS_KEY_BOOK_FONTS,1}, {NVS_KEY_BOOK_VERTICAL,0},
         {NVS_KEY_BOOK_STYLES,1}, {NVS_KEY_BOOK_TEXT_INK,1}, {NVS_KEY_TICKET_BACKGROUND,APP_TICKET_BACKGROUND_TRANSPARENT}, {NVS_KEY_TOUCH_HAPTIC,1}, {NVS_KEY_HAPTIC_LEVEL,APP_HAPTIC_WEAK},
@@ -3654,6 +3678,9 @@ esp_err_t app_settings_backup_restore(void) {
     uint8_t ink[2];
     if (ok && version >= 62) ok = fread(ink, 1, sizeof(ink), file) == sizeof(ink) &&
         ink[0] <= 1 && (ink[0] ^ ink[1]) == 255;
+    uint8_t auto_turn[2] = {APP_READER_AUTO_TURN_DEFAULT_SEC, (uint8_t)~(uint8_t)APP_READER_AUTO_TURN_DEFAULT_SEC};
+    if (ok && version >= 63) ok = fread(auto_turn, 1, sizeof(auto_turn), file) == sizeof(auto_turn) &&
+        reader_auto_turn_valid(auto_turn[0]) && (auto_turn[0] ^ auto_turn[1]) == 255;
     bool needs_volume = false;
     long user_data_position = -1;
     if (ok && version >= 48) {
@@ -3851,6 +3878,7 @@ esp_err_t app_settings_backup_restore(void) {
     if (err == ESP_OK && version >= 58) err = PLAN_U8(NVS_KEY_SHELF_PROGRESS, shelf_progress[0]);
     if (err == ESP_OK && version >= 60) err = PLAN_U8("stats_style", stats_style[0]);
     if (err == ESP_OK && version >= 62) err = PLAN_U8(NVS_KEY_BOOK_TEXT_INK, ink[0]);
+    if (err == ESP_OK && version >= 63) err = PLAN_U8(NVS_KEY_AUTO_TURN, auto_turn[0]);
     if (err == ESP_OK && version >= 61) err = PLAN_U8(NVS_KEY_LOCK_ART_FAST, art_fast[0]);
     if (err == ESP_OK && version >= 61) err = PLAN_U8(NVS_KEY_OFF_ART_FAST, art_fast[2]);
     if (err == ESP_OK && version >= 53) err = PLAN_U8(NVS_KEY_VOLUME_REVERSE, (reader_flags[0] & 1u) != 0);
@@ -3924,6 +3952,7 @@ esp_err_t app_settings_backup_restore(void) {
     if (version >= 58) s_shelf_progress = shelf_progress[0];
     if (version >= 60) app_home_stats_style_apply(stats_style[0]);
     if (version >= 62) s_book_text_ink = ink[0] != 0;
+    if (version >= 63) s_reader_auto_turn_sec = auto_turn[0];
     if (version >= 61) {
         s_lock_art_fast = art_fast[0];
         s_off_art_fast = art_fast[2];

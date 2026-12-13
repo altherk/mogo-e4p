@@ -17,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # 分组设置三页与翻页模式的绘制基准。/ Drawing baseline for three grouped settings pages and turn mode.
 LEGACY_EXPECTED = 'e7505b2b4d4f68496928912eb860e0f127fe3b926351886d3f3bbb6a3e116625'
 LEGACY_LAYOUT_EXPECTED = 'f4cd5f17b9dff9276e437339aa958bccb80b22b7bc93c025f04ecc6b15475bea'
-EXPECTED = '1ca2925f5a23d4f6ebd7d9ee02049731be7c5fca43fe23433bb80dee244a7d5b'
-LAYOUT_EXPECTED = '2bd1e344f8dc695c9ff01f7cd57394bce2ba877c84607883e29582b4f779f0b2'
+EXPECTED = '156af3ee5bfc16b1deaf5eb64ae1fd5a8fc711a5e8aa5df7b8e9601689028166'
+LAYOUT_EXPECTED = '1e1953fe85d79746b6b45b2d6c248cccfa09cc8453e9a23af4c0b72bc310c2f1'
 
 
 def main():

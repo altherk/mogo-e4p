@@ -27,13 +27,13 @@ static void current_actions(uint8_t *actions) {
 }
 
 reader_tap_control_t reader_controls_turn_tap(EpdRect back,uint16_t x,uint16_t y) {
-    if (y<270) return READER_TAP_CONTROL_CLOSE;
+    if (y<UI_READER_TURN_SHEET_TOP) return READER_TAP_CONTROL_CLOSE;
     if (ui_rect_hit(back,x,y)) return READER_TAP_CONTROL_PARENT;
     if (ui_rect_hit(ui_reader_turn_shake_rect(),x,y)) {
         app_settings_set_reader_shake_turn(!app_settings_reader_shake_turn());
         return READER_TAP_CONTROL_REDRAW;
     }
-    for (unsigned mode=0;mode<3;++mode) {
+    for (unsigned mode=0;mode<UI_READER_TURN_MODE_COUNT;++mode) {
         if (!ui_rect_hit(ui_reader_turn_mode_rect(mode),x,y)) continue;
         if (mode==APP_READER_TAP_GRID) {
             current_actions(s_grid.actions);

@@ -5,6 +5,10 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 阅读「设置 → 操作」新增「自动翻页」，支持 5/10/15/20/30 秒自动向后翻页；记忆间隔秒数，退出阅读、锁屏或翻到末页自动停止，手动翻页重置倒计时，打开面板/划词时暂停。/ Reader Settings → Input adds Auto Page Turn with 5/10/15/20/30-second intervals; remembers the interval, stops on exit, lock or end of book, resets on manual turns and pauses for overlays or selection.
+
+- 「翻页模式」新增「滑动翻页」，开启后轻点正文不再翻页（保留脚注与内链点击），仅通过四向滑动翻页（左→右、上→下为上一页，右→左、下→上为下一页），底部上滑工具栏及按键/蓝牙/自动翻页保持原规则。/ Page Turn Mode adds Swipe Only: body taps no longer turn pages (links/notes stay clickable), four-way swipes turn back on right/down and forward on left/up, while bottom-edge tools and key/BLE/auto turns keep their behavior.
+
 - 正文行距改为 0%～100%，每档 10 个百分点，默认仍为 30%。已有设置和预设保留原值。书内注释按实际字身固定增加 20% 行距，不随正文行距变化。/ Body spacing now ranges from 0% to 100% in 10-point steps, with a 30% default. Existing settings and presets retain their values. Footnotes use 20% extra leading based on the font’s em, independently of body spacing.
 
 - 翻到或翻过大幅插图时，图片区域使用完整灰阶刷新，其他区域只更新变化的像素；纯文字翻页不变。/ Entering or leaving a large illustration refreshes its full grayscale region and only changed pixels elsewhere. Text-only turns are unchanged.

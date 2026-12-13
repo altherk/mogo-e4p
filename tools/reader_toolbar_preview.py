@@ -99,8 +99,15 @@ static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=
 static unsigned app_settings_reader_full_pages(void){return 10;}
 static bool app_settings_reader_turn_effect(void){return false;}
 static bool app_settings_reader_vertical_turn(void){return false;}
-static unsigned app_settings_reader_tap_mode(void){return app_settings_reader_vertical_turn()?1:0;}
-#define APP_READER_TAP_GRID 2
+typedef enum {
+    APP_READER_TAP_HORIZONTAL,
+    APP_READER_TAP_VERTICAL,
+    APP_READER_TAP_GRID,
+    APP_READER_TAP_SWIPE,
+} app_reader_tap_mode_t;
+static app_reader_tap_mode_t app_settings_reader_tap_mode(void){return app_settings_reader_vertical_turn()?APP_READER_TAP_VERTICAL:APP_READER_TAP_HORIZONTAL;}
+static bool reader_auto_turn_active(void){return false;}
+static uint8_t app_settings_reader_auto_turn_sec(void){return 10;}
 
 static bool app_settings_reader_statusbar(void){return true;}
 static bool reader_night_active(void){return false;}
@@ -184,7 +191,7 @@ static bool app_settings_reader_volume_reverse(void){return false;}
     code += host.function('draw_key_settings', BOOK) + '\n' + host.function('draw_key_picker', BOOK) + '\n'
     # 只模拟预览未覆盖的子面板；展示的面板使用实际绘制。/ Stub only leaf sheets outside this preview; rendered sheets use production paint.
     for name in ('draw_layout_settings', 'draw_font_picker',
-                 'draw_reader_stats', 'draw_reader_bookmarks', 'draw_reader_highlights', 'draw_reader_stats_recent', 'draw_turn_settings',
+                 'draw_reader_stats', 'draw_reader_bookmarks', 'draw_reader_highlights', 'draw_reader_stats_recent', 'draw_turn_settings', 'draw_auto_turn_settings',
                  'draw_tap_grid', 'draw_chrome_settings', 'draw_chrome_picker',
                  'draw_title_style_picker', 'draw_note_sheet', 'draw_reader_background_sheet', 'draw_reader_presets_sheet'):
         code += f'static void {name}(uint8_t *fb){{(void)fb;}}\n'

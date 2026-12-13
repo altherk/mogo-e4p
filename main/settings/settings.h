@@ -296,6 +296,11 @@ bool app_settings_set_reader_landscape_notice_muted(bool muted);
 /// Shake the reader body horizontally to turn: left goes back, right forward; off by default.
 bool app_settings_reader_shake_turn(void);
 void app_settings_set_reader_shake_turn(bool on);
+/// 阅读自动翻页间隔秒数（5/10/15/20/30，默认 10 秒）；启停状态仅本次阅读有效，退出阅读或锁屏自动停止。
+/// Reader auto-turn interval in seconds (5/10/15/20/30, default 10); active state is session-only and stops on exit or lock.
+#define APP_READER_AUTO_TURN_DEFAULT_SEC 10
+uint8_t app_settings_reader_auto_turn_sec(void);
+bool app_settings_set_reader_auto_turn_sec(uint8_t seconds);
 /// 阅读页关闭屏幕触摸，保留底部三键；默认关闭，开启须已有触摸开关快捷键。
 /// Disable reader screen touch while retaining the panel keys; off by default and requires a touch-toggle binding.
 bool app_settings_reader_touch_disabled(void);
@@ -377,6 +382,7 @@ typedef enum {
     APP_READER_TAP_HORIZONTAL,
     APP_READER_TAP_VERTICAL,
     APP_READER_TAP_GRID,
+    APP_READER_TAP_SWIPE,
 } app_reader_tap_mode_t;
 #define APP_READER_TAP_CELLS 9
 app_reader_tap_mode_t app_settings_reader_tap_mode(void);

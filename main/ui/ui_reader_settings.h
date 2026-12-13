@@ -17,6 +17,12 @@ typedef enum {
     UI_READER_SETTINGS_GROUP_COUNT,
 } ui_reader_settings_group_t;
 
+#define UI_READER_SETTINGS_COUNT 9
+#define UI_READER_TURN_SHEET_TOP 190
+#define UI_READER_TURN_MODE_COUNT 4
+#define UI_READER_AUTO_TURN_SHEET_TOP 640
+#define UI_READER_AUTO_TURN_OPTION_COUNT 5
+
 typedef struct {
     unsigned system_font_size; ///< 界面字号百分比 / UI font percentage
     unsigned full_pages; ///< 自动全刷间隔，零为不强制 / Full-refresh interval, zero disables forcing
@@ -28,6 +34,9 @@ typedef struct {
     ui_reader_settings_group_t group; ///< 当前设置分组 / Visible settings group
     bool grid_tap; ///< 九宫格点按 / Custom grid taps
     bool night_locked; ///< 锁定翻页效果 / Lock the turn effect
+    bool swipe_turn; ///< 仅滑动翻页 / Swipe-only page turns
+    bool auto_turn_on; ///< 自动翻页运行中 / Auto page turn active
+    uint8_t auto_turn_sec; ///< 自动翻页间隔秒数 / Auto page turn interval in seconds
 } ui_reader_settings_values_t;
 
 typedef enum {
@@ -47,7 +56,7 @@ EpdRect ui_book_display_rect(unsigned scale, int row);
 /// 只绘制子页开关与说明，夜间锁定插图。/ Paint switches and details only; lock illustration visibility at night.
 void ui_book_display_draw(uint8_t *fb, unsigned scale, const bool values[UI_BOOK_DISPLAY_COUNT], bool night);
 
-/// 八项设置所属分组；无效索引返回 GROUP_COUNT。/ Group for each setting; invalid indices return GROUP_COUNT.
+/// 九项设置所属分组；无效索引返回 GROUP_COUNT。/ Group for each setting; invalid indices return GROUP_COUNT.
 ui_reader_settings_group_t ui_reader_settings_group(int index);
 /// 分组页签共用绘制和命中矩形。/ Shared tab painting and hit bounds.
 EpdRect ui_reader_settings_tab_rect(unsigned system_font_size, int index);
@@ -63,3 +72,8 @@ void ui_reader_settings_draw(uint8_t *fb, const ui_reader_settings_values_t *val
 EpdRect ui_reader_turn_mode_rect(unsigned mode);
 EpdRect ui_reader_turn_shake_rect(void);
 void ui_reader_turn_settings_draw(uint8_t *fb, unsigned mode, bool shake);
+/// 自动翻页子面板几何与只读绘制；调用方先画面板壳和左上返回。/ Auto-turn sheet geometry and read-only painting after the shell and top-left Back.
+EpdRect ui_reader_auto_turn_toggle_rect(void);
+EpdRect ui_reader_auto_turn_option_rect(unsigned index);
+uint8_t ui_reader_auto_turn_option_sec(unsigned index);
+void ui_reader_auto_turn_settings_draw(uint8_t *fb, bool active, uint8_t seconds);

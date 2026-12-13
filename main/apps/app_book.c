@@ -384,6 +384,7 @@ typedef enum {
     READER_PANEL_REFRESH_SETTINGS,
     READER_PANEL_BOOK_DISPLAY,
     READER_PANEL_TURN_SETTINGS,
+    READER_PANEL_AUTO_TURN_SETTINGS,
     READER_PANEL_TAP_GRID,
     READER_PANEL_KEY_SETTINGS,
     READER_PANEL_KEY_PICKER,
@@ -663,6 +664,36 @@ static unsigned s_du_count;
 static EpdRect s_du_area;
 
 static ui_reader_settings_group_t s_reader_settings_group;
+typedef struct {
+    bool active;
+    int64_t next_ms;
+    int64_t last_tick_ms;
+} reader_auto_turn_t;
+static reader_auto_turn_t s_auto_turn;
+static bool reader_auto_turn_active(void) { return s_auto_turn.active; }
+static void reader_auto_turn_reset(void) { s_auto_turn.next_ms = 0; s_auto_turn.last_tick_ms = 0; }
+static void reader_auto_turn_stop(void) { s_auto_turn = (reader_auto_turn_t){0}; }
+// 暂停或被系统覆盖层打断后重新起算整段间隔，不把刷新或弹层停留计入倒计时。
+// Re-arm a full interval after pauses or system overlays so refresh and overlay time never cut it short.
+static bool reader_auto_turn_step(reader_auto_turn_t *state, int64_t now_ms, uint8_t interval_sec, bool eligible) {
+    if (!state->active || !eligible) {
+        state->next_ms = 0;
+        state->last_tick_ms = 0;
+        return false;
+    }
+    int64_t interval_ms = (int64_t)(interval_sec ? interval_sec : APP_READER_AUTO_TURN_DEFAULT_SEC) * 1000;
+    if (!state->next_ms || state->last_tick_ms <= 0 || now_ms < state->last_tick_ms ||
+        now_ms - state->last_tick_ms > 1000) {
+        state->next_ms = now_ms + interval_ms;
+        state->last_tick_ms = now_ms;
+        return false;
+    }
+    state->last_tick_ms = now_ms;
+    if (now_ms < state->next_ms) return false;
+    state->next_ms = 0;
+    state->last_tick_ms = 0;
+    return true;
+}
 static app_back_result_t book_edge_back(app_ctx_t *ctx);
 static app_redraw_t reader_presets_dispatch(app_ctx_t *ctx, reader_presets_input_t input);
 static app_redraw_t reader_key_action(app_ctx_t *ctx, app_reader_key_action_t action);
@@ -2326,25 +2357,35 @@ static void draw_reading_settings(uint8_t* fb) {
     draw_sheet(fb, reading_settings_top(), "阅读设置");
     draw_sheet_back(fb, reading_settings_top());
     const bool night_locked = reader_night_active();
+    const app_reader_tap_mode_t tap_mode = app_settings_reader_tap_mode();
     const ui_reader_settings_values_t values = {
         .system_font_size = app_settings_system_font_size(),
         .full_pages = app_settings_reader_full_pages(),
         .turn_effect = !night_locked && app_settings_reader_turn_effect(),
         .night_locked = night_locked,
-        .vertical_turn = app_settings_reader_vertical_turn(),
-        .grid_tap = app_settings_reader_tap_mode() == APP_READER_TAP_GRID,
+        .vertical_turn = tap_mode == APP_READER_TAP_VERTICAL,
+        .grid_tap = tap_mode == APP_READER_TAP_GRID,
+        .swipe_turn = tap_mode == APP_READER_TAP_SWIPE,
         .statusbar = app_settings_reader_statusbar(),
         .vertical_text = app_settings_book_vertical(),
         .touch_disabled = app_settings_reader_touch_disabled(),
+        .auto_turn_on = reader_auto_turn_active(),
+        .auto_turn_sec = app_settings_reader_auto_turn_sec(),
         .group = s_reader_settings_group,
     };
     ui_reader_settings_draw(fb, &values);
 }
 
 static void draw_turn_settings(uint8_t *fb) {
-    draw_sheet(fb, 270, "翻页模式");
-    draw_sheet_back(fb, 270);
+    draw_sheet(fb, UI_READER_TURN_SHEET_TOP, "翻页模式");
+    draw_sheet_back(fb, UI_READER_TURN_SHEET_TOP);
     ui_reader_turn_settings_draw(fb, app_settings_reader_tap_mode(), app_settings_reader_shake_turn());
+}
+
+static void draw_auto_turn_settings(uint8_t *fb) {
+    draw_sheet(fb, UI_READER_AUTO_TURN_SHEET_TOP, "自动翻页");
+    draw_sheet_back(fb, UI_READER_AUTO_TURN_SHEET_TOP);
+    ui_reader_auto_turn_settings_draw(fb, reader_auto_turn_active(), app_settings_reader_auto_turn_sec());
 }
 
 static void draw_tap_grid(uint8_t *fb) {
@@ -2584,6 +2625,7 @@ static void draw_reader_panel(uint8_t* fb) {
     else if (s_reader_panel == READER_PANEL_REFRESH_SETTINGS) draw_reading_settings(fb);
     else if (s_reader_panel == READER_PANEL_BOOK_DISPLAY) draw_book_display(fb);
     else if (s_reader_panel == READER_PANEL_TURN_SETTINGS) draw_turn_settings(fb);
+    else if (s_reader_panel == READER_PANEL_AUTO_TURN_SETTINGS) draw_auto_turn_settings(fb);
     else if (s_reader_panel == READER_PANEL_TAP_GRID) draw_tap_grid(fb);
     else if (s_reader_panel == READER_PANEL_KEY_SETTINGS) draw_key_settings(fb);
     else if (s_reader_panel == READER_PANEL_KEY_PICKER) draw_key_picker(fb);
@@ -3477,6 +3519,7 @@ static void free_book(void) {
     }
     e0470_page_turn_release();
     s_water_turn_pending = false;
+    reader_auto_turn_stop();
     s_reader_notice[0] = 0;
     s_landscape_notice_open = s_landscape_notice_mute = false;
     s_reader_turn_pending = s_reader_text_frame = s_reader_stable_frame = false;
@@ -4939,6 +4982,7 @@ static esp_err_t reader_turn_slice(void *context,size_t chapter,uint32_t range,b
 static EXT_RAM_BSS_ATTR reader_jump_origin_t s_turn_origin;
 static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     s_excerpt_forward = false;
+    reader_auto_turn_reset();
     if (s_dictionary_selection.active) return dictionary_dismiss();
 #if CONFIG_READER_PERF
     reader_perf_request("turn");
@@ -5945,6 +5989,8 @@ static app_redraw_t reading_settings_action(app_ctx_t *ctx, uint16_t x, uint16_t
         reader_style_chrome_begin();
     } else if (ui_rect_hit(reading_setting_rect(7), x, y)) {
         return reader_toggle_touch(ctx);
+    } else if (ui_rect_hit(reading_setting_rect(8), x, y)) {
+        s_reader_panel = READER_PANEL_AUTO_TURN_SETTINGS;
     } else if (ui_rect_hit(reading_setting_rect(4), x, y)) {
         return apply_reader_option(ctx, 0);
     } else if (ui_rect_hit(reading_setting_rect(6), x, y)) {
@@ -5964,7 +6010,7 @@ static app_redraw_t reader_tap_grid_action(app_ctx_t *ctx,uint16_t x,uint16_t y)
 }
 
 static app_redraw_t reader_turn_settings_action(app_ctx_t *ctx,uint16_t x,uint16_t y) {
-    switch (reader_controls_turn_tap(reader_sheet_back_rect(270),x,y)) {
+    switch (reader_controls_turn_tap(reader_sheet_back_rect(UI_READER_TURN_SHEET_TOP),x,y)) {
     case READER_TAP_CONTROL_MISS: return APP_REDRAW_NONE;
     case READER_TAP_CONTROL_CLOSE: s_reader_panel=READER_PANEL_NONE; break;
     case READER_TAP_CONTROL_PARENT: s_reader_panel=READER_PANEL_REFRESH_SETTINGS; break;
@@ -5974,6 +6020,33 @@ static app_redraw_t reader_turn_settings_action(app_ctx_t *ctx,uint16_t x,uint16
         s_reader_notice_until=ctx->now_ms+2000;
         break;
     case READER_TAP_CONTROL_REDRAW: break;
+    }
+    invalidate_prep();
+    return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t reader_auto_turn_settings_action(app_ctx_t *ctx, uint16_t x, uint16_t y) {
+    if (y < UI_READER_AUTO_TURN_SHEET_TOP) {
+        s_reader_panel = READER_PANEL_NONE;
+    } else if (ui_rect_hit(reader_sheet_back_rect(UI_READER_AUTO_TURN_SHEET_TOP), x, y)) {
+        s_reader_panel = READER_PANEL_REFRESH_SETTINGS;
+    } else if (ui_rect_hit(ui_reader_auto_turn_toggle_rect(), x, y)) {
+        s_auto_turn.active = !s_auto_turn.active;
+        reader_auto_turn_reset();
+    } else {
+        bool matched = false;
+        for (unsigned i = 0; i < UI_READER_AUTO_TURN_OPTION_COUNT; ++i) {
+            if (!ui_rect_hit(ui_reader_auto_turn_option_rect(i), x, y)) continue;
+            matched = true;
+            if (!app_settings_set_reader_auto_turn_sec(ui_reader_auto_turn_option_sec(i))) {
+                copy_text(s_reader_notice, sizeof(s_reader_notice), "设置未保存，请重试");
+                s_reader_notice_until = ctx->now_ms + 2000;
+            } else {
+                reader_auto_turn_reset();
+            }
+            break;
+        }
+        if (!matched) return APP_REDRAW_NONE;
     }
     invalidate_prep();
     return APP_REDRAW_PAGE;
@@ -6223,6 +6296,7 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         return APP_REDRAW_PAGE;
     }
     if (s_reader_panel == READER_PANEL_TURN_SETTINGS) return reader_turn_settings_action(ctx, x, y);
+    if (s_reader_panel == READER_PANEL_AUTO_TURN_SETTINGS) return reader_auto_turn_settings_action(ctx, x, y);
     if (s_reader_panel == READER_PANEL_TAP_GRID) return reader_tap_grid_action(ctx, x, y);
     if (s_reader_panel == READER_PANEL_WEIGHT_SETTINGS) {
         if (y < 580 || ui_rect_hit(reader_sheet_back_rect(580), x, y)) {
@@ -7025,12 +7099,16 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
         int link = book_layout_link_at(s_reader_session.position.page, x, y);
         if (link >= 0 && note_open_link(link)) return APP_REDRAW_PAGE;
 #endif
+        // 仅滑动翻页模式下轻点正文不翻页也不呼出工具栏（保留上方脚注与内链点击）。
+        // In swipe-only mode, body taps neither turn pages nor open tools while retaining links/notes above.
+        const app_reader_tap_mode_t tap_mode = app_settings_reader_tap_mode();
+        if (tap_mode == APP_READER_TAP_SWIPE) return APP_REDRAW_NONE;
         // 可见页眉和页脚不翻页；隐藏页眉时，九格首行也接收状态栏上的轻点。
         // Visible headers and footers stay inert; without a header, first-row grid taps include the status bar.
         // 左右留白投到最近的正文边缘，九格上下留白投到首尾行；插图沿用整图热区。
         // Project side margins onto the nearest body edge and vertical margins into the first/last grid rows; illustrations retain their image area.
         EpdRect tap_area = body_rect();
-        bool grid_tap = app_settings_reader_tap_mode() == APP_READER_TAP_GRID;
+        bool grid_tap = tap_mode == APP_READER_TAP_GRID;
         if (!grid_tap && reader_image_slots(s_reader_session.position.page)) tap_area = ui_rect_union(tap_area, book_layout_image_rect());
         int tap_y = grid_tap ? book_reader_grid_tap_y_in_area(tap_area, reader_grid_tap_area(), y) : y;
         int tap_x = book_reader_tap_x(tap_area, READER_WIDTH, x, tap_y);
@@ -7188,6 +7266,7 @@ static void on_enter(app_ctx_t* ctx) {
     // Transfer has stopped and joined HTTP; safely unregister only invalidated paths.
     pending_drop_invalidated();
     s_reader_panel = READER_PANEL_NONE;
+    reader_auto_turn_stop();
     s_landscape_notice_open = s_landscape_notice_mute = false;
     s_reader_slider = -1;
     s_clear_confirm = s_batch_confirm = false;
@@ -7307,6 +7386,7 @@ static void book_on_media_lost(app_ctx_t* ctx) {
     invalidate_covers();
     ctx->leaf = 0;
     s_reader_panel = READER_PANEL_NONE;
+    reader_auto_turn_stop();
     s_landscape_notice_open = s_landscape_notice_mute = false;
     s_reader_slider = -1;
     s_clear_confirm = s_batch_confirm = false;
@@ -7500,6 +7580,16 @@ static int reader_swipe_direction(ui_gesture_type_t type, bool vertical) {
     else if (type == UI_GESTURE_SWIPE_R || (vertical && type == UI_GESTURE_SWIPE_D)) direction = -1;
     if (direction && !vertical && app_settings_book_vertical()) direction = -direction;
     return direction;
+}
+// 滑动翻页模式固定四向：右滑/下滑上一页，左滑/上滑下一页，不受竖排正文反转影响。
+// Swipe-only mode fixes all four directions: right/down go back, left/up advance, independent of vertical text.
+static int reader_swipe_turn_direction(ui_gesture_type_t type, app_reader_tap_mode_t mode) {
+    if (mode == APP_READER_TAP_SWIPE) {
+        if (type == UI_GESTURE_SWIPE_L || type == UI_GESTURE_SWIPE_U) return 1;
+        if (type == UI_GESTURE_SWIPE_R || type == UI_GESTURE_SWIPE_D) return -1;
+        return 0;
+    }
+    return reader_swipe_direction(type, mode == APP_READER_TAP_VERTICAL);
 }
 
 static app_redraw_t reader_style_scroll_present(app_ctx_t *ctx,EpdRect dirty) {
@@ -7809,12 +7899,14 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
     }
     if (!s_clear_confirm && !s_scan_pending) {
         if (s_view == READING && (!s_toolbar || (s_reader_panel == READER_PANEL_TOOLS && ev->y0 < READER_BAR_TOP &&
-                !ui_rect_hit(reader_chapter_bar_rect(), ev->x0, ev->y0))) &&
-            book_reader_tap_x(body_rect(), READER_WIDTH, ev->x0,
-                app_settings_reader_tap_mode() == APP_READER_TAP_GRID ?
-                    book_reader_grid_tap_y_in_area(body_rect(), reader_area(), ev->y0) : ev->y0) >= 0) {
-            int direction = reader_swipe_direction(ev->type, app_settings_reader_vertical_turn());
-            if (direction) { ctx->user_activity = true; return turn_page(ctx, direction); }
+                !ui_rect_hit(reader_chapter_bar_rect(), ev->x0, ev->y0)))) {
+            const app_reader_tap_mode_t tap_mode = app_settings_reader_tap_mode();
+            const int swipe_y = (tap_mode == APP_READER_TAP_GRID || tap_mode == APP_READER_TAP_SWIPE)
+                ? book_reader_grid_tap_y_in_area(body_rect(), reader_area(), ev->y0) : ev->y0;
+            if (book_reader_tap_x(body_rect(), READER_WIDTH, ev->x0, swipe_y) >= 0) {
+                int direction = reader_swipe_turn_direction(ev->type, tap_mode);
+                if (direction) { ctx->user_activity = true; return turn_page(ctx, direction); }
+            }
         } else if (s_view == SHELF && (ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R)) {
             app_redraw_t result = shelf_turn_page(ctx, ev->type == UI_GESTURE_SWIPE_L ? 1 : -1);
             if (result != APP_REDRAW_NONE) return result;
@@ -8113,6 +8205,36 @@ static app_redraw_t reader_shake_tick(app_ctx_t *ctx) {
     s_stats_activity_ms=ctx->now_ms;
     return turn_page(ctx,action.turn);
 }
+static app_redraw_t reader_auto_turn_tick(app_ctx_t *ctx) {
+    const bool eligible = app_book_reader_body_visible() && !s_dictionary_selection.active &&
+        !s_dictionary_view.open && !(ctx->touch && ctx->touch->touched) && s_reader_slider < 0;
+    if (!reader_auto_turn_step(&s_auto_turn, ctx->now_ms, app_settings_reader_auto_turn_sec(), eligible))
+        return APP_REDRAW_NONE;
+    const size_t before_chapter = s_reader_session.position.chapter;
+    const size_t before_page = s_reader_session.position.page;
+    uint32_t before_slice = UINT32_MAX;
+    const bool before_sliced = book_layout_slice_info(&before_slice, NULL, NULL);
+    s_stats_activity_ms = ctx->now_ms;
+    app_redraw_t redraw = turn_page(ctx, 1);
+    uint32_t after_slice = UINT32_MAX;
+    const bool after_sliced = book_layout_slice_info(&after_slice, NULL, NULL);
+    const bool stayed = s_view == READING && s_text &&
+        s_reader_session.position.chapter == before_chapter &&
+        s_reader_session.position.page == before_page &&
+        before_sliced == after_sliced && (!before_sliced || before_slice == after_slice);
+    if (s_view != READING || !s_text) {
+        reader_auto_turn_stop();
+        return redraw;
+    }
+    if (stayed && !s_reader_controller.hidden.direction) {
+        reader_auto_turn_stop();
+        copy_text(s_reader_notice, sizeof(s_reader_notice), "已到末页，自动翻页已停止");
+        s_reader_notice_until = ctx->now_ms + 2200;
+        invalidate_prep();
+        return APP_REDRAW_PAGE;
+    }
+    return redraw;
+}
 // 读取状态跟书走，不在 tick 之间保存行号；翻页或重排时重新取可见条目。
 // Stage results on books, not row numbers between ticks: paging or sorting changes the visible slice.
 static app_redraw_t shelf_author_tick(app_ctx_t *ctx) {
@@ -8237,6 +8359,8 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
     if (volume != APP_REDRAW_NONE) return volume;
     app_redraw_t shake = reader_shake_tick(ctx);
     if (shake != APP_REDRAW_NONE) return shake;
+    app_redraw_t auto_turn = reader_auto_turn_tick(ctx);
+    if (auto_turn != APP_REDRAW_NONE) return auto_turn;
     app_redraw_t notice = reader_notice_tick(ctx);
     if (notice != APP_REDRAW_NONE) return notice;
     if (s_view == READING && s_reader_panel == READER_PANEL_BACKGROUND) {
@@ -8316,6 +8440,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
     return APP_REDRAW_NONE;
 }
 static void before_lock(app_ctx_t* ctx) {
+    reader_auto_turn_stop();
     if (s_view == OPENING) return;
     dictionary_cancel();
     if (s_reader_panel == READER_PANEL_BACKGROUND) {
@@ -8441,7 +8566,8 @@ static app_back_result_t book_edge_back(app_ctx_t *ctx) {
             s_reader_panel = READER_PANEL_NONE; break;
         case READER_PANEL_KEY_PICKER: s_reader_panel = READER_PANEL_KEY_SETTINGS; break;
         case READER_PANEL_CHROME_PICKER: s_reader_panel = READER_PANEL_CHROME_SETTINGS; break;
-        case READER_PANEL_KEY_SETTINGS: case READER_PANEL_CHROME_SETTINGS: case READER_PANEL_TURN_SETTINGS:
+        case READER_PANEL_KEY_SETTINGS: case READER_PANEL_CHROME_SETTINGS:
+        case READER_PANEL_TURN_SETTINGS: case READER_PANEL_AUTO_TURN_SETTINGS:
             s_reader_panel = READER_PANEL_REFRESH_SETTINGS; break;
         case READER_PANEL_TAP_GRID:
             if (!reader_controls_grid_back()) s_reader_panel = READER_PANEL_TURN_SETTINGS;

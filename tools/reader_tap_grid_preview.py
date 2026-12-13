@@ -11,7 +11,10 @@ original_unit = renderer.unit
 
 
 def unit():
-    code = original_unit().replace('static unsigned app_settings_reader_tap_mode(void){return app_settings_reader_vertical_turn()?1:0;}', 'static unsigned preview_mode;\nstatic unsigned app_settings_reader_tap_mode(void){return preview_mode;}')
+    code = original_unit().replace(
+        'static app_reader_tap_mode_t app_settings_reader_tap_mode(void){return app_settings_reader_vertical_turn()?APP_READER_TAP_VERTICAL:APP_READER_TAP_HORIZONTAL;}',
+        'static unsigned preview_mode;\nstatic app_reader_tap_mode_t app_settings_reader_tap_mode(void){return (app_reader_tap_mode_t)preview_mode;}',
+    )
     module = (ROOT / 'main/ui/ui_reader_tap_grid.c').read_text()
     module = '\n'.join(line for line in module.splitlines() if not line.startswith('#include "'))
     code = code.replace('int main(int argc,char **argv){', '#include "book/book_reader_input.h"\n#include "ui_reader_tap_grid.h"\n' + module + '\nint main(int argc,char **argv){')
@@ -20,11 +23,14 @@ def unit():
     at = marker.start()
     code = code[:at] + r'''
  for(font_scale=100;font_scale<=200;font_scale+=50){
-  for(unsigned mode=0;mode<3;++mode){
-   background(fb);ui_text_set_system_scale(true);draw_sheet(fb,270,"翻页模式");draw_sheet_back(fb,270);
+  for(unsigned mode=0;mode<4;++mode){
+   background(fb);ui_text_set_system_scale(true);draw_sheet(fb,UI_READER_TURN_SHEET_TOP,"翻页模式");draw_sheet_back(fb,UI_READER_TURN_SHEET_TOP);
    ui_reader_turn_settings_draw(fb,mode,true);
    char path[1024];snprintf(path,sizeof(path),"%s/turn-mode-%u-%u.raw",argv[1],mode,font_scale);save(path,fb);
   }
+  background(fb);ui_text_set_system_scale(true);draw_sheet(fb,UI_READER_AUTO_TURN_SHEET_TOP,"自动翻页");draw_sheet_back(fb,UI_READER_AUTO_TURN_SHEET_TOP);
+  ui_reader_auto_turn_settings_draw(fb,true,15);
+  {char path[1024];snprintf(path,sizeof(path),"%s/auto-turn-%u.raw",argv[1],font_scale);save(path,fb);}
   static const char *const names[]={"上一页","下一页","工具栏","打开目录","切换书签","返回主页","手动全刷","前光开关","截屏","不操作"};
   static const char *const labels[]={"上一页","下一页","下一页","打开目录","工具栏","切换书签","前光开关","手动全刷","不操作"};
   preview_mode=2;background(fb);s_reader_panel=READER_PANEL_REFRESH_SETTINGS;s_reader_settings_group=UI_READER_SETTINGS_INPUT;draw_reader_panel(fb);

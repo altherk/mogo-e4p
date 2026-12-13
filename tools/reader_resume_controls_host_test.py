@@ -85,6 +85,7 @@ static bool test_build_chapter(const char *text,size_t len,const void *blocks,si
  if(failed_reflows){--failed_reflows;return false;}layout_span=r.height;return true;
 }
 static void save_progress(void){++saves;}
+static void reader_auto_turn_reset(void){}
 static unsigned excerpt_repositions;
 static void reader_excerpt_reposition(void){++excerpt_repositions;}
 static size_t test_chapters,load_error_at;

@@ -110,9 +110,17 @@ static const char *ttf_font_display_name(void){return "测试字体的名称";}
 static unsigned app_settings_reader_full_pages(void){return 15;}
 static unsigned app_settings_reader_turn_effect(void){return 1;}
 static bool app_settings_reader_vertical_turn(void){return true;}
-static unsigned app_settings_reader_tap_mode(void){return app_settings_reader_vertical_turn()?1:0;}
-#define APP_READER_TAP_GRID 2
+typedef enum {
+    APP_READER_TAP_HORIZONTAL,
+    APP_READER_TAP_VERTICAL,
+    APP_READER_TAP_GRID,
+    APP_READER_TAP_SWIPE,
+} app_reader_tap_mode_t;
+static app_reader_tap_mode_t app_settings_reader_tap_mode(void){return app_settings_reader_vertical_turn()?APP_READER_TAP_VERTICAL:APP_READER_TAP_HORIZONTAL;}
+static bool reader_auto_turn_active(void){return true;}
+static uint8_t app_settings_reader_auto_turn_sec(void){return 15;}
 
+static bool app_settings_reader_shake_turn(void){return true;}
 static bool app_settings_reader_statusbar(void){return true;}
 #define MOGO_READER_NIGHT_27 1
 static bool night;
@@ -169,7 +177,7 @@ for name in ('reader_controls_chrome_row_rect','chrome_row_visible','chrome_heig
 unit+=re.search(r'typedef struct \{[^}]*\} reader_typography_t;',s,re.S)[0]+'\n'
 for name in ('reader_weight_value','reader_typography_paint'):
     unit+=function(name,typography)+'\n'
-for name in ('draw_font_settings', 'draw_reader_more', 'draw_book_display', 'draw_reading_settings'):
+for name in ('draw_font_settings', 'draw_reader_more', 'draw_book_display', 'draw_reading_settings', 'draw_turn_settings', 'draw_auto_turn_settings'):
     unit+=function(name,book)+'\n'
 unit+=function('reader_font_picker_top',typography)+'\n'+function('reader_font_pick_rect',typography)+'\n'
 view=ROOT/'main/apps/reader_view.c'
@@ -230,12 +238,14 @@ int main(void){uint8_t fb[1]={0};
    assert((ttf_draws-ttf_before)==(face==0?0u:2u));
    for(s_reader_settings_group=0;s_reader_settings_group<UI_READER_SETTINGS_GROUP_COUNT;++s_reader_settings_group){
     draw_reading_settings(fb);
-    for(int i=0;i<8;++i){EpdRect a=reading_setting_rect(i);
+    for(int i=0;i<UI_READER_SETTINGS_COUNT;++i){EpdRect a=reading_setting_rect(i);
      if(ui_reader_settings_group(i)!=s_reader_settings_group){assert(!a.width&&!a.height);continue;}
      assert(a.width==612&&a.y>=reading_settings_top()+196&&a.y+a.height<=1200);
      for(int j=0;j<i;++j)if(ui_reader_settings_group(j)==s_reader_settings_group)assert(!overlap(a,reading_setting_rect(j)));
     }
    }
+   draw_turn_settings(fb);
+   draw_auto_turn_settings(fb);
    for(int i=0;i<7;++i){EpdRect a=reader_font_card(i);assert(a.y>=reader_font_top()+100&&a.y+a.height<=1200);for(int j=0;j<i;++j)assert(!overlap(a,reader_font_card(j)));}
    EpdRect slider=reader_slider_rect(0);assert(slider.y>reader_font_top()+100&&slider.y+slider.height<reader_font_card(0).y);
    for(int i=0;i<9;++i){EpdRect a=reader_font_pick_rect(i);assert(a.y>reader_font_picker_top()+120&&a.y+a.height<1141);for(int j=0;j<i;++j)assert(!overlap(a,reader_font_pick_rect(j)));}

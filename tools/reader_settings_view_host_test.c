@@ -59,8 +59,15 @@ static unsigned app_settings_reader_full_pages(void) { ++setting_reads; return p
 static bool app_settings_reader_turn_effect(void) { ++setting_reads; return (flags & 1) != 0; }
 static bool app_settings_reader_vertical_turn(void) { ++setting_reads; return (flags & 2) != 0; }
 #ifndef LEGACY
-static unsigned app_settings_reader_tap_mode(void){return app_settings_reader_vertical_turn()?1:0;}
-#define APP_READER_TAP_GRID 2
+typedef enum {
+    APP_READER_TAP_HORIZONTAL,
+    APP_READER_TAP_VERTICAL,
+    APP_READER_TAP_GRID,
+    APP_READER_TAP_SWIPE,
+} app_reader_tap_mode_t;
+static app_reader_tap_mode_t app_settings_reader_tap_mode(void){return app_settings_reader_vertical_turn()?APP_READER_TAP_VERTICAL:APP_READER_TAP_HORIZONTAL;}
+static bool reader_auto_turn_active(void) { return false; }
+static uint8_t app_settings_reader_auto_turn_sec(void) { ++setting_reads; return 10; }
 #endif
 
 static bool app_settings_reader_statusbar(void) { ++setting_reads; return (flags & 4) != 0; }
@@ -105,7 +112,7 @@ int main(void) {
     const int setting_count=7;
     const unsigned flag_count=32;
 #else
-    const int setting_count=8;
+    const int setting_count=UI_READER_SETTINGS_COUNT;
     const unsigned flag_count=256;
 #endif
     for (unsigned si = 0; si < sizeof(scales) / sizeof(*scales); ++si) {
@@ -152,12 +159,18 @@ int main(void) {
     ui_reader_settings_switch(framebuffer, (EpdRect){556, 660, 69, 39}, true);
 #endif
 #ifndef LEGACY
-    const ui_reader_settings_values_t values = {150, 30, true, false, true, true, true, UI_READER_SETTINGS_PAGE, false, false};
+    const ui_reader_settings_values_t values = {
+        .system_font_size = 150, .full_pages = 30, .turn_effect = true, .vertical_turn = false,
+        .statusbar = true, .vertical_text = true, .touch_disabled = true,
+        .group = UI_READER_SETTINGS_PAGE, .grid_tap = false, .night_locked = false,
+        .swipe_turn = true, .auto_turn_on = true, .auto_turn_sec = 15,
+    };
     const ui_reader_settings_values_t before = values;
     unsigned reads_before = setting_reads;
     recording = false;
     ui_reader_settings_draw(framebuffer, &values);
-    ui_reader_turn_settings_draw(framebuffer, true, false);
+    ui_reader_turn_settings_draw(framebuffer, APP_READER_TAP_SWIPE, false);
+    ui_reader_auto_turn_settings_draw(framebuffer, true, 15);
     assert(setting_reads == reads_before && !memcmp(&values, &before, sizeof(values)));
     // 快照直接调用的额外绘制不属于旧实现对照。/ Direct snapshot calls above are checked outside the legacy comparison.
 #else

@@ -116,6 +116,7 @@ static EpdRect ui_rect_union(EpdRect a,EpdRect b){
 '''
 unit += re.search(r'^#define s_toolbar .*', source, re.M)[0]+'\n'
 unit += f'\n#include "{CONTROLS.with_suffix(".h")}"\n'
+unit += '#include "ui_reader_settings.h"\n'
 for name in ('ui_reader_tap_cancel_rect','ui_reader_tap_save_rect','ui_reader_tap_picker_back_rect','ui_reader_tap_option_rect'):
     unit += function(name,UI)+'\n'
 for name in ('ui_reader_turn_mode_rect','ui_reader_turn_shake_rect'):
@@ -142,7 +143,7 @@ void ui_reader_tap_picker_draw(uint8_t *fb,unsigned slot,const char *const choic
 # 编入真实的输入与绘制实现；只替换画笔及设置后端。/ Compile the real input and paint logic, stubbing only canvas and settings.
 unit += "\nstatic struct {" + CONTROLS.read_text().split("/* ---- 按键动作选择",1)[0].split("static struct {",1)[1] + "\n"
 unit += function('reader_sheet_back_rect',BOOK)+'\n'
-for name in ('app_book_reader_body_visible','share_top_edge_tap','reader_footer_height','reader_area','reader_chapter_bar_rect','reader_grid_tap_area','reader_tap_grid_action','reader_turn_settings_action','toggle_reader_tools_panel','reader_key_action','reader_grid_dispatch','reader_swipe_direction'):
+for name in ('app_book_reader_body_visible','share_top_edge_tap','reader_footer_height','reader_area','reader_chapter_bar_rect','reader_grid_tap_area','reader_tap_grid_action','reader_turn_settings_action','toggle_reader_tools_panel','reader_key_action','reader_grid_dispatch','reader_swipe_direction','reader_swipe_turn_direction'):
     unit += function(name,BOOK)+'\n'
 unit += r'''
 static app_redraw_t reader_panel_action(app_ctx_t *ctx,uint16_t x,uint16_t y){
@@ -270,6 +271,31 @@ int main(void){
  enter(&ctx);tap(&ctx,book_reader_grid_cell(current_body,4));assert(s_grid.picker);
  tap(&ctx,ui_reader_tap_option_rect(2));tap(&ctx,ui_reader_tap_save_rect());assert(configured_mode==APP_READER_TAP_GRID&&configured[4]==APP_READER_KEY_TOOLS&&s_reader_panel==READER_PANEL_TURN_SETTINGS);
  for(unsigned mode=0;mode<2;++mode){EpdRect r=ui_reader_turn_mode_rect(mode);reader_turn_settings_action(&ctx,r.x,r.y);assert(configured_mode==(app_reader_tap_mode_t)mode&&configured[4]==APP_READER_KEY_TOOLS);}
+ {
+  EpdRect r=ui_reader_turn_mode_rect(3);
+  reader_turn_settings_action(&ctx,r.x+10,r.y+10);
+  assert(configured_mode==APP_READER_TAP_SWIPE&&configured[4]==APP_READER_KEY_TOOLS);
+  s_reader_panel=READER_PANEL_NONE;turns=0;link_at=-1;native_link=false;s_reader_controller.links.count=0;
+  assert(reading_tap(&ctx,342,600)==APP_REDRAW_NONE&&!turns&&s_reader_panel==READER_PANEL_NONE);
+  link_at=0;
+  assert(reading_tap(&ctx,342,600)==APP_REDRAW_PAGE&&links==1&&!turns);
+  link_at=-1;links=0;
+  for(unsigned writing=0;writing<2;++writing){
+   rtl=writing;
+   const struct {ui_gesture_type_t type; int dir;} swipes[]={
+    {UI_GESTURE_SWIPE_R,-1},{UI_GESTURE_SWIPE_D,-1},{UI_GESTURE_SWIPE_L,1},{UI_GESTURE_SWIPE_U,1},
+   };
+   for(unsigned k=0;k<4;++k){
+    ui_gesture_event_t ev={.type=swipes[k].type,.x0=342,.y0=600};
+    turns=0;ctx.user_activity=false;
+    assert(reading_swipe(&ctx,&ev)==APP_REDRAW_PAGE&&turns==1&&last_direction==swipes[k].dir&&ctx.user_activity);
+   }
+  }
+  rtl=false;
+  EpdRect r0=ui_reader_turn_mode_rect(0);
+  reader_turn_settings_action(&ctx,r0.x,r0.y);
+  assert(configured_mode==APP_READER_TAP_HORIZONTAL);
+ }
  EpdRect r=ui_reader_turn_shake_rect();reader_turn_settings_action(&ctx,r.x,r.y);assert(shake);
  unsigned before=saves;assert(reader_turn_settings_action(&ctx,342,1160)==APP_REDRAW_NONE&&before==saves);
  configured_mode=APP_READER_TAP_GRID;
