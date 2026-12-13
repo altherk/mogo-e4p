@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 修复开启阅读背景等场景下翻页偶发连续全刷的问题：欠载或故障触发白底 GC16 恢复后清除残留全刷标记，避免下一翻再多刷一次全刷；同时在整屏全刷完成后同步归零阅读周期清残影计数，防止刚全刷完紧接着撞上周期全刷。/ Fixed occasional consecutive full refreshes when turning pages (such as with reading backgrounds enabled): white-baseline GC16 recovery after underruns or faults now clears the pending full-refresh flag so the next turn does not flash again, and completed whole-screen full refreshes reset the reader periodic-cleanup turn counter.
+
 - 优化正文书内注释的显示与点击体验：关闭「书内样式」时，正文中的语义及角标形态注释自动以 `0.75em` 上标呈现并去掉默认下划线（已有 `<sup>`/`<sub>` 不叠缩，普通链接、目录数字与注释回跳链接保持正文样式）；同时扩大横竖排正文注释标记的触控热区（最小 `96×96 px`，四边至少外扩 `24 px` 并支持边缘容错），减少小角标误触成翻页的情况。/ Improve inline footnote readability and tap accuracy: with Book Styles off, semantic and marker-shaped note links automatically render as `0.75em` superscripts without default underlines (preserving existing `<sup>`/`<sub>` without double-shrinking and leaving ordinary links, nav entries and backlinks unchanged); horizontal and vertical note markers now use expanded symmetric touch targets (minimum `96×96 px` with at least `24 px` edge padding and margin tolerance) to prevent accidental page turns.
 
 - 优化充电末段电量显示：修复 99%（991–994‰）受 1% 死区限制无法步进到 100% 的问题，并将高压尾充判满条件由 <25 mA 保持 5 分钟放宽为 ≥4360 mV 且 <150 mA 保持 30 秒（明显放电 ≤−25 mA 仍重计），放电曲线、充电图标逻辑与本机自动电量校准数据均保持不变。/ Improve top-end charging display: let the 100% endpoint clear the 1% deadband so charging does not stall at 99% (991–994‰), and relax high-voltage taper-full confirmation from <25 mA for 5 minutes to ≥4360 mV and <150 mA for 30 seconds (material discharge ≤−25 mA still resets), leaving the discharge curve, charging indicator and local automatic calibration intact.

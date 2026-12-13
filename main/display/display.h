@@ -65,6 +65,9 @@ void display_present_end(bool held);
 /// 解锁或阅读返回时，下一张完成绘制的画面使用完整48相GC16整屏全像素清理；成功才消费请求。
 /// Clean the next completed unlock/reader-return frame with complete 48-phase full-pixel GC16; consume only on success.
 void display_request_full_refresh(void);
+/// 成功完成整屏全刷（含白底重建与整屏 GC16）的累计次数，用于同步上层周期清理计数。
+/// Completed whole-screen full-refresh count (including white-baseline recoveries and whole-screen GC16) to align caller periodic cadences.
+uint32_t display_full_refresh_count(void);
 /// 显示会话内查询：可选局部动效不可占用待处理的全刷、恢复或主页面切换。/ Within a display session, optional local motion must yield to full refresh, recovery and main transitions.
 bool display_local_feedback_ready(void);
 /// 启动：在供电守卫内建立白底并提交已绘好的开机画面。

@@ -160,7 +160,7 @@ EpdRect epd_difference_image_cropped(const uint8_t *to, const uint8_t *from, Epd
     }
     return area;
 }
-static bool check_static_black, check_reader_black, check_reader_background, check_reader_bg_black_topup, check_joined, full_size_fb;
+static bool check_static_black, check_reader_black, check_reader_background, check_reader_bg_black_topup, check_joined, check_underrun_recovery, full_size_fb;
 static unsigned static_black_scans, forgotten_waveforms;
 static uint8_t test_gl16_lut[8][16][4];
 static const EpdWaveformPhases test_gl16_phases = {8, (const uint8_t*)test_gl16_lut, NULL};
@@ -299,6 +299,14 @@ enum EpdDrawError epd_draw_base(EpdRect area, const uint8_t *data, EpdRect crop,
             assert(data[row + 2] == 0 && data[row + 3] == 0x56 && data[row + 4] == 0);
             assert(data[row + 8] == 0xa9 && data[row + 9] == 0);
         }
+        ++static_black_scans;
+        enum EpdDrawError error = next_draw_error;
+        next_draw_error = EPD_DRAW_SUCCESS;
+        return error;
+    }
+    if (check_underrun_recovery) {
+        physical_scan_power();
+        assert(area.width == 1216 && area.height == 684 && !memcmp(&area, &crop, sizeof(area)));
         ++static_black_scans;
         enum EpdDrawError error = next_draw_error;
         next_draw_error = EPD_DRAW_SUCCESS;
@@ -606,6 +614,48 @@ static void test_static_black(void) {
     }
     check_joined = bg_join_wave = use_join_wave = false;
     assert(update_display_full(&hl) == EPD_DRAW_SUCCESS);
+    // 阅读背景合并扫描欠载后，guard_draw_result 完成白底 GC16 恢复时须清掉残留的全刷标记，下一翻不得再连刷一次全刷。
+    // After a reader-background joined scan underruns, guard_draw_result's white-baseline GC16 recovery must clear the pending full-refresh flag so the next turn does not flash GC16 again.
+    {
+        check_underrun_recovery = use_join_wave = bg_join_wave = true;
+        memset(back, 0xff, pixels / 2); memset(front, 0xff, pixels / 2);
+        front[40] = 0x50;
+        const int before_full = full_draws, before_clears = clears;
+        const uint32_t before_seq = display_full_refresh_count();
+        next_draw_error = EPD_DRAW_EMPTY_LINE_QUEUE;
+        enum EpdDrawError result = EPD_DRAW_INVALID_CROP;
+        assert(update_display_reader_joined(&hl, body, top, footer, false, E0470_TURN_RTL, &result));
+        assert(result == EPD_DRAW_EMPTY_LINE_QUEUE);
+        guard_draw_result(&hl, result);
+        assert(full_draws == before_full + 1 && clears == before_clears + 1);
+        assert(display_full_refresh_count() == before_seq + 1);
+        front[40] = 0x60;
+        const unsigned before_scans = static_black_scans;
+        assert(update_display_reader_joined(&hl, body, top, footer, false, E0470_TURN_RTL, &result));
+        assert(result == EPD_DRAW_SUCCESS && static_black_scans == before_scans + 1);
+        assert(full_draws == before_full + 1 && clears == before_clears + 1);
+        assert(display_full_refresh_count() == before_seq + 1);
+        use_join_wave = bg_join_wave = false;
+
+        // 同样验证分步阅读正文静态黑补偿欠载恢复后，下一次正文翻页不触发多余全刷。
+        // Verify the split STATIC_BLACK_READER path also clears the pending full-refresh flag after underrun recovery.
+        front[40] = 0x70;
+        next_draw_error = EPD_DRAW_EMPTY_LINE_QUEUE;
+        assert(update_display_area_reader_turn(&hl, &test_gl16, MODE_GL16, body, true) == EPD_DRAW_EMPTY_LINE_QUEUE);
+        guard_draw_result(&hl, EPD_DRAW_EMPTY_LINE_QUEUE);
+        assert(full_draws == before_full + 2 && clears == before_clears + 2);
+        assert(display_full_refresh_count() == before_seq + 2);
+        front[40] = 0x80;
+        const unsigned scans_after = static_black_scans;
+        assert(update_display_area_reader_turn(&hl, &test_gl16, MODE_GL16, body, true) == EPD_DRAW_SUCCESS);
+        assert(static_black_scans == scans_after + 1 && full_draws == before_full + 2);
+        assert(display_full_refresh_count() == before_seq + 2);
+        check_underrun_recovery = false;
+        // 恢复默认时钟以免影响后续用例。/ Restore default pclk for subsequent cases.
+        display_notify_sleep_wake();
+        assert(update_display_mode_diff(&hl, MODE_GL16) == EPD_DRAW_SUCCESS);
+        assert(display_pclk_mhz() == DISPLAY_PCLK_DEFAULT_MHZ);
+    }
     full_size_fb = false;
     free(diff); free(back); free(front);
 }

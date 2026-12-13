@@ -3305,6 +3305,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     };
     // 先收齐界面查询，再把书源和字库独占借给本次推屏的预绘任务。
     // Finish UI queries before lending the source and fonts exclusively to this presentation's worker.
+    const uint32_t full_before = display_full_refresh_count();
     bool prep = kick_prep();
     int64_t drawn = esp_timer_get_time();
 #if CONFIG_READER_PERF
@@ -3337,6 +3338,9 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     ESP_LOGI(TAG, "present draw=%lld display=%lld join=%lld ms", (drawn - start) / 1000,
              (displayed - drawn) / 1000, (esp_timer_get_time() - displayed) / 1000);
     if (!output.defer_error_recovery) guard_draw_result(ctx->hl, err);
+    // 本次推屏（含欠载恢复或唤醒全刷）实际完成整屏全刷后，同步归零周期全刷计数，避免下一翻连发全刷。
+    // Reset the periodic cleanup counter whenever this presentation completed a whole-screen full refresh (including recovery/wake).
+    if (s_view == READING && display_full_refresh_count() != full_before) s_turns = 0;
 #if CONFIG_READER_PERF
     reader_perf_frame_end(err == EPD_DRAW_SUCCESS);
 #endif

@@ -83,8 +83,12 @@ void display_visit_allocations(const display_state_t *state,
 static bool s_bulk_io;
 static bool s_full_refresh_requested;
 static bool s_complete_refresh_requested;
+static uint32_t s_full_refresh_count;
 void display_request_full_refresh(void) {
     s_full_refresh_requested = s_complete_refresh_requested = true;
+}
+uint32_t display_full_refresh_count(void) {
+    return s_full_refresh_count;
 }
 // 欠载降频自动恢复：冷却 + 指数退避 + 试探验证 + 浅睡唤醒重置。
 // Auto-recovery after underrun pclk fallback: cooldown + exponential backoff + probe verification + sleep-wake reset.
@@ -449,7 +453,12 @@ static enum EpdDrawError main_recover(EpdiyHighlevelState* hl, enum EpdDrawError
     epd_hl_waveform(hl, &E0470_WAVEFORM);
     enum EpdDrawError result = epd_hl_update_screen_from_white(hl, MODE_GC16, 25);
     s_main_fault = result != EPD_DRAW_SUCCESS;
-    if (result == EPD_DRAW_SUCCESS) s_static_black_updates = 0;
+    if (result == EPD_DRAW_SUCCESS) {
+        display_power_recovered(result);
+        if (!s_complete_refresh_requested) s_full_refresh_requested = false;
+        s_static_black_updates = 0;
+        ++s_full_refresh_count;
+    }
     s_page_refreshes = 0;
     ESP_LOGW(TAG, "main transition recovery error=%d result=%d", error, result);
     system_log_display_event((error & EPD_DRAW_EMPTY_LINE_QUEUE) ? "EPD_UNDERRUN" : "EPD_FAULT",
@@ -727,8 +736,13 @@ static enum EpdDrawError hl_update_padded(
     } else result = full ? epd_hl_update_screen_full(hl, mode, 25)
                          : epd_hl_update_screen_padded(hl, mode, 25, pad_l, pad_c);
     if (result == EPD_DRAW_SUCCESS) {
-        if (due || (!area && full && (mode & 0xF) == MODE_GC16)) s_static_black_updates = 0;
+        const bool full_gc16 = full && (mode & 0xF) == MODE_GC16 &&
+            (!area || (area->x == 0 && area->y == 0 &&
+                       area->width == epd_rotated_display_width() &&
+                       area->height == epd_rotated_display_height()));
+        if (due || full_gc16) s_static_black_updates = 0;
         else if (changed && periodic_ink) ++s_static_black_updates;
+        if (full_gc16) ++s_full_refresh_count;
     }
     if (result == EPD_DRAW_SUCCESS && update_edge) {
         result = main_update_edge(hl);
@@ -830,7 +844,10 @@ static enum EpdDrawError update_display_fast_page_unlocked(EpdiyHighlevelState* 
         epd_hl_waveform(hl, &E0470_WAVEFORM);
         enum EpdDrawError result = epd_hl_update_screen_full(hl, MODE_GC16, 25);
 
-        if (result == EPD_DRAW_SUCCESS) s_static_black_updates = 0;
+        if (result == EPD_DRAW_SUCCESS) {
+            s_static_black_updates = 0;
+            ++s_full_refresh_count;
+        }
         ESP_LOGI(TAG, "fast navigation cleanup after %d transitions", APP_UI_FAST_GC16_EVERY);
         return result;
     }
@@ -858,7 +875,10 @@ static enum EpdDrawError update_display_from_white_with_unlocked(
     if (!display_power_ready()) return DISPLAY_DRAW_POWER_NOT_READY;
     epd_hl_waveform(hl, waveform);
     enum EpdDrawError result = epd_hl_update_screen_from_white(hl, mode, 25);
-    if (result == EPD_DRAW_SUCCESS && mode == MODE_GC16) s_static_black_updates = 0;
+    if (result == EPD_DRAW_SUCCESS && mode == MODE_GC16) {
+        s_static_black_updates = 0;
+        ++s_full_refresh_count;
+    }
 
     epd_hl_waveform(hl, &E0470_WAVEFORM);
     s_page_refreshes = 0;
@@ -919,7 +939,10 @@ static enum EpdDrawError update_display_full_impl_unlocked(EpdiyHighlevelState* 
         }
         if (result == EPD_DRAW_SUCCESS) result = epd_hl_update_screen_from_white(hl, mode, 25);
         s_page_refreshes = 0;
-        if (result == EPD_DRAW_SUCCESS) s_main_fault = false;
+        if (result == EPD_DRAW_SUCCESS) {
+            s_main_fault = false;
+            ++s_full_refresh_count;
+        }
         display_power_recovered(result);
     } else result = hl_update(hl, waveform, MODE_GC16, true, NULL, false);
     epd_hl_waveform(hl, &E0470_WAVEFORM);
@@ -954,7 +977,10 @@ static enum EpdDrawError update_display_image_gray_unlocked(EpdiyHighlevelState*
     display_power_recovered(result);
     epd_hl_waveform(hl, &E0470_WAVEFORM);
     s_page_refreshes = 0;
-    if (result == EPD_DRAW_SUCCESS) s_static_black_updates = 0;
+    if (result == EPD_DRAW_SUCCESS) {
+        s_static_black_updates = 0;
+        ++s_full_refresh_count;
+    }
     return result;
 }
 
@@ -1036,7 +1062,13 @@ static enum EpdDrawError recover_water_turn(EpdiyHighlevelState* hl, enum EpdDra
     epd_clear();
     enum EpdDrawError recovered = epd_hl_update_screen_from_white(hl, MODE_GC16, 25);
 
-    if (recovered == EPD_DRAW_SUCCESS) s_static_black_updates = 0;
+    if (recovered == EPD_DRAW_SUCCESS) {
+        display_power_recovered(recovered);
+        s_main_fault = false;
+        if (!s_complete_refresh_requested) s_full_refresh_requested = false;
+        s_static_black_updates = 0;
+        ++s_full_refresh_count;
+    }
     s_page_refreshes = 0;
     ESP_LOGW(TAG, "water turn failed (%d), recovery=%d", result, recovered);
     system_log_display_event((result & EPD_DRAW_EMPTY_LINE_QUEUE) ? "EPD_UNDERRUN" : "EPD_FAULT",
@@ -1086,7 +1118,8 @@ static void guard_draw_result_unlocked(EpdiyHighlevelState* hl, enum EpdDrawErro
     // 清物理屏后仅重置旧帧基准，保留目标页；否则局部刷新会留下整页白屏。
     // Reset only the old-frame baseline after clearing; preserving the target prevents blank pages after partial updates.
     enum EpdDrawError recovered;
-    if (s_complete_refresh_requested) {
+    const bool complete_requested = s_complete_refresh_requested;
+    if (complete_requested) {
         s_main_fault = true;
         recovered = update_display_full_unlocked(hl);
     } else {
@@ -1103,7 +1136,16 @@ static void guard_draw_result_unlocked(EpdiyHighlevelState* hl, enum EpdDrawErro
     }
 
     s_main_fault = recovered != EPD_DRAW_SUCCESS;
-    if (recovered == EPD_DRAW_SUCCESS) s_static_black_updates = 0;
+    if (recovered == EPD_DRAW_SUCCESS) {
+        if (!complete_requested) {
+            // 非 48 相强刷请求的白底 GC16 恢复成功后，同步消费 retain_failed_frame 挂起的全刷标记，避免下一翻再连刷一次全刷。
+            // After white-baseline GC16 recovery without a 48-phase transition request, clear retain_failed_frame's full-refresh flag so the next turn does not flash again.
+            display_power_recovered(recovered);
+            s_full_refresh_requested = false;
+            ++s_full_refresh_count;
+        }
+        s_static_black_updates = 0;
+    }
 
     if (recovered != EPD_DRAW_SUCCESS) ESP_LOGW(TAG, "underrun recovery failed (%d)", recovered);
     s_page_refreshes = 0;
@@ -1508,6 +1550,7 @@ enum EpdDrawError update_display_night_clean(EpdiyHighlevelState *hl, const EpdW
         s_main_fault = s_full_refresh_requested = s_complete_refresh_requested = false;
         s_page_refreshes = 0;
         s_static_black_updates = 0;
+        ++s_full_refresh_count;
     } else {
         // 清白或重画失败都只登记后续恢复，欠载另降频；本次手刷不补清。
         // Queue recovery after a failed clear or redraw; downclock on underrun and do not retry this request.

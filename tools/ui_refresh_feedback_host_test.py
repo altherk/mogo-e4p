@@ -175,7 +175,10 @@ static void xSemaphoreTake(void *done,int timeout){(void)done;(void)timeout;}
 // The merged present drives the preparer semaphore; this test never asserts it, so lock_draw
 // consumes the symbols against -Wunused.
 static void consume_prep_symbols(void){xSemaphoreTake(s_prep_done,0);}
-static void guard_draw_result(void *hl,int error){(void)hl;assert(error==EPD_DRAW_SUCCESS||error==EPD_DRAW_ERROR);}
+static uint32_t test_full_refresh_count;
+static bool test_guard_recovers;
+static uint32_t display_full_refresh_count(void){return test_full_refresh_count;}
+static void guard_draw_result(void *hl,int error){(void)hl;assert(error==EPD_DRAW_SUCCESS||error==EPD_DRAW_ERROR);if(error!=EPD_DRAW_SUCCESS&&test_guard_recovers)++test_full_refresh_count;}
 static EpdRect reader_area(void){return (EpdRect){36,176,612,856};}
 enum {MARGIN_TOP,DISPLAY_ART_REGIONS_PER_PAGE=6};
 static int s_margin[1];
@@ -244,8 +247,8 @@ static enum EpdDrawError update_display_reader_art(void *hl,const EpdRect *areas
 static enum EpdDrawError update_display_reader_comic(void *hl,const int *wave,EpdRect body){return update_display_area_full_with(hl,wave,MODE_GC16,body);}
 static enum EpdDrawError update_display_with(void *hl,const int *wave,enum EpdDrawMode mode){(void)hl;(void)wave;return record(WHOLE,mode,(EpdRect){0});}
 static void display_request_full_refresh(void){}
-static enum EpdDrawError update_display_full(void *hl){(void)hl;return record(FULL,MODE_GC16,(EpdRect){0});}
-static enum EpdDrawError update_display_reader_image_gray(void *hl){(void)hl;return record(READER_IMAGE_GRAY,MODE_GC16,(EpdRect){0});}
+static enum EpdDrawError update_display_full(void *hl){(void)hl;enum EpdDrawError err=record(FULL,MODE_GC16,(EpdRect){0});if(err==EPD_DRAW_SUCCESS)++test_full_refresh_count;return err;}
+static enum EpdDrawError update_display_reader_image_gray(void *hl){(void)hl;enum EpdDrawError err=record(READER_IMAGE_GRAY,MODE_GC16,(EpdRect){0});if(err==EPD_DRAW_SUCCESS)++test_full_refresh_count;return err;}
 static enum EpdDrawError update_display_fast_page(void *hl){(void)hl;return record(FAST,MODE_GL16,(EpdRect){0});}
 static enum EpdDrawError update_display_mode_diff(void *hl,enum EpdDrawMode mode){(void)hl;return record(READER,mode,(EpdRect){0});}
 static bool update_display_reader_joined(void *hl,EpdRect body,EpdRect top,EpdRect footer,bool water,int dir,enum EpdDrawError *result){(void)hl;(void)body;(void)top;(void)footer;(void)water;(void)dir;(void)result;return false;}
@@ -647,6 +650,17 @@ int main(void){
  s_dictionary_view.open=true;assert(!actual_normalize_hold_gray(&ctx));
  s_dictionary_view.open=false;s_view=SHELF;assert(!actual_normalize_hold_gray(&ctx));
  s_view=READING;test_types[0][0]=0;
+ // 底层整屏全刷（如欠载恢复或整屏 FULL）成功后同步归零周期计数 s_turns，避免下一翻紧接着再撞周期全刷；未发生全刷的失败不误清计数。
+ // Sync periodic cleanup counter s_turns to zero whenever a presentation completes a whole-screen full refresh (recovery or full), without clearing on unrecovered failures.
+ test_full_pages=5;s_reader_panel=READER_PANEL_NONE;s_presented_panel=READER_PANEL_NONE;s_toolbar=false;s_page=0;s_chapter=0;
+ s_turns=4;test_push_error=EPD_DRAW_ERROR;test_guard_recovers=false;trace_count=0;
+ present(&ctx,paint_reading(&ctx,MODE_GL16));assert(s_turns==4);
+ test_guard_recovers=true;trace_count=0;
+ present(&ctx,paint_reading(&ctx,MODE_GL16));assert(s_turns==0);
+ test_guard_recovers=false;test_push_error=0;
+ assert(turn_page(&ctx,1)==APP_REDRAW_AREA&&!s_reader_cleanup&&s_turns==1);
+ s_turns=4;trace_count=0;present(&ctx,APP_REDRAW_FULL);assert(s_turns==0);
+ test_full_pages=0;
  puts("PASS: notice dismissal normalizes the complete screen once, protects image/background gray, retries display failures and does not repeat");
  puts("PASS: text/mixed/image/hidden-image combinations with both footer visibility states, bidirectional chapter transitions, failed image/display/load guards and actual cleanup/water turns");
 }
