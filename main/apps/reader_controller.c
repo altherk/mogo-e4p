@@ -41,6 +41,7 @@ static __attribute__((noinline)) bool commit_progress(reader_checkpoint_t *state
 #endif
     if (reader_progress_write(path,&p,stage)) {
         if (stage) return false;
+        state->manual_jump=false;
         state->unsaved=0;
         state->failed=reader_progress_dirty();
     } else {
@@ -75,6 +76,7 @@ void reader_controller_retry_progress(reader_checkpoint_t *state,const char *pat
 }
 
 void reader_controller_progress_turn(reader_checkpoint_t *state,bool chapter_changed) {
+    state->manual_jump=false;
     if (chapter_changed) state->unsaved=READER_PROGRESS_SAVE_TURNS;
     else if (state->unsaved<READER_PROGRESS_SAVE_TURNS) ++state->unsaved;
     state->frame_ms=0;
@@ -98,6 +100,7 @@ reader_checkpoint_action_t reader_controller_progress_due(reader_checkpoint_t *s
 
 void reader_controller_close_document(reader_session_t *session,reader_checkpoint_t *checkpoint) {
     const char *path=session->book.path;
+    checkpoint->manual_jump=false;
     reader_controller_progress_frame(checkpoint,0);
     if (reader_progress_discard_clean(path)) checkpoint->failed=reader_progress_dirty();
     if (*path) reader_prefetch_discard();

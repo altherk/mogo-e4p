@@ -449,6 +449,9 @@ static void book_layout_set_reading_line(int style){(void)style;}
 static void book_layout_set_reading_line_follow_text(bool on){(void)on;}
 static void book_layout_set_reading_line_offset(int offset){(void)offset;}
 static void book_layout_set_images_visible(bool visible){test_images_visible=visible;}
+static bool test_layout_text_ink;
+static bool app_settings_book_text_ink(void){return true;}
+static void book_layout_set_text_ink(bool enabled){test_layout_text_ink=enabled;}
 static bool test_book_styles=true,test_layout_book_styles=true;
 static bool app_settings_book_styles(void){return test_book_styles;}
 static bool app_settings_set_book_styles(bool enabled){test_book_styles=enabled;return true;}
@@ -615,11 +618,11 @@ for name in ("reader_controller_retry_progress", "reader_controller_progress_tur
 for name in ("reader_motion_touch", "reader_motion_reset_gate", "reader_motion_after_sleep", "reader_motion_exit"):
     unit += function(name, source.with_name("reader_motion.c")) + "\n"
 for name in ("reader_margin_choices", "reader_margin_level_for", "reader_margin_value_for", "slider_index", "reader_margin_input_for", "reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect", "progress_rect", "copy_text", "clean_filename", "reader_footer_strip_number", "favorite_key", "favorite_read_handle", "favorite_save", "shelf_hidden_key", "shelf_hidden_read_handle", "shelf_hidden_load", "shelf_hidden_save", "shelf_layout", "shelf_rows", "row_rect", "shelf_category_add", "shelf_category_init", "shelf_query", "shelf_category_remember", "shelf_category_restore", "shelf_categories_recount", "sort_shelf", "delete_retry_find", "shelf_scan_cancel", "shelf_scan_context", "shelf_backfill_read_books", "scan_shelf", "refresh_cached_progress",
-             "pending_discard", "pending_drop_invalidated", "reader_page_offset", "measure_progress", "save_progress", "reader_stage_jump_origin", "reader_flush_jump_origin", "retry_progress", "layout_name", "manage_panel", "manage_rect", "batch_rect", "manage_back_rect", "bulk_filter_rect", "bulk_nav_rect", "bulk_nav_hit", "leaves", "selected_count", "clear_selection", "toggle_selection", "select_page", "bookmark_selection_clear", "bookmark_selection_prepare", "bookmark_selected_set", "bookmark_selected_at", "bookmark_compact", "reader_bookmarks_reset_panel", "search_begin", "refresh_search_matches", "search_finish", "refresh_capacity", "shelf_management_context", "shelf_managed_removed", "manage_apply", "manage_action", "batch_apply", "batch_action", "bulk_turn_page", "bulk_finish", "bulk_action", "bulk_control_at", "menu_handle_enabled", "reader_manual_refresh", "apply_reader_option", "reader_return", "toggle_reader_tools_panel", "reader_key_action", "cancel_auto_resume", "open_error_button", "dismiss_open_error", "open_error_gesture", "open_error_input_owned", "draw_open_error", "show_open_error", "shelf_back_level", "on_key", "on_key_long", "draw_wrapped_name", "open_requested_book", "reader_apply_book_fonts", "on_enter", "book_on_exit"):
+             "pending_discard", "pending_drop_invalidated", "reader_page_offset", "measure_progress", "save_progress", "reader_stage_jump_position", "reader_flush_jump_origin", "retry_progress", "layout_name", "manage_panel", "manage_rect", "batch_rect", "manage_back_rect", "bulk_filter_rect", "bulk_nav_rect", "bulk_nav_hit", "leaves", "selected_count", "clear_selection", "toggle_selection", "select_page", "bookmark_selection_clear", "bookmark_selection_prepare", "bookmark_selected_set", "bookmark_selected_at", "bookmark_compact", "reader_bookmarks_reset_panel", "search_begin", "refresh_search_matches", "search_finish", "refresh_capacity", "shelf_management_context", "shelf_managed_removed", "manage_apply", "manage_action", "batch_apply", "batch_action", "bulk_turn_page", "bulk_finish", "bulk_action", "bulk_control_at", "menu_handle_enabled", "reader_manual_refresh", "apply_reader_option", "reader_return", "toggle_reader_tools_panel", "reader_key_action", "cancel_auto_resume", "open_error_button", "dismiss_open_error", "open_error_gesture", "open_error_input_owned", "draw_open_error", "show_open_error", "shelf_back_level", "on_key", "on_key_long", "draw_wrapped_name", "open_requested_book", "reader_apply_book_fonts", "on_enter", "book_on_exit"):
     panel_functions={"bookmark_selection_clear","bookmark_selection_prepare","bookmark_selected_set","bookmark_selected_at","bookmark_compact","reader_bookmarks_reset_panel"}
     fragment = function(name,source.with_name("reader_bookmarks_panel.c")) if name in panel_functions else function(name)
     unit += (fragment.replace("calloc(", "selection_alloc(") if name == "bookmark_selection_prepare" else fragment) + "\n"
-for name in ("app_book_reader_body_visible", "reader_progress_note_turn", "reader_progress_note_frame", "reader_progress_tick"):
+for name in ("app_book_reader_body_visible", "reader_progress_note_turn", "reader_queue_jump_landing", "reader_checkpoint_visible", "reader_progress_note_frame", "reader_progress_tick"):
     unit += function(name) + "\n"
 turn_src = function("turn_page")
 controller_turn = function("reader_controller_turn", source.with_name("reader_controller.c"))
@@ -809,34 +812,41 @@ static void test_jump_progress(void) {
     int writes=test_save_calls, last_writes=test_last_calls, excerpts=test_excerpt_flush_calls;
     // 真实队列先保留起点，成功只写落点；书摘也只随最终位置刷新一次。
     // The real queue holds the origin, then writes only the landing and flushes excerpts once.
-    reader_stage_jump_origin();
+    reader_stage_jump_position();
     book_progress_t origin;
     assert(reader_progress_restore(path,s_file_size,&origin)&&origin.chapter==3&&origin.byte_off==100);
     assert(test_save_calls==writes&&test_last_calls==last_writes&&test_excerpt_flush_calls==excerpts&&s_checkpoint.unsaved==1);
-    s_chapter=4;s_page=0;save_progress();
+    s_chapter=4;s_page=0;s_reader_panel=READER_PANEL_TOOLS;reader_queue_jump_landing();
+    assert(reader_progress_restore(path,s_file_size,&origin)&&origin.chapter==4&&!origin.byte_off);
+    app_ctx_t ctx={.now_ms=9000,.last_input_ms=4000};
+    assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==writes);
+    test_clock_us=6501000;reader_progress_note_frame(reader_checkpoint_visible());
+    assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE&&test_save_calls==writes);
+    ++ctx.now_ms;assert(reader_progress_tick(&ctx)==APP_REDRAW_NONE && !s_checkpoint.manual_jump);
+    s_reader_panel=READER_PANEL_NONE;
     assert(test_save_calls==++writes&&test_last_calls==++last_writes&&test_excerpt_flush_calls==++excerpts);
     assert(test_saved_progress.chapter==4&&!reader_progress_dirty()&&!s_checkpoint.unsaved);
     // 失败时即使页表已换，也不能保存试探页。已确认且位置未变时不重写。
     // Never save a probe page on failure. A confirmed unchanged origin needs no new write.
-    reader_stage_jump_origin();reader_flush_jump_origin();assert(test_save_calls==writes);
-    s_page=2;reader_stage_jump_origin();s_chapter=5;s_page=0;reader_flush_jump_origin();
+    reader_stage_jump_position();reader_flush_jump_origin();assert(test_save_calls==writes);
+    s_page=2;reader_stage_jump_position();s_chapter=5;s_page=0;reader_flush_jump_origin();
     assert(test_save_calls==++writes&&test_saved_progress.chapter==4&&test_saved_progress.byte_off==200);
     // 落点写入失败只能重试落点，不可把临时起点当作成功提交。
     // A failed landing write retries the landing, never the temporary origin.
-    s_chapter=4;s_page=1;reader_stage_jump_origin();s_chapter=5;s_page=2;test_save_error=ESP_FAIL;save_progress();
+    s_chapter=4;s_page=1;reader_stage_jump_position();s_chapter=5;s_page=2;test_save_error=ESP_FAIL;save_progress();
     assert(test_save_calls==++writes&&s_checkpoint.failed&&reader_progress_restore(path,s_file_size,&origin));
     assert(origin.chapter==5&&origin.byte_off==200&&!pending_find(path)->staged);
     test_save_error=0;retry_progress();
     assert(test_save_calls==++writes&&!s_checkpoint.failed&&test_saved_progress.chapter==5);
     // 丢失正文时脏记录不能随会话释放，写失败后仍能重试原书位。
     // Closing on layout loss must retain the dirty record for retry after failed storage.
-    s_chapter=6;s_page=1;reader_stage_jump_origin();s_text=NULL;s_path[0]=0;
+    s_chapter=6;s_page=1;reader_stage_jump_position();s_text=NULL;s_path[0]=0;
     assert(!reader_progress_discard_clean(path));test_save_error=ESP_FAIL;reader_flush_jump_origin();
     assert(s_checkpoint.failed&&test_save_calls==++writes&&reader_progress_restore(path,s_file_size,&origin)&&origin.chapter==6);
     test_save_error=0;retry_progress();
     assert(test_save_calls==++writes&&!pending_find(path)&&!s_checkpoint.failed&&test_saved_progress.chapter==6);
     strcpy(s_path,path);s_text="text";assert(reader_progress_reserve(path));reader_progress_mark_latest(path);
-    reader_stage_jump_origin();s_text=NULL;reader_flush_jump_origin();
+    reader_stage_jump_position();s_text=NULL;reader_flush_jump_origin();
     assert(test_save_calls==++writes&&!pending_find(path)&&!reader_progress_dirty());
 }
 static void test_close_progress(void) {
@@ -1297,6 +1307,7 @@ int main(void) {
     strcpy(s_path,"/sdcard/books/a.txt");s_text="text";s_page=2;s_checkpoint.unsaved=8;
     assert(reader_progress_reserve(s_path));reader_progress_mark_latest(s_path);test_save_error=-1;save_progress();
     book_on_exit(&ctx);assert(book_progress_forget("/sdcard/books/b.txt")==ESP_OK);book_store_notify_changed();on_enter(&ctx);
+    assert(test_layout_text_ink);
     assert(reader_progress_restore("/sdcard/books/a.txt",s_file_size,&restored)&&restored.byte_off==200);
     test_save_error=0;calls=test_save_calls;retry_progress();assert(test_save_calls==calls+1&&!s_checkpoint.failed);
     // 同路径替换即使 NVS 清理失败，也不能回写旧进度。/ Replacing A must not restore stale progress even when cleanup fails.

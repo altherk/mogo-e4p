@@ -42,7 +42,7 @@ static bool s_stashed_valid;
 static void *work,*s_catalog,*s_images,*s_next_fb,*s_gray;
 enum { CHAPTER_ARENA=311, NEXT_CHAPTER_ARENA=313, VIEW_ARENA=317 };
 typedef struct {struct {size_t committed;} storage;} arena_view_t;
-static struct {arena_view_t chapter;} s_native[2];
+static struct {arena_view_t chapter;} s_native[2],s_neighbor;
 static unsigned s_native_parts;
 static arena_view_t s_bounded_view;
 static struct {void *glyphs;}s_glyph_maps[2];
@@ -124,7 +124,7 @@ static void check_inventory(void){
  ui_reader_background_visit_allocations(count_owned,&background);
  assert(font==captured.font_source+captured.font_tables+captured.font_blocks+captured.font_glyphs+captured.font_work+captured.font_catalog);
  // 全局账本记录 Arena；布局访问者只返回直接分配。/ The ledger tracks arenas; the layout visitor only returns direct allocations.
- const size_t arenas=s_native[0].chapter.storage.committed+s_native[1].chapter.storage.committed+s_bounded_view.storage.committed;
+ const size_t arenas=s_native[0].chapter.storage.committed+s_native[1].chapter.storage.committed+s_neighbor.chapter.storage.committed+s_bounded_view.storage.committed;
  assert(layout+arenas==captured.layout&&background==captured.background);
 }
 int main(void){
@@ -167,13 +167,15 @@ int main(void){
  assert(captured.prefetch_worker==1&&captured.prefetch_stack_free==1234);
  reader_memory_stats_t old=captured;reader_memory_snapshot("test");assert(!memcmp(&old,&captured,sizeof(old)));
  check_inventory();
+ s_neighbor.chapter.storage.committed=s_native[1].chapter.storage.committed;s_native[1].chapter.storage.committed=0;
+ reader_memory_snapshot("test");assert(listed()==live);check_inventory();
  // 部分失败和关闭后的NULL指针不受旧长度影响；保留块工作区单独可见。
  // NULL pointers after partial failure or close ignore stale lengths; retained blocks remain visible separately.
  release((void**)&s_slots[0].f_source.f_mem);s_slots[0].f_font_data=NULL;
  release(&s_stashed_slot.f_stream_boxes);
  release(&s_next_fb);release(&s_gray);s_prep_task=NULL;
  release(&next_chapter);release(&view);s_native_parts=0;
- s_native[1].chapter.storage.committed=s_bounded_view.storage.committed=0;
+ s_neighbor.chapter.storage.committed=s_bounded_view.storage.committed=0;
  reader_memory_snapshot("test");assert(listed()==live&&!captured.font_source&&!captured.prefetch&&!captured.background);
  assert(captured.font_blocks==219&&!captured.prefetch_worker&&!captured.prefetch_stack_free);
  assert(captured.layout==116+2*32768+CHAPTER_ARENA);
@@ -186,7 +188,7 @@ int main(void){
  work=s_catalog=s_images=s_shelf=s_guard_cache=s_editor_cover=NULL;
  s_glyph_maps[0].glyphs=s_glyph_maps[1].glyphs=NULL;
  s_page_images=NULL;s_page_image_count=0;
- reader_memory_snapshot("test");reader_memory_snapshot("test");assert(!listed()&&logs==6&&source_snapshots==6&&source_logs==6);
+ reader_memory_snapshot("test");reader_memory_snapshot("test");assert(!listed()&&logs==7&&source_snapshots==7&&source_logs==7);
  check_inventory();
  puts("PASS: actual owner snapshots, borrowed/static exclusion, native arena capacity and eviction, CFF alias, glyph lists, partial allocation, retained workspaces and repeated exit");
 }

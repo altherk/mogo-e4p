@@ -42,7 +42,7 @@ static void xSemaphoreGive(sem_t *s){pthread_mutex_lock(&s->lock);++s->value;pth
 static void vSemaphoreDelete(sem_t *s){pthread_cond_destroy(&s->cond);pthread_mutex_destroy(&s->lock);free(s);}
 static unsigned ulTaskNotifyTake(int clear,int timeout){assert(clear==1&&timeout==portMAX_DELAY);task_t *t=current_task;pthread_mutex_lock(&t->notify.lock);while(!t->notify.value&&!t->quit)pthread_cond_wait(&t->notify.cond,&t->notify.lock);if(t->quit){pthread_mutex_unlock(&t->notify.lock);pthread_exit(NULL);}unsigned n=t->notify.value;t->notify.value=0;pthread_mutex_unlock(&t->notify.lock);return n;}
 static void *task_start(void *p){current_task=p;current_task->run(NULL);return NULL;}
-static int xTaskCreatePinnedToCore(void(*run)(void*),const char *name,int stack,void *arg,int priority,task_t **out,int core){assert(!strcmp(name,"book_prep")&&stack==12288&&!arg&&priority==3&&core==1);if(fail_task)return 0;task_t *t=calloc(1,sizeof(*t));assert(t);sem_init(&t->notify,0);t->run=run;*out=t;assert(!pthread_create(&t->thread,NULL,task_start,t));return pdPASS;}
+static int xTaskCreatePinnedToCore(void(*run)(void*),const char *name,int stack,void *arg,int priority,task_t **out,int core){assert(!strcmp(name,"book_prep")&&stack==20480&&!arg&&priority==3&&core==1);if(fail_task)return 0;task_t *t=calloc(1,sizeof(*t));assert(t);sem_init(&t->notify,0);t->run=run;*out=t;assert(!pthread_create(&t->thread,NULL,task_start,t));return pdPASS;}
 static void xTaskNotifyGive(task_t *task){xSemaphoreGive(&task->notify);}
 static void vTaskDelete(task_t *task){pthread_mutex_lock(&task->notify.lock);task->quit=true;pthread_cond_signal(&task->notify.cond);pthread_mutex_unlock(&task->notify.lock);pthread_join(task->thread,NULL);pthread_mutex_destroy(&task->notify.lock);pthread_cond_destroy(&task->notify.cond);free(task);}
 static struct {bool active;} s_dictionary_selection;
@@ -51,6 +51,38 @@ static bool s_toolbar,s_clear_confirm,s_landscape_notice_open;
 static uint32_t generation=1;
 static unsigned face,requested_face,work,allocs;static bool fail_alloc,fail_draw,wallpaper,images;
 static size_t free_space=4u*1024u*1024u;
+static size_t heap_caps_get_free_size(int caps){assert(caps==3);return free_space;}
+enum {RE_DOC_EPUB=1,READER_PANEL_TOOLS=12,E0470_TURN_LTR=0,UI_HL_MENU_NONE=0};
+typedef struct re_doc {int format;} re_doc_t;
+static re_doc_t neighbor={0};
+static struct {bool open;} s_dictionary_view;
+static struct {int mode;} s_highlight_menu;
+static char s_reader_notice[2];
+static bool s_reader_turn_pending,comic;
+static int s_water_turn_dir;
+static unsigned slice_index,slices;
+static const re_doc_t *reader_session_document(const reader_session_t *s){assert(s==&s_reader_session);return &neighbor;}
+static bool book_is_epub_comic(void){return comic;}
+static size_t book_chapter_count(void){return 10;}
+static bool reader_chapter_jump_target(int dir,size_t *nav,size_t *target){assert(!nav&&dir==1);*target=7;return true;}
+static bool book_layout_slice_info(uint32_t *index,uint32_t *count,uint32_t *base){assert(!base);*index=slice_index;*count=slices;return slices!=0;}
+static uint16_t expected_fragment;
+static bool expected_last;
+static size_t expected_priority=SIZE_MAX;
+static bool book_layout_can_prefetch_page(size_t page){return page<500;}
+static bool reader_art_cached_ready(size_t chapter,size_t page){assert(chapter==5&&page<500);return !images;}
+static atomic_bool neighbor_entered;
+static bool neighbor_returned;
+static bool book_layout_warm_neighbor(const struct re_doc *doc,uint16_t fragment,bool last,EpdRect rect,int px,
+                                      uint8_t *scratch,bool (*stop)(void *),void *ctx){
+ assert(doc==&neighbor&&fragment==expected_fragment&&last==expected_last&&rect.width==3&&px==48);
+ if(expected_priority==SIZE_MAX)assert(scratch&&*scratch==0xff);
+ else assert(!scratch);
+ atomic_store(&neighbor_entered,true);
+ while(!stop(ctx)){}
+ neighbor_returned=true;return true;
+}
+static void book_layout_discard_neighbor(void){}
 static size_t fb_bytes(void){return 128;}
 static size_t book_layout_page_count(void){return 500;}
 static unsigned book_layout_page_image_count(size_t page){(void)page;return images;}
@@ -69,7 +101,7 @@ static unsigned remaining_stage;
 static int book_layout_prefetch_step(size_t page){(void)page;if(fail_stage)return -1;if(!remaining_stage)return 1;--remaining_stage;return 0;}
 static unsigned row_entries,row_permits;
 static int book_layout_draw_slice(uint8_t *fb,size_t page,EpdRect area,int px,book_layout_draw_cursor_t *cursor){
- (void)area;assert(px==48&&(page==s_page+1||page==s_page));if(fail_draw)return -1;
+ (void)area;assert(px==48&&(page==s_page+1||page==s_page||page+1==s_page));if(fail_draw)return -1;
  if(cursor->generation&&cursor->generation!=generation)return -1;
  if(cursor->offset==36)return 1;
  pthread_mutex_lock(&row_lock);++row_entries;pthread_cond_broadcast(&row_cond);
@@ -94,11 +126,24 @@ static void board_sd_start_probe(void){assert(0);}
 static bool app_font_retry_active(void){bool changed=face!=requested_face;face=requested_face;return changed;}
 '''
 unit+=function('app_media_retry_font',root/'main/app/app_media.c')+'\n'
-for name in ['lock_draw','unlock_draw','invalidate_prep','reader_prefetch_target','kick_prep','reader_prefetch_idle']:
+for name in ['lock_draw','unlock_draw','invalidate_prep','reader_prefetch_target','kick_neighbor','kick_prep','reader_prefetch_idle']:
+ if name=='kick_prep': unit+='#define ESP_PLATFORM 1\n'
  unit+=function(name,book)+'\n'
+ if name=='kick_prep': unit+='#undef ESP_PLATFORM\n'
 assert 'reader_prefetch_end(prep);' in function('present',book)
 assert 'reader_prefetch_resume(s_reader_session.position.page)' in function('paint_reading',book)
 unit+=r'''
+static void check_neighbor(uint16_t fragment,bool last){
+ expected_fragment=fragment;expected_last=last;neighbor_returned=false;atomic_store(&neighbor_entered,false);
+ assert(kick_prep());while(!atomic_load(&neighbor_entered)){}
+ assert(!reader_prefetch_trim());reader_prefetch_end(true);
+ assert(neighbor_returned&&!s_neighbor_doc);
+ if(expected_priority==SIZE_MAX)assert(s_prep_page==-1&&!reader_prefetch_frame(0));
+ else {
+  const uint8_t *frame=reader_prefetch_frame(expected_priority);assert(frame);
+  for(unsigned row=0;row<36;++row)assert(frame[row]==(uint8_t)(expected_priority+row+face));
+ }
+}
 static void destroy_worker(void){if(s_prep_task){vTaskDelete(s_prep_task);s_prep_task=NULL;}if(s_prep_done){vSemaphoreDelete(s_prep_done);s_prep_done=NULL;}if(s_draw_lock){vSemaphoreDelete(s_draw_lock);s_draw_lock=NULL;}}
 static void wait_row(unsigned count){pthread_mutex_lock(&row_lock);while(row_entries<count)pthread_cond_wait(&row_cond,&row_lock);pthread_mutex_unlock(&row_lock);}
 static void *end_presentation(void *unused){(void)unused;reader_prefetch_end(true);return NULL;}
@@ -180,6 +225,25 @@ int main(void){touch_t touch={0};app_ctx_t ctx={.touch=&touch};
  s_toolbar=true;assert(!kick_prep());s_toolbar=false;s_reader_panel=READER_PANEL_FONT;assert(!kick_prep());s_reader_panel=READER_PANEL_NONE;
  s_landscape_notice_open=true;assert(!kick_prep());s_landscape_notice_open=false;
  s_page=499;assert(!kick_prep());
+ free_space=BOOK_PREP_RESERVE;
+ assert(!reader_prefetch_start_neighbor(&neighbor,4,true,SIZE_MAX,body_rect(),s_px,fb_bytes()));
+ free_space=4u*1024u*1024u;
+ neighbor.format=RE_DOC_EPUB;s_chapter=5;slices=2;assert(!kick_neighbor());
+ slice_index=1;comic=true;assert(!kick_neighbor());comic=false;check_neighbor(6,false);
+ s_page=0;s_reader_turn_pending=true;assert(!kick_neighbor());slice_index=0;check_neighbor(4,true);
+ s_reader_turn_pending=false;assert(!kick_neighbor());
+ s_reader_panel=READER_PANEL_TOOLS;check_neighbor(7,false);s_reader_panel=READER_PANEL_NONE;
+ // 提前一页时同章帧优先，完成后不可被试排覆盖；已有命中不重复绘制。
+ // Preserve the priority frame during early pagination and skip repainting a ready hit.
+ s_page=498;slice_index=1;expected_priority=499;images=true;assert(!kick_neighbor());images=false;
+ atomic_store(&neighbor_entered,false);fail_draw=true;assert(kick_prep());
+ assert(xSemaphoreTake(s_prep_done,portMAX_DELAY));xSemaphoreGive(s_prep_done);reader_prefetch_end(true);
+ assert(!atomic_load(&neighbor_entered)&&!reader_prefetch_frame(499));fail_draw=false;
+ old=work;check_neighbor(6,false);check_neighbor(6,false);assert(work==old+36);
+ ++generation;check_neighbor(6,false);assert(work==old+72);
+ s_page=1;s_reader_turn_pending=true;slice_index=0;expected_priority=0;check_neighbor(4,true);
+ s_page=0;expected_priority=SIZE_MAX;check_neighbor(4,true);
+ s_reader_turn_pending=false;neighbor.format=0;
  assert(reader_prefetch_trim()&&!s_next_fb);
  assert(reader_prefetch_trim());
  reader_prefetch_release();reader_prefetch_release();

@@ -29,6 +29,14 @@ bool book_layout_build_doc(const struct re_doc *doc, uint16_t fragment, const ht
 bool book_layout_build_hybrid_doc(const struct re_doc *doc,const struct re_doc *alternate,uint16_t fragment,
                                   const html_text_t *content,EpdRect rect,int px);
 #if defined(ESP_PLATFORM) || defined(READER_NATIVE_TEXT_HOST)
+/// 使用独占的绘制锁和书源借用，试排一个小型 EPUB 邻章并在临时帧预热字形，不发布正文或命中表。
+/// With exclusive draw and source access, paginate one small EPUB neighbor and warm glyphs in scratch, without publishing text or hit maps.
+/// scratch 为空时仅试排，保留同章预绘帧。/ A null scratch requests pagination only, preserving a same-chapter frame.
+bool book_layout_warm_neighbor(const struct re_doc *doc,uint16_t fragment,bool last,EpdRect rect,int px,
+                               uint8_t *scratch,bool (*cancelled)(void *),void *ctx);
+/// 预绘已交还后丢弃未提交的章树。/ Drop the uncommitted tree after worker handoff.
+void book_layout_discard_neighbor(void);
+
 /// 借用已解码整章，先完成目标页再提交；失败不改活动页。/ Borrow the decoded chapter and prepare its destination before commit; failure preserves the active page.
 bool book_layout_build_plain(const char *text,size_t len,EpdRect rect,int px,size_t offset,bool last,size_t *page);
 

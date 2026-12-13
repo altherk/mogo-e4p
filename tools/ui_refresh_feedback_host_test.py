@@ -285,7 +285,7 @@ shelf += function("main/apps/reader_font_picker.c", "reader_font_picker_take_ref
 shelf += function("main/apps/app_book.c", "reader_font_picker_present") + "\n"
 for name in ("reader_controller_progress_turn", "reader_controller_progress_frame"):
     shelf += function(CONTROLLER.relative_to(root), name) + "\n"
-for name in ("reader_night_active", "reader_background_path", "reader_images_hidden", "app_book_reader_body_visible", "reader_progress_note_turn", "reader_progress_note_frame",
+for name in ("reader_night_active", "reader_background_path", "reader_images_hidden", "app_book_reader_body_visible", "reader_checkpoint_visible", "reader_progress_note_turn", "reader_progress_note_frame",
              "reader_status_prepare", "shelf_author_present", "present", "paint_reading", "reader_turn_chrome", "turn_page"):
     shelf += function("main/apps/app_book.c", name) + "\n"
 shelf += function("main/apps/app_book.c", "normalize_hold_gray").replace("normalize_hold_gray(", "actual_normalize_hold_gray(") + "\n"

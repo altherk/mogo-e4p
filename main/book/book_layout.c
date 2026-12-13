@@ -421,6 +421,7 @@ static __attribute__((noinline)) bool valid_layout_rect(EpdRect rect) {
 }
 
 void book_layout_free(void) {
+    book_layout_discard_neighbor();
     ++s_generation;
     re_arena_reset(&s_bounded_view.storage);s_bounded_view.page=NULL;
     for (unsigned i=0;i<(s_native_parts?s_native_parts:1u);++i) {
@@ -1461,6 +1462,97 @@ static void native_markup_options(native_markup_metrics_t *metrics,EpdRect rect,
             .hyphen=book_hyphen_en_breaks,.image=native_image_dimensions},
         .vertical=s_vertical,
     };
+}
+
+/* ---- 相邻章试排 / Speculative neighbor layout ---- */
+
+// 只缓存解析和分页结果。源流校验已完成，旧书位投影、链接和页首校验仍由前台执行。
+// Cache only parsed and paginated data. The stream is verified; projection, links and page starts still require foreground proof.
+static struct {
+    re_chapter_t chapter;
+    const re_doc_t *doc;
+    uint16_t fragment;
+    uint64_t font_key;
+    reader_native_fonts_t fonts;
+    re_css_prefs_t style;
+    re_layout_geometry_t geometry;
+    bool vertical;
+} s_neighbor;
+
+void book_layout_discard_neighbor(void) {
+    re_chapter_reset(&s_neighbor.chapter);
+    s_neighbor.doc=NULL;
+}
+
+static bool neighbor_matches(const re_doc_t *doc,uint16_t fragment,const re_chapter_options_t *options,
+                             const reader_native_fonts_t *fonts) {
+    if (s_neighbor.doc!=doc || s_neighbor.fragment!=fragment) return false;
+    const re_css_prefs_t *a=&s_neighbor.style,*b=&options->style;
+    const re_layout_geometry_t *g=&s_neighbor.geometry,*h=&options->geometry;
+    return s_neighbor.font_key==ttf_font_layout_key() && s_neighbor.vertical==options->vertical &&
+        g->width==h->width && g->height==h->height && g->hide_images==h->hide_images &&
+        a->font_px==b->font_px && a->line_percent==b->line_percent && a->book_style==b->book_style &&
+        a->heading_px==b->heading_px && a->heading_theme==b->heading_theme && a->margin_right==b->margin_right &&
+        a->paragraph_indent==b->paragraph_indent && a->paragraph_space==b->paragraph_space &&
+        a->body_em==b->body_em && a->body_ascent==b->body_ascent && a->antialias==b->antialias &&
+        s_neighbor.fonts.tracking==fonts->tracking && s_neighbor.fonts.stroke==fonts->stroke &&
+        !memcmp(s_neighbor.fonts.family,fonts->family,sizeof(fonts->family));
+}
+
+bool book_layout_warm_neighbor(const re_doc_t *doc,uint16_t fragment,bool last,EpdRect rect,int px,
+                               uint8_t *scratch,bool (*cancelled)(void *),void *ctx) {
+    if (!doc || doc->format!=RE_DOC_EPUB || !cancelled || cancelled(ctx) || !valid_layout_rect(rect) ||
+        rect.width>(int)RE_PAINT_EDGE_MAX || rect.height>(int)RE_PAINT_EDGE_MAX ||
+        px<BOOK_READER_PX_MIN || px>BOOK_READER_PX_MAX || fragment>=re_doc_count(doc)) return false;
+    const uint32_t start=re_doc_offset(doc,fragment);
+    const uint32_t end=fragment+1u<re_doc_count(doc)?re_doc_offset(doc,fragment+1u):re_doc_total(doc);
+    if (end<=start || end-start>48u*1024u) return false;
+    int previous=ttf_font_selected();
+    native_markup_metrics_t metrics={.doc=doc};
+    re_chapter_options_t options;
+    native_markup_options(&metrics,rect,px,line_height_for(px),&options);
+    ttf_font_select(previous);
+    if (!neighbor_matches(doc,fragment,&options,&metrics.fonts)) {
+        book_layout_discard_neighbor();
+        // 不借用当前章的图片上下文，也不动低内存重放储备。/ Never use the visible chapter's image context or recovery reserve.
+        options.metrics.image=NULL;
+        options.arena_budget=1024u*1024u;
+        options.cancelled=cancelled;
+        options.cancel_ctx=ctx;
+        re_chapter_t *next=&s_neighbor.chapter;
+        esp_err_t err=re_chapter_load(next,doc,fragment,RE_CHAPTER_FIRST,&options);
+        ttf_font_select(previous);
+        if (err!=ESP_OK || re_chapter_slice_count(next)!=1 || !re_chapter_page(next,0)) goto reject;
+        const re_dom_t *dom=re_chapter_dom(next);
+        for (uint32_t i=1;i<re_dom_count(dom);++i) {
+            const re_node_t *node=re_dom_node(dom,i);
+            if (node->tag==RE_TAG_IMG || node->tag==RE_TAG_IMAGE) goto reject;
+        }
+        s_neighbor.doc=doc;
+        s_neighbor.fragment=fragment;
+        s_neighbor.font_key=ttf_font_layout_key();
+        s_neighbor.style=options.style;
+        s_neighbor.geometry=options.geometry;
+        s_neighbor.vertical=options.vertical;
+        s_neighbor.fonts=metrics.fonts;
+    }
+    if (!scratch) return true;
+    // 临时帧不作命中帧交接；即使提前交还，已完成的章树和字形仍可复用。
+    // Never hand off scratch as a ready frame. Completed pagination and glyphs survive an early return.
+    const uint32_t index=last?re_chapter_page_count(&s_neighbor.chapter)-1u:0;
+    re_paint_cursor_t cursor;
+    re_paint_begin(re_chapter_page(&s_neighbor.chapter,index),&cursor);
+    reader_native_draw_t draw={.fb=scratch,.x=rect.x,.y=rect.y,.fonts=&metrics.fonts,.night_ink=s_reading_line_monochrome};
+    bool done=false;
+    const bool weak=ttf_swap_weak_antialias(s_weak_antialias);
+    while (!done && !cancelled(ctx)) {
+        if (re_paint_replay(&cursor,1,reader_native_emit,&draw,&done)!=ESP_OK) break;
+    }
+    ttf_swap_weak_antialias(weak);
+    return true;
+reject:
+    book_layout_discard_neighbor();
+    return false;
 }
 
 // 比对链接实际覆盖的首尾字节；不把同名、不同落点的链接视作同一条。
@@ -2605,7 +2697,15 @@ static esp_err_t build_slice_candidate(const re_doc_t *doc,uint16_t fragment,uin
     bool capture_history=history && !receipt;
     slice_history_work_t work={0};
     esp_err_t err;
-    if (!shadow) {
+    if (identity && !target && !comic && neighbor_matches(doc,fragment,&options,&metrics.fonts)) {
+        next=s_neighbor.chapter;
+        s_neighbor.chapter=(re_chapter_t){0};
+        s_neighbor.doc=NULL;
+        // 后续映射使用正式章预算，不让试排上限改变准入。/ Restore the normal map budget after speculative admission.
+        next.storage.budget=RE_ARENA_CHAPTER_BUDGET;
+        err=ESP_OK;
+    } else if (!shadow) {
+        book_layout_discard_neighbor();
         err=target?re_chapter_load_position(&next,doc,target,&options,&target_page):
             re_chapter_load(&next,doc,fragment,slice,&options);
     } else for (;;) {
@@ -3431,6 +3531,6 @@ void book_layout_memory_stats(reader_memory_stats_t *stats) {
         reader_memory_owned(s_glyph_maps[0].glyphs) + reader_memory_owned(s_glyph_maps[1].glyphs);
     for (unsigned i=0;i<(s_native_parts?s_native_parts:1u);++i)
         stats->layout += s_native[i].chapter.storage.committed;
-    stats->layout += s_bounded_view.storage.committed;
+    stats->layout += s_bounded_view.storage.committed+s_neighbor.chapter.storage.committed;
 }
 #endif

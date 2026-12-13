@@ -5478,6 +5478,60 @@ static void product_streaming_identity(const char *path) {
     puts("PASS: source above 48 KiB cold-opens with exact legacy anchor and proportional page, without a legacy chapter read");
 }
 
+static bool cancel_neighbor(void *ctx) {
+    unsigned *steps=ctx;
+    if (!*steps) return true;
+    --*steps;
+    return false;
+}
+
+static void check_neighbor(reader_session_t *session,size_t pages) {
+    const re_doc_t *doc=reader_session_document(session);
+    const size_t before=psram,original=session->position.page;
+    const uint32_t gen=book_layout_generation();
+    unsigned steps=3;
+    assert(!book_layout_warm_neighbor(doc,0,false,dense_body,34,frames[1],cancel_neighbor,&steps));
+    assert(psram==before && book_layout_generation()==gen && book_layout_page_ready(original));
+    steps=UINT32_MAX;
+    arena_denied=true;
+    assert(!book_layout_warm_neighbor(doc,0,false,dense_body,34,frames[1],cancel_neighbor,&steps));
+    arena_denied=false;
+    assert(psram==before && book_layout_generation()==gen);
+    // 题头不能通过恒等验证，预排命中也不可绕过验证或破坏原页。
+    // A heading fails identity proof even with a prepared tree; the original page must survive.
+    assert(book_layout_warm_neighbor(doc,1,false,dense_body,34,frames[1],cancel_neighbor,&steps));
+    assert(psram>before && book_layout_generation()==gen && session->position.page==original);
+    assert(identity_apply(session,1,BOOK_LAYOUT_IDENTITY_SLICE,NULL,0,NULL,false)==ESP_ERR_NOT_SUPPORTED);
+    assert(psram==before && book_layout_generation()==gen && book_layout_page_ready(original));
+    for (unsigned last=0;last<2;++last) {
+        const size_t page=last?pages-1:0;
+        memset(frames,0xff,sizeof(frames));
+        book_layout_draw_page(frames[0],page,dense_body,34);
+        const size_t cold=arena_calls;
+        assert(identity_apply(session,0,BOOK_LAYOUT_IDENTITY_SLICE,NULL,0,NULL,last)==ESP_OK);
+        const size_t cold_allocs=arena_calls-cold;
+        // 提前试排不借帧；到达边界时仅预热字形，不重复构造章树。
+        // Paginate without a frame one turn early; at the edge warm glyphs without rebuilding the tree.
+        assert(book_layout_warm_neighbor(doc,0,last,dense_body,34,NULL,cancel_neighbor,&steps));
+        const size_t paginated=arena_calls;
+        assert(book_layout_warm_neighbor(doc,0,last,dense_body,34,frames[1],cancel_neighbor,&steps));
+        assert(arena_calls==paginated);
+        const size_t warm=arena_calls;
+        assert(identity_apply(session,0,BOOK_LAYOUT_IDENTITY_SLICE,NULL,0,NULL,last)==ESP_OK);
+        assert(arena_calls-warm<cold_allocs && session->position.page==page && book_layout_page_count()==pages);
+        memset(frames[1],0xff,FRAME);
+        book_layout_draw_page(frames[1],page,dense_body,34);
+        assert(!memcmp(frames[0],frames[1],FRAME));
+        printf("PASS: neighbor %s, foreground Arena requests %zu -> %zu, identical pixels\n",last?"tail":"head",cold_allocs,arena_calls-warm);
+    }
+    // 字号不同必须冷排；只拒绝首笔分配以区分误用旧章树。/ A size change must repaginate; deny the first allocation to detect stale reuse.
+    assert(book_layout_warm_neighbor(doc,0,false,dense_body,34,frames[1],cancel_neighbor,&steps));
+    arena_fault=arena_calls;
+    assert(reader_controller_load_slice(session,0,BOOK_LAYOUT_IDENTITY_SLICE,NULL,0,NULL,dense_body,42,false)==ESP_ERR_NO_MEM);
+    arena_fault=SIZE_MAX;
+    assert(psram==before && book_layout_page_ready(pages-1));
+}
+
 static void product_identity(const char *path) {
     reader_session_t session={0};
     assert(reader_session_open(&session,path)==ESP_OK && book_chapter_count()==3);
@@ -5498,6 +5552,7 @@ static void product_identity(const char *path) {
     assert(book_layout_slice_legacy_offset((uint32_t)offset,&old) && old==offset);
     assert(book_layout_slice_local_offset(old,&local) && local==offset);
     assert(session.position.page==book_layout_page_for_offset(offset));
+    check_neighbor(&session,pages);
     const size_t reads_before_seek=flat_source_reads;
     size_t known=SIZE_MAX;
     assert(book_chapter_prose_landing(0,NULL,SIZE_MAX,&known)==ESP_OK && known==legacy.len);

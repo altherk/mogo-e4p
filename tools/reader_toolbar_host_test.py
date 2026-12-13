@@ -256,9 +256,9 @@ static void copy_text(char *dst,size_t cap,const char *src){snprintf(dst,cap,"%s
 static void reader_footer_strip_number(char *dst,size_t cap,const char *src){copy_text(dst,cap,src);}
 static size_t saved_chapter;
 static size_t staged_chapter;
-static void reader_stage_jump_origin(void){staged_chapter=s_reader_session.position.chapter;}
+static void reader_stage_jump_position(void){staged_chapter=s_reader_session.position.chapter;}
 static void reader_flush_jump_origin(void){++saves;saved_chapter=staged_chapter;}
-static void save_progress(void){++saves;saved_chapter=s_reader_session.position.chapter;}
+static void reader_queue_jump_landing(void){staged_chapter=s_reader_session.position.chapter;}
 static void invalidate_prep(void){++invalidates;}
 static void reader_excerpt_reposition(void){++repositions;}
 static bool load_chapter_at(app_ctx_t *ctx,size_t chapter,size_t off,bool end,const char *anchor,size_t source){
@@ -317,7 +317,7 @@ int main(void){
  assert(reader_jump_chapter(&ctx,-1)==APP_REDRAW_NONE&&!loads);
  assert(reader_jump_chapter(&ctx,1)==APP_REDRAW_PAGE&&loads==1&&loaded_chapter==0&&loaded_source==120&&loaded_anchor==NULL);
  assert(s_selected_toc==0&&!strcmp(s_reader_session.book.chapter_title,"  第一章\n\t开端  "));
- assert(skips==1&&last_skip_dir==1&&saves==1&&staged_chapter==0&&repositions==1&&!s_reader_tools_toggle&&s_reader_panel==READER_PANEL_TOOLS);
+ assert(skips==1&&last_skip_dir==1&&!saves&&staged_chapter==0&&repositions==1&&!s_reader_tools_toggle&&s_reader_panel==READER_PANEL_TOOLS);
  cur_toc=0;
  char title[64];reader_chapter_bar_title(title,sizeof(title));
  assert(!strcmp(title,"第一章 开端"));
@@ -395,9 +395,9 @@ int main(void){
  nav_items[2]=(nav_entry_t){2,SIZE_MAX,NULL,"Current prose"};
  hidden_chapter=1;hidden_first=0;page_count=3;
  assert(reader_jump_chapter(&ctx,-1)==APP_REDRAW_PAGE);
- assert(s_reader_session.position.chapter==0 && saved_chapter==0 && s_selected_toc==0 && actual_current_toc_position()==0);
+ assert(s_reader_session.position.chapter==0 && staged_chapter==0 && s_selected_toc==0 && actual_current_toc_position()==0);
  assert(!strcmp(s_reader_session.book.chapter_title,"Earlier prose"));
- assert(s_reader_session.position.page==1 && loads==3 && skips==3 && saves==1 && staged_chapter==2);
+ assert(s_reader_session.position.page==1 && loads==3 && skips==3 && !saves && staged_chapter==0);
  // 替代章至少两页可见；先命中章末，再从章首找第一页，不能直接提交章末。
  // The reverse scan found the tail, but a chapter shortcut must commit the first visible page instead.
  hidden_chapter=hidden_first=SIZE_MAX;page_count=1;

@@ -23,6 +23,7 @@ enum { READER_PROGRESS_SAVE_TURNS = 8, READER_PROGRESS_IDLE_MS = 2500, READER_PR
 typedef struct {
     int64_t frame_ms,attempt_ms; ///< 成功推屏与最近一次落盘尝试时间 / Visible frame and last write attempt
     unsigned unsaved; ///< 饱和的待保存翻页数 / Saturating count of unsaved turns
+    bool manual_jump; ///< 手动跳章落点允许在工具栏下出屏 / A manual landing can be presented beneath the toolbar
     bool failed; ///< 未落盘或位置暂无法核实 / Pending or currently unverifiable checkpoint
 } reader_checkpoint_t;
 
@@ -42,7 +43,7 @@ typedef reader_checkpoint_measure_t (*reader_checkpoint_measure_fn)(size_t page)
 
 /// 只对已呈现/可保存正文准备书位；测量回调在监视有效后才取页偏移与进度。
 /// Commit only an eligible body; measure its page after validating the storage watch.
-/// stage 只暂存手动跳章起点，不确认落盘。/ Stage a manual jump origin without acknowledging persistence.
+/// stage 暂存手动跳章起点或落点，不确认落盘。/ Stage either end of a shortcut jump without acknowledging persistence.
 /// 返回是否需要使预绘无效；不绘制、不推屏。/ Report prefetch invalidation without painting or presenting.
 bool reader_controller_save_progress(reader_checkpoint_t *state,const reader_session_t *session,
     bool eligible,uint8_t px,reader_checkpoint_measure_fn measure,bool stage);
