@@ -73,6 +73,10 @@ def main():
             subprocess.run(["c++" if cpp else "cc", "-std=c++17" if cpp else "-std=c11",
                             *flags, *extra, "-c", str(source), "-o", str(obj)], check=True)
             objects.append(str(obj))
+            # 只报告实际完成的编译批次，单个编译单元卡住仍受空闲超时约束。
+            # Report completed batches only; a stuck compiler still hits the idle timeout.
+            if len(objects) % 10 == 0 or len(objects) == len(sources):
+                print(f"WebP: compiled {len(objects)}/{len(sources)} objects", flush=True)
         gc = "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections"
         exe = work / "test"
         subprocess.run(["c++", *flags, gc, *objects, "-lz", "-lm", "-o", str(exe)], check=True)

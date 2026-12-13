@@ -218,6 +218,11 @@ def _arc_to_cubics(
             return 0.0
         value = max(-1.0, min(1.0, dot / norm))
         sign = -1.0 if (ux * vy - uy * vx) < 0 else 1.0
+        # 中段用余角避免不同 libm 的 acos 舍入让弧端跨过像素边界；接近 ±1 时保留直接求角。
+        # Use the complementary angle in the central range to avoid libm rounding across a pixel edge.
+        # Keep direct acos near ±1 to avoid cancellation at small angles.
+        if abs(value) <= 0.5:
+            return sign * (math.pi / 2 - math.asin(value))
         return sign * math.acos(value)
 
     theta1 = angle(1.0, 0.0, (x1p - cxp) / rx, (y1p - cyp) / ry)
