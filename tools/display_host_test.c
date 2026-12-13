@@ -123,6 +123,9 @@ static enum EpdDrawError water_result;
 static int water_calls;
 static EpdRect last_area;
 static const EpdWaveform comic_wave = {.num_modes=1};
+const EpdWaveform *display_reader_comic_waveform(void) { return &comic_wave; }
+static const EpdRect *art_boxes;
+static unsigned art_count;
 static const uint8_t *comic_front, *comic_back;
 static EpdRect comic_body;
 static unsigned comic_scans;
@@ -237,6 +240,15 @@ enum EpdDrawError epd_draw_base(EpdRect area, const uint8_t *data, EpdRect crop,
             unsigned target_gray = (comic_front[i / 2] >> (4 * (x & 1))) & 15;
             unsigned pair = (target_gray << 4) | old;
             bool outside = logical_y < comic_body.y || logical_y >= comic_body.y + comic_body.height;
+            if (art_count) {
+                int logical_x = rotation==EPD_ROT_PORTRAIT ? y : rotation==EPD_ROT_INVERTED_PORTRAIT ? area.height-1-y :
+                                rotation==EPD_ROT_INVERTED_LANDSCAPE ? area.width-1-x : x;
+                outside=true;
+                for (unsigned k=0;k<art_count;++k) {
+                    EpdRect r=art_boxes[k];
+                    if (logical_x>=r.x && logical_x<r.x+r.width && logical_y>=r.y && logical_y<r.y+r.height) outside=false;
+                }
+            }
             unsigned expected = outside && old == target_gray ? DISPLAY_COMIC_HOLD :
                 pair == DISPLAY_COMIC_HOLD ? DISPLAY_COMIC_EQUIVALENT : pair;
             assert(data[i] == expected);
@@ -859,6 +871,22 @@ static void test_comic_regions(void) {
             assert(!memcmp(back, fail ? original : front, bytes));
         }
     }
+    // 图框可重叠或分离，奇数边界不能误推相邻像素。/ Boxes may overlap or leave gaps; odd edges must not drive neighbors.
+    const EpdRect boxes[]={{17,83,401,231},{221,113,391,177},{37,387,537,253}};
+    art_boxes=boxes; art_count=3;
+    for (int rot=0;rot<4;++rot) for (int fail=0;fail<2;++fail) {
+        rotation=(enum EpdRotation)rot;
+        memcpy(back,original,bytes);
+        unsigned scans=comic_scans;
+        next_draw_error=fail?EPD_DRAW_OTHER_ERROR:EPD_DRAW_SUCCESS;
+        assert(update_display_reader_art(&hl,boxes,3)==(fail?EPD_DRAW_OTHER_ERROR:EPD_DRAW_SUCCESS));
+        assert(comic_scans==scans+1 && !memcmp(back,fail?original:front,bytes));
+    }
+    art_count=0;art_boxes=NULL;
+    assert(update_display_reader_art(&hl,boxes,0)==EPD_DRAW_INVALID_CROP);
+    assert(update_display_reader_art(&hl,boxes,13)==EPD_DRAW_INVALID_CROP);
+    const EpdRect invalid[]={boxes[0],{0,0,0,12}};
+    assert(update_display_reader_art(&hl,invalid,2)==EPD_DRAW_INVALID_CROP);
     memcpy(back, original, bytes);
     int full = full_draws;
     assert(update_display_reader_comic(&hl, &E0470_FULL_WAVEFORM, comic_body) == EPD_DRAW_SUCCESS);

@@ -57,7 +57,7 @@ enum EpdDrawError update_display_area_diff_padded(EpdiyHighlevelState *s, const 
                                                  enum EpdDrawMode m, EpdRect a, int x, int y) {
     (void)s;(void)w;(void)m;(void)a;(void)x;(void)y;assert(!"unexpected padded output");return EPD_DRAW_INVALID_CROP;
 }
-enum call_kind { AREA, DIFF, FULL_AREA, WHOLE, WHOLE_DIFF, FULL, IMAGE_GRAY, FAST, WATER, TICK, JOINED, COMIC, NIGHT_DIFF, NIGHT_CLEAN };
+enum call_kind { AREA, DIFF, FULL_AREA, WHOLE, WHOLE_DIFF, FULL, IMAGE_GRAY, FAST, WATER, TICK, JOINED, COMIC, ART, NIGHT_DIFF, NIGHT_CLEAN };
 typedef struct {
     enum call_kind kind;
     const EpdWaveform *wave;
@@ -97,6 +97,10 @@ enum EpdDrawError update_display_area_reader_turn(EpdiyHighlevelState *s, const 
     return record(s, full_body ? AREA : DIFF, w, m, a);
 }
 AREA_OUTPUT(update_display_area_full_with, FULL_AREA)
+enum EpdDrawError update_display_reader_art(EpdiyHighlevelState *s, const EpdRect *areas, unsigned n) {
+    assert(n==2 && areas[1].y==555);
+    return record(s, ART, &comic, MODE_GC16, areas[0]);
+}
 enum EpdDrawError update_display_reader_comic(EpdiyHighlevelState *s, const EpdWaveform *w, EpdRect body) {
     return record(s, COMIC, w, MODE_GC16, body);
 }
@@ -359,6 +363,25 @@ int main(void) {
         assert(out.error == EPD_DRAW_SUCCESS && count == 1 && tick == 13579);
         expect(0, WHOLE, &E0470_FULL_WAVEFORM, MODE_GC16, none);
     }
+    // 大图进出独立于文字翻页资格、动画和换章；失败不确认栏位。
+    // Enter/leave art regardless of text eligibility, animation and chapter cuts. Never acknowledge failed output.
+    const EpdRect art[]={{17,117,610,326},{85,555,511,411}};
+    for (int enter=0;enter<2;++enter) for (int page_change=0;page_change<2;++page_change)
+    for (int water=0;water<2;++water) for (int cleanup=0;cleanup<2;++cleanup) for (int fail=0;fail<2;++fail) {
+        r=reset(); r.art_regions=art; r.art_count=2; r.image_gray_refresh=r.image_page=enter;
+        r.turn_pending=false; r.footer_pending=r.status_pending=true; r.water_effect=water; r.cleanup=cleanup;
+        if (page_change) r.refresh=READER_PRESENT_PAGE;
+        complete_refresh_pending=false;
+        if (fail) errors[0]=EPD_DRAW_OTHER_ERROR;
+        out=reader_present_output(&hl,&r);
+        assert(count==1 && out.error==errors[0] && out.status_updated==!fail && out.footer_updated==!fail);
+        assert(complete_refresh_pending==!!fail);
+        if (cleanup) expect(0,FULL_AREA,&E0470_FULL_WAVEFORM,MODE_GC16,r.screen_area);
+        else expect(0,ART,&comic,MODE_GC16,art[0]);
+    }
+    complete_refresh_pending=false;
+    r=reset(); r.art_regions=art; r.art_count=2; r.image_gray_refresh=r.image_page=true; r.refresh=READER_PRESENT_FULL;
+    reader_present_output(&hl,&r); assert(count==1); expect(0,IMAGE_GRAY,&E0470_FULL_WAVEFORM,MODE_GC16,none);
     // 漫画正反向翻页都用同一整屏定稿；失败不确认栏位，也不追加补刷。
     // Comic turns settle the whole frame once; a failed scan acknowledges no bars and never replays them.
     for (int water = 0; water < 2; ++water) for (int cleanup = 0; cleanup < 2; ++cleanup)

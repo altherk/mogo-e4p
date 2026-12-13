@@ -268,6 +268,7 @@ unit += '#include "book_policy.h"\n'
 unit += '#include "reader_controller.h"\n'
 unit = unit.replace("FONT_LAYOUT_DECLARATIONS", layout_declaration())
 unit += "\n" + function("reader_font_layout_capture", FONT_REFLOW.read_text())
+unit += '\n' + function('illustration_bounds', (root / 'main/apps/reader_view.c').read_text())
 unit += '\n' + function('reader_view_illustration', (root / 'main/apps/reader_view.c').read_text())
 for name in ('reader_image_slots', 'reader_art_slot', 'reader_art_matches', 'reader_art_bitmap',
              'alloc_page_bitmap', 'reader_art_release', 'reader_art_prepare'):
@@ -288,8 +289,13 @@ static bool reader_art_cached(size_t chapter,size_t page,unsigned slot,re_img_vi
  (void)out;assert(chapter==s_chapter&&page==s_page&&slot<(unsigned)slot_count);
  ++native_cache_reads;return cached_slot&&slot==0;
 }
+static EpdRect native_box;
+static bool book_layout_native_image_bounds(size_t page,unsigned slot,EpdRect *r){
+ assert(page==s_page&&!slot);*r=native_box;return true;
+}
 #define ESP_PLATFORM 1
 '''
+unit += '\n' + function('reader_view_art_regions', (root / 'main/apps/reader_view.c').read_text())
 unit += '\n' + function('reader_art_native_pixels', art_source)
 unit += '\n' + function('reader_view_images', (root / 'main/apps/reader_view.c').read_text()) + '\n#undef ESP_PLATFORM\n'
 unit += r'''
@@ -310,6 +316,20 @@ int main(void){
  const EpdRect old_band=image_band;image_band.width=256;gray_probe=0;
  reader_view_illustration(&fb,(EpdRect){image_band.x,reader_area_rect.y,256,1},(EpdRect){0},0,false,levels,256,1,false);
  assert(gray_probe==256&&pixels==256);gray_probe=-1;image_band=old_band;
+ // 实画边界、阈值与缓存代次。/ Painted bounds, threshold and bitmap generation.
+ setup_images(1);prepare_inline_image();assert(s_page_images && s_page_images[0].gray);
+ EpdRect art[2],band={40,10,100,200};slots[0].height=60;
+ s_page_images[0].width=50;s_page_images[0].height=59;
+ assert(!reader_view_art_regions(s_page,band,12,false,3000,art,2));
+ s_page_images[0].height=60;
+ assert(reader_view_art_regions(s_page,band,12,false,3000,art,2)==1 && art[0].x==65 && art[0].y==12);
+ assert(reader_view_art_regions(s_page,band,12,true,3000,art,2)==1 && art[0].y==20);
+ native_paint=true;native_box=(EpdRect){38,5,60,70};
+ assert(reader_view_art_regions(s_page,band,12,false,3000,art,2)==1 && art[0].x==40 && art[0].y==10 && art[0].width==58 && art[0].height==65);
+ native_box.y=200;assert(!reader_view_art_regions(s_page,band,12,false,3000,art,2));native_paint=false;
+ s_page_images[0].comic=true;assert(!reader_view_art_regions(s_page,band,12,false,3000,art,2));s_page_images[0].comic=false;
+ ++generation;assert(!reader_view_art_regions(s_page,band,12,false,3000,art,2));
+ setup_images(1);decode_failure=0;prepare_inline_image();assert(!reader_view_art_regions(s_page,band,12,false,3000,art,2));
  // Text-to-text within one layout keeps prefetch; image pages and reflows still invalidate it.
  setup_images(0);prepare_inline_image();unsigned prior_invalidations=invalidations;
  ++s_page;prepare_inline_image();assert(invalidations==prior_invalidations);

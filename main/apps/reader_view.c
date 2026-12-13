@@ -109,11 +109,46 @@ void reader_view_bookmarks(uint8_t *fb,const reader_view_bookmarks_t *sheet,
     }
 }
 
+static EpdRect illustration_bounds(EpdRect slot,int leading_top,bool leading,int width,int height) {
+    return (EpdRect){slot.x+(slot.width-width)/2,leading?leading_top:slot.y+(slot.height-height)/2,width,height};
+}
+
+unsigned reader_view_art_regions(size_t page,EpdRect body,int leading_top,bool background,
+                                 int min_pixels,EpdRect *out,unsigned capacity) {
+    if (!out || !capacity || body.width<=0 || body.height<=0 || !reader_art_matches(page)) return 0;
+    const EpdRect band=book_layout_image_rect();
+    const int slots=reader_image_slots(page);
+    unsigned used=0;
+    for (int i=0;i<slots && used<capacity;++i) {
+        const reader_art_bitmap_t *image=reader_art_bitmap(page,i);
+        if (!image || !image->gray || image->comic || (int64_t)image->width*image->height<min_pixels) continue;
+        EpdRect r;
+#ifdef ESP_PLATFORM
+        if (book_layout_native_images(page)) {
+            if (!book_layout_native_image_bounds(page,(unsigned)i,&r)) continue;
+        } else
+#endif
+        {
+            int y,height;
+            if (!reader_art_slot(page,i,NULL,&y,NULL,&height)) continue;
+            r=illustration_bounds((EpdRect){band.x,band.y+y,band.width,height},leading_top,
+                                  y==0 && !background,image->width,image->height);
+        }
+        // 通栏允许越过文字边距，但不能碰到栏位。/ Bleed can cross text margins, never reader chrome.
+        if (r.x<body.x) { r.width-=body.x-r.x; r.x=body.x; }
+        if (r.y<body.y) { r.height-=body.y-r.y; r.y=body.y; }
+        if (r.x+r.width>body.x+body.width) r.width=body.x+body.width-r.x;
+        if (r.y+r.height>body.y+body.height) r.height=body.y+body.height-r.y;
+        if (r.width>0 && r.height>0 && (int64_t)r.width*r.height>=min_pixels) out[used++]=r;
+    }
+    return used;
+}
+
 void reader_view_illustration(uint8_t *fb,EpdRect slot,EpdRect notice,int leading_top,bool leading,
     const uint8_t *gray,int width,int height,bool comic) {
     if (gray) {
-        int left=slot.x+(slot.width-width)/2;
-        int top=leading?leading_top:slot.y+(slot.height-height)/2;
+        const EpdRect bounds=illustration_bounds(slot,leading_top,leading,width,height);
+        const int left=bounds.x,top=bounds.y;
         if (comic) {
             ui_blit_gray_bitmap(fb,(EpdRect){left,top,width,height},gray);
             return;

@@ -41,6 +41,9 @@ void reader_view_bookmark(uint8_t *fb,EpdRect body,int top,int screen_width);
 void reader_view_header(uint8_t *fb,const reader_chrome_data_t *data,int width,int height,bool statusbar,bool background);
 /// 仅补画页脚；数据为 NULL 时隐藏文字槽，保留可选进度线。/ Paint only the footer. NULL hides text slots and keeps the optional progress line.
 void reader_view_footer(uint8_t *fb,EpdRect track,bool bar,unsigned progress,const reader_chrome_data_t *data);
+/// 收集达到指定可见面积的已解码插图边界。/ Collect decoded art meeting the requested visible pixel area.
+unsigned reader_view_art_regions(size_t page,EpdRect body,int leading_top,bool background,
+                                 int min_pixels,EpdRect *out,unsigned capacity);
 /// 绘制已准备的插图；缺图时 notice.x/y 是提示中心，width/height 为可用空间。
 /// Paint prepared art; for missing art, notice.x/y are the label center and width/height its available space.
 void reader_view_illustration(uint8_t *fb,EpdRect slot,EpdRect notice,int leading_top,bool leading,

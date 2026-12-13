@@ -1761,16 +1761,20 @@ static inline uint8_t comic_drive_code(uint8_t pair, bool in_body) {
     return pair == DISPLAY_COMIC_HOLD ? DISPLAY_COMIC_EQUIVALENT : pair;
 }
 
-enum EpdDrawError update_display_reader_comic(EpdiyHighlevelState* hl, const EpdWaveform* waveform, EpdRect body) {
+static enum EpdDrawError reader_gc16_regions(EpdiyHighlevelState* hl, const EpdWaveform* waveform,
+                                             const EpdRect *areas, unsigned count) {
     const EpdRect screen = {0, 0, epd_rotated_display_width(), epd_rotated_display_height()};
-    EpdRect native;
+    EpdRect boxes[2*DISPLAY_ART_REGIONS_PER_PAGE];
     if (!hl || !hl->front_fb || !hl->back_fb || !hl->difference_fb || !waveform ||
-        !display_static_black_native(body, &native)) return EPD_DRAW_INVALID_CROP;
+        !areas || !count || count > sizeof(boxes)/sizeof(*boxes)) return EPD_DRAW_INVALID_CROP;
+    for (unsigned i=0; i<count; ++i)
+        if (!display_static_black_native(areas[i], &boxes[i])) return EPD_DRAW_INVALID_CROP;
+    const EpdRect native=boxes[0];
     bool held = present_begin();
     enum EpdDrawError result;
     if (display_needs_full()) result = update_display_full_unlocked(hl);
     else if (s_main_fault || s_main_armed || waveform == &E0470_FULL_WAVEFORM ||
-             (body.height == screen.height && body.width == screen.width))
+             (areas[0].height == screen.height && areas[0].width == screen.width))
         result = update_display_area_full_with_unlocked(hl, &E0470_FULL_WAVEFORM, MODE_GC16, screen);
     else if (!display_power_ready()) result = DISPLAY_DRAW_POWER_NOT_READY;
     else {
@@ -1789,6 +1793,20 @@ enum EpdDrawError update_display_reader_comic(EpdiyHighlevelState* hl, const Epd
                 diff[x + 1] = comic_drive_code((target & 0xf0) | (old >> 4), x + 1 >= x0 && x + 1 < x1);
             }
         }
+        // 首框已随差分编码；其余框只需恢复被保持的同灰像素。重叠不会重复驱动，框间文字不闪。
+        // The first box is packed above. Restore only held equal pairs in the others; overlaps scan once and gaps stay differential.
+        for (unsigned i=1; i<count; ++i) {
+            const EpdRect box=boxes[i];
+            for (int y=box.y; y<box.y+box.height; ++y) {
+                uint8_t *diff=hl->difference_fb+y*full.width;
+                const uint8_t *front=hl->front_fb+y*stride;
+                for (int x=box.x; x<box.x+box.width; ++x) {
+                    if (diff[x]!=DISPLAY_COMIC_HOLD) continue;
+                    const uint8_t gray=(front[x/2] >> (4*(x&1))) & 15;
+                    diff[x]=(gray<<4)|gray;
+                }
+            }
+        }
         use_scan_for(waveform, MODE_GC16);
         epd_leading_skip_discard();
         result = epd_draw_base(full, hl->difference_fb, full, MODE_PACKING_1PPB_DIFFERENCE | MODE_GC16,
@@ -1796,6 +1814,14 @@ enum EpdDrawError update_display_reader_comic(EpdiyHighlevelState* hl, const Epd
         if (result == EPD_DRAW_SUCCESS) memcpy(hl->back_fb, hl->front_fb, (size_t)stride * full.height);
     }
     return present_end(held, result, true);
+}
+
+enum EpdDrawError update_display_reader_comic(EpdiyHighlevelState* hl, const EpdWaveform* waveform, EpdRect body) {
+    return reader_gc16_regions(hl, waveform, &body, 1);
+}
+
+enum EpdDrawError update_display_reader_art(EpdiyHighlevelState* hl, const EpdRect *areas, unsigned count) {
+    return reader_gc16_regions(hl, display_reader_comic_waveform(), areas, count);
 }
 
 bool update_display_reader_joined(EpdiyHighlevelState* hl, EpdRect body, EpdRect top, EpdRect footer,

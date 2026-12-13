@@ -19,6 +19,8 @@ typedef struct {
     enum EpdDrawMode page_mode; ///< 普通整页模式 / Ordinary page mode
     EpdRect area; ///< 页面给出的局部区域 / Requested area
     EpdRect body_area; ///< 阅读正文带 / Reader body band
+    const EpdRect *art_regions; ///< 本次翻页新旧大图的可见矩形 / Visible large-art rectangles on both sides of this turn
+    unsigned art_count; ///< 矩形数，零沿用常规路径 / Rectangle count; zero keeps the ordinary path
     EpdRect status_area; ///< 随翻页更新的顶部带 / Top band refreshed with page turns
     EpdRect footer_area; ///< 可见页脚带 / Visible footer band
     EpdRect tools_area; ///< 阅读工具栏覆盖带 / Reader tools band

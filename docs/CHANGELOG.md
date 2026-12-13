@@ -3,6 +3,10 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
+## 未发布 / Unreleased
+
+- 翻到或翻过大幅插图时，图片区域使用完整灰阶刷新，其他区域只更新变化的像素；纯文字翻页不变。/ Entering or leaving a large illustration refreshes its full grayscale region and only changed pixels elsewhere. Text-only turns are unchanged.
+
 ## v1.3.2 · 2026-12-13
 
 - 阅读部分 EPUB 时，提前排好相邻章并预热首尾页字形。手动切章成功后先显示正文，空闲时再合并保存进度。/ Eligible EPUBs prepare the neighboring chapter and warm its landing glyphs ahead of time. Successful manual chapter jumps show text before saving progress at idle.

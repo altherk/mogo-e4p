@@ -2939,9 +2939,38 @@ static void record_native_glyph(void *ctx,uint32_t node,const ttf_glyph_position
     }
     record_glyph(NULL,&cell);
 }
+static bool native_leading_art(const re_paint_cmd_t *c) {
+    return s_native_flow_text && c->kind==RE_PAINT_BLOCK_IMG && !c->box.y && s_image_bleed_width && s_legacy_art_top_gap;
+}
+
+// 仅大图查询回放指令，不给每个稀疏图槽常驻新增横坐标。/ Replay only for large art rather than enlarging every sparse slot for x.
+typedef struct { uint32_t node; EpdRect bounds; } native_art_query_t;
+static esp_err_t native_art_bounds(void *ctx,const re_page_t *page,const re_paint_cmd_t *c) {
+    (void)page;
+    native_art_query_t *q=ctx;
+    if (c->node==q->node && (c->kind==RE_PAINT_BLOCK_IMG || c->kind==RE_PAINT_INLINE_IMG)) {
+        q->bounds=(EpdRect){s_rect.x+c->box.x, s_rect.y+(native_leading_art(c)?-s_legacy_art_top_gap:c->box.y),
+                            c->box.w,c->box.h};
+    }
+    return ESP_OK;
+}
+
+bool book_layout_native_image_bounds(size_t page,unsigned slot,EpdRect *bounds) {
+    const layout_image_t *rec=page_image_at(page,slot);
+    if (!rec || !bounds || !book_layout_native_images(page)) return false;
+    native_art_query_t query={.node=rec->page_and_node & IMAGE_NODE_MASK};
+    re_paint_cursor_t cursor;
+    re_paint_begin(native_page(page),&cursor);
+    bool done=false;
+    if (re_paint_replay(&cursor,UINT32_MAX,native_art_bounds,&query,&done)!=ESP_OK || !done ||
+        query.bounds.width<=0 || query.bounds.height<=0) return false;
+    *bounds=query.bounds;
+    return true;
+}
+
 static esp_err_t draw_native_instruction(void *ctx,const re_page_t *page,const re_paint_cmd_t *c) {
     if (c->kind!=RE_PAINT_READING_GUIDE) {
-        if (s_native_flow_text && c->kind==RE_PAINT_BLOCK_IMG && !c->box.y && s_image_bleed_width && s_legacy_art_top_gap) {
+        if (native_leading_art(c)) {
             // 只移墨迹，不改变插图槽和题头坐标；整页、分片同走此回放。
             // Shift ink only, leaving slots and the heading intact; both draw paths replay this.
             re_paint_cmd_t moved=*c;

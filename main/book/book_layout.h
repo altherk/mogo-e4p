@@ -104,6 +104,8 @@ const char *book_layout_native_image_path(size_t page,unsigned slot);
 bool book_layout_uses_native(size_t page);
 /// 指令流负责普通插图；漫画仍由独立灰阶图层绘制。/ The paint stream owns inline art; comics stay in the separate grayscale layer.
 bool book_layout_native_images(size_t page);
+/// 读取已封存指令的实际插图位置（含页首上移），不改布局。/ Read painted artwork bounds including leading bleed without relayout.
+bool book_layout_native_image_bounds(size_t page,unsigned slot,EpdRect *bounds);
 /// 借用同章绝对字节区间至布局释放；传 NULL 恢复单字体，未装载槽自动退回系统字体。
 /// Borrow absolute chapter face intervals until layout release. NULL restores one face; unloaded slots use the system face.
 void book_layout_set_runs(const html_run_t* runs, size_t count);

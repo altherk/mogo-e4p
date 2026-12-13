@@ -168,6 +168,10 @@ enum EpdDrawError update_display_area_diff_padded(
 /// Present body and requested bars together. False means no scan and allows legacy fallback; never replay a failed scan.
 bool update_display_reader_joined(EpdiyHighlevelState* hl, EpdRect body, EpdRect top, EpdRect footer,
                                   bool ripple, e0470_turn_dir_t dir, enum EpdDrawError* result);
+/// 每页最多六个不重叠的 15% 图框；一次接收前后两页。/ Up to six disjoint 15% frames per page; one scan accepts both pages.
+enum { DISPLAY_ART_REGIONS_PER_PAGE = 6 };
+/// 同帧完整驱动新旧大图矩形的并集，其余像素只驱动差分。/ Drive the union of old/new large art fully and only changes elsewhere.
+enum EpdDrawError update_display_reader_art(EpdiyHighlevelState* hl, const EpdRect *areas, unsigned count);
 /// 漫画正文与四周栏位同时输出，正文使用完整 GC16，栏位保持静止像素。
 /// Present full GC16 in the comic body and hold stationary chrome pixels in the same scan.
 enum EpdDrawError update_display_reader_comic(EpdiyHighlevelState* hl, const EpdWaveform* waveform, EpdRect body);

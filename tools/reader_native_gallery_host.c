@@ -1528,6 +1528,9 @@ static void product_legacy_art(const char *fixture) {
                 const int x=bleed?(W-w)/2:rect.x+(rect.width-w)/2;
                 const unsigned tone=seen?9u:6u;
                 const int ink_y=rect.y+y-((bleed && !y)?top_gap:0);
+                EpdRect ink;
+                assert(book_layout_native_image_bounds(page,(unsigned)slot,&ink));
+                assert(ink.x==x && ink.y==ink_y && ink.width==w && ink.height==h);
                 assert(product_tone(x,ink_y)==tone && product_tone(x+w-1,ink_y+h-1)==tone);
                 assert(product_tone(x,ink_y-1)==15 && product_tone(x-1,ink_y+h/2)==15 && product_tone(x+w,ink_y+h/2)==15);
                 ++seen;
@@ -2019,6 +2022,9 @@ static void product_bleed(void) {
         assert(book_layout_build_doc(&doc,0,&content,asymmetric,34) && book_layout_native_images(0));
         int w=0,h=0,y=0;
         assert(book_layout_page_image_at(0,0,NULL,&y,&w,&h) && w==W && h==W*152/900);
+        EpdRect bounds;
+        assert(book_layout_native_image_bounds(0,0,&bounds) && !bounds.x && bounds.y==asymmetric.y+y && bounds.width==W && bounds.height==h);
+        assert(!book_layout_native_image_bounds(0,1,&bounds));
         image_sizes[0][0]=6;image_sizes[0][1]=6;
         memset(prepared[0],0x66,sizeof(prepared[0]));
         memset(frames[0],0xff,FRAME);

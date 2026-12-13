@@ -65,11 +65,16 @@ reader_present_result_t reader_present_output(EpdiyHighlevelState *hl,
         err = display_refresh_area(hl, DISPLAY_REFRESH_RESTORE, request->screen_area,
             request->hold_gray || request->image_page ? DISPLAY_REFRESH_HOLD_GRAY : DISPLAY_REFRESH_DEFAULT);
     }
-    else if (request->comic_page && request->image_gray_refresh && request->prior_reader &&
-             request->refresh != READER_PRESENT_FULL) {
-        err = request->turn_pending && !request->cleanup
-            ? display_refresh_area(hl, DISPLAY_REFRESH_READER_COMIC, request->body_area, DISPLAY_REFRESH_DEFAULT)
-            : display_refresh_area(hl, DISPLAY_REFRESH_READER_CLEANUP, request->screen_area, DISPLAY_REFRESH_DEFAULT);
+    else if (request->prior_reader && request->refresh != READER_PRESENT_FULL &&
+             ((request->comic_page && request->image_gray_refresh) ||
+              (request->reader_body && request->art_count))) {
+        // 大图进出只扫一次；周期清理覆盖整屏，不叠加图框或栏位刷新。
+        // A single scan covers entering and leaving art. Periodic cleanup supersedes regions and bars.
+        if (request->cleanup || (request->comic_page && !request->turn_pending))
+            err = display_refresh_area(hl, DISPLAY_REFRESH_READER_CLEANUP, request->screen_area, DISPLAY_REFRESH_DEFAULT);
+        else if (request->comic_page)
+            err = display_refresh_area(hl, DISPLAY_REFRESH_READER_COMIC, request->body_area, DISPLAY_REFRESH_DEFAULT);
+        else err = update_display_reader_art(hl, request->art_regions, request->art_count);
         joined = true;
         if (err == EPD_DRAW_SUCCESS) {
             result.status_updated = request->status_pending;

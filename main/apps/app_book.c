@@ -63,6 +63,10 @@
  * 用户 2026-10-22 修订：按键控制的动作列表新增「前光开关」，可绑给任一单键、长按、双击或上键。
  * User revision 2026-10-22: the key-control action list gains a frontlight toggle that can be bound
  * to any short key, the middle hold, the middle double press or the up key.
+ * 冻结修订（2026-12-13）：为减轻大幅插图发淡与进出页残影，翻页时新旧大图区域同帧完整 GC16，
+ * 区外只驱动变化像素，不追加清白；小图、漫画、手动及周期清理保留各自策略。
+ * Frozen revision (2026-12-13): counter faded art and ghosts on both sides of a turn with full GC16 in old/new
+ * large artwork and differences elsewhere in one scan. No pre-clear; retain small-art, comic and cleanup paths.
  * 用户 2026-10-27 修订：阅读背景加水波纹时插图页残留上一页字影；插图页改用独立波形表（深色对
  * 保留前导擦白、相等对保持），背景派生表只留给纯文字页。
  * User revision 2026-10-27: with a reading background the ripple left the previous page's glyphs on
@@ -3178,6 +3182,41 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     bool image_gray_refresh = s_reader_image_refresh_pending && s_view == READING &&
         s_reader_panel == READER_PANEL_NONE && !s_toolbar && !s_clear_confirm;
     const bool any_notice = s_reader_notice[0] != 0 || s_landscape_notice_open;
+    // 每张图至少占正文带 15%，单页最多六张；仅保存上次成功出图的坐标，不借用位图或预绘资源。
+    // Each large image occupies at least 15% of the band. Keep up to six rectangles per page, never bitmap borrows.
+    enum { ART_LIMIT = DISPLAY_ART_REGIONS_PER_PAGE };
+    static struct {
+        EpdRect rects[ART_LIMIT];
+        unsigned count;
+        int rotation;
+        uint32_t generation;
+        size_t chapter,page;
+    } previous_art;
+    EpdRect regions[2*ART_LIMIT];
+    const size_t chapter=s_reader_session.position.chapter, page=s_reader_session.position.page;
+    const bool art_body=s_view==READING && s_text && !reader_images_hidden() && !reader_art_first_comic();
+    const EpdRect body=reader_area();
+    const bool paints_body=redraw==APP_REDRAW_PAGE || redraw==APP_REDRAW_FULL ||
+        (s_area.x<=body.x && s_area.y<=body.y && s_area.x+s_area.width>=body.x+body.width &&
+         s_area.y+s_area.height>=body.y+body.height);
+    const unsigned current_count=art_body && paints_body && reader_image_slots(page)>0
+        ? reader_view_art_regions(page,body,body.y+s_margin[MARGIN_TOP],app_settings_book_background_path()[0]!=0,
+                                  (body.width*body.height*15+99)/100,regions,ART_LIMIT) : 0;
+    const int rotation=epd_get_rotation();
+    const uint32_t generation=book_layout_generation();
+    unsigned region_count=0;
+    if ((current_count || previous_art.count) && art_body && paints_body && s_presented_view==(int)READING &&
+        s_reader_panel==READER_PANEL_NONE &&
+        !s_toolbar && !s_clear_confirm && !tools_toggle && !any_notice && !s_dictionary_view.open &&
+        !s_dictionary_selection.active && s_highlight_menu.mode==UI_HL_MENU_NONE &&
+        (image_gray_refresh || previous_art.page!=page || previous_art.chapter!=chapter ||
+         previous_art.generation!=generation)) {
+        region_count=current_count;
+        if (previous_art.count && previous_art.rotation==rotation) {
+            memcpy(regions+region_count,previous_art.rects,previous_art.count*sizeof(*regions));
+            region_count+=previous_art.count;
+        }
+    }
     const reader_present_request_t output_request = {
 #if MOGO_READER_NIGHT_27
         .night_turn = s_night_turn_pending && reader_night_active() &&
@@ -3188,7 +3227,8 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
         .refresh = redraw == APP_REDRAW_AREA ? READER_PRESENT_AREA :
                    redraw == APP_REDRAW_FULL ? READER_PRESENT_FULL : READER_PRESENT_PAGE,
         .mode = s_mode, .page_mode = APP_PAGE_REFRESH_MODE,
-        .area = s_area, .body_area = reader_area(), .status_area = reader_status_area(), .footer_area = progress_rect(),
+        .art_regions = regions, .art_count = region_count,
+        .area = s_area, .body_area = body, .status_area = reader_status_area(), .footer_area = progress_rect(),
         .tools_area = reader_tools_area(),
         .screen_area = {0, 0, READER_WIDTH, READER_HEIGHT},
         .water_dir = s_water_turn_dir,
@@ -3269,11 +3309,16 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
         s_reader_panel == READER_PANEL_NONE && !s_toolbar && !s_clear_confirm && !s_landscape_notice_open &&
         !s_dictionary_selection.active && !s_dictionary_view.open &&
         book_layout_page_image_count(s_reader_session.position.page) == 0;
-    const bool body_updated = !tools_band &&
-        (redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL ||
-         (s_area.x <= output_request.body_area.x && s_area.y <= output_request.body_area.y &&
-          s_area.x + s_area.width >= output_request.body_area.x + output_request.body_area.width &&
-          s_area.y + s_area.height >= output_request.body_area.y + output_request.body_area.height));
+    const bool body_updated = !tools_band && paints_body;
+    if (err!=EPD_DRAW_SUCCESS || !art_body) previous_art.count=0;
+    else if (body_updated) {
+        previous_art.count=current_count;
+        previous_art.rotation=rotation;
+        previous_art.generation=generation;
+        previous_art.chapter=chapter;
+        previous_art.page=page;
+        if (current_count) memcpy(previous_art.rects,regions,current_count*sizeof(*regions));
+    }
     reader_excerpt_presented(reader_frame_ok && reader_image_slots(s_reader_session.position.page) == 0 &&
         !s_reader_notice[0] && !s_dictionary_notice_until, body_updated);
     s_reader_text_frame = reader_frame_ok && !reader_background_path()[0];

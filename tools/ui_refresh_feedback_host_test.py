@@ -176,6 +176,15 @@ static void xSemaphoreTake(void *done,int timeout){(void)done;(void)timeout;}
 static void consume_prep_symbols(void){xSemaphoreTake(s_prep_done,0);}
 static void guard_draw_result(void *hl,int error){(void)hl;assert(error==EPD_DRAW_SUCCESS||error==EPD_DRAW_ERROR);}
 static EpdRect reader_area(void){return (EpdRect){36,176,612,856};}
+enum {MARGIN_TOP,DISPLAY_ART_REGIONS_PER_PAGE=6};
+static int s_margin[1];
+static int test_rotation;
+static int epd_get_rotation(void){return test_rotation;}
+static bool test_large_art;
+static unsigned reader_view_art_regions(size_t page,EpdRect body,int top,bool bg,int min_pixels,EpdRect *out,unsigned cap){
+ (void)top;(void)bg;assert(cap==6&&min_pixels==(body.width*body.height*15+99)/100);if(!test_large_art)return 0;
+ *out=(EpdRect){55,page?216:584,550,310};return 1;
+}
 static EpdRect progress_rect(void){return s_chrome_visible[1]?(EpdRect){36,1040,612,42}:(EpdRect){36,READER_HEIGHT-12,612,12};}
 static unsigned percent(unsigned page){return page;}
 static bool test_hide_images,test_load_failed,s_input_settle;
@@ -226,6 +235,11 @@ static enum EpdDrawError update_display_area_stable_diff(void *hl,const int *wav
 static enum EpdDrawError update_display_area_reader_turn(void *hl,const int *wave,enum EpdDrawMode mode,EpdRect area,bool full_body){(void)hl;trace_wave[trace_count]=*wave;return record(full_body?AREA:DIFF,mode,area);}
 static enum EpdDrawError update_display_area_with(void *hl,const int *wave,enum EpdDrawMode mode,EpdRect area){(void)hl;trace_wave[trace_count]=*wave;return record(AREA,mode,area);}
 static enum EpdDrawError update_display_area_full_with(void *hl,const int *wave,enum EpdDrawMode mode,EpdRect area){(void)hl;trace_wave[trace_count]=*wave;return record(LOCAL_FULL,mode,area);}
+static unsigned art_count;
+static enum EpdDrawError update_display_reader_art(void *hl,const EpdRect *areas,unsigned n){
+ assert(n==1||(n==2&&areas[0].y!=areas[1].y));art_count=n;
+ return update_display_area_full_with(hl,&comic_wave,MODE_GC16,areas[0]);
+}
 static enum EpdDrawError update_display_reader_comic(void *hl,const int *wave,EpdRect body){return update_display_area_full_with(hl,wave,MODE_GC16,body);}
 static enum EpdDrawError update_display_with(void *hl,const int *wave,enum EpdDrawMode mode){(void)hl;(void)wave;return record(WHOLE,mode,(EpdRect){0});}
 static void display_request_full_refresh(void){}
@@ -559,6 +573,24 @@ int main(void){
  trace_count=0;present(&ctx,paint_reading(&ctx,MODE_GL16));assert(!s_reader_text_frame);
  assert(turn_page(&ctx,1)==APP_REDRAW_AREA&&!s_reader_turn_pending);
 
+ // 跨章进出大图与图到图；下一张纯文字不再推旧图。/ Cross-chapter art and art-to-art turns; retire old regions after one exit.
+ test_image.gray=(uint8_t*)"gray";test_large_art=true;s_chapter=s_page=0;memset(test_types,0,sizeof(test_types));
+ test_types[0][1]=test_types[1][0]=1;trace_count=0;present(&ctx,paint_reading(&ctx,MODE_GL16));
+ for(int dir=1;dir>=-1;dir-=2)for(int step=0;step<3;++step){
+   art_count=trace_count=0;present(&ctx,turn_page(&ctx,dir));
+   assert(trace_count==1&&route==LOCAL_FULL&&trace_wave[0]==comic_wave&&art_count==(step==1?2u:1u));
+ }
+ art_count=trace_count=0;present(&ctx,paint_reading(&ctx,MODE_GL16));assert(!art_count);
+ // 失败、换向和隐藏插图不能复用旧图框；手刷后则保留离页保护。
+ // Failed frames, rotation and hidden art drop stale regions; a manual full still protects the next exit.
+ for(int mode=0;mode<4;++mode){
+   s_page=1;test_push_error=mode==0?EPD_DRAW_ERROR:0;trace_count=0;
+   present(&ctx,mode==3?APP_REDRAW_FULL:paint_reading(&ctx,MODE_GL16));
+   test_push_error=0;test_rotation=mode==1;test_hide_images=mode==2;
+   art_count=trace_count=0;s_page=0;present(&ctx,paint_reading(&ctx,MODE_GL16));
+   assert(art_count==(mode==3?1u:0u));test_rotation=0;test_hide_images=false;
+ }
+ test_large_art=false;memset(test_types,0,sizeof(test_types));
  // 实际页面 present：上下半屏词典关闭共用全屏归一，失败保留重试状态。
  // Actual page present: either sheet position closes with whole-screen normalization and retains failures.
  s_view=s_presented_view=READING;s_reader_panel=s_presented_panel=READER_PANEL_NONE;
