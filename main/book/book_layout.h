@@ -152,8 +152,8 @@ void book_layout_set_reading_line_offset(int offset_px);
 void book_layout_set_images_visible(bool visible);
 /// 查询当前插图显隐状态。/ Report whether illustrations are currently visible.
 bool book_layout_images_visible(void);
-/// 默认保留书内样式；关闭时忽略字体段、对齐、段边距、CSS 背景图并跳过空白行；保留标题、插图、链接与源偏移。重排前调用。
-/// Keep book styles by default; off ignores font runs, alignment, block margins, CSS backdrops and blank lines, retaining headings, images, links and source offsets. Call before rebuilding.
+/// 默认保留书内样式（同时允许用户行距、段距与首行缩进覆盖普通段落）；关闭时忽略字体段、对齐、段边距、CSS 背景图并跳过空白行；保留标题、插图、链接与源偏移。重排前调用。
+/// Keep book styles by default (while allowing user line/paragraph spacing and body first-line indent overrides); off ignores font runs, alignment, block margins, CSS backdrops and blank lines, retaining headings, images, links and source offsets. Call before rebuilding.
 void book_layout_set_book_styles(bool enabled);
 /// 查询当前是否保留书内样式。/ Report whether in-book styles are currently enabled.
 bool book_layout_book_styles(void);

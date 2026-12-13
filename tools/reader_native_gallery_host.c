@@ -678,9 +678,102 @@ static void product_text_ink(void) {
     book_layout_set_vertical(false);
 }
 
+static int first_line_gap(const EpdRect rect, int px) {
+    memset(frames[0],0xff,FRAME);book_layout_draw_page(frames[0],0,rect,px);
+    size_t count=0;const book_layout_glyph_t *g=book_layout_glyphs(0,&count);
+    assert(g && count>4);
+    for (size_t i=1;i<count;++i) if (g[i].y>g[0].y) return g[i].y-g[0].y;
+    assert(0);
+    return 0;
+}
+
+static void product_book_style_typography(void) {
+    static const char html[]="<html><head><style>"
+        "p{line-height:2.4;margin:30px 0;text-indent:4em}"
+        "p.c{text-align:center;text-indent:0}"
+        "p.r{text-align:right;text-indent:0}"
+        "</style></head><body>"
+        "<p>远方的海潮在冬夜里缓慢拍打石堤，港湾里的灯火映在平静的水面上显得格外清晰。</p>"
+        "<p>第二段用于检验段距与缩进微调。</p>"
+        "<p class='c'>居中</p><p class='r'>落款</p>"
+        "</body></html>";
+    static const char legacy[]="远方的海潮在冬夜里缓慢拍打石堤，港湾里的灯火映在平静的水面上显得格外清晰。\n"
+        "第二段用于检验段距与缩进微调。\n居中\n落款";
+    static html_slice_block_t blocks[4];
+    for (size_t k=0,start=0;k<4;++k) {
+        const char *end=strchr(legacy+start,'\n');
+        size_t len=end?(size_t)(end-(legacy+start)):strlen(legacy+start);
+        blocks[k]=(html_slice_block_t){(uint32_t)start,(uint32_t)(start+len)};
+        start+=len+1;
+    }
+    html_text_t content={.utf8=(char *)legacy,.len=strlen(legacy),.slice_blocks=blocks,.count=4};
+    re_doc_t doc={.ops=&ops,.state=(void *)html,.format=RE_DOC_EPUB};
+    const EpdRect rect={56,64,320,800};
+    const int px=36, em=ttf_text_width_px(px,"　");
+    const size_t p2_off=blocks[1].start, c_off=blocks[2].start, r_off=blocks[3].start;
+    book_layout_set_vertical(false);book_layout_set_reading_line(0);book_layout_set_native_heading(0,0);
+    book_layout_enable_selection(true);book_layout_set_book_styles(true);
+
+    // 1. 开启书内样式时，行距、段距、首行缩进与缩进微调均对普通段落生效；居中与右对齐段落不被强加首行缩进。
+    // With book styles on, user line/paragraph spacing and indent+adjust override prose <p>, sparing centered/right blocks.
+    book_layout_set_spacing(110,0);
+    book_layout_set_first_line_indent(1);
+    book_layout_set_first_line_indent_adjust(8);
+    assert(book_layout_build_doc(&doc,0,&content,rect,px) && book_layout_uses_native(0));
+    const int tight_line=first_line_gap(rect,px);
+    size_t count=0;const book_layout_glyph_t *g=book_layout_glyphs(0,&count);
+    assert(g && count>10 && g[0].x==rect.x+em+8);
+    int p1_last_y=0, p2_y=0, c_x=0, c_w=0, r_x=0, r_end=0;
+    for (size_t i=0;i<count;++i) {
+        if (g[i].start<p2_off) p1_last_y=g[i].y;
+        else if (g[i].start==p2_off) { p2_y=g[i].y; assert(g[i].x==rect.x+em+8); }
+        else if (g[i].start>=c_off && g[i].start<r_off) {
+            if (!c_x) c_x=g[i].x;
+            c_w=g[i].x+g[i].width-c_x;
+        } else if (g[i].start>=r_off) {
+            if (!r_x) r_x=g[i].x;
+            r_end=g[i].x+g[i].width;
+        }
+    }
+    assert(p2_y>p1_last_y && c_x>rect.x && r_x>c_x);
+    const int tight_gap=p2_y-p1_last_y;
+    const int centered_mid=c_x+c_w/2, box_mid=rect.x+rect.width/2;
+    assert(centered_mid>=box_mid-2 && centered_mid<=box_mid+2);
+    assert(r_end>=rect.x+rect.width-2 && r_end<=rect.x+rect.width+2);
+
+    // 2. 调大行距、段距，并改为 2 字缩进 + 0 微调，版面随之变化。
+    // Increasing line/paragraph spacing and changing indent+adjust updates the styled layout accordingly.
+    book_layout_set_spacing(180,100);
+    book_layout_set_first_line_indent(2);
+    book_layout_set_first_line_indent_adjust(0);
+    assert(book_layout_build_doc(&doc,0,&content,rect,px) && book_layout_uses_native(0));
+    const int loose_line=first_line_gap(rect,px);
+    g=book_layout_glyphs(0,&count);
+    assert(g && count>10 && g[0].x==rect.x+em*2);
+    int p1_last_y2=0, p2_y2=0, c_x2=0, c_w2=0;
+    for (size_t i=0;i<count;++i) {
+        if (g[i].start<p2_off) p1_last_y2=g[i].y;
+        else if (g[i].start==p2_off) { p2_y2=g[i].y; assert(g[i].x==rect.x+em*2); }
+        else if (g[i].start>=c_off && g[i].start<r_off) {
+            if (!c_x2) c_x2=g[i].x;
+            c_w2=g[i].x+g[i].width-c_x2;
+        }
+    }
+    const int loose_gap=p2_y2-p1_last_y2;
+    assert(loose_line>tight_line+15);
+    assert(loose_gap-loose_line > tight_gap-tight_line+15);
+    assert(c_x2==c_x && c_w2==c_w);
+
+    book_layout_set_book_styles(true);book_layout_set_spacing(150,50);
+    book_layout_set_first_line_indent(2);book_layout_set_first_line_indent_adjust(0);
+    book_layout_free();
+    puts("PASS: book styles allow user line/paragraph spacing and body indent overrides while keeping centered/right blocks intact");
+}
+
 static void product_markup(const char *dir) {
     product_text_ink();
     product_prose_margins();
+    product_book_style_typography();
     static const char html[]="<html><head><style>p{margin-top:8px} em{font-style:italic;color:#555;background:#aaa}</style></head>"
         "<body><h2>Incoming tide</h2><p>   A <em>letter</em> from the <a href='#pier'>pier</a> in winter.</p>"
         "<p id='pier'>往后的海潮从平静的海面吹来。 The tide washes softly onto the shore.</p></body></html>";

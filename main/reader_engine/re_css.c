@@ -499,7 +499,10 @@ static void compute_node(re_style_t *s, const re_style_t *start, const re_style_
     }
     if (tag == RE_TAG_P) {
         if (pref->force_space) { v[RE_CSS_MARGIN_T] = PX(0); v[RE_CSS_MARGIN_B] = pref->paragraph_space; }
-        if (pref->force_indent) v[RE_CSS_TEXT_INDENT] = pref->paragraph_indent;
+        // 居中与右对齐段落不强加正文首行缩进，避免题词、图注和落款偏移。
+        // Never force body first-line indent onto centered or right-aligned paragraphs.
+        if (pref->force_indent && v[RE_CSS_TEXT_ALIGN] != RE_CSS_CENTER && v[RE_CSS_TEXT_ALIGN] != RE_CSS_END)
+            v[RE_CSS_TEXT_INDENT] = pref->paragraph_indent;
         if (pref->force_align) v[RE_CSS_TEXT_ALIGN] = pref->paragraph_align;
     }
     const int32_t em = length_em(fs, pref), rem_em = length_em(*rem, pref);
