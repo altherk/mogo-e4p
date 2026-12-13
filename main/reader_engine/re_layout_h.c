@@ -15,8 +15,9 @@
 #define MAX_GAP 768
 #define BOX_FRAME_LIMIT RE_DOM_MAX_DEPTH
 
-enum { I_TEXT, I_IMG, I_RUBY, I_GENERATED, I_MARK };
+enum { I_TEXT, I_IMG, I_RUBY, I_GENERATED, I_MARK, I_PAD };
 enum { I_SPACE = 1, I_UNBREAK = 2 };
+enum { JUSTIFY_WORD, JUSTIFY_CJK, JUSTIFY_MIXED };
 
 typedef struct {
     uint32_t node, offset, cp, link;
@@ -27,7 +28,7 @@ typedef struct {
     unsigned char bytes:3, kind:3;
     unsigned char flags:2, edge:2;
 } inline_t;
-_Static_assert(sizeof(inline_t)==28 && I_MARK<8 && RE_LINE_CLOSE<4 && I_UNBREAK<4,"packed line item limits");
+_Static_assert(sizeof(inline_t)==28 && I_PAD<8 && RE_LINE_CLOSE<4 && I_UNBREAK<4,"packed line item limits");
 typedef struct {
     uint32_t rb, rt;
     uint16_t body_w, note_w, body_up, note_h;
@@ -195,8 +196,25 @@ static bool word_gap(const inline_t *a,const inline_t *b) {
 static bool cjk_gap(const inline_t *a,const inline_t *b) {
     return cjk(a->cp) && can_break(a,b);
 }
-static bool justify_gap(const inline_t *a,const inline_t *b,bool cjk_only) {
-    return cjk_only ? cjk_gap(a,b) : word_gap(a,b);
+static bool justify_gap(const inline_t *a,const inline_t *b,int mode) {
+    return mode==JUSTIFY_CJK ? cjk_gap(a,b) :
+           mode==JUSTIFY_MIXED ? (word_gap(a,b) || cjk_gap(a,b)) : word_gap(a,b);
+}
+// 沿行内祖先查找最近的有效背景色；遇到块级边界停止。
+// Find the nearest inline ancestor with an opaque/tinted background, stopping at block boundaries.
+static uint32_t inline_bg_node(const layout_t *l,uint32_t id,int *gray) {
+    for(uint32_t cur=id;cur;cur=node(l,cur)->parent){
+        const re_node_t *n=node(l,cur);
+        if(n->tag==RE_TAG_TEXT)continue;
+        const re_style_t *s=style(l,cur);
+        if(val(s,RE_CSS_DISPLAY)!=RE_CSS_INLINE)break;
+        int bg=val(s,RE_CSS_BACKGROUND);
+        if(bg>=0 && bg<16){
+            if(gray)*gray=bg;
+            return cur;
+        }
+    }
+    return 0;
 }
 static bool expanded_hit(const layout_t *l,const inline_t *i) {
     return i->kind==I_IMG || i->kind==I_GENERATED || i->rise!=0 || re_css_note_ref_link(l->dom,i->link);
@@ -232,9 +250,11 @@ static void emit_line(layout_t *l,unsigned take,bool wrapped,bool hyphen,bool fo
     const re_style_t *bs=b->style;
     const re_css_prefs_t *pref=re_css_prefs(l->styles);
     bool prose=b->prose && n && !l->table_row && !l->measure_only && !l->view;
+    bool has_inline_bg=false;
     int up=0,down=0,used=(int)width(l,n),gaps=0;
     for(unsigned i=0;i<n;++i){up=max(up,ascent(&l->line[i]));down=max(down,descent(&l->line[i]));
-        if(l->line[i].kind!=I_TEXT || l->line[i].rise || (prose &&
+        if(!has_inline_bg && inline_bg_node(l,l->line[i].node,NULL))has_inline_bg=true;
+        if((l->line[i].kind!=I_TEXT && l->line[i].kind!=I_PAD) || l->line[i].rise || (prose && l->line[i].kind==I_TEXT &&
            (font(style(l,l->line[i].node))!=pref->font_px || val(style(l,l->line[i].node),RE_CSS_TEXT_DECORATION))))prose=false;
         if(i+1<n && word_gap(&l->line[i],&l->line[i+1]))++gaps;}
     int hyw=hyphen&&n?measure(l,style(l,l->line[n-1].node),'-').advance:0;
@@ -252,16 +272,27 @@ static void emit_line(layout_t *l,unsigned take,bool wrapped,bool hyphen,bool fo
     if(l->err!=ESP_OK)return;
     int x=edge_left(l), spare=max(0,room(l)-used);
     int base=l->y+baseline;
-    int align=val(bs,RE_CSS_TEXT_ALIGN), distributed=0;
+    int align=val(bs,RE_CSS_TEXT_ALIGN), justify_mode=JUSTIFY_WORD;
     if(align==RE_CSS_CENTER)x+=spare/2;
     else if(align==RE_CSS_END)x+=spare;
-    else if(wrapped && !gaps && (align==RE_CSS_JUSTIFY || (prose && !pref->book_style && align==RE_CSS_START))){
-        for(unsigned i=0;i+1<n;++i)if(cjk_gap(&l->line[i],&l->line[i+1]))++distributed;
-        gaps=distributed;
-        // 禁则回退造成的大空白不能全部摊到少量汉字之间。/ Never stretch a handful of ideographs across a large kinsoku retreat.
-        if(pref->body_em)spare=min(spare,distributed*max(1,pref->body_em/8));
+    else if(wrapped && (align==RE_CSS_JUSTIFY || (prose && !pref->book_style && align==RE_CSS_START))){
+        int cjk_gaps=0;
+        for(unsigned i=0;i+1<n;++i)if(cjk_gap(&l->line[i],&l->line[i+1]))++cjk_gaps;
+        int em_ref=pref->body_em?pref->body_em:font(bs);
+        if(!gaps && cjk_gaps){
+            justify_mode=JUSTIFY_CJK; gaps=cjk_gaps;
+            // 禁则回退造成的大空白不能全部摊到少量汉字之间。/ Never stretch a handful of ideographs across a large kinsoku retreat.
+            if(pref->body_em)spare=min(spare,cjk_gaps*max(1,pref->body_em/8));
+        }else if(gaps && cjk_gaps && spare>gaps*max(1,em_ref/2)){
+            // 混排仅含少量西文空格时协同汉字分摊余白，避免单个空格被拉裂。
+            // Share large excess across CJK gaps too so a single ASCII space is not stretched into a river.
+            justify_mode=JUSTIFY_MIXED;
+            int max_spare=gaps*max(1,em_ref/2)+cjk_gaps*max(1,em_ref/8);
+            gaps+=cjk_gaps;
+            if(pref->body_em)spare=min(spare,max_spare);
+        }
     }
-    const bool justify=(align==RE_CSS_JUSTIFY || distributed) && wrapped && gaps && spare;
+    const bool justify=(align==RE_CSS_JUSTIFY || justify_mode!=JUSTIFY_WORD) && wrapped && gaps && spare;
     if (l->g->reading_guides && !l->measure_only) {
         bool text=false;
         for (unsigned i=0;i<n && !text;++i) {
@@ -278,6 +309,41 @@ static void emit_line(layout_t *l,unsigned take,bool wrapped,bool hyphen,bool fo
                 .offset=(uint32_t)start,.length=(uint32_t)end},NULL);
         }
     }
+    if(has_inline_bg && !l->measure_only && l->err==ESP_OK){
+        // 先画合并后的行内背景色块，确保文字与反白徽章绘制在背景之上。
+        // Paint merged inline background rects before text runs so reverse badges remain legible.
+        int bx=x, bg_x=0, bg_end=0, bg_up=0, bg_down=0, bg_gray=RE_CSS_GRAY_TRANSPARENT;
+        uint32_t bg_node=0;
+        unsigned bg_gaps=0;
+        for(unsigned i=0;i<=n && l->err==ESP_OK;++i){
+            int g=RE_CSS_GRAY_TRANSPARENT;
+            uint32_t cur=i<n?inline_bg_node(l,l->line[i].node,&g):0;
+            if(bg_node && cur!=bg_node){
+                if(bg_up+bg_down>0 && bg_end>bg_x){
+                    const re_style_t *bgs=style(l,bg_node);
+                    int sz=font(bgs);
+                    int pt=clamp(dim(val(bgs,RE_CSS_PADDING_T),sz,b->w,0),0,sz/2);
+                    int pb=clamp(dim(val(bgs,RE_CSS_PADDING_B),sz,b->w,0),0,sz/2);
+                    int y0=max(l->g->top,base-bg_up-pt), y1=min(bottom(l),base+bg_down+pb);
+                    if(y1>y0)push_cmd(l,(re_paint_cmd_t){.kind=RE_PAINT_RECT_FILL,.node=bg_node,
+                        .gray=(uint8_t)bg_gray,.box=rect(bg_x,y0,bg_end-bg_x,y1-y0)},NULL);
+                }
+                bg_node=0;
+            }
+            if(i==n)break;
+            const inline_t *it=&l->line[i];
+            if(cur){
+                if(!bg_node){bg_node=cur;bg_gray=g;bg_x=bx;bg_up=0;bg_down=0;}
+                if(it->kind!=I_PAD){bg_up=max(bg_up,ascent(it));bg_down=max(bg_down,descent(it));}
+                bg_end=bx+it->width;
+            }
+            int adv=it->width;
+            if(justify && i+1<n && justify_gap(it,it+1,justify_mode)){
+                adv+=(int)(((bg_gaps+1)*spare)/gaps-(bg_gaps*spare)/gaps);++bg_gaps;
+            }
+            bx+=adv;
+        }
+    }
     unsigned gaps_seen=0;
     for(unsigned i=0;i<n && l->err==ESP_OK;){
         const inline_t *it=&l->line[i];
@@ -287,7 +353,7 @@ static void emit_line(layout_t *l,unsigned take,bool wrapped,bool hyphen,bool fo
             uint32_t len=it->bytes;
             while(i+span<n && !it->note && !(it->flags&I_SPACE) && it->cp!='\t'){
                 const inline_t *j=&l->line[i+span];
-                if(justify && justify_gap(j-1,j,distributed!=0))break;
+                if(justify && justify_gap(j-1,j,justify_mode))break;
                 if(j->kind!=I_TEXT || j->note || (j->flags&I_SPACE) || j->cp=='\t' || j->node!=it->node || j->offset!=it->offset+len || j->rise!=it->rise ||
                    j->ascent!=it->ascent || j->descent!=it->descent)break;
                 w+=j->width;len+=j->bytes;++span;
@@ -299,13 +365,15 @@ static void emit_line(layout_t *l,unsigned take,bool wrapped,bool hyphen,bool fo
             re_rect_t image=rect(x,base-ascent(it),w,ascent(it)+descent(it));
             push_cmd(l,(re_paint_cmd_t){.kind=RE_PAINT_INLINE_IMG,.node=it->node,.box=image,.baseline=(int16_t)base},NULL);
             fire_hit(l,it,image);
+        } else if(it->kind==I_PAD) {
+            // 行内留白只推进横坐标，背景已在前方统一绘制。/ Inline padding advances x; its backdrop is painted above.
         } else {
             re_rect_t r=rect(x,base-ascent(it),w,ascent(it)+descent(it));
             unsigned flag=it->kind==I_GENERATED?RE_PAINT_NOTE_FALLBACK:0;
             push_cmd(l,(re_paint_cmd_t){.kind=RE_PAINT_LIST_MARKER,.node=it->node,.aux=it->note,.flags=(uint8_t)flag,
                 .gray=(uint8_t)color(s),.box=r,.baseline=(int16_t)base},NULL);fire_hit(l,it,r);
         }
-        if (justify && i+span<n && justify_gap(&l->line[i+span-1],&l->line[i+span],distributed!=0)){
+        if (justify && i+span<n && justify_gap(&l->line[i+span-1],&l->line[i+span],justify_mode)){
             w+=(int)(((gaps_seen+1)*spare)/gaps-(gaps_seen*spare)/gaps);++gaps_seen;
         }
         x+=w;i+=span;
@@ -402,7 +470,7 @@ static void wrap(layout_t *l,bool finish) {
         for(unsigned i=0;i<l->count;++i){sum+=l->line[i].width;if(sum>cap){fit=i;break;}}
         if(fit==l->count) {if(finish||l->count==LINE_LIMIT)emit_line(l,l->count,false,false,false);break;}
         if(!fit){emit_line(l,1,true,false,false);continue;}
-        if(l->line[fit].edge==RE_LINE_CLOSE){
+        if(l->line[fit].kind==I_TEXT && l->line[fit].edge==RE_LINE_CLOSE){
             unsigned first=fit,end=fit+1;
             while(first && l->line[first-1].edge==RE_LINE_CLOSE)--first;
             while(end<l->count && l->line[end].edge==RE_LINE_CLOSE)sum+=l->line[end++].width;
@@ -821,12 +889,22 @@ static void block(layout_t *l,uint32_t id,uint32_t link,unsigned depth){
     if(continued){margin[0]=0;padding[0]=0;b->border[0]=0;}
     if(l->y>l->g->top && l->visual)spacing(l,collapse(parent->last_margin,margin[0]));
     parent->last_margin=0;
-    int insetL=clamp(margin[3],-parent->x,parent->w-4),insetR=clamp(margin[1],0,parent->w-4);
+    const bool auto_l=re_css_unit(val(s,RE_CSS_MARGIN_L))==RE_CSS_AUTO;
+    const bool auto_r=re_css_unit(val(s,RE_CSS_MARGIN_R))==RE_CSS_AUTO;
+    int insetL=auto_l?0:clamp(margin[3],-parent->x,parent->w-4),insetR=auto_r?0:clamp(margin[1],0,parent->w-4);
     b->outer_x=parent->x+insetL;b->outer_w=max(4,parent->w-insetL-insetR);
     int box_width=dim(val(s,RE_CSS_WIDTH),size,parent->w,b->outer_w);
     // 原图宽度在替换元素阶段应用，避免把百分比在块盒与图像上重复解析。
     // Replaced images resolve authored width at image layout, not twice through the block box.
-    if(n->tag!=RE_TAG_IMG&&n->tag!=RE_TAG_IMAGE)b->outer_w=clamp(box_width,4,b->outer_w);
+    if(n->tag!=RE_TAG_IMG&&n->tag!=RE_TAG_IMAGE){
+        int avail=b->outer_w;
+        b->outer_w=clamp(box_width,4,avail);
+        if(b->outer_w<avail){
+            int spare=avail-b->outer_w;
+            if(auto_l && auto_r)b->outer_x+=spare/2;
+            else if(auto_l)b->outer_x+=spare;
+        }
+    }
     int left=min(b->outer_w-4,padding[3]+b->border[3]);
     b->x=b->outer_x+left;b->w=max(4,b->outer_w-left-padding[1]-b->border[1]);
     b->first_indent=clamp(dim(val(s,RE_CSS_TEXT_INDENT),size,b->w,0),-b->x,b->w-4);
@@ -929,7 +1007,7 @@ static int cell_inset(layout_t *l,const re_style_t *s,int basis,unsigned i){
     int border=val(s,RE_CSS_BORDER_STYLE_T+i)!=RE_CSS_BORDER_NONE?clamp(dim(val(s,RE_CSS_BORDER_WIDTH_T+i),fs,basis,0),0,32):0;
     return pad+border;
 }
-static bool table_widths(layout_t *l,uint32_t id,int w,int *chosen,unsigned *columns){
+static bool table_widths(layout_t *l,uint32_t id,int w,bool shrink,int *chosen,unsigned *columns){
     int minimum[TABLE_COLS]={0},preferred[TABLE_COLS]={0};
     unsigned rows=0, cols=0;
     for(uint32_t r=row_from(l,node(l,id)->first_child,id);r;r=row_after(l,r,id)){
@@ -944,19 +1022,23 @@ static bool table_widths(layout_t *l,uint32_t id,int w,int *chosen,unsigned *col
                 if(!cell_scan(l,v,&word,&largest,&pref,&budget))return false;
             const re_style_t *s=style(l,c);
             int chrome=cell_inset(l,s,w,1)+cell_inset(l,s,w,3);
+            int authored_w=re_css_unit(val(s,RE_CSS_WIDTH))==RE_CSS_AUTO?0:clamp(dim(val(s,RE_CSS_WIDTH),font(s),w,0),0,w);
+            int floor_w=authored_w?max(authored_w,largest):max(font(s)*2,largest);
+            int want_w=authored_w?max(authored_w,pref):max(font(s)*2,pref);
             largest=max(largest,word);
-            minimum[col]=max(minimum[col],max(font(s)*2,largest)+chrome);
-            preferred[col]=max(preferred[col],max(font(s)*2,pref)+chrome);
+            minimum[col]=max(minimum[col],max(floor_w,largest)+chrome);
+            preferred[col]=max(preferred[col],max(want_w,largest)+chrome);
             ++col;
         }
         if(!cols)cols=col;
         if(cols!=col||!cols)return false;
     }
     if(cols<2)return false;
-    int total=0,demand=0;
-    for(unsigned i=0;i<cols;++i){total+=minimum[i];demand+=preferred[i]-minimum[i];}
+    int total=0,demand=0,pref_total=0;
+    for(unsigned i=0;i<cols;++i){total+=minimum[i];demand+=preferred[i]-minimum[i];pref_total+=preferred[i];}
     if(total>w)return false;
-    int left=w-total,remaining=left;
+    int target=shrink?min(w,pref_total):w;
+    int left=target-total,remaining=left;
     for(unsigned i=0;i<cols;++i){
         int extra=i+1==cols?remaining:demand?left*(preferred[i]-minimum[i])/demand:left/(int)cols;
         chosen[i]=minimum[i]+extra;remaining-=extra;
@@ -990,9 +1072,23 @@ static bool table(layout_t *l,uint32_t id,uint32_t link,unsigned depth){
     if(l->depth>=BOX_FRAME_LIMIT-1)return false;
     box_t *parent=box(l);
     const re_style_t *s=style(l,id);
+    const int sz=font(s);
+    const bool auto_l=re_css_unit(val(s,RE_CSS_MARGIN_L))==RE_CSS_AUTO;
+    const bool auto_r=re_css_unit(val(s,RE_CSS_MARGIN_R))==RE_CSS_AUTO;
+    int insetL=auto_l?0:clamp(dim(val(s,RE_CSS_MARGIN_L),sz,parent->w,0),-parent->x,parent->w-4);
+    int insetR=auto_r?0:clamp(dim(val(s,RE_CSS_MARGIN_R),sz,parent->w,0),0,parent->w-4);
+    int avail=max(4,parent->w-insetL-insetR);
+    const bool explicit_w=re_css_unit(val(s,RE_CSS_WIDTH))!=RE_CSS_AUTO;
+    int w=explicit_w?clamp(dim(val(s,RE_CSS_WIDTH),sz,parent->w,avail),4,avail):avail;
     int widths[TABLE_COLS]={0};unsigned cols=0;
-    int x=parent->x,w=parent->w;
-    if(!table_widths(l,id,w,widths,&cols))return false;
+    if(!table_widths(l,id,w,!explicit_w && (auto_l || auto_r),widths,&cols))return false;
+    int used_w=0;
+    for(unsigned i=0;i<cols;++i)used_w+=widths[i];
+    int x=parent->x+insetL;
+    if(used_w<avail){
+        if(auto_l && auto_r)x+=(avail-used_w)/2;
+        else if(auto_l)x+=avail-used_w;
+    }
     flush(l,false);
     if(l->err!=ESP_OK)return true;
     if(l->float_bottom>l->y)l->y=l->float_bottom;
@@ -1102,7 +1198,15 @@ static void walk(layout_t *l,uint32_t id,uint32_t link,int rise,unsigned depth){
     if(n->tag==RE_TAG_IMG||n->tag==RE_TAG_IMAGE){image_item(l,id,link,false,val(s,RE_CSS_FLOAT)==RE_CSS_FLOAT_LEFT);return;}
     int align=val(s,RE_CSS_VERTICAL_ALIGN);
     if(align==RE_CSS_SUPER)rise+=font(s)/3;else if(align==RE_CSS_SUB)rise-=font(s)/5;
+    int pad_l=0,pad_r=0;
+    if(display==RE_CSS_INLINE && n->first_child){
+        int sz=font(s);
+        pad_l=clamp(dim(val(s,RE_CSS_PADDING_L),sz,box(l)->w,0),0,sz);
+        pad_r=clamp(dim(val(s,RE_CSS_PADDING_R),sz,box(l)->w,0),0,sz);
+    }
+    if(pad_l)inline_item(l,(inline_t){.node=id,.link=link,.kind=I_PAD,.width=(uint16_t)pad_l,.edge=RE_LINE_OPEN});
     for(uint32_t c=n->first_child;c && l->err==ESP_OK;c=node(l,c)->next_sibling)walk(l,c,link,clamp(rise,-256,256),depth+1);
+    if(pad_r && l->err==ESP_OK)inline_item(l,(inline_t){.node=id,.link=link,.kind=I_PAD,.width=(uint16_t)pad_r,.edge=RE_LINE_CLOSE});
 }
 
 esp_err_t re_layout_h(const re_dom_t *d,const re_css_styles_t *styles,uint16_t frag,const re_note_view_t *view,

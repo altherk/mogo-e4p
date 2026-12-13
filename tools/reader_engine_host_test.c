@@ -654,6 +654,114 @@ static void reader_margins(void) {
     }
     reset(&computed);reset(&rules);reset(&a);assert(!blocks);
 }
+static void typographic_em_lengths(void) {
+    // 正文字号是栅格高度，开启字身基准时 em/rem 缩进与盒尺寸按 body_em 等比换算，不改变字号本身。
+    // With body_em active, em/rem indents and box lengths scale by body_em/font_px while font-size stays in raster px.
+    static const char html[] =
+        "<html id=root><head><style>"
+        "p{text-indent:2em;margin-top:1em;padding-left:1rem}"
+        "</style></head><body>"
+        "<p id=body>正文</p>"
+        "<p id=hang style='text-indent:-1em'>悬挂</p>"
+        "<p id=small style='font-size:0.75em'>小字</p>"
+        "<p id=remp style='text-indent:2rem'>根缩进</p>"
+        "<div id=zero style='font-size:0;text-indent:2em;margin-left:1em'></div>"
+        "</body></html>";
+    re_arena_t a, rules, computed;
+    init(&a); init(&rules); init(&computed);
+    re_dom_t *dom = NULL;
+    assert(parse(&a, html, sizeof(html) - 1, RE_FRAGMENT_HTML_UTF8, 21, &dom) == ESP_OK);
+    re_css_t *css = re_css_create(&rules);
+    assert(css && re_css_add_dom(css, NULL, 0, dom) == ESP_OK);
+    re_css_styles_t *s = NULL;
+    re_css_prefs_t prefs = {.font_px = 40, .body_em = 28, .body_ascent = 22, .book_style = true};
+    assert(re_css_compute(&computed, css, dom, &prefs, &s) == ESP_OK);
+    assert(prop(s, dom, "body", RE_CSS_FONT_SIZE) == CV_PX(40));
+    assert(re_css_pixels(prop(s, dom, "body", RE_CSS_TEXT_INDENT), 40, 40, 0, 0) == 56);
+    assert(re_css_pixels(prop(s, dom, "body", RE_CSS_MARGIN_T), 40, 40, 0, 0) == 28);
+    assert(re_css_pixels(prop(s, dom, "body", RE_CSS_PADDING_L), 40, 40, 0, 0) == 28);
+    assert(re_css_pixels(prop(s, dom, "hang", RE_CSS_TEXT_INDENT), 40, 40, 0, 0) == -28);
+    assert(prop(s, dom, "small", RE_CSS_FONT_SIZE) == CV_PX(30));
+    assert(re_css_pixels(prop(s, dom, "small", RE_CSS_TEXT_INDENT), 30, 40, 0, 0) == 42);
+    assert(re_css_pixels(prop(s, dom, "small", RE_CSS_MARGIN_T), 30, 40, 0, 0) == 21);
+    assert(re_css_pixels(prop(s, dom, "small", RE_CSS_PADDING_L), 30, 40, 0, 0) == 28);
+    assert(re_css_pixels(prop(s, dom, "remp", RE_CSS_TEXT_INDENT), 40, 40, 0, 0) == 56);
+    assert(re_css_pixels(prop(s, dom, "zero", RE_CSS_TEXT_INDENT), 0, 40, 0, 0) == 0);
+    assert(re_css_pixels(prop(s, dom, "zero", RE_CSS_MARGIN_L), 0, 40, 0, 0) == 0);
+    // 根元素缩放字号时，rem 长度仍按根字身等比换算。/ Root font-size scaling propagates to rem lengths via body_em ratio.
+    static const char scaled_root[] = "html{font-size:1.25em}";
+    assert(re_css_add_sheet(css, scaled_root, sizeof(scaled_root) - 1) == ESP_OK);
+    reset(&computed);
+    assert(re_css_compute(&computed, css, dom, &prefs, &s) == ESP_OK);
+    assert(prop(s, dom, "root", RE_CSS_FONT_SIZE) == CV_PX(50));
+    assert(re_css_pixels(prop(s, dom, "remp", RE_CSS_TEXT_INDENT), 50, 50, 0, 0) == 70);
+    // body_em 为 0 时退回栅格字号，保持兼容。/ Zero body_em opts out and keeps raster-height em resolution.
+    reset(&computed);
+    prefs.body_em = 0; prefs.body_ascent = 0;
+    assert(re_css_compute(&computed, css, dom, &prefs, &s) == ESP_OK);
+    assert(re_css_pixels(prop(s, dom, "remp", RE_CSS_TEXT_INDENT), 50, 50, 0, 0) == 100);
+    reset(&computed); reset(&rules); reset(&a);
+    assert(!blocks);
+    puts("PASS: typographic body_em baseline for CSS em/rem indent and box lengths");
+}
+static void css_shorthands_and_borders(void) {
+    // 验证 font 简写、多词 background 简写、double/groove 等边框退化以及装饰题头前景归黑。
+    // Verify font shorthand, multi-token background shorthand, border-style fallbacks and decorated-heading ink reset.
+    static const char html[] =
+        "<html><head><style>"
+        "div.num3{font:bold 0.85em/1.4 \"Courier New\", \"宋体\", monospace;background:#ddd url(../Images/bg.png) no-repeat top center;}"
+        "p.fancy{font:italic small-caps 600 12pt / 20px Georgia, serif;background:url(../Images/vol.jpg) no-repeat center;}"
+        "p.bad1{font:12px;background:bogus;} p.bad2{font:bold bold 12px serif;background:red blue;}"
+        "td.dbl{border-style:none double none none;border-width:0px 3px 0px 0px;border-color:#000;}"
+        "td.mix{border-style:hidden groove ridge inset;} td.out{border-style:outset;}"
+        "h2.vol{background:rgba(0,0,0,0.4);color:#fff;}"
+        "</style></head><body>"
+        "<h2 id=vol class=vol>第一卷 萌芽</h2>"
+        "<div id=num3 class=num3><p>任务</p></div>"
+        "<p id=fancy class=fancy>Fancy</p>"
+        "<p id=bad1 class=bad1>Bad1</p><p id=bad2 class=bad2>Bad2</p>"
+        "<table><tr><td id=dbl class=dbl>A</td><td id=mix class=mix>B</td><td id=out class=out>C</td></tr></table>"
+        "</body></html>";
+    re_arena_t a, rules, computed;
+    init(&a); init(&rules); init(&computed);
+    re_dom_t *dom = NULL;
+    assert(parse(&a, html, sizeof(html) - 1, RE_FRAGMENT_HTML_UTF8, 22, &dom) == ESP_OK);
+    re_css_t *css = re_css_create(&rules);
+    assert(css && re_css_add_dom(css, NULL, 0, dom) == ESP_OK);
+    re_css_styles_t *s = NULL;
+    re_css_prefs_t prefs = {.font_px = 40, .book_style = true, .heading_theme = RE_HEADING_DIAMOND};
+    assert(re_css_compute(&computed, css, dom, &prefs, &s) == ESP_OK);
+    assert(prop(s, dom, "num3", RE_CSS_FONT_WEIGHT) == 700);
+    assert(prop(s, dom, "num3", RE_CSS_FONT_ITALIC) == 0);
+    assert(re_css_pixels(prop(s, dom, "num3", RE_CSS_FONT_SIZE), 40, 40, 0, 0) == 34);
+    assert(re_css_pixels(prop(s, dom, "num3", RE_CSS_LINE_HEIGHT), 34, 40, 34, 0) == 48);
+    assert(prop(s, dom, "num3", RE_CSS_FONT_FAMILY) == (int32_t)re_css_family_key("Courier New", 11));
+    assert(prop(s, dom, "num3", RE_CSS_BACKGROUND) == 13);
+    assert(prop(s, dom, "fancy", RE_CSS_FONT_ITALIC) == 1);
+    assert(prop(s, dom, "fancy", RE_CSS_FONT_WEIGHT) == 600);
+    assert(re_css_pixels(prop(s, dom, "fancy", RE_CSS_FONT_SIZE), 40, 40, 0, 0) == 16);
+    assert(re_css_pixels(prop(s, dom, "fancy", RE_CSS_LINE_HEIGHT), 16, 40, 16, 0) == 20);
+    assert(prop(s, dom, "fancy", RE_CSS_FONT_FAMILY) == (int32_t)re_css_family_key("Georgia", 7));
+    assert(prop(s, dom, "fancy", RE_CSS_BACKGROUND) == RE_CSS_GRAY_TRANSPARENT);
+    assert(prop(s, dom, "bad1", RE_CSS_FONT_SIZE) == CV_PX(40) && prop(s, dom, "bad1", RE_CSS_BACKGROUND) == RE_CSS_GRAY_TRANSPARENT);
+    assert(prop(s, dom, "bad2", RE_CSS_FONT_WEIGHT) == 400 && prop(s, dom, "bad2", RE_CSS_BACKGROUND) == RE_CSS_GRAY_TRANSPARENT);
+    assert(prop(s, dom, "dbl", RE_CSS_BORDER_STYLE_T) == RE_CSS_BORDER_NONE &&
+           prop(s, dom, "dbl", RE_CSS_BORDER_STYLE_R) == RE_CSS_SOLID &&
+           prop(s, dom, "dbl", RE_CSS_BORDER_STYLE_B) == RE_CSS_BORDER_NONE &&
+           prop(s, dom, "dbl", RE_CSS_BORDER_STYLE_L) == RE_CSS_BORDER_NONE);
+    assert(prop(s, dom, "mix", RE_CSS_BORDER_STYLE_T) == RE_CSS_BORDER_NONE &&
+           prop(s, dom, "mix", RE_CSS_BORDER_STYLE_R) == RE_CSS_SOLID &&
+           prop(s, dom, "mix", RE_CSS_BORDER_STYLE_B) == RE_CSS_SOLID &&
+           prop(s, dom, "mix", RE_CSS_BORDER_STYLE_L) == RE_CSS_SOLID);
+    assert(prop(s, dom, "out", RE_CSS_BORDER_STYLE_T) == RE_CSS_SOLID);
+    // 装饰题头清除原底色后同步将白字归黑，避免在白底隐身。
+    // Decorated heading clears its backdrop and resets white text to black.
+    assert(re_css_heading(s) == anchor(dom, "vol"));
+    assert(prop(s, dom, "vol", RE_CSS_BACKGROUND) == RE_CSS_GRAY_TRANSPARENT && prop(s, dom, "vol", RE_CSS_COLOR) == 0);
+    reset(&computed); reset(&rules); reset(&a);
+    assert(!blocks);
+    puts("PASS: font/background shorthands, border-style fallbacks and decorated-heading contrast");
+}
 static void css_torture(void) {
     re_arena_t arena, style, rules;
     init(&arena); init(&style); init(&rules);
@@ -1117,6 +1225,100 @@ static void justify_mixed_without_spaces(void) {
         first->length==strlen("A-甲") && second->length==strlen("乙") && first->baseline==second->baseline);
     assert(first->box.x==g.left && second->box.x+second->box.w==g.width-g.right);
     free(seen);reset(&b);reset(&a);assert(!blocks);
+}
+static void inline_bg_auto_margin_and_mixed_justify(void) {
+    // 1) 行内背景块先于文字绘制并包含左右/上下留白；普通行内 padding 正常占宽。
+    // 2) 块与表格水平 margin:auto 正确居中/靠右，默认 0px 仍靠左。
+    // 3) 混排两端对齐含少量西文空格时与汉字协同分摊，避免单空格拉裂。
+    // 1) Inline backgrounds paint before text with padding; inline padding advances x.
+    // 2) Horizontal margin:auto centers/right-aligns blocks and tables while default 0px stays left.
+    // 3) Mixed CJK + sparse ASCII spaces share justify slack instead of stretching one space into a river.
+    static const char html[] =
+        "<html><head><style>"
+        "span.num{background-color:#004d4d;color:#fff;padding:2px 4px}"
+        "span.pad{padding:0 5px}"
+        "div.ctr{width:100px;margin:0 auto;background:#ccc}"
+        "div.rgt{width:100px;margin:0 0 0 auto;background:#ccc}"
+        "div.lft{width:100px;background:#ccc}"
+        "table.rt{margin:0 0 0 auto} table.rt td{width:30px;padding:0;border:1px solid #000}"
+        "p.mix{text-align:justify}"
+        "</style></head><body>"
+        "<h3><span id=num class=num>第001章</span><br/>初生</h3>"
+        "<p id=padp>甲<span id=pads class=pad>乙</span>丙</p>"
+        "<div id=ctr class=ctr>中</div>"
+        "<div id=rgt class=rgt>右</div>"
+        "<div id=lft class=lft>左</div>"
+        "<table id=rt class=rt><tr><td id=c1>韩</td><td id=c2>萧</td></tr></table>"
+        "</body></html>";
+    re_arena_t a, rules, b;
+    init(&a); init(&rules); init(&b);
+    re_dom_t *d = NULL;
+    assert(parse(&a, html, sizeof(html) - 1, RE_FRAGMENT_HTML_UTF8, 23, &d) == ESP_OK);
+    re_css_t *css = re_css_create(&rules);
+    assert(css && re_css_add_dom(css, NULL, 0, d) == ESP_OK);
+    re_css_styles_t *s = NULL;
+    re_css_prefs_t pref = {.font_px = 16, .book_style = true};
+    assert(re_css_compute(&b, css, d, &pref, &s) == ESP_OK);
+    re_layout_geometry_t g = {.width = 300, .height = 600};
+    re_layout_metrics_t m = {.glyph = fixed_justify_glyph};
+    geometry_test_t *seen = calloc(1, sizeof(*seen));
+    assert(seen);
+    assert(re_layout_h(d, s, 0, NULL, &g, &m, page_capture, seen) == ESP_OK && seen->pages == 1);
+    const uint32_t num_el = anchor(d, "num"), num_txt = node(d, num_el)->first_child;
+    int bg_idx = -1, txt_idx = -1;
+    int ctr_x = -1, rgt_x = -1, lft_x = -1, c1_x = -1, c2_end = -1;
+    int pad_a = -1, pad_b = -1, pad_c = -1;
+    const uint32_t pads_txt = node(d, anchor(d, "pads"))->first_child;
+    const uint32_t padp_first = node(d, anchor(d, "padp"))->first_child;
+    const uint32_t padp_last = node(d, anchor(d, "pads"))->next_sibling;
+    for (unsigned i = 0; i < seen->used; ++i) {
+        const re_paint_cmd_t *c = &seen->cmd[i];
+        if (c->kind == RE_PAINT_RECT_FILL && c->node == num_el) bg_idx = (int)i;
+        if (c->kind == RE_PAINT_TEXT_RUN && c->node == num_txt) txt_idx = (int)i;
+        if (c->kind == RE_PAINT_RECT_FILL && c->node == anchor(d, "ctr")) ctr_x = c->box.x;
+        if (c->kind == RE_PAINT_RECT_FILL && c->node == anchor(d, "rgt")) rgt_x = c->box.x;
+        if (c->kind == RE_PAINT_RECT_FILL && c->node == anchor(d, "lft")) lft_x = c->box.x;
+        if (c->kind == RE_PAINT_LINE_RULE && c->node == anchor(d, "c1") && (c1_x < 0 || c->box.x < c1_x)) c1_x = c->box.x;
+        if (c->kind == RE_PAINT_LINE_RULE && c->node == anchor(d, "c2") && c->box.x + c->box.w > c2_end) c2_end = c->box.x + c->box.w;
+        if (c->kind == RE_PAINT_TEXT_RUN && c->node == padp_first) pad_a = c->box.x + c->box.w;
+        if (c->kind == RE_PAINT_TEXT_RUN && c->node == pads_txt) pad_b = c->box.x;
+        if (c->kind == RE_PAINT_TEXT_RUN && c->node == padp_last) pad_c = c->box.x;
+    }
+    assert(bg_idx >= 0 && txt_idx > bg_idx);
+    assert(seen->cmd[bg_idx].gray == 3 && seen->cmd[txt_idx].gray == 15);
+    assert(seen->cmd[bg_idx].box.x == seen->cmd[txt_idx].box.x - 4);
+    assert(seen->cmd[bg_idx].box.w == seen->cmd[txt_idx].box.w + 8);
+    assert(seen->cmd[bg_idx].box.y <= seen->cmd[txt_idx].box.y &&
+           seen->cmd[bg_idx].box.y + seen->cmd[bg_idx].box.h >= seen->cmd[txt_idx].box.y + seen->cmd[txt_idx].box.h + 2);
+    assert(pad_a >= 0 && pad_b == pad_a + 5 && pad_c == pad_b + 12 + 5);
+    assert(ctr_x == 100 && rgt_x == 200 && lft_x == 0);
+    assert(c1_x > 200 && c2_end == 300);
+    // 混排仅含 1 个西文空格且余白超半字宽时，西文空格与汉字间隙共同分摊。
+    // With one ASCII space and spare > half em, share slack across both the space and CJK gaps.
+    static const char mix1[] = "<p style='text-align:justify'>甲乙丙丁戊己 A-B 庚辛壬</p>";
+    reset(&b); reset(&rules); reset(&a);
+    assert(parse(&a, mix1, sizeof(mix1) - 1, RE_FRAGMENT_HTML_UTF8, 25, &d) == ESP_OK);
+    re_css_prefs_t mpref = {.font_px = 24, .body_em = 16, .body_ascent = 13, .line_percent = 150, .book_style = true};
+    assert(re_css_compute(&b, NULL, d, &mpref, &s) == ESP_OK);
+    // "甲乙丙丁戊己"(72) + " "(12) + "A-B"(36) = 120；加 " "(12) + "庚"(12) = 144 > 136 -> 第一行宽 120，余白 16 px > 1 * 8。
+    re_layout_geometry_t mg = {.width = 136, .height = 200};
+    memset(seen, 0, sizeof(*seen));
+    assert(re_layout_h(d, s, 0, NULL, &mg, &m, page_capture, seen) == ESP_OK && seen->pages == 1);
+    int first_base = seen->cmd[0].baseline, cjk_runs = 0, space_gap = -1;
+    for (unsigned i = 0; i < seen->used; ++i) {
+        if (seen->cmd[i].kind != RE_PAINT_TEXT_RUN || seen->cmd[i].baseline != first_base) continue;
+        ++cjk_runs;
+        if (i + 1 < seen->used && seen->cmd[i + 1].baseline == first_base) {
+            int gap = seen->cmd[i + 1].box.x - (seen->cmd[i].box.x + seen->cmd[i].box.w);
+            if (gap > space_gap) space_gap = gap;
+        }
+    }
+    // 若未协同分摊，单空格会吃掉全部 16 px（gap >= 16）；协同分摊后各间隙远小于 16 且整行拆成多个汉字 run。
+    // Without mixed sharing, the single space would absorb all 16 px; with sharing, runs split across CJK gaps and no single gap blows up.
+    assert(cjk_runs >= 6 && space_gap >= 0 && space_gap <= 12);
+    free(seen); reset(&b); reset(&rules); reset(&a);
+    assert(!blocks);
+    puts("PASS: inline background/padding, block/table margin:auto and mixed CJK/ASCII justify");
 }
 static uint64_t hyphen(const char *word,size_t n){return n==13&&!memcmp(word,"international",13)?UINT64_C(1)<<5:0;}
 static void classic_heading_case(const char *html,bool classic){
@@ -2601,5 +2803,5 @@ static void note_superscript_and_hits(void) {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
-    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); reader_margins(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); classic_headings(); horizontal_boxes(); body_closers(); body_last_line(); justify_mixed_without_spaces(); table_grid(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages(); note_superscript_and_hits();
+    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); reader_margins(); typographic_em_lengths(); css_shorthands_and_borders(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); classic_headings(); horizontal_boxes(); body_closers(); body_last_line(); justify_mixed_without_spaces(); inline_bg_auto_margin_and_mixed_justify(); table_grid(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages(); note_superscript_and_hits();
 }

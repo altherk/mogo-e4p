@@ -597,7 +597,8 @@ static void product_prose_margins(void) {
         assert(book_layout_native_position(0,0,&xp));
         memset(frames[0],0xff,FRAME);book_layout_draw_page(frames[0],0,r,60);
         size_t count=0;const book_layout_glyph_t *g=book_layout_glyphs(0,&count);
-        assert(g && count==30 && g[0].x==r.x+120);
+        const int em=ttf_em_px(60);
+        assert(em>0 && em<60 && g && count==30 && g[0].x==r.x+em*2);
         unsigned line=1;
         while (line<count && g[line].y==g[0].y) ++line;
         assert(line<count && g[line].x==r.x && (!i || line<previous));
@@ -648,6 +649,33 @@ static void product_text_ink(void) {
     }
     book_layout_set_reading_line_monochrome(false);book_layout_set_text_ink(false);
     book_layout_set_vertical(false);book_layout_set_book_styles(true);
+    // 行内深底白字徽章（如章号 span.num）：横排呈现深底白字，竖排无底色时回退黑字，均不白字隐身。
+    // Inline reverse badge (chapter number): horizontal paints white text over dark fill; vertical falls back to black.
+    static const char badge_html[]="<html><head><style>h3{text-align:center}span.num{background-color:#004d4d;color:#fff;padding:2px}</style></head>"
+        "<body><h3><span class='num'>第001章</span></h3></body></html>";
+    static const char badge_text[]="第001章";
+    html_slice_block_t badge_block={0,sizeof(badge_text)-1};
+    html_text_t badge_content={.utf8=(char *)badge_text,.len=sizeof(badge_text)-1,.slice_blocks=&badge_block,.count=1};
+    for(int v=0;v<2;++v){
+        re_doc_t doc={.ops=&ops,.state=(void *)badge_html,.format=RE_DOC_EPUB};
+        book_layout_set_vertical(v!=0);book_layout_set_book_styles(true);
+        assert(book_layout_build_doc(&doc,0,&badge_content,rect,60));
+        memset(frames[0],0xff,FRAME);book_layout_draw_page(frames[0],0,rect,60);
+        size_t count=0;const book_layout_glyph_t *g=book_layout_glyphs(0,&count);
+        assert(g&&count==5);
+        unsigned darkest=15,brightest=0;
+        for(size_t j=0;j<count;++j){
+            for(int y=g[j].y;y<g[j].y+g[j].height;++y)
+                for(int x=g[j].x;x<g[j].x+g[j].width;++x){
+                    unsigned tone=product_tone(x,y);
+                    if(tone<darkest)darkest=tone;
+                    if(tone>brightest)brightest=tone;
+                }
+        }
+        assert(darkest<=4 && brightest>=13);
+        book_layout_free();
+    }
+    book_layout_set_vertical(false);
 }
 
 static void product_markup(const char *dir) {

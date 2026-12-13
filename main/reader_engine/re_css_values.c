@@ -223,6 +223,9 @@ static bool long_value(re_css_property_t prop, re_css_span_t s, int32_t *out) {
         if (re_css_eq(s, "thick")) { *out = PX(5); return true; }
         return length(s, 0, out);
     case RE_CSS_BORDER_STYLE_T: case RE_CSS_BORDER_STYLE_R: case RE_CSS_BORDER_STYLE_B: case RE_CSS_BORDER_STYLE_L:
+        if (re_css_eq(s, "hidden")) { *out = RE_CSS_BORDER_NONE; return true; }
+        if (re_css_eq(s, "double") || re_css_eq(s, "groove") || re_css_eq(s, "ridge") ||
+            re_css_eq(s, "inset") || re_css_eq(s, "outset")) { *out = RE_CSS_SOLID; return true; }
         return KW(s, out, "none", "solid", "dashed", "dotted");
     case RE_CSS_BACKGROUND:
         if (re_css_eq(s, "none")) { *out = RE_CSS_GRAY_TRANSPARENT; return true; }
@@ -241,10 +244,10 @@ static bool long_value(re_css_property_t prop, re_css_span_t s, int32_t *out) {
 
 /* ---- 声明与简写 / Declarations and shorthands ---- */
 
-enum { ALL = RE_CSS_PROP_COUNT, MARGIN, PADDING, BORDER_WIDTH, BORDER_STYLE, BORDER_COLOR, BORDER,
+enum { ALL = RE_CSS_PROP_COUNT, FONT, BACKGROUND, MARGIN, PADDING, BORDER_WIDTH, BORDER_STYLE, BORDER_COLOR, BORDER,
        BORDER_T, BORDER_R, BORDER_B, BORDER_L };
 static const struct { const char *name; uint8_t prop; } names[] = {
-    {"font-size", RE_CSS_FONT_SIZE}, {"font-family", RE_CSS_FONT_FAMILY}, {"font-weight", RE_CSS_FONT_WEIGHT},
+    {"font", FONT}, {"font-size", RE_CSS_FONT_SIZE}, {"font-family", RE_CSS_FONT_FAMILY}, {"font-weight", RE_CSS_FONT_WEIGHT},
     {"font-style", RE_CSS_FONT_ITALIC}, {"line-height", RE_CSS_LINE_HEIGHT}, {"text-align", RE_CSS_TEXT_ALIGN},
     {"text-indent", RE_CSS_TEXT_INDENT}, {"white-space", RE_CSS_WHITE_SPACE}, {"text-decoration", RE_CSS_TEXT_DECORATION},
     {"text-decoration-line", RE_CSS_TEXT_DECORATION}, {"color", RE_CSS_COLOR},
@@ -258,13 +261,117 @@ static const struct { const char *name; uint8_t prop; } names[] = {
 #undef SIDES
     {"all", ALL}, {"margin", MARGIN}, {"padding", PADDING}, {"border", BORDER},
     {"border-width", BORDER_WIDTH}, {"border-style", BORDER_STYLE}, {"border-color", BORDER_COLOR},
-    {"background", RE_CSS_BACKGROUND}, {"background-color", RE_CSS_BACKGROUND},
+    {"background", BACKGROUND}, {"background-color", RE_CSS_BACKGROUND},
     {"page-break-before", RE_CSS_BREAK_BEFORE}, {"page-break-after", RE_CSS_BREAK_AFTER}, {"page-break-inside", RE_CSS_BREAK_INSIDE},
     {"break-before", RE_CSS_BREAK_BEFORE}, {"break-after", RE_CSS_BREAK_AFTER}, {"break-inside", RE_CSS_BREAK_INSIDE},
     {"float", RE_CSS_FLOAT}, {"clear", RE_CSS_CLEAR}
 };
 static void put(re_css_decl_t *d, unsigned p, int32_t v, bool imp) {
     if (!d[p].important || imp) d[p] = (re_css_decl_t){.value = v, .prop = (uint8_t)p, .important = imp};
+}
+static bool font_stretch_kw(re_css_span_t s) {
+    return re_css_eq(s, "ultra-condensed") || re_css_eq(s, "extra-condensed") || re_css_eq(s, "condensed") ||
+           re_css_eq(s, "semi-condensed") || re_css_eq(s, "semi-expanded") || re_css_eq(s, "expanded") ||
+           re_css_eq(s, "extra-expanded") || re_css_eq(s, "ultra-expanded");
+}
+// 展开 CSS font 简写：前导样式/字重/变体 + 必选字号（可选 /行高）+ 必选字族。
+// Expand CSS font shorthand: optional style/weight/variant/stretch, required size (/line-height), required family.
+static void font_shorthand(re_css_decl_t *d, re_css_span_t s, bool imp) {
+    int32_t g = 0;
+    if (global(s, &g)) {
+        put(d, RE_CSS_FONT_ITALIC, g, imp); put(d, RE_CSS_FONT_WEIGHT, g, imp);
+        put(d, RE_CSS_FONT_SIZE, g, imp); put(d, RE_CSS_LINE_HEIGHT, g, imp);
+        put(d, RE_CSS_FONT_FAMILY, g, imp);
+        return;
+    }
+    int32_t italic = 0, weight = 400, size = 0, lh = 0, family = 0;
+    unsigned seen = 0, normals = 0;
+    const char *p = s.ptr, *end = p + s.len;
+    bool got_size = false;
+    while (p < end) {
+        re_css_gap(&p, end);
+        if (p >= end) break;
+        const char *w = re_css_scan(p, end, " \t\n\r\f/");
+        re_css_span_t tok = re_css_trim(S(p, w));
+        if (!tok.len) return;
+        const char *after = w;
+        re_css_gap(&after, end);
+        bool slash = after < end && *after == '/';
+        if (!slash && !(seen & 1) && (re_css_eq(tok, "italic") || re_css_eq(tok, "oblique"))) {
+            italic = 1; seen |= 1; p = w; continue;
+        }
+        if (!slash && !(seen & 2) && re_css_eq(tok, "small-caps")) {
+            seen |= 2; p = w; continue;
+        }
+        if (!slash && !(seen & 4) && !re_css_eq(tok, "normal") && long_value(RE_CSS_FONT_WEIGHT, tok, &weight)) {
+            seen |= 4; p = w; continue;
+        }
+        if (!slash && !(seen & 8) && font_stretch_kw(tok)) {
+            seen |= 8; p = w; continue;
+        }
+        if (!slash && re_css_eq(tok, "normal")) {
+            if (++normals > 4) return;
+            p = w; continue;
+        }
+        if (!long_value(RE_CSS_FONT_SIZE, tok, &size)) return;
+        got_size = true;
+        p = after;
+        if (slash) {
+            ++p;
+            re_css_gap(&p, end);
+            const char *lw = re_css_scan(p, end, " \t\n\r\f");
+            re_css_span_t ltok = re_css_trim(S(p, lw));
+            if (!ltok.len || !long_value(RE_CSS_LINE_HEIGHT, ltok, &lh)) return;
+            p = lw;
+        }
+        break;
+    }
+    if (!got_size) return;
+    re_css_span_t fam = re_css_trim(S(p, end));
+    if (!fam.len || !long_value(RE_CSS_FONT_FAMILY, fam, &family)) return;
+    put(d, RE_CSS_FONT_ITALIC, italic, imp);
+    put(d, RE_CSS_FONT_WEIGHT, weight, imp);
+    put(d, RE_CSS_FONT_SIZE, size, imp);
+    put(d, RE_CSS_LINE_HEIGHT, lh, imp);
+    put(d, RE_CSS_FONT_FAMILY, family, imp);
+}
+static bool bg_ignored_token(re_css_span_t t) {
+    if (t.len > 4 && t.ptr[t.len - 1] == ')' &&
+        (re_css_eq((re_css_span_t){t.ptr, 4}, "url(") ||
+         (t.len > 16 && re_css_eq((re_css_span_t){t.ptr, 16}, "linear-gradient(")) ||
+         (t.len > 16 && re_css_eq((re_css_span_t){t.ptr, 16}, "radial-gradient(")))) return true;
+    int32_t dummy = 0;
+    if (length(t, ALLOW_AUTO | ALLOW_PERCENT | ALLOW_NEGATIVE, &dummy)) return true;
+    return re_css_eq(t, "none") || re_css_eq(t, "repeat") || re_css_eq(t, "no-repeat") ||
+           re_css_eq(t, "repeat-x") || re_css_eq(t, "repeat-y") || re_css_eq(t, "space") || re_css_eq(t, "round") ||
+           re_css_eq(t, "fixed") || re_css_eq(t, "scroll") || re_css_eq(t, "local") ||
+           re_css_eq(t, "top") || re_css_eq(t, "bottom") || re_css_eq(t, "left") || re_css_eq(t, "right") ||
+           re_css_eq(t, "center") || re_css_eq(t, "cover") || re_css_eq(t, "contain") ||
+           re_css_eq(t, "border-box") || re_css_eq(t, "padding-box") || re_css_eq(t, "content-box") ||
+           re_css_eq(t, "/");
+}
+// 从多词 background 简写中提取底色，保留与 url()/位置/平铺组合的兼容性。
+// Extract background-color from a multi-token background shorthand, tolerating url(), repeat and position tokens.
+static void background_shorthand(re_css_decl_t *d, re_css_span_t s, bool imp) {
+    int32_t v = RE_CSS_GRAY_TRANSPARENT;
+    if (global(s, &v)) { put(d, RE_CSS_BACKGROUND, v, imp); return; }
+    bool has_color = false, any = false;
+    const char *p = s.ptr, *end = p + s.len;
+    while (p < end) {
+        re_css_gap(&p, end);
+        if (p >= end) break;
+        const char *w = re_css_scan(p, end, " \t\n\r\f/");
+        if (w == p && *w == '/') w = p + 1;
+        re_css_span_t tok = re_css_trim(S(p, w));
+        p = w;
+        if (!tok.len) continue;
+        any = true;
+        int32_t c = 0;
+        if (!has_color && color(tok, &c)) { v = c; has_color = true; continue; }
+        if (bg_ignored_token(tok)) continue;
+        return;
+    }
+    if (any) put(d, RE_CSS_BACKGROUND, v, imp);
 }
 static unsigned words(re_css_span_t s, re_css_span_t *v, unsigned cap) {
     unsigned n = 0;
@@ -282,6 +389,8 @@ static void declaration(re_css_decl_t *d, unsigned p, re_css_span_t s, bool imp)
         if (long_value((re_css_property_t)p, s, &v)) put(d, p, v, imp);
         return;
     }
+    if (p == FONT) { font_shorthand(d, s, imp); return; }
+    if (p == BACKGROUND) { background_shorthand(d, s, imp); return; }
     bool generic = global(s, &v);
     if (p == ALL) {
         if (generic) for (unsigned i = 0; i < RE_CSS_PROP_COUNT; ++i) put(d, i, v, imp);

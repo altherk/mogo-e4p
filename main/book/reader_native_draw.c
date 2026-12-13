@@ -210,14 +210,14 @@ static void marker(char out[24],const re_paint_cmd_t *c,const re_style_t *s){
         default: strcpy(out,"•");break;
     }
 }
-static uint8_t background(const re_page_t *page,uint32_t id){
+static uint8_t background(const re_page_t *page,uint32_t id,bool vertical){
     const re_dom_t *dom=re_page_dom(page);
     const re_css_styles_t *styles=re_page_styles(page);
     for(uint32_t i=id;i;){
         const re_node_t *n=re_dom_node(dom,i);
         const re_style_t *s=re_css_style(styles,i);
         int bg=s?s->value[RE_CSS_BACKGROUND]:RE_CSS_GRAY_TRANSPARENT;
-        if(n&&n->tag!=RE_TAG_TEXT&&bg>=0&&bg<16&&s->value[RE_CSS_DISPLAY]!=RE_CSS_INLINE)return (uint8_t)bg;
+        if(n&&n->tag!=RE_TAG_TEXT&&bg>=0&&bg<16&&(!vertical||s->value[RE_CSS_DISPLAY]!=RE_CSS_INLINE))return (uint8_t)bg;
         i=n?n->parent:0;
     }
     return 15;
@@ -242,8 +242,12 @@ static void text_run(reader_native_draw_t *d,const re_page_t *page,const re_pain
     if(fonts){ttf_set_antialias(fonts->antialias&&!d->night_ink);add+=fonts->stroke;}
     ttf_set_stroke_adjust_fine_scoped(add);
     int px=classic?c->aux:font_px(s),x=d->x+c->box.x,y=d->y+c->baseline;
-    uint8_t fg=d->night_ink?0:(uint8_t)min(15,c->gray), bg=d->night_ink?15:background(page,c->node);
+    const bool vertical=(c->flags&RE_PAINT_VERTICAL)!=0;
+    uint8_t fg=d->night_ink?0:(uint8_t)min(15,c->gray), bg=d->night_ink?15:background(page,c->node,vertical);
     if(classic){fg=c->gray;bg=15-fg;}
+    // 竖排不绘制色块背景；原书白字徽章在白底上改用黑字，避免文字消失。
+    // Vertical layout does not paint backdrop fills; render white badge text in black so it stays visible.
+    else if(vertical && !d->night_ink && bg>=14 && fg>=14) fg=0;
     // 仅在最终绘字时映射一次，近黑归黑，保留图注与脚注的灰阶差；不动反白和浅色装饰。
     // Map ink once at paint time: snap near-black to black, retain caption/note contrast and spare reverse or pale text.
     else if(d->text_ink && !d->night_ink && bg>=12 && fg<=10) fg=fg>3?fg-3:0;

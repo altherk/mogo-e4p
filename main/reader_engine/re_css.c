@@ -127,6 +127,7 @@ static void initial(re_style_t *s, int base, uint32_t family) {
     *s = (re_style_t){.value = {
         [RE_CSS_FONT_SIZE] = base, [RE_CSS_FONT_FAMILY] = (int32_t)family, [RE_CSS_FONT_WEIGHT] = 400,
         [RE_CSS_LIST_STYLE] = RE_CSS_DISC, [RE_CSS_BACKGROUND] = RE_CSS_GRAY_TRANSPARENT,
+        [RE_CSS_MARGIN_T] = PX(0), [RE_CSS_MARGIN_R] = PX(0), [RE_CSS_MARGIN_B] = PX(0), [RE_CSS_MARGIN_L] = PX(0),
         [RE_CSS_BORDER_WIDTH_T] = PX(3), [RE_CSS_BORDER_WIDTH_R] = PX(3),
         [RE_CSS_BORDER_WIDTH_B] = PX(3), [RE_CSS_BORDER_WIDTH_L] = PX(3),
         [RE_CSS_BORDER_COLOR_T] = RE_CSS_GRAY_CURRENT, [RE_CSS_BORDER_COLOR_R] = RE_CSS_GRAY_CURRENT,
@@ -254,6 +255,15 @@ static int32_t em_value(int32_t n, int32_t em, int32_t rem, bool pc) {
     if (q > INT32_MAX / 8 - 1) q = INT32_MAX / 8 - 1;
     if (q < INT32_MIN / 8 + 1) q = INT32_MIN / 8 + 1;
     return RE_CSS_FRACTION(q, RE_CSS_PX);
+}
+// 正文字号是栅格高度，缩进与盒尺寸的 em/rem 须按实际字身等比换算，与单字宽度一致。
+// Font size is raster height; scale em/rem lengths by the typographic em ratio to match glyph width.
+static int32_t length_em(int32_t size, const re_css_prefs_t *pref) {
+    if (!pref->body_em || pref->body_em >= pref->font_px) return size;
+    int64_t q = ((int64_t)q64(size) * pref->body_em + pref->font_px / 2) / pref->font_px;
+    if (q < 0) q = 0;
+    if (q > INT32_MAX / 8 - 1) q = INT32_MAX / 8 - 1;
+    return RE_CSS_FRACTION((int32_t)q, RE_CSS_PX);
 }
 static bool substantive_text(const re_dom_t *dom,uint32_t id) {
     const unsigned char *p=(const unsigned char *)re_dom_text(dom,id);
@@ -492,9 +502,10 @@ static void compute_node(re_style_t *s, const re_style_t *start, const re_style_
         if (pref->force_indent) v[RE_CSS_TEXT_INDENT] = pref->paragraph_indent;
         if (pref->force_align) v[RE_CSS_TEXT_ALIGN] = pref->paragraph_align;
     }
+    const int32_t em = length_em(fs, pref), rem_em = length_em(*rem, pref);
     v[RE_CSS_LINE_HEIGHT] = em_value(v[RE_CSS_LINE_HEIGHT], fs, *rem, true);
-    v[RE_CSS_TEXT_INDENT] = em_value(v[RE_CSS_TEXT_INDENT], fs, *rem, false);
-    for (unsigned p = RE_CSS_WIDTH; p <= RE_CSS_BORDER_WIDTH_L; ++p) v[p] = em_value(v[p], fs, *rem, false);
+    v[RE_CSS_TEXT_INDENT] = em_value(v[RE_CSS_TEXT_INDENT], em, rem_em, false);
+    for (unsigned p = RE_CSS_WIDTH; p <= RE_CSS_BORDER_WIDTH_L; ++p) v[p] = em_value(v[p], em, rem_em, false);
     if (v[RE_CSS_COLOR] == RE_CSS_GRAY_CURRENT) v[RE_CSS_COLOR] = (parent ? parent : start)->value[RE_CSS_COLOR];
     for (unsigned p = RE_CSS_BORDER_COLOR_T; p <= RE_CSS_BACKGROUND; ++p) {
         if (v[p] == RE_CSS_GRAY_CURRENT) v[p] = v[RE_CSS_COLOR];
@@ -536,7 +547,7 @@ static bool prose_box(const re_dom_t *dom,uint32_t id,const int32_t *v) {
     default: return false;
     }
     if (v[RE_CSS_DISPLAY]!=RE_CSS_BLOCK || v[RE_CSS_FLOAT]!=RE_CSS_NO_FLOAT || v[RE_CSS_TEXT_INDENT]<0 ||
-        v[RE_CSS_WHITE_SPACE]==RE_CSS_WS_PRE || v[RE_CSS_WHITE_SPACE]==RE_CSS_WS_PRE_WRAP ||
+        v[RE_CSS_WIDTH] || v[RE_CSS_WHITE_SPACE]==RE_CSS_WS_PRE || v[RE_CSS_WHITE_SPACE]==RE_CSS_WS_PRE_WRAP ||
         v[RE_CSS_WHITE_SPACE]==RE_CSS_WS_PRE_LINE || v[RE_CSS_BACKGROUND]<15) return false;
     for (unsigned i=0;i<4;++i) if (v[RE_CSS_BORDER_STYLE_T+i]!=RE_CSS_BORDER_NONE) return false;
     return !verse_tokens(re_dom_attr(dom,id,"class")) && !verse_tokens(re_dom_attr(dom,id,"epub:type"));
@@ -561,7 +572,7 @@ static void reader_insets(const re_css_styles_t *styles,const re_dom_t *dom,uint
     if (n->tag==RE_TAG_HTML || n->tag==RE_TAG_BODY) {
         v[RE_CSS_MARGIN_T]=v[RE_CSS_MARGIN_B]=v[RE_CSS_PADDING_T]=v[RE_CSS_PADDING_B]=PX(0);
     } else {
-        if (!(v[RE_CSS_MARGIN_L] || v[RE_CSS_MARGIN_R] || v[RE_CSS_PADDING_L] || v[RE_CSS_PADDING_R])) return;
+        if (v[RE_CSS_MARGIN_L]==PX(0) && v[RE_CSS_MARGIN_R]==PX(0) && !v[RE_CSS_PADDING_L] && !v[RE_CSS_PADDING_R]) return;
         if (!prose_box(dom,id,v) || artwork_only(dom,n)) return;
         for (uint32_t p=n->parent;p;p=re_dom_node(dom,p)->parent) {
             unsigned tag=re_dom_node(dom,p)->tag;
@@ -605,8 +616,11 @@ static void heading_overlay(re_style_t *style,const re_css_prefs_t *pref) {
         pref->heading_theme==RE_HEADING_DIAMOND?RE_CSS_CENTER:RE_CSS_START;
     v[RE_CSS_TEXT_INDENT]=0;
     v[RE_CSS_WIDTH]=v[RE_CSS_HEIGHT]=0;
+    // 装饰题头移除了原底色，前景同步归黑，避免反白标题在白底隐身。
+    // Decorated headings strip their backdrop, so reset foreground to black to avoid white-on-white text.
+    v[RE_CSS_COLOR]=0;
     v[RE_CSS_BACKGROUND]=RE_CSS_GRAY_TRANSPARENT;
-    v[RE_CSS_MARGIN_R]=v[RE_CSS_MARGIN_L]=0;
+    v[RE_CSS_MARGIN_R]=v[RE_CSS_MARGIN_L]=PX(0);
     v[RE_CSS_PADDING_T]=PX(px/3u+4u);
     v[RE_CSS_PADDING_B]=PX(px/3u+4u);
     v[RE_CSS_PADDING_L]=v[RE_CSS_PADDING_R]=PX(px/3u);
