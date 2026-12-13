@@ -212,6 +212,125 @@ void epd_lcd_set_prefill_lines(int lines) {
 int epd_lcd_prefill_lines(void) {
     return s_prefill_lines;
 }
+// 直查 256B 内部 SRAM 压缩表写入 [x0, x1)（S31 高位优先）：强制内联、零栈溢写，并跳过全白字。
+// Write [x0, x1) from a 256B internal SRAM LUT (MSB-first): force-inlined, low register pressure, fast white-word skip.
+__attribute__((always_inline, optimize("O3"))) static inline void IRAM_ATTR lookup_span_256_msb(
+    const uint8_t* restrict src, uint8_t* restrict dst,
+    const uint8_t* restrict lut, int x0, int x1
+) {
+    if (x0 >= x1) return;
+    const int head = x0 & 3;
+    if (head) {
+        const int end = (x0 + (4 - head)) < x1 ? (x0 + (4 - head)) : x1;
+        uint8_t v = dst[x0 >> 2];
+        for (int x = x0; x < end; ++x) {
+            const unsigned shift = 2u * (unsigned)(3 - (x & 3));
+            v = (uint8_t)((v & ~(3u << shift)) | ((unsigned)lut[src[x]] << shift));
+        }
+        dst[x0 >> 2] = v;
+        x0 = end;
+        if (x0 >= x1) return;
+    }
+    const int tail_start = x1 & ~3;
+    uint8_t* out = dst + (x0 >> 2);
+    const uint32_t* in32 = (const uint32_t*)(src + x0);
+    const int n = (tail_start - x0) >> 2;
+    const uint8_t ff_byte = (uint8_t)(lut[0xFFu] * 0x55u);
+    for (int j = 0; j < n; ++j) {
+        const uint32_t w = in32[j];
+        out[j] = (w == 0xFFFFFFFFu) ? ff_byte
+            : (uint8_t)((lut[w & 0xFFu] << 6) | (lut[(w >> 8) & 0xFFu] << 4)
+                      | (lut[(w >> 16) & 0xFFu] << 2) | lut[w >> 24]);
+    }
+    if (tail_start < x1) {
+        uint8_t v = dst[tail_start >> 2];
+        for (int x = tail_start; x < x1; ++x) {
+            const unsigned shift = 2u * (unsigned)(3 - (x & 3));
+            v = (uint8_t)((v & ~(3u << shift)) | ((unsigned)lut[src[x]] << shift));
+        }
+        dst[tail_start >> 2] = v;
+    }
+}
+
+// 低位优先变体（保留与 S3 / 宿主双向打包测试兼容）。/ LSB-first variant for compatibility and host tests.
+__attribute__((optimize("O3"))) static void IRAM_ATTR lookup_span_256_lsb(
+    const uint8_t* restrict src, uint8_t* restrict dst,
+    const uint8_t* restrict lut, int x0, int x1
+) {
+    if (x0 >= x1) return;
+    const int head = x0 & 3;
+    if (head) {
+        const int end = (x0 + (4 - head)) < x1 ? (x0 + (4 - head)) : x1;
+        uint8_t v = dst[x0 >> 2];
+        for (int x = x0; x < end; ++x) {
+            const unsigned shift = 2u * (unsigned)(x & 3);
+            v = (uint8_t)((v & ~(3u << shift)) | ((unsigned)lut[src[x]] << shift));
+        }
+        dst[x0 >> 2] = v;
+        x0 = end;
+        if (x0 >= x1) return;
+    }
+    const int tail_start = x1 & ~3;
+    uint8_t* out = dst + (x0 >> 2);
+    const uint32_t* in32 = (const uint32_t*)(src + x0);
+    const int n = (tail_start - x0) >> 2;
+    const uint8_t ff_byte = (uint8_t)(lut[0xFFu] * 0x55u);
+    for (int j = 0; j < n; ++j) {
+        const uint32_t w = in32[j];
+        out[j] = (w == 0xFFFFFFFFu) ? ff_byte
+            : (uint8_t)((lut[w >> 24] << 6) | (lut[(w >> 16) & 0xFFu] << 4)
+                      | (lut[(w >> 8) & 0xFFu] << 2) | lut[w & 0xFFu]);
+    }
+    if (tail_start < x1) {
+        uint8_t v = dst[tail_start >> 2];
+        for (int x = tail_start; x < x1; ++x) {
+            const unsigned shift = 2u * (unsigned)(x & 3);
+            v = (uint8_t)((v & ~(3u << shift)) | ((unsigned)lut[src[x]] << shift));
+        }
+        dst[tail_start >> 2] = v;
+    }
+}
+
+// 补齐 16 像素块内落在 [x0, x1) 的像素位，保持块内其他像素的已有 LUT 结果。
+// Patch only the pixels in [x0, x1) within a 16-pixel block without disturbing neighboring pixels.
+__attribute__((optimize("O3"))) static void IRAM_ATTR patch_span_block(const RenderContext_t* ctx, const uint8_t* src,
+    uint8_t* dst, const uint8_t* lut, int start, int x0, int x1) {
+    _Alignas(16) uint8_t patch[4];
+    ctx->lut_lookup_func((const uint32_t*)(src + start), patch, lut, 16);
+    for (int i = 0; i < 4; ++i) {
+        unsigned mask = 0;
+        for (int j = 0; j < 4; ++j) {
+            const int x = start + i * 4 + j;
+            if (x >= x0 && x < x1) mask |= 3u << (2 * (ctx->lut_msb_first ? 3 - j : j));
+        }
+        if (mask) {
+            uint8_t* cell = dst + start / 4 + i;
+            *cell = (uint8_t)((*cell & ~mask) | (patch[i] & mask));
+        }
+    }
+}
+
+// 查表写入任意半开区间 [x0, x1)，中间按 16 像素整块输出，两端精确拼位。
+// Look up an arbitrary half-open span [x0, x1), using 16-pixel bulk runs in the interior and masked edges.
+__attribute__((optimize("O3"))) static void IRAM_ATTR lookup_span(const RenderContext_t* ctx, const uint8_t* src,
+    uint8_t* dst, const uint8_t* lut, int x0, int x1) {
+    if (x0 < 0) x0 = 0;
+    if (x1 > ctx->display_width) x1 = ctx->display_width;
+    if (x0 >= x1 || (ctx->display_width & 15)) return;
+    const int a0 = (x0 + 15) & ~15;
+    const int a1 = x1 & ~15;
+    if (a0 < a1) {
+        ctx->lut_lookup_func((const uint32_t*)(src + a0), dst + a0 / 4, lut, (uint32_t)(a1 - a0));
+    }
+    if (x0 < a0) {
+        const int s = x0 & ~15;
+        patch_span_block(ctx, src, dst, lut, s, x0, x1 < s + 16 ? x1 : s + 16);
+    }
+    if (x1 > a1 && a1 >= a0) {
+        patch_span_block(ctx, src, dst, lut, a1, a1, x1);
+    }
+}
+
 // 列段按 16 像素查表；未对齐的正文边界只合并交界组，保持每个像素的 LUT 归属。
 // Use 16-pixel lookup runs; merge only boundary groups to select the proper LUT for each pixel.
 static void IRAM_ATTR lookup_line_with_outer(const RenderContext_t* ctx, const uint8_t* src,
@@ -328,18 +447,71 @@ lcd_calculate_frame(RenderContext_t* ctx, int thread_id) {
 
         if (ctx->col_band_n > 0 && ctx->phase_luts && ctx->col_band_x0 &&
             ctx->col_band_x1 && ctx->col_band_phase) {
-            // 未启动的条带保持零电压；活跃条带使用自己的 GL16 相位。
-            // Inactive bands hold at zero voltage; active bands use their GL16 phase.
+            // 始终按物理 X 从小到大顺序遍历（左栏位 → 正文带 → 右栏位），顺着硬件 L1 DCache 预取流读取 PSRAM。
+            // Always traverse physical X monotonically (left chrome -> body bands -> right chrome) to ride L1 DCache preload.
             memset(buf, 0x00, ctx->display_width / 4);
-            for (int band = 0; band < ctx->col_band_n; ++band) {
-                int8_t phase = ctx->col_band_phase[band];
-                if (phase < 0) continue;
-                int x0 = ctx->col_band_x0[band];
-                int x1 = ctx->col_band_x1[band];
-                if (x0 < 0 || x1 > ctx->display_width || x0 >= x1 ||
-                    (x0 & 15) || (x1 & 15)) continue;
-                ctx->lut_lookup_func((const uint32_t*)(ptr + x0), buf + x0 / 4,
-                                     ctx->phase_luts[phase], (uint32_t)(x1 - x0));
+            const int shift = ctx->col_band_step * l;
+            const int clip0 = ctx->col_band_clip_x0 < 0 ? 0 : ctx->col_band_clip_x0;
+            const int clip1 = ctx->col_band_clip_x1 > ctx->display_width
+                ? ctx->display_width : ctx->col_band_clip_x1;
+            const int nbands = ctx->col_band_n;
+            const bool rev = nbands >= 2 && ctx->col_band_x0[0] > ctx->col_band_x0[1];
+            if (ctx->col_band_lut256) {
+                if (ctx->lut_msb_first) {
+                    if (ctx->line_outer_lut256 && ctx->line_inner_x0 > 0) {
+                        lookup_span_256_msb(ptr, buf, ctx->line_outer_lut256, 0, ctx->line_inner_x0);
+                    }
+                    for (int i = 0; i < nbands; ++i) {
+                        const int band = rev ? nbands - 1 - i : i;
+                        const uint8_t* lut256 = ctx->col_band_lut256[band];
+                        if (!lut256) continue;
+                        int x0 = ctx->col_band_x0[band] + shift;
+                        int x1 = ctx->col_band_x1[band] + shift;
+                        if (x0 < clip0) x0 = clip0;
+                        if (x1 > clip1) x1 = clip1;
+                        if (x0 >= x1) continue;
+                        lookup_span_256_msb(ptr, buf, lut256, x0, x1);
+                    }
+                    if (ctx->line_outer_lut256 && ctx->line_inner_x1 < ctx->display_width) {
+                        lookup_span_256_msb(ptr, buf, ctx->line_outer_lut256, ctx->line_inner_x1, ctx->display_width);
+                    }
+                } else {
+                    if (ctx->line_outer_lut256 && ctx->line_inner_x0 > 0) {
+                        lookup_span_256_lsb(ptr, buf, ctx->line_outer_lut256, 0, ctx->line_inner_x0);
+                    }
+                    for (int i = 0; i < nbands; ++i) {
+                        const int band = rev ? nbands - 1 - i : i;
+                        const uint8_t* lut256 = ctx->col_band_lut256[band];
+                        if (!lut256) continue;
+                        int x0 = ctx->col_band_x0[band] + shift;
+                        int x1 = ctx->col_band_x1[band] + shift;
+                        if (x0 < clip0) x0 = clip0;
+                        if (x1 > clip1) x1 = clip1;
+                        if (x0 >= x1) continue;
+                        lookup_span_256_lsb(ptr, buf, lut256, x0, x1);
+                    }
+                    if (ctx->line_outer_lut256 && ctx->line_inner_x1 < ctx->display_width) {
+                        lookup_span_256_lsb(ptr, buf, ctx->line_outer_lut256, ctx->line_inner_x1, ctx->display_width);
+                    }
+                }
+            } else {
+                if (ctx->line_outer_lut && ctx->line_inner_x0 > 0) {
+                    lookup_span(ctx, ptr, buf, ctx->line_outer_lut, 0, ctx->line_inner_x0);
+                }
+                for (int i = 0; i < nbands; ++i) {
+                    const int band = rev ? nbands - 1 - i : i;
+                    int8_t phase = ctx->col_band_phase[band];
+                    if (phase < 0) continue;
+                    int x0 = ctx->col_band_x0[band] + shift;
+                    int x1 = ctx->col_band_x1[band] + shift;
+                    if (x0 < clip0) x0 = clip0;
+                    if (x1 > clip1) x1 = clip1;
+                    if (x0 >= x1) continue;
+                    lookup_span(ctx, ptr, buf, ctx->phase_luts[phase], x0, x1);
+                }
+                if (ctx->line_outer_lut && ctx->line_inner_x1 < ctx->display_width) {
+                    lookup_span(ctx, ptr, buf, ctx->line_outer_lut, ctx->line_inner_x1, ctx->display_width);
+                }
             }
         } else {
             const uint8_t* lut = ctx->conversion_lut;

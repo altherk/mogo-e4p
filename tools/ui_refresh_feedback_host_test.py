@@ -44,7 +44,8 @@ static const char *TAG="test";
 static int s_view,s_presented_view,s_reader_panel,s_pressed_control,s_reader_slider;
 static bool s_shelf_page_pending,s_shelf_feedback_pending,s_reader_cleanup,s_reader_entry_full,s_reader_image_refresh_pending,s_toolbar,s_clear_confirm;
 static bool s_chrome_visible[2]={true,true},s_reader_progress_bar=true;
-static bool s_water_turn_pending,s_reader_footer_pending,s_reader_turn_pending,s_reader_text_frame;
+static bool s_reader_turn_backward,s_water_turn_pending,s_reader_footer_pending,s_reader_turn_pending,s_reader_text_frame;
+static void reader_auto_turn_reset(void){}
 static bool s_excerpt_forward;
 static char s_reader_notice[64];
 static bool s_landscape_notice_open;

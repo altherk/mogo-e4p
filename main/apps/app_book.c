@@ -642,6 +642,7 @@ static bool s_reader_footer_pending;
 // 换章这一次页脚改用 37 相 GL16 差分，其余翻页仍是 8 相 DU。
 // A chapter-change turn presents the footer with the 37-phase GL16 differential; other turns keep the 8-phase DU.
 static bool s_reader_footer_strong;
+static bool s_reader_turn_backward;
 static bool s_water_turn_pending;
 static e0470_turn_dir_t s_water_turn_dir;
 static int s_pressed_control = -1;
@@ -2753,7 +2754,7 @@ static bool kick_neighbor(void) {
         (s_reader_panel!=READER_PANEL_NONE && s_reader_panel!=READER_PANEL_TOOLS)) return false;
     const size_t page=s_reader_session.position.page,chapter=s_reader_session.position.chapter;
     const bool tools=s_reader_panel==READER_PANEL_TOOLS;
-    const bool backward=s_reader_turn_pending && s_water_turn_dir==E0470_TURN_LTR;
+    const bool backward=s_reader_turn_pending && s_reader_turn_backward;
     const bool last=!tools && backward && page<=1;
     size_t priority_page=SIZE_MAX;
     if (!tools) {
@@ -5064,6 +5065,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     const bool comic_turn = !chrome_changed && s_reader_image_refresh_pending &&
         reader_art_first_comic();
     s_reader_turn_pending = effects.text || comic_turn;
+    s_reader_turn_backward = dir < 0;
     // 水波纹走原厂 GL16 表，灰阶转换逐对校准，阅读背景页同样适用；插图页仍排除。
     // The ripple rides the vendor GL16 table with per-pair calibrated transitions, so
     // reading backgrounds qualify; image pages stay excluded.
@@ -7558,13 +7560,48 @@ static app_redraw_t press_control(app_ctx_t *ctx, int control, EpdRect rect) {
     return control >= 0 ? paint_control(ctx, rect) : APP_REDRAW_NONE;
 }
 
-// 左右滑动始终可用；上下点按模式另外保留上下滑动。
-// Horizontal swipes work in both tap modes; vertical mode also keeps vertical swipes.
-// 从屏幕底部120px上滑呼出工具栏；其他面板保留自己的滑动，正文滑动仍按翻页模式解释。
-// Open tools from the bottom 120px; other panels keep their own swipes and mid-body gestures retain turn semantics.
+// 阅读正文手势归入 8 个固定方向（4 正向 + 4 斜向），正方向按 2:1 斜率吸附；与顶部下拉快捷菜单对称。
+// Classify reader swipes into 8 fixed directions (4 cardinal + 4 diagonal) with a 2:1 cardinal snap zone.
+static bool reader_swipe_vector_dir(const ui_gesture_event_t *ev, bool allow_cancel, e0470_turn_dir_t *out) {
+    if (!ev) return false;
+    const bool swipe = ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R ||
+                       ev->type == UI_GESTURE_SWIPE_U || ev->type == UI_GESTURE_SWIPE_D;
+    const int32_t dx = (int32_t)ev->x - (int32_t)ev->x0;
+    const int32_t dy = (int32_t)ev->y - (int32_t)ev->y0;
+    const int32_t ax = dx < 0 ? -dx : dx;
+    const int32_t ay = dy < 0 ? -dy : dy;
+    if (!swipe) {
+        if (!allow_cancel || ev->type != UI_GESTURE_CANCEL) return false;
+        // 识别器在 45° 等距或二维位移达标但单轴略短的对角滑上返回 CANCEL，阅读正文补认斜向。
+        // Recover exact-45° and Euclidean-length diagonal swipes that the shared recognizer cancels.
+        if (ax >= 2 * ay || ay >= 2 * ax) return false;
+        if ((int64_t)dx * dx + (int64_t)dy * dy < (int64_t)UI_SWIPE_MIN_PX * UI_SWIPE_MIN_PX) return false;
+    }
+    e0470_turn_dir_t dir;
+    if (!ax && !ay) {
+        dir = ev->type == UI_GESTURE_SWIPE_L ? E0470_TURN_RTL
+            : ev->type == UI_GESTURE_SWIPE_R ? E0470_TURN_LTR
+            : ev->type == UI_GESTURE_SWIPE_U ? E0470_TURN_BTT : E0470_TURN_TTB;
+    } else if (ax >= 2 * ay) {
+        dir = dx < 0 ? E0470_TURN_RTL : E0470_TURN_LTR;
+    } else if (ay >= 2 * ax) {
+        dir = dy < 0 ? E0470_TURN_BTT : E0470_TURN_TTB;
+    } else {
+        if (dx < 0) dir = dy < 0 ? E0470_TURN_BR_TL : E0470_TURN_TR_BL;
+        else dir = dy < 0 ? E0470_TURN_BL_TR : E0470_TURN_TL_BR;
+    }
+    if (out) *out = dir;
+    return true;
+}
+
+// 从屏幕底部120px纯垂直上滑呼出工具栏；斜滑（如右下角往左上角）优先走翻页。
+// Open tools on a pure vertical swipe up from the bottom 120px; corner diagonals turn pages instead.
 static bool reader_tools_swipe(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
+    e0470_turn_dir_t swipe_dir;
     if (s_view != READING || !s_text || s_reader_panel != READER_PANEL_NONE ||
-        s_clear_confirm || s_landscape_notice_open || s_scan_pending || ctx->consumed || ev->type != UI_GESTURE_SWIPE_U ||
+        s_clear_confirm || s_landscape_notice_open || s_scan_pending || ctx->consumed ||
+        ev->type != UI_GESTURE_SWIPE_U ||
+        !reader_swipe_vector_dir(ev, false, &swipe_dir) || swipe_dir != E0470_TURN_BTT ||
         ev->x0 >= READER_WIDTH || ev->y0 < READER_HEIGHT - 120 || ev->y0 >= READER_HEIGHT) return false;
     s_pressed_control = s_reader_slider = -1;
     s_reader_panel = READER_PANEL_TOOLS;
@@ -7574,22 +7611,35 @@ static bool reader_tools_swipe(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     invalidate_prep();
     return true;
 }
-static int reader_swipe_direction(ui_gesture_type_t type, bool vertical) {
+// 所有阅读翻页模式均支持八向滑动：斜向按水平分量判定前后页，非仅滑动模式在竖排正文下反转水平/斜向。
+// All reading turn modes accept 8-direction swipes; diagonals follow horizontal intent and mirror in vertical text outside swipe-only mode.
+static int reader_swipe_turn_for_dir(e0470_turn_dir_t swipe_dir, app_reader_tap_mode_t mode) {
     int direction = 0;
-    if (type == UI_GESTURE_SWIPE_L || (vertical && type == UI_GESTURE_SWIPE_U)) direction = 1;
-    else if (type == UI_GESTURE_SWIPE_R || (vertical && type == UI_GESTURE_SWIPE_D)) direction = -1;
-    if (direction && !vertical && app_settings_book_vertical()) direction = -direction;
-    return direction;
-}
-// 滑动翻页模式固定四向：右滑/下滑上一页，左滑/上滑下一页，不受竖排正文反转影响。
-// Swipe-only mode fixes all four directions: right/down go back, left/up advance, independent of vertical text.
-static int reader_swipe_turn_direction(ui_gesture_type_t type, app_reader_tap_mode_t mode) {
-    if (mode == APP_READER_TAP_SWIPE) {
-        if (type == UI_GESTURE_SWIPE_L || type == UI_GESTURE_SWIPE_U) return 1;
-        if (type == UI_GESTURE_SWIPE_R || type == UI_GESTURE_SWIPE_D) return -1;
-        return 0;
+    bool horizontal = false;
+    switch (swipe_dir) {
+        case E0470_TURN_RTL:
+        case E0470_TURN_BR_TL:
+        case E0470_TURN_TR_BL:
+            direction = 1;
+            horizontal = true;
+            break;
+        case E0470_TURN_LTR:
+        case E0470_TURN_BL_TR:
+        case E0470_TURN_TL_BR:
+            direction = -1;
+            horizontal = true;
+            break;
+        case E0470_TURN_BTT:
+            direction = 1;
+            break;
+        case E0470_TURN_TTB:
+            direction = -1;
+            break;
+        default:
+            return 0;
     }
-    return reader_swipe_direction(type, mode == APP_READER_TAP_VERTICAL);
+    if (horizontal && mode != APP_READER_TAP_SWIPE && app_settings_book_vertical()) direction = -direction;
+    return direction;
 }
 
 static app_redraw_t reader_style_scroll_present(app_ctx_t *ctx,EpdRect dirty) {
@@ -7904,8 +7954,18 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
             const int swipe_y = (tap_mode == APP_READER_TAP_GRID || tap_mode == APP_READER_TAP_SWIPE)
                 ? book_reader_grid_tap_y_in_area(body_rect(), reader_area(), ev->y0) : ev->y0;
             if (book_reader_tap_x(body_rect(), READER_WIDTH, ev->x0, swipe_y) >= 0) {
-                int direction = reader_swipe_turn_direction(ev->type, tap_mode);
-                if (direction) { ctx->user_activity = true; return turn_page(ctx, direction); }
+                const bool allow_diag = !s_toolbar && ctx->released && !ctx->consumed &&
+                    ctx->touch && ctx->touch->count <= 1 && ctx->now_ms >= 0;
+                e0470_turn_dir_t swipe_dir;
+                if (reader_swipe_vector_dir(ev, allow_diag, &swipe_dir)) {
+                    int direction = reader_swipe_turn_for_dir(swipe_dir, tap_mode);
+                    if (direction) {
+                        ctx->user_activity = true;
+                        app_redraw_t redraw = turn_page(ctx, direction);
+                        if (s_water_turn_pending) s_water_turn_dir = swipe_dir;
+                        return redraw;
+                    }
+                }
             }
         } else if (s_view == SHELF && (ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R)) {
             app_redraw_t result = shelf_turn_page(ctx, ev->type == UI_GESTURE_SWIPE_L ? 1 : -1);

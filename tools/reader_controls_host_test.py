@@ -19,6 +19,12 @@ unit=r'''
 #include <string.h>
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {bool consumed,user_activity;int64_t now_ms;} app_ctx_t;
+typedef enum { APP_READER_TAP_HORIZONTAL, APP_READER_TAP_VERTICAL, APP_READER_TAP_GRID, APP_READER_TAP_SWIPE } app_reader_tap_mode_t;
+typedef enum {
+    E0470_TURN_LTR = 0, E0470_TURN_RTL = 1, E0470_TURN_TTB = 2, E0470_TURN_BTT = 3,
+    E0470_TURN_TL_BR = 4, E0470_TURN_TR_BL = 5, E0470_TURN_BL_TR = 6, E0470_TURN_BR_TL = 7,
+} e0470_turn_dir_t;
+#define UI_SWIPE_MIN_PX 120
 typedef enum {UI_GESTURE_SWIPE_U,UI_GESTURE_SWIPE_D,UI_GESTURE_SWIPE_L,UI_GESTURE_SWIPE_R,UI_GESTURE_TAP,UI_GESTURE_CANCEL,UI_GESTURE_PRESS,UI_GESTURE_MOVE} ui_gesture_type_t;
 typedef struct {ui_gesture_type_t type;unsigned x0,y0,x,y;} ui_gesture_event_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_PAGE} app_redraw_t;
@@ -57,7 +63,7 @@ for name in ['s_font_card','s_weight_card','s_title_style_card','s_layout_card',
  unit+=re.search(r'^#define '+name+r' .*',s,re.M)[0]+'\n'
 for name in ('TITLE_STYLE_SHEET_TOP',):
  unit+=re.search(r'^#define '+name+r' .*',s,re.M)[0]+'\n'
-unit+=function('reader_tools_swipe',book)+'\n'+function('reader_swipe_direction',book)+'\n'
+unit+=function('reader_swipe_vector_dir',book)+'\n'+function('reader_tools_swipe',book)+'\n'+function('reader_swipe_turn_for_dir',book)+'\n'
 unit+=function('reader_night_active',book)+'\n'
 style=book.with_name('reader_style_settings.c')
 unit+=re.search(r'static struct \{ int scroll; bool drag; \} s_heading;',style.read_text())[0]+'\n'
@@ -88,12 +94,26 @@ int main(void){
   assert(s_reader_panel==READER_PANEL_TOOLS&&s_reader_slider==-1&&s_pressed_control==-1);
   assert(ctx.user_activity&&s_stats_activity_ms==2200&&invalidations==1);
   assert(!reader_tools_swipe(&ctx,&e)&&invalidations==1); // Already open stays open.
-  assert(reader_swipe_direction(UI_GESTURE_SWIPE_U,vertical)==(vertical?1:0));
-  assert(reader_swipe_direction(UI_GESTURE_SWIPE_L,vertical)==1);
+  assert(reader_swipe_turn_for_dir(E0470_TURN_BTT,vertical?APP_READER_TAP_VERTICAL:APP_READER_TAP_HORIZONTAL)==1);
+  assert(reader_swipe_turn_for_dir(E0470_TURN_RTL,vertical?APP_READER_TAP_VERTICAL:APP_READER_TAP_HORIZONTAL)==1);
  }
- for(unsigned y=1000;y<1220;++y){reset(&ctx);e.y0=y;bool allowed=y>=1096&&y<1216;assert(reader_tools_swipe(&ctx,&e)==allowed);assert(s_reader_tools_toggle==allowed);if(!allowed)assert(s_reader_panel==READER_PANEL_NONE&&!invalidations);}
- e.y0=1160;
- for(unsigned x=0;x<=684;++x){reset(&ctx);e.x0=x;assert(reader_tools_swipe(&ctx,&e)==(x<684));}e.x0=342;
+ for(unsigned y=1000;y<1220;++y){reset(&ctx);e.y0=y;e.y=y-180;bool allowed=y>=1096&&y<1216;assert(reader_tools_swipe(&ctx,&e)==allowed);assert(s_reader_tools_toggle==allowed);if(!allowed)assert(s_reader_panel==READER_PANEL_NONE&&!invalidations);}
+ e.y0=1160;e.y=980;
+ for(unsigned x=0;x<=684;++x){reset(&ctx);e.x0=x;e.x=x;assert(reader_tools_swipe(&ctx,&e)==(x<684));}e.x0=342;e.x=342;
+ // 底部起手的斜向滑动（如右下角往左上角、左下角往右上角）不呼出工具栏，留给斜向翻页。
+ // Corner diagonal swipes from the bottom 120px do not open tools, leaving them for diagonal page turns.
+ {
+  const ui_gesture_event_t diags[]={
+   {.type=UI_GESTURE_SWIPE_U,.x0=620,.y0=1160,.x=480,.y=980},
+   {.type=UI_GESTURE_SWIPE_L,.x0=620,.y0=1160,.x=440,.y=1020},
+   {.type=UI_GESTURE_SWIPE_U,.x0=60,.y0=1160,.x=200,.y=980},
+   {.type=UI_GESTURE_SWIPE_R,.x0=60,.y0=1160,.x=240,.y=1020},
+  };
+  for(unsigned i=0;i<sizeof(diags)/sizeof(diags[0]);++i){
+   reset(&ctx);assert(!reader_tools_swipe(&ctx,&diags[i]));
+   assert(s_reader_panel==READER_PANEL_NONE&&!s_reader_tools_toggle&&!invalidations);
+  }
+ }
  for(int type=UI_GESTURE_SWIPE_D;type<=UI_GESTURE_MOVE;++type){reset(&ctx);e.type=type;assert(!reader_tools_swipe(&ctx,&e));}e.type=UI_GESTURE_SWIPE_U;
  for(int panel=READER_PANEL_TOOLS;panel<=READER_PANEL_BACKGROUND_PREVIEW;++panel){reset(&ctx);s_reader_panel=panel;assert(!reader_tools_swipe(&ctx,&e));}
  reset(&ctx);ctx.consumed=true;assert(!reader_tools_swipe(&ctx,&e));

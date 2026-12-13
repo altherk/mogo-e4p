@@ -77,6 +77,10 @@ typedef struct {
     const int* col_band_x1;
     const int8_t* col_band_phase;
     int col_band_n;
+    int col_band_step;
+    int col_band_clip_x0, col_band_clip_x1;
+    const uint8_t* const* col_band_lut256;
+    const uint8_t* line_outer_lut256;
 
     /// Queue of lines prepared for output to the display,
     /// one for each thread.

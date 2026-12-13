@@ -26,11 +26,19 @@ unit = position_state(page=0) + r'''
 #include "ui_reader_tap_grid.h"
 enum {READING,SHELF,READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_TURN_SETTINGS,READER_PANEL_REFRESH_SETTINGS,READER_PANEL_TAP_GRID,READER_PANEL_BACKGROUND};
 static void ui_reader_bg_sheet_close(void){}
-typedef struct {int64_t now_ms;bool user_activity;} app_ctx_t;
+typedef struct {uint8_t count;} app_touch_t;
+typedef struct {int64_t now_ms;bool user_activity,released,consumed;const app_touch_t *touch;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
 typedef struct {app_redraw_t redraw;bool accepted;} app_back_result_t;
-typedef enum {UI_GESTURE_TAP,UI_GESTURE_SWIPE_L,UI_GESTURE_SWIPE_R,UI_GESTURE_SWIPE_U,UI_GESTURE_SWIPE_D} ui_gesture_type_t;
-typedef struct {ui_gesture_type_t type;uint16_t x0,y0;} ui_gesture_event_t;
+typedef enum {
+    E0470_TURN_LTR = 0, E0470_TURN_RTL = 1, E0470_TURN_TTB = 2, E0470_TURN_BTT = 3,
+    E0470_TURN_TL_BR = 4, E0470_TURN_TR_BL = 5, E0470_TURN_BL_TR = 6, E0470_TURN_BR_TL = 7,
+} e0470_turn_dir_t;
+#define UI_SWIPE_MIN_PX 120
+typedef enum {UI_GESTURE_TAP,UI_GESTURE_SWIPE_L,UI_GESTURE_SWIPE_R,UI_GESTURE_SWIPE_U,UI_GESTURE_SWIPE_D,UI_GESTURE_CANCEL} ui_gesture_type_t;
+typedef struct {ui_gesture_type_t type;uint16_t x0,y0,x,y;} ui_gesture_event_t;
+static bool s_water_turn_pending;
+static e0470_turn_dir_t s_water_turn_dir;
 static int s_view=READING,s_reader_panel=READER_PANEL_NONE,s_reader_slider;
 static int64_t s_stats_activity_ms,s_reader_notice_until;
 static char s_reader_notice[128];
@@ -88,7 +96,7 @@ static void copy_text(char *out,size_t cap,const char *in){snprintf(out,cap,"%s"
 static app_redraw_t reader_toggle_touch(app_ctx_t *ctx){(void)ctx;assert(0);return APP_REDRAW_NONE;}
 static app_redraw_t dictionary_dismiss(void){s_dictionary_selection.active=false;return APP_REDRAW_PAGE;}
 static app_redraw_t reader_jump_chapter(app_ctx_t *ctx,int dir){(void)ctx;(void)dir;assert(0);return APP_REDRAW_NONE;}
-static app_redraw_t turn_page(app_ctx_t *ctx,int direction){(void)ctx;++turns;last_direction=direction;return APP_REDRAW_PAGE;}
+static app_redraw_t turn_page(app_ctx_t *ctx,int direction){(void)ctx;++turns;last_direction=direction;s_water_turn_pending=true;s_water_turn_dir=direction>0?E0470_TURN_RTL:E0470_TURN_LTR;return APP_REDRAW_PAGE;}
 static app_redraw_t reader_return(app_ctx_t *ctx){(void)ctx;++homes;return APP_REDRAW_PAGE;}
 // 全局返回不应从九宫格触发。/ A tap-grid action must not dispatch global Back.
 static app_back_result_t book_edge_back(app_ctx_t *ctx){(void)ctx;assert(0);return (app_back_result_t){APP_REDRAW_NONE,false};}
@@ -143,7 +151,7 @@ void ui_reader_tap_picker_draw(uint8_t *fb,unsigned slot,const char *const choic
 # 编入真实的输入与绘制实现；只替换画笔及设置后端。/ Compile the real input and paint logic, stubbing only canvas and settings.
 unit += "\nstatic struct {" + CONTROLS.read_text().split("/* ---- 按键动作选择",1)[0].split("static struct {",1)[1] + "\n"
 unit += function('reader_sheet_back_rect',BOOK)+'\n'
-for name in ('app_book_reader_body_visible','share_top_edge_tap','reader_footer_height','reader_area','reader_chapter_bar_rect','reader_grid_tap_area','reader_tap_grid_action','reader_turn_settings_action','toggle_reader_tools_panel','reader_key_action','reader_grid_dispatch','reader_swipe_direction','reader_swipe_turn_direction'):
+for name in ('app_book_reader_body_visible','share_top_edge_tap','reader_footer_height','reader_area','reader_chapter_bar_rect','reader_grid_tap_area','reader_tap_grid_action','reader_turn_settings_action','toggle_reader_tools_panel','reader_key_action','reader_grid_dispatch','reader_swipe_vector_dir','reader_swipe_turn_for_dir'):
     unit += function(name,BOOK)+'\n'
 unit += r'''
 static app_redraw_t reader_panel_action(app_ctx_t *ctx,uint16_t x,uint16_t y){
@@ -197,9 +205,9 @@ static void test_reader_edges(app_ctx_t *ctx){
    }
    for(unsigned side=0;side<2;++side){
     int x=side?screen_width-1:0;
-    ui_gesture_event_t ev={.type=UI_GESTURE_SWIPE_L,.x0=x,.y0=y};
+    ui_gesture_event_t ev={.type=UI_GESTURE_SWIPE_L,.x0=x,.y0=y,.x=(uint16_t)(x>=160?x-160:0),.y=(uint16_t)y};
     turns=0;ctx->user_activity=false;
-    assert(reading_swipe(ctx,&ev)==APP_REDRAW_PAGE&&turns==1&&last_direction==((rtl&&mode!=APP_READER_TAP_VERTICAL)?-1:1)&&ctx->user_activity);++checks;
+    assert(reading_swipe(ctx,&ev)==APP_REDRAW_PAGE&&turns==1&&last_direction==(rtl?-1:1)&&s_water_turn_dir==E0470_TURN_RTL&&ctx->user_activity);++checks;
    }
   }
   configured_mode=APP_READER_TAP_GRID;
@@ -282,14 +290,65 @@ int main(void){
   link_at=-1;links=0;
   for(unsigned writing=0;writing<2;++writing){
    rtl=writing;
-   const struct {ui_gesture_type_t type; int dir;} swipes[]={
-    {UI_GESTURE_SWIPE_R,-1},{UI_GESTURE_SWIPE_D,-1},{UI_GESTURE_SWIPE_L,1},{UI_GESTURE_SWIPE_U,1},
+   const struct {ui_gesture_type_t type; int dx, dy; int dir; e0470_turn_dir_t water;} swipes[]={
+    {UI_GESTURE_SWIPE_R, 180, 0, -1, E0470_TURN_LTR},
+    {UI_GESTURE_SWIPE_D, 0, 180, -1, E0470_TURN_TTB},
+    {UI_GESTURE_SWIPE_L, -180, 0, 1, E0470_TURN_RTL},
+    {UI_GESTURE_SWIPE_U, 0, -180, 1, E0470_TURN_BTT},
+    {UI_GESTURE_SWIPE_L, -160, -120, 1, E0470_TURN_BR_TL},
+    {UI_GESTURE_SWIPE_L, -160, 120, 1, E0470_TURN_TR_BL},
+    {UI_GESTURE_SWIPE_R, 160, -120, -1, E0470_TURN_BL_TR},
+    {UI_GESTURE_SWIPE_R, 160, 120, -1, E0470_TURN_TL_BR},
    };
-   for(unsigned k=0;k<4;++k){
-    ui_gesture_event_t ev={.type=swipes[k].type,.x0=342,.y0=600};
+   for(unsigned k=0;k<sizeof(swipes)/sizeof(*swipes);++k){
+    ui_gesture_event_t ev={.type=swipes[k].type,.x0=342,.y0=600,.x=(uint16_t)(342+swipes[k].dx),.y=(uint16_t)(600+swipes[k].dy)};
     turns=0;ctx.user_activity=false;
-    assert(reading_swipe(&ctx,&ev)==APP_REDRAW_PAGE&&turns==1&&last_direction==swipes[k].dir&&ctx.user_activity);
+    assert(reading_swipe(&ctx,&ev)==APP_REDRAW_PAGE&&turns==1&&last_direction==swipes[k].dir&&s_water_turn_dir==swipes[k].water&&ctx.user_activity);
    }
+  }
+  // 验证 4 种翻页模式 × 横排/竖排 × 8 方向（含 45° 等距和二维达标 CANCEL 补认）及波纹严格跟手。
+  // Verify all 4 turn modes x horizontal/vertical text x 8 swipe directions (including 45-degree & Euclidean CANCEL recovery) and finger-following ripple.
+  {
+   const app_touch_t released_touch = {.count = 0};
+   app_ctx_t sctx = {.now_ms = 500, .released = true, .consumed = false, .touch = &released_touch};
+   const struct {ui_gesture_type_t type; int dx, dy; int base_dir; bool horiz; e0470_turn_dir_t water;} cases[] = {
+    {UI_GESTURE_SWIPE_L, -180, -40,  1, true,  E0470_TURN_RTL},
+    {UI_GESTURE_SWIPE_R,  180,  40, -1, true,  E0470_TURN_LTR},
+    {UI_GESTURE_SWIPE_U,  -40, -180, 1, false, E0470_TURN_BTT},
+    {UI_GESTURE_SWIPE_D,   40,  180,-1, false, E0470_TURN_TTB},
+    {UI_GESTURE_CANCEL,  -150, -150, 1, true,  E0470_TURN_BR_TL},
+    {UI_GESTURE_CANCEL,  -100,  100, 1, true,  E0470_TURN_TR_BL},
+    {UI_GESTURE_CANCEL,   100, -100,-1, true,  E0470_TURN_BL_TR},
+    {UI_GESTURE_CANCEL,   150,  150,-1, true,  E0470_TURN_TL_BR},
+   };
+   for (unsigned mode = 0; mode < 4; ++mode) for (unsigned writing = 0; writing < 2; ++writing) {
+    configured_mode = (app_reader_tap_mode_t)mode;
+    rtl = writing;
+    for (unsigned k = 0; k < sizeof(cases) / sizeof(*cases); ++k) {
+     ui_gesture_event_t ev = {.type = cases[k].type, .x0 = 342, .y0 = 600,
+      .x = (uint16_t)(342 + cases[k].dx), .y = (uint16_t)(600 + cases[k].dy)};
+     int want_dir = (cases[k].horiz && mode != APP_READER_TAP_SWIPE && rtl) ? -cases[k].base_dir : cases[k].base_dir;
+     turns = 0; sctx.user_activity = false;
+     assert(reading_swipe(&sctx, &ev) == APP_REDRAW_PAGE && turns == 1 &&
+            last_direction == want_dir && s_water_turn_dir == cases[k].water && sctx.user_activity);
+    }
+    // 短斜拖（<120px）或非抬手 CANCEL 不得误翻页。
+    // Short diagonal drags (<120px) and non-release CANCEL must not turn pages.
+    ui_gesture_event_t short_diag = {.type = UI_GESTURE_CANCEL, .x0 = 342, .y0 = 600, .x = 272, .y = 530};
+    turns = 0;
+    assert(reading_swipe(&sctx, &short_diag) == APP_REDRAW_NONE && turns == 0);
+    sctx.released = false;
+    ui_gesture_event_t aborted_diag = {.type = UI_GESTURE_CANCEL, .x0 = 342, .y0 = 600, .x = 192, .y = 450};
+    assert(reading_swipe(&sctx, &aborted_diag) == APP_REDRAW_NONE && turns == 0);
+    sctx.released = true;
+   }
+   // 非滑动触发（如上下翻页模式轻点）保持原有左右波纹方向。
+   // Non-swipe triggers (e.g. vertical tap mode) keep default horizontal ripple directions.
+   configured_mode = APP_READER_TAP_VERTICAL; rtl = false;
+   turns = 0;
+   assert(reading_tap(&sctx, 342, current_body.y + 10) == APP_REDRAW_PAGE && turns == 1 && last_direction == -1 && s_water_turn_dir == E0470_TURN_LTR);
+   turns = 0;
+   assert(reading_tap(&sctx, 342, current_body.y + current_body.height - 10) == APP_REDRAW_PAGE && turns == 1 && last_direction == 1 && s_water_turn_dir == E0470_TURN_RTL);
   }
   rtl=false;
   EpdRect r0=ui_reader_turn_mode_rect(0);

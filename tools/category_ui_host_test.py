@@ -317,8 +317,12 @@ static EpdRect open_error_button(void){assert(false);return (EpdRect){0};}
 static app_redraw_t reader_open_cancel(app_ctx_t *ctx){(void)ctx;assert(false);return APP_REDRAW_NONE;}
 static app_redraw_t open_error_gesture(const ui_gesture_event_t *ev){(void)ev;assert(false);return APP_REDRAW_NONE;}
 static bool s_batch_confirm,s_file_removed,s_delete_confirm,s_clear_confirm;
-enum { APP_READER_TAP_GRID=1 };
-static int app_settings_reader_tap_mode(void){return 0;}
+typedef enum { APP_READER_TAP_HORIZONTAL, APP_READER_TAP_VERTICAL, APP_READER_TAP_GRID, APP_READER_TAP_SWIPE } app_reader_tap_mode_t;
+typedef enum {
+    E0470_TURN_LTR = 0, E0470_TURN_RTL = 1, E0470_TURN_TTB = 2, E0470_TURN_BTT = 3,
+    E0470_TURN_TL_BR = 4, E0470_TURN_TR_BL = 5, E0470_TURN_BL_TR = 6, E0470_TURN_BR_TL = 7,
+} e0470_turn_dir_t;
+static app_reader_tap_mode_t app_settings_reader_tap_mode(void){return APP_READER_TAP_HORIZONTAL;}
 static EpdRect reader_area(void){return (EpdRect){0};}
 static int book_reader_grid_tap_y_in_area(EpdRect a,EpdRect b,int y){(void)a;(void)b;return y;}
 static void retry_progress(void){}
@@ -376,6 +380,10 @@ static app_redraw_t reader_slider_gesture(app_ctx_t *ctx,const ui_gesture_event_
 static EpdRect body_rect(void){assert(false);return (EpdRect){0};}
 static int book_reader_tap_x(EpdRect r,int w,int x,int y){(void)r;(void)w;(void)x;(void)y;assert(false);return -1;}
 static bool app_settings_reader_vertical_turn(void){assert(false);return false;}
+static bool s_water_turn_pending;
+static e0470_turn_dir_t s_water_turn_dir;
+static bool reader_swipe_vector_dir(const ui_gesture_event_t *ev,bool allow_cancel,e0470_turn_dir_t *out){(void)ev;(void)allow_cancel;(void)out;assert(false);return false;}
+static int reader_swipe_turn_for_dir(e0470_turn_dir_t d,app_reader_tap_mode_t m){(void)d;(void)m;assert(false);return 0;}
 static int reader_swipe_direction(ui_gesture_type_t type,bool vertical){(void)type;(void)vertical;assert(false);return 0;}
 static app_redraw_t turn_page(app_ctx_t *ctx,int d){(void)ctx;(void)d;assert(false);return APP_REDRAW_NONE;}
 static app_redraw_t bulk_turn_page(app_ctx_t *ctx,int d){(void)ctx;(void)d;assert(false);return APP_REDRAW_NONE;}

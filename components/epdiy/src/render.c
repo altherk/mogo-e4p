@@ -51,6 +51,18 @@ static const int* s_col_band_x0;
 static const int* s_col_band_x1;
 static const int8_t* s_col_band_phase;
 static int s_col_band_n;
+static int s_col_band_step;
+static int s_col_band_clip_x0, s_col_band_clip_x1;
+
+// 每拍最多 8 个正文带 + 1 个外侧栏位压成 256B/张放内部 SRAM，消除多表 PSRAM 抖动欠载。
+// Compact up to 8 body bands + 1 outer chrome LUT into 256B internal SRAM entries per tick to avoid PSRAM thrashing.
+#define COL_LUT256_MAX 8
+static DRAM_ATTR uint8_t s_col_lut256_buf[COL_LUT256_MAX + 1][256];
+static const uint8_t* s_col_lut256_ptr[COL_LUT256_MAX];
+
+static void compact_ve_lut_1k(uint8_t* dst, const uint8_t* src) {
+    for (int i = 0; i < 256; ++i) dst[i] = src[i << 2];
+}
 
 void epd_clear_phase_luts(void) {
     s_phase_luts = NULL;
@@ -60,6 +72,9 @@ void epd_clear_phase_luts(void) {
     s_col_band_x1 = NULL;
     s_col_band_phase = NULL;
     s_col_band_n = 0;
+    s_col_band_step = 0;
+    s_col_band_clip_x0 = 0;
+    s_col_band_clip_x1 = 0;
 }
 
 void epd_set_line_phase_luts(const uint8_t* const* phase_luts, const int8_t* line_phase) {
@@ -69,7 +84,7 @@ void epd_set_line_phase_luts(const uint8_t* const* phase_luts, const int8_t* lin
 }
 
 void epd_set_line_phase_outer_lut(const uint8_t* lut, int x0, int x1) {
-    if (!s_line_phase || !lut || x0 < 0 || x0 >= x1 || x1 > epd_width() || (epd_width() & 15)) return;
+    if ((!s_line_phase && s_col_band_n <= 0) || !lut || x0 < 0 || x0 >= x1 || x1 > epd_width() || (epd_width() & 15)) return;
     s_line_outer_lut = lut;
     s_line_inner_x0 = x0;
     s_line_inner_x1 = x1;
@@ -83,6 +98,26 @@ void epd_set_col_phase_luts(const uint8_t* const* phase_luts, const int* x0, con
     s_col_band_x1 = x1;
     s_col_band_phase = phase;
     s_col_band_n = nbands;
+    s_col_band_step = 0;
+    s_col_band_clip_x0 = 0;
+    s_col_band_clip_x1 = epd_width();
+}
+
+void epd_set_diag_phase_luts(const uint8_t* const* phase_luts, const int* x0, const int* x1,
+                             const int8_t* phase, int nbands, int line_step,
+                             int clip_x0, int clip_x1) {
+    epd_clear_phase_luts();
+    if (clip_x0 < 0) clip_x0 = 0;
+    if (clip_x1 > epd_width()) clip_x1 = epd_width();
+    if (clip_x0 >= clip_x1) return;
+    s_phase_luts = phase_luts;
+    s_col_band_x0 = x0;
+    s_col_band_x1 = x1;
+    s_col_band_phase = phase;
+    s_col_band_n = nbands;
+    s_col_band_step = line_step;
+    s_col_band_clip_x0 = clip_x0;
+    s_col_band_clip_x1 = clip_x1;
 }
 
 static enum EpdDrawError push_pixels_checked(EpdRect area, short time, int color) {
@@ -322,6 +357,41 @@ enum EpdDrawError IRAM_ATTR epd_draw_base(
     render_context.col_band_x1 = s_col_band_x1;
     render_context.col_band_phase = s_col_band_phase;
     render_context.col_band_n = s_col_band_n;
+    render_context.col_band_step = s_col_band_step;
+    render_context.col_band_clip_x0 = s_col_band_clip_x0;
+    render_context.col_band_clip_x1 = s_col_band_clip_x1;
+    render_context.col_band_lut256 = NULL;
+    render_context.line_outer_lut256 = NULL;
+    if (render_context.col_band_n > 0 && render_context.col_band_n <= COL_LUT256_MAX &&
+        render_context.phase_luts && render_context.col_band_phase &&
+        (mode & MODE_PACKING_1PPB_DIFFERENCE) &&
+        render_context.conversion_lut_size == EPD_1PPB_LUT_1K_SIZE) {
+        for (int b = 0; b < render_context.col_band_n; ++b) {
+            const int8_t phase = render_context.col_band_phase[b];
+            if (phase < 0) {
+                s_col_lut256_ptr[b] = NULL;
+                continue;
+            }
+            const uint8_t* reused = NULL;
+            for (int prev = 0; prev < b; ++prev) {
+                if (render_context.col_band_phase[prev] == phase) {
+                    reused = s_col_lut256_ptr[prev];
+                    break;
+                }
+            }
+            if (reused) {
+                s_col_lut256_ptr[b] = reused;
+            } else {
+                compact_ve_lut_1k(s_col_lut256_buf[b], render_context.phase_luts[phase]);
+                s_col_lut256_ptr[b] = s_col_lut256_buf[b];
+            }
+        }
+        render_context.col_band_lut256 = s_col_lut256_ptr;
+        if (render_context.line_outer_lut) {
+            compact_ve_lut_1k(s_col_lut256_buf[COL_LUT256_MAX], render_context.line_outer_lut);
+            render_context.line_outer_lut256 = s_col_lut256_buf[COL_LUT256_MAX];
+        }
+    }
     epd_clear_phase_luts();
 
     render_context.lines_prepared = 0;
@@ -366,6 +436,11 @@ enum EpdDrawError IRAM_ATTR epd_draw_base(
     render_context.col_band_x1 = NULL;
     render_context.col_band_phase = NULL;
     render_context.col_band_n = 0;
+    render_context.col_band_step = 0;
+    render_context.col_band_clip_x0 = 0;
+    render_context.col_band_clip_x1 = 0;
+    render_context.col_band_lut256 = NULL;
+    render_context.line_outer_lut256 = NULL;
 
     if (render_context.error & EPD_DRAW_EMPTY_LINE_QUEUE) {
         ESP_LOGE("epdiy", "line buffer underrun occurred!");

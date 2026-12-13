@@ -21,10 +21,14 @@ extern "C" {
 
 /// 逻辑屏幕上的揭页方向；库内按当前旋转映射到 framebuffer。/ Logical direction mapped through the current rotation.
 typedef enum {
-    E0470_TURN_LTR = 0,
-    E0470_TURN_RTL = 1,
-    E0470_TURN_TTB = 2,
-    E0470_TURN_BTT = 3,
+    E0470_TURN_LTR = 0,   ///< 从左到右 / Left to right
+    E0470_TURN_RTL = 1,   ///< 从右到左 / Right to left
+    E0470_TURN_TTB = 2,   ///< 从上到下 / Top to bottom
+    E0470_TURN_BTT = 3,   ///< 从下到上 / Bottom to top
+    E0470_TURN_TL_BR = 4, ///< 左上到右下 / Top-left to bottom-right
+    E0470_TURN_TR_BL = 5, ///< 右上到左下 / Top-right to bottom-left
+    E0470_TURN_BL_TR = 6, ///< 左下到右上 / Bottom-left to top-right
+    E0470_TURN_BR_TL = 7, ///< 右下到左上 / Bottom-right to top-left
 } e0470_turn_dir_t;
 
 #define E0470_TURN_DEFAULT_TICK_US 12000

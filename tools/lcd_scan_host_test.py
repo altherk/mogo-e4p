@@ -38,6 +38,8 @@ typedef struct {
  const uint8_t *conversion_lut;const uint8_t *const *phase_luts;const int8_t *line_phase;
  const uint8_t *line_outer_lut;int line_inner_x0,line_inner_x1;
  int col_band_n;const int *col_band_x0,*col_band_x1;const int8_t *col_band_phase;
+ int col_band_step,col_band_clip_x0,col_band_clip_x1;
+ const uint8_t *const *col_band_lut256;const uint8_t *line_outer_lut256;
  void (*lut_lookup_func)(const uint32_t *,uint8_t *,const uint8_t *,uint32_t);
 } RenderContext_t;
 static RenderContext_t *active;
@@ -74,7 +76,7 @@ for signature in ("static inline uint8_t lookup_pixels_in_VE_LUT(",
     scan += text[start:text.index("\n}", start) + 2] + "\n"
 scan += function("push_pixels_populate_line", ROOT / "components/epdiy/src/output_lcd/render_lcd.c") + "\n"
 feeder = (ROOT / "components/epdiy/src/output_lcd/render_lcd.c").read_text()
-scan += "static void " + feeder[feeder.index("lookup_line_with_outer("):feeder.rindex("\n#endif")].replace('__attribute__((optimize("O3"))) ', "")
+scan += "static inline void " + feeder[feeder.index("lookup_span_256_msb("):feeder.rindex("\n#endif")].replace('__attribute__((always_inline, optimize("O3"))) ', "").replace('__attribute__((optimize("O3"))) ', "")
 scan += r'''
 static unsigned pixel(const uint8_t *p,int x,bool msb){return (p[x/4]>>(msb?6-2*(x%4):2*(x%4)))&3;}
 static void scan_test(void){
@@ -92,7 +94,7 @@ static void scan_test(void){
   if(mode==1||mode==3){ctx.phase_luts=luts;ctx.line_phase=phases;}
   for(int y=0;y<40;++y)phases[y]=mode==3&&y%4==0?-1:y%2;
   if(mode==3){ctx.line_outer_lut=&base;ctx.line_inner_x0=13;ctx.line_inner_x1=41;}
-  if(mode==2){ctx.phase_luts=luts;ctx.col_band_n=2;ctx.col_band_x0=x0;ctx.col_band_x1=x1;ctx.col_band_phase=band_phase;}
+  if(mode==2){ctx.phase_luts=luts;ctx.col_band_n=2;ctx.col_band_x0=x0;ctx.col_band_x1=x1;ctx.col_band_phase=band_phase;ctx.col_band_clip_x0=0;ctx.col_band_clip_x1=64;}
   active=&ctx;commits=starts=0;memset(output,0xa5,sizeof(output));lcd_calculate_frame(&ctx,0);
   assert(commits==44&&starts==1&&!ctx.error);
   for(int y=0;y<44;++y)for(int x=0;x<64;++x){
@@ -104,6 +106,54 @@ static void scan_test(void){
     }
    }
    if(pixel(output[y],x,true)!=want){fprintf(stderr,"mode=%d x=%d y=%d got=%u want=%u\n",mode,x,y,pixel(output[y],x,true),want);assert(0);}
+  }
+ }
+ // 验证未对齐列段、±1 逐行斜移、外侧栏位拼位，以及 256B SRAM 压缩快路径在每一像素上都精确匹配。
+ // Verify unaligned spans, +/-1 diagonal shifts, outer chrome, and the 256B SRAM fast path pixel by pixel.
+ uint8_t lut256_b0[256], lut256_b1[256], lut256_outer[256];
+ for (int i = 0; i < 256; ++i) {
+  lut256_b0[i] = (uint8_t)((i + 1) & 3);
+  lut256_b1[i] = (uint8_t)((i + 2) & 3);
+  lut256_outer[i] = (uint8_t)(i & 3);
+ }
+ const uint8_t *lut256_ptrs[] = {lut256_b0, lut256_b1, NULL};
+ for (int fast = 0; fast < 2; ++fast) for (int msb = 0; msb < (fast ? 2 : 1); ++msb) for (int rev = 0; rev < 2; ++rev) for (int step = -1; step <= 1; ++step) {
+  const bool msb_first = fast ? (msb == 0) : true;
+  const int dx0_fwd[] = {11, 27, 43}, dx1_fwd[] = {27, 43, 61};
+  const int dx0_rev[] = {43, 27, 11}, dx1_rev[] = {61, 43, 27};
+  const int *dx0 = rev ? dx0_rev : dx0_fwd, *dx1 = rev ? dx1_rev : dx1_fwd;
+  const int8_t dph_fwd[] = {0, 1, -1}, dph_rev[] = {-1, 1, 0};
+  const int8_t *dph = rev ? dph_rev : dph_fwd;
+  const uint8_t *lut256_rev[] = {NULL, lut256_b1, lut256_b0};
+  const uint8_t *const *lut256_use = rev ? lut256_rev : lut256_ptrs;
+  const int clip0 = 13, clip1 = 51;
+  RenderContext_t ctx={.area={0,0,64,40},.crop_to={0,0,64,40},.mode=1,.display_width=64,.display_height=40,
+   .data_ptr=&data[0][0],.drawn_lines=dirty,.lines_total=44,
+   .feed_line_buffers={input,input},.line_queues={{80,16},{80,16}},.line_mask=mask,
+   .lut_lookup_func=lookup,.lut_msb_first=msb_first,.conversion_lut=&base,
+   .phase_luts=luts,.col_band_n=3,.col_band_x0=dx0,.col_band_x1=dx1,.col_band_phase=dph,
+   .col_band_step=step,.col_band_clip_x0=clip0,.col_band_clip_x1=clip1,
+   .col_band_lut256=fast?lut256_use:NULL,.line_outer_lut256=fast?lut256_outer:NULL,
+   .line_outer_lut=&base,.line_inner_x0=clip0,.line_inner_x1=clip1};
+  active=&ctx;commits=starts=0;memset(output,0xa5,sizeof(output));lcd_calculate_frame(&ctx,0);
+  assert(commits==44&&starts==1&&!ctx.error);
+  for(int y=0;y<44;++y)for(int x=0;x<64;++x){
+   unsigned want=0;
+   if(y<40&&dirty[y]){
+    if(x<clip0||x>=clip1){
+     want=(data[y][x]+0)&3;
+    }else{
+     for(int b=0;b<3;++b){
+      if(dph[b]<0)continue;
+      int bx0=dx0[b]+step*y,bx1=dx1[b]+step*y;
+      if(bx0<clip0)bx0=clip0;
+      if(bx1>clip1)bx1=clip1;
+      if(x>=bx0&&x<bx1){want=(data[y][x]+1+dph[b])&3;break;}
+     }
+    }
+    want&=(mask[x/4]>>(msb_first?6-2*(x%4):2*(x%4)))&3;
+   }
+   if(pixel(output[y],x,msb_first)!=want){fprintf(stderr,"diag fast=%d msb=%d step=%d x=%d y=%d got=%u want=%u\n",fast,msb_first,step,x,y,pixel(output[y],x,msb_first),want);assert(0);}
   }
  }
 }

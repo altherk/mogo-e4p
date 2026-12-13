@@ -58,7 +58,7 @@ static re_doc_t neighbor={0};
 static struct {bool open;} s_dictionary_view;
 static struct {int mode;} s_highlight_menu;
 static char s_reader_notice[2];
-static bool s_reader_turn_pending,comic;
+static bool s_reader_turn_pending,s_reader_turn_backward,comic;
 static int s_water_turn_dir;
 static unsigned slice_index,slices;
 static const re_doc_t *reader_session_document(const reader_session_t *s){assert(s==&s_reader_session);return &neighbor;}
@@ -230,8 +230,8 @@ int main(void){touch_t touch={0};app_ctx_t ctx={.touch=&touch};
  free_space=4u*1024u*1024u;
  neighbor.format=RE_DOC_EPUB;s_chapter=5;slices=2;assert(!kick_neighbor());
  slice_index=1;comic=true;assert(!kick_neighbor());comic=false;check_neighbor(6,false);
- s_page=0;s_reader_turn_pending=true;assert(!kick_neighbor());slice_index=0;check_neighbor(4,true);
- s_reader_turn_pending=false;assert(!kick_neighbor());
+ s_page=0;s_reader_turn_pending=true;s_reader_turn_backward=true;s_water_turn_dir=4;assert(!kick_neighbor());slice_index=0;check_neighbor(4,true);
+ s_reader_turn_pending=false;s_reader_turn_backward=false;assert(!kick_neighbor());
  s_reader_panel=READER_PANEL_TOOLS;check_neighbor(7,false);s_reader_panel=READER_PANEL_NONE;
  // 提前一页时同章帧优先，完成后不可被试排覆盖；已有命中不重复绘制。
  // Preserve the priority frame during early pagination and skip repainting a ready hit.
@@ -241,9 +241,9 @@ int main(void){touch_t touch={0};app_ctx_t ctx={.touch=&touch};
  assert(!atomic_load(&neighbor_entered)&&!reader_prefetch_frame(499));fail_draw=false;
  old=work;check_neighbor(6,false);check_neighbor(6,false);assert(work==old+36);
  ++generation;check_neighbor(6,false);assert(work==old+72);
- s_page=1;s_reader_turn_pending=true;slice_index=0;expected_priority=0;check_neighbor(4,true);
+ s_page=1;s_reader_turn_pending=true;s_reader_turn_backward=true;s_water_turn_dir=2;slice_index=0;expected_priority=0;check_neighbor(4,true);
  s_page=0;expected_priority=SIZE_MAX;check_neighbor(4,true);
- s_reader_turn_pending=false;neighbor.format=0;
+ s_reader_turn_pending=false;s_reader_turn_backward=false;neighbor.format=0;
  assert(reader_prefetch_trim()&&!s_next_fb);
  assert(reader_prefetch_trim());
  reader_prefetch_release();reader_prefetch_release();

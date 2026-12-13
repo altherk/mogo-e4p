@@ -55,6 +55,10 @@ const char* e0470_turn_dir_name(e0470_turn_dir_t dir) {
         case E0470_TURN_RTL: return "rtl";
         case E0470_TURN_TTB: return "ttb";
         case E0470_TURN_BTT: return "btt";
+        case E0470_TURN_TL_BR: return "tl_br";
+        case E0470_TURN_TR_BL: return "tr_bl";
+        case E0470_TURN_BL_TR: return "bl_tr";
+        case E0470_TURN_BR_TL: return "br_tl";
         default: return "?";
     }
 }
@@ -151,13 +155,18 @@ static bool dir_is_lr(e0470_turn_dir_t dir) {
     return dir == E0470_TURN_LTR || dir == E0470_TURN_RTL;
 }
 
+static bool dir_is_diag(e0470_turn_dir_t dir) {
+    return dir >= E0470_TURN_TL_BR && dir <= E0470_TURN_BR_TL;
+}
+
 static bool dir_is_reverse(e0470_turn_dir_t dir) {
     return dir == E0470_TURN_RTL || dir == E0470_TURN_BTT;
 }
 
-// 错相轴若落在物理 y 上，整行共用一个相位；落在物理 x 上则一行内分段。
-// If the stagger axis is physical y, a whole line shares one phase; physical x needs column bands.
+// 错相轴若落在物理 y 上，整行共用一个相位；落在物理 x 上或斜向时在行内分段。
+// If the stagger axis is physical y, a whole line shares one phase; physical x or diagonals use column spans.
 static bool uses_line_phase(e0470_turn_dir_t dir) {
+    if (dir_is_diag(dir)) return false;
     const bool lr = dir_is_lr(dir);
     switch (epd_get_rotation()) {
         case EPD_ROT_LANDSCAPE:
@@ -168,11 +177,15 @@ static bool uses_line_phase(e0470_turn_dir_t dir) {
     }
 }
 
-static int band_of(int coord, int origin, int span, int bands, bool reverse) {
-    int band = (coord - origin) * bands / span;
-    if (band < 0) band = 0;
-    if (band >= bands) band = bands - 1;
-    return reverse ? bands - 1 - band : band;
+static void diag_phys_axes(e0470_turn_dir_t dir, int* ax, int* ay) {
+    const int sx = (dir == E0470_TURN_TL_BR || dir == E0470_TURN_BL_TR) ? 1 : -1;
+    const int sy = (dir == E0470_TURN_TL_BR || dir == E0470_TURN_TR_BL) ? 1 : -1;
+    switch (epd_get_rotation()) {
+        case EPD_ROT_LANDSCAPE: *ax = sx; *ay = sy; break;
+        case EPD_ROT_PORTRAIT: *ax = -sy; *ay = sx; break;
+        case EPD_ROT_INVERTED_LANDSCAPE: *ax = -sx; *ay = -sy; break;
+        default: *ax = sy; *ay = -sx; break;
+    }
 }
 
 static void clear_bands(int* b0, int* b1, int n) {
@@ -180,6 +193,48 @@ static void clear_bands(int* b0, int* b1, int n) {
         b0[i] = 0;
         b1[i] = 0;
     }
+}
+
+// 45° 斜向条带按物理投影 ax*px + ay*py 均分，返回每行相对 x 步进 (-ax*ay)。
+// Split 45-degree diagonal bands along ax*px + ay*py and return the per-row x step (-ax*ay).
+static int assign_diag_bands(int* b0, int* b1, int bands, EpdRect phys, e0470_turn_dir_t dir, int* line_step) {
+    int ax, ay;
+    diag_phys_axes(dir, &ax, &ay);
+    const int x0 = phys.x, x1 = phys.x + phys.width - 1;
+    const int y0 = phys.y, y1 = phys.y + phys.height - 1;
+    const int q_min = (ax > 0 ? x0 : -x1) + (ay > 0 ? y0 : -y1);
+    const int span = phys.width + phys.height - 1;
+    clear_bands(b0, b1, bands);
+    *line_step = -ax * ay;
+    int assigned = 0;
+    for (int b = 0; b < bands; ++b) {
+        const int q_lo = q_min + (b * span + bands - 1) / bands;
+        const int q_hi = q_min + ((b + 1) * span + bands - 1) / bands;
+        if (q_lo >= q_hi) continue;
+        if (ax > 0) {
+            b0[b] = q_lo;
+            b1[b] = q_hi;
+        } else {
+            b0[b] = 1 - q_hi;
+            b1[b] = 1 - q_lo;
+        }
+        ++assigned;
+    }
+    return assigned;
+}
+
+static void mark_dirty_columns(uint8_t* cols, int x0, int x1) {
+    if (x0 >= x1) return;
+    if (x0 & 1) cols[x0++ / 2] |= 0xf0;
+    if (x1 & 1) cols[--x1 / 2] |= 0x0f;
+    if (x1 > x0) memset(cols + x0 / 2, 0xff, (size_t)(x1 - x0) / 2);
+}
+
+static int band_of(int coord, int origin, int span, int bands, bool reverse) {
+    int band = (coord - origin) * bands / span;
+    if (band < 0) band = 0;
+    if (band >= bands) band = bands - 1;
+    return reverse ? bands - 1 - band : band;
 }
 
 static void assign_bands(
@@ -371,7 +426,7 @@ static enum EpdDrawError page_turn_run(EpdiyHighlevelState* hl, EpdRect area,
     const bool compact = path != TURN_SPACED;
     if (hl == NULL) return EPD_DRAW_NO_PHASES_AVAILABLE;
     if (band_count < 2 || band_count > TURN_BANDS_MAX) return EPD_DRAW_INVALID_CROP;
-    if (dir > E0470_TURN_BTT) dir = E0470_TURN_RTL;
+    if (dir > E0470_TURN_BR_TL) dir = E0470_TURN_RTL;
 
     const EpdWaveformPhases* gl = e0470_waveform_phases(waveform, MODE_GL16);
     if (gl == NULL || gl->luts == NULL || gl->phases <= 0 || gl->phases > TURN_PHASE_CAP || gl->phase_times) {
@@ -394,30 +449,33 @@ static enum EpdDrawError page_turn_run(EpdiyHighlevelState* hl, EpdRect area,
 
     const int y0 = phys.y;
     const int y1 = phys.y + phys.height;
+    const bool diag = dir_is_diag(dir);
     const bool lr = dir_is_lr(dir);
     const bool reverse = dir_is_reverse(dir);
     const bool line_ph = uses_line_phase(dir);
     const int origin = lr ? area.x : area.y;
     const int span = lr ? (area.width > 0 ? area.width : 1) : (area.height > 0 ? area.height : 1);
+    int diag_step = 0;
 
-    if (line_ph) {
+    int assigned = 0;
+    if (diag) {
+        assigned = assign_diag_bands(s_band0, s_band1, bands, phys, dir, &diag_step);
+    } else if (line_ph) {
         assign_bands(
             s_band0, s_band1, bands, y0, y1, 1, false, origin, span, lr, reverse
         );
+        for (int band = 0; band < bands; ++band) assigned += s_band0[band] < s_band1[band];
     } else {
-        const int x_lo = (phys.x + 15) & ~15;
-        const int x_hi = (phys.x + phys.width) & ~15;
         assign_bands(
-            s_band0, s_band1, bands, x_lo, x_hi, 16, true, origin, span, lr, reverse
+            s_band0, s_band1, bands, phys.x, phys.x + phys.width, 1, true, origin, span, lr, reverse
         );
+        for (int band = 0; band < bands; ++band) assigned += s_band0[band] < s_band1[band];
     }
-    int assigned = 0;
-    for (int band = 0; band < bands; ++band) assigned += s_band0[band] < s_band1[band];
     if (assigned != bands) return EPD_DRAW_INVALID_CROP;
 
-    // 合并仅面向竖屏整宽正文，外侧栏位使用同一张波形的独立时序，不占用正文相位。
-    // Join only full-width portrait text; outside bars use an independent timeline of the same waveform.
-    const bool chrome_crop = (chrome || chrome_pushes) && line_ph && lr && compact && y0 == 0 && y1 == fb_h &&
+    // 合并面向竖屏整宽正文（所有八方向）；外侧栏位使用同一张波形的独立时序，不占用正文相位。
+    // Join full-width portrait text across all 8 directions; outside bars use an independent timeline of the same waveform.
+    const bool chrome_crop = (chrome || chrome_pushes) && compact && y0 == 0 && y1 == fb_h &&
         (fb_w & 15) == 0 && (phys.x > 0 || phys.width < fb_w) && nphase < TURN_PHASE_CAP;
     if (chrome && !chrome_crop) return EPD_DRAW_INVALID_CROP;
     if (chrome) for (int i = 0; i < 2; ++i) {
@@ -472,6 +530,8 @@ static enum EpdDrawError page_turn_run(EpdiyHighlevelState* hl, EpdRect area,
         if (line_ph) memset(s_line_phase, -1, (size_t)fb_h);
 
         bool any = false;
+        const int px0 = phys.x;
+        const int px1 = phys.x + phys.width;
         for (int band = 0; band < bands; band++) {
             const int phase = tick - band * launch_step;
             if (phase < 0 || phase >= nphase) continue;
@@ -482,8 +542,21 @@ static enum EpdDrawError page_turn_run(EpdiyHighlevelState* hl, EpdRect area,
             if (line_ph) {
                 memset(hl->dirty_lines + a, 1, (size_t)(b - a));
                 memset(s_line_phase + a, (int)(int8_t)phase, (size_t)(b - a));
+            } else if (diag) {
+                int ry0 = diag_step > 0 ? px0 - b + 1 : a - px1 + 1;
+                int ry1 = diag_step > 0 ? px1 - a : b - px0;
+                if (ry0 < y0) ry0 = y0;
+                if (ry1 > y1) ry1 = y1;
+                if (ry0 < ry1) {
+                    memset(hl->dirty_lines + ry0, 1, (size_t)(ry1 - ry0));
+                    int rx0 = diag_step > 0 ? a + ry0 : a - (ry1 - 1);
+                    int rx1 = diag_step > 0 ? b + (ry1 - 1) : b - ry0;
+                    if (rx0 < px0) rx0 = px0;
+                    if (rx1 > px1) rx1 = px1;
+                    mark_dirty_columns(hl->dirty_columns, rx0, rx1);
+                }
             } else {
-                memset(hl->dirty_columns + a / 2, 0xFF, (size_t)((b - a) / 2));
+                mark_dirty_columns(hl->dirty_columns, a, b);
             }
             any = true;
         }
@@ -498,14 +571,22 @@ static enum EpdDrawError page_turn_run(EpdiyHighlevelState* hl, EpdRect area,
             epd_set_line_phase_luts(s_lut_ptr, s_line_phase);
             if (chrome_crop && (phys.x & 1)) hl->dirty_columns[phys.x / 2] = 0xf0;
             if (chrome_crop && ((phys.x + phys.width) & 1)) hl->dirty_columns[(phys.x + phys.width) / 2] = 0x0f;
+        } else if (diag) {
+            epd_set_diag_phase_luts(s_lut_ptr, s_band0, s_band1, s_band_phase, bands, diag_step, px0, px1);
+        } else {
+            memset(hl->dirty_lines + y0, 1, (size_t)(y1 - y0));
+            epd_set_col_phase_luts(s_lut_ptr, s_band0, s_band1, s_band_phase, bands);
+        }
+
+        if (chrome_crop) {
             const bool bar_phase = chrome_changes && tick < nphase;
             const bool black_phase = tick < nphase && (chrome_ticks & (UINT64_C(1) << tick)) != 0;
             const bool white_phase = tick == white_tick;
             if (bar_phase || black_phase || white_phase) {
                 if (bar_phase) {
                     memcpy(chrome_lut, s_lut_ptr[tick], 1024);
-                    // 栏位从第一拍起覆盖所有原生行；正文未启动的行仍保持。
-                    // Start bars on all native rows with tick zero; body lines not yet started hold.
+                    // 栏位从第一拍起覆盖所有原生行；正文未启动的行或列仍保持。
+                    // Start bars on all native rows with tick zero; unstarted body pixels hold.
                     memset(hl->dirty_lines, 1, (size_t)fb_h);
                 } else memset(chrome_lut, 0, 1024);
                 memset(chrome_lut, 0, 4);
@@ -513,12 +594,10 @@ static enum EpdDrawError page_turn_run(EpdiyHighlevelState* hl, EpdRect area,
                 memset(chrome_lut + 0xff * 4, 0, 4);
                 chrome_lut[0] = black_phase;
                 chrome_lut[0xff * 4] = white_phase ? 2 : 0;
+                memset(hl->dirty_lines, 1, (size_t)fb_h);
                 memset(hl->dirty_columns, 0xff, (size_t)fb_w / 2);
                 epd_set_line_phase_outer_lut(chrome_lut, phys.x, phys.x + phys.width);
             }
-        } else {
-            memset(hl->dirty_lines + y0, 1, (size_t)(y1 - y0));
-            epd_set_col_phase_luts(s_lut_ptr, s_band0, s_band1, s_band_phase, bands);
         }
 
         const int64_t t_draw = esp_timer_get_time();

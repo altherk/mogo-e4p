@@ -41,6 +41,11 @@ unit = r'''
 #define READER_WIDTH 684
 #define READER_HEIGHT 1216
 #define READER_BAR_TOP 1096
+typedef enum { APP_READER_TAP_HORIZONTAL, APP_READER_TAP_VERTICAL, APP_READER_TAP_GRID, APP_READER_TAP_SWIPE } app_reader_tap_mode_t;
+typedef enum {
+    E0470_TURN_LTR = 0, E0470_TURN_RTL = 1, E0470_TURN_TTB = 2, E0470_TURN_BTT = 3,
+    E0470_TURN_TL_BR = 4, E0470_TURN_TR_BL = 5, E0470_TURN_BL_TR = 6, E0470_TURN_BR_TL = 7,
+} e0470_turn_dir_t;
 typedef enum { UI_GESTURE_SWIPE_L, UI_GESTURE_SWIPE_R, UI_GESTURE_SWIPE_U, UI_GESTURE_SWIPE_D, UI_GESTURE_TAP, UI_GESTURE_CANCEL } ui_gesture_type_t;
 #include <assert.h>
 #include <stdbool.h>
@@ -482,6 +487,7 @@ static void vSemaphoreDelete(void* p){(void)p;}
 static int test_turn_direction;
 bool app_book_reader_body_visible(void);
 static app_redraw_t reader_jump_chapter(app_ctx_t *ctx,int dir){(void)ctx;(void)dir;assert(0);return APP_REDRAW_NONE;}
+static void reader_auto_turn_stop(void){}
 static app_redraw_t turn_page(app_ctx_t* ctx,int dir){(void)ctx;test_turn_direction=dir;return APP_REDRAW_NONE;}
 static app_redraw_t paint_catalog_page(app_ctx_t* ctx){(void)ctx;return APP_REDRAW_AREA;}
 static int test_delete_error,test_forget_error,test_notify_count,test_delete_calls;
@@ -653,7 +659,7 @@ for name in ("book_on_exit", "lock_persist", "book_on_media_lost"):
 assert "save_progress();" not in function("before_lock")
 assert ".on_lock_persist = lock_persist" in source.read_text()
 unit += function("reader_controller_remote_allowed", source.with_name('reader_controller.c')) + "\n"
-for name in ("shelf_turn_page", "app_book_remote_action", "shelf_page_arrow_rect", "reader_swipe_direction"):
+for name in ("shelf_turn_page", "app_book_remote_action", "shelf_page_arrow_rect", "reader_swipe_turn_for_dir"):
     unit += function(name) + "\n"
 unit += "static unsigned app_settings_system_font_size(void){return 100;}\n"
 from reader_reflow_test_code import reflow_code
@@ -945,20 +951,32 @@ int main(void) {
         assert(bulk_nav_hit(r.x+r.width/2,r.y+r.height/2)==i);
     }
     assert(bulk_nav_hit(30,1144)==-1&&bulk_nav_hit(655,1144)==-1);
-    for(int vertical=0;vertical<2;++vertical){
-        assert(reader_swipe_direction(UI_GESTURE_SWIPE_L,vertical)==1);
-        assert(reader_swipe_direction(UI_GESTURE_SWIPE_R,vertical)==-1);
-        assert(reader_swipe_direction(UI_GESTURE_SWIPE_U,vertical)==(vertical?1:0));
-        assert(reader_swipe_direction(UI_GESTURE_SWIPE_D,vertical)==(vertical?-1:0));
-        assert(reader_swipe_direction(UI_GESTURE_TAP,vertical)==0);
-        assert(reader_swipe_direction(UI_GESTURE_CANCEL,vertical)==0);
+    for(int mode=0;mode<4;++mode){
+        app_reader_tap_mode_t m=(app_reader_tap_mode_t)mode;
+        assert(reader_swipe_turn_for_dir(E0470_TURN_RTL,m)==1);
+        assert(reader_swipe_turn_for_dir(E0470_TURN_LTR,m)==-1);
+        assert(reader_swipe_turn_for_dir(E0470_TURN_BTT,m)==1);
+        assert(reader_swipe_turn_for_dir(E0470_TURN_TTB,m)==-1);
+        assert(reader_swipe_turn_for_dir(E0470_TURN_BR_TL,m)==1);
+        assert(reader_swipe_turn_for_dir(E0470_TURN_TR_BL,m)==1);
+        assert(reader_swipe_turn_for_dir(E0470_TURN_BL_TR,m)==-1);
+        assert(reader_swipe_turn_for_dir(E0470_TURN_TL_BR,m)==-1);
     }
-    // 竖排从右到左：横向滑动的下一页在右边，上下滑动不受影响。
-    // Right-to-left vertical text: the next page sits on the right, so horizontal swipes mirror.
+    // 竖排从右到左：非滑动翻页模式下横向和斜向反转，上下滑动不受影响；滑动翻页模式不反转。
+    // Right-to-left vertical text: horizontal/diagonal swipes mirror outside swipe-only mode; vertical swipes stay fixed.
     test_book_vertical=true;
-    assert(reader_swipe_direction(UI_GESTURE_SWIPE_L,false)==-1);
-    assert(reader_swipe_direction(UI_GESTURE_SWIPE_R,false)==1);
-    assert(reader_swipe_direction(UI_GESTURE_SWIPE_U,true)==1);
+    for(int mode=0;mode<4;++mode){
+        app_reader_tap_mode_t m=(app_reader_tap_mode_t)mode;
+        int h=m==APP_READER_TAP_SWIPE?1:-1;
+        assert(reader_swipe_turn_for_dir(E0470_TURN_RTL,m)==h);
+        assert(reader_swipe_turn_for_dir(E0470_TURN_LTR,m)==-h);
+        assert(reader_swipe_turn_for_dir(E0470_TURN_BR_TL,m)==h);
+        assert(reader_swipe_turn_for_dir(E0470_TURN_TR_BL,m)==h);
+        assert(reader_swipe_turn_for_dir(E0470_TURN_BL_TR,m)==-h);
+        assert(reader_swipe_turn_for_dir(E0470_TURN_TL_BR,m)==-h);
+        assert(reader_swipe_turn_for_dir(E0470_TURN_BTT,m)==1);
+        assert(reader_swipe_turn_for_dir(E0470_TURN_TTB,m)==-1);
+    }
     test_book_vertical=false;
     // 普通/沉浸正文采用半屏或1/3+2/3；单击即翻页，中央双击已取消。
     // Normal/immersive tap regions use halves or 1/3+2/3; every tap turns at once.

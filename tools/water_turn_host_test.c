@@ -34,6 +34,8 @@ static const int *staged_x0, *staged_x1;
 static const int8_t* staged_bands;
 static const uint8_t* staged_outer;
 static int staged_inner0, staged_inner1, chrome_scans;
+static int staged_step, staged_clip0, staged_clip1;
+static bool staged_diag;
 static bool check_chrome, check_joined, check_white;
 static int staged_count;
 static EpdRect difference_crop;
@@ -124,6 +126,9 @@ void epd_clear_phase_luts(void) {
     staged_x0 = staged_x1 = NULL;
     staged_bands = NULL;
     staged_count = 0;
+    staged_step = 0;
+    staged_clip0 = staged_clip1 = 0;
+    staged_diag = false;
 }
 void epd_set_line_phase_luts(const uint8_t* const* luts, const int8_t* lines) {
     epd_clear_phase_luts();
@@ -131,7 +136,7 @@ void epd_set_line_phase_luts(const uint8_t* const* luts, const int8_t* lines) {
     staged_lines = lines;
 }
 void epd_set_line_phase_outer_lut(const uint8_t* lut, int x0, int x1) {
-    assert(staged_lines && lut && (check_chrome || check_joined || check_white));
+    assert((staged_lines || staged_bands) && lut && (check_chrome || check_joined || check_white));
     staged_outer = lut; staged_inner0 = x0; staged_inner1 = x1;
 }
 void epd_set_col_phase_luts(const uint8_t* const* luts, const int* x0, const int* x1,
@@ -142,6 +147,22 @@ void epd_set_col_phase_luts(const uint8_t* const* luts, const int* x0, const int
     staged_x1 = x1;
     staged_bands = phases;
     staged_count = count;
+    staged_clip0 = 0;
+    staged_clip1 = WIDTH;
+}
+void epd_set_diag_phase_luts(const uint8_t* const* luts, const int* x0, const int* x1,
+                             const int8_t* phases, int count, int line_step,
+                             int clip_x0, int clip_x1) {
+    epd_clear_phase_luts();
+    staged_luts = luts;
+    staged_x0 = x0;
+    staged_x1 = x1;
+    staged_bands = phases;
+    staged_count = count;
+    staged_step = line_step;
+    staged_clip0 = clip_x0;
+    staged_clip1 = clip_x1;
+    staged_diag = true;
 }
 static void physical_to_logical(int px, int py, int* lx, int* ly) {
     switch (rotation) {
@@ -171,7 +192,7 @@ enum EpdDrawError epd_draw_base(EpdRect area, const uint8_t* data, EpdRect crop,
         ++chrome_scans;
         assert(staged_inner0 == difference_crop.x && staged_inner1 == difference_crop.x + difference_crop.width);
         for (int x = 0; x < WIDTH / 2; ++x) assert(columns[x] == 255);
-        for (int y = 0; y < HEIGHT; ++y) assert(lines[y] && (check_joined || staged_lines[y] >= 0));
+        for (int y = 0; y < HEIGHT; ++y) assert(lines[y] && (check_joined || !staged_lines || staged_lines[y] >= 0));
         for (int i = 0; i < 1024; ++i) {
             const int expected = i == 0 ? black_tick : i == 1020 ? (white_tick ? 2 : 0) :
                 check_joined && i >= 4 && i < 1020 && i / 4 != 0xee ? scans : 0;
@@ -187,7 +208,7 @@ enum EpdDrawError epd_draw_base(EpdRect area, const uint8_t* data, EpdRect crop,
         assert(data[WIDTH - 2] == (foreground ? 0 : 0xff) && data[WIDTH - 1] == (foreground ? 0xee : 0xff));
         if (check_joined) {
             assert(data[80] == 0xee && data[2 * WIDTH - 1] == 0x0f);
-            if (scans == 0) assert(staged_lines[0] < 0 || staged_lines[HEIGHT - 1] < 0);
+            if (scans == 0 && staged_lines) assert(staged_lines[0] < 0 || staged_lines[HEIGHT - 1] < 0);
         }
     }
     // 活跃行列不得跨过裁剪范围；列掩码允许边界字节内的邻接半字节。
@@ -216,9 +237,47 @@ enum EpdDrawError epd_draw_base(EpdRect area, const uint8_t* data, EpdRect crop,
             int p = staged_bands[b];
             if (p < 0) continue;
             assert(p < 37 && staged_luts[p][0] == p);
-            assert(staged_x0[b] >= 0 && staged_x1[b] <= WIDTH && staged_x1[b] > staged_x0[b]);
+            if (!staged_diag) {
+                assert(staged_x0[b] >= 0 && staged_x1[b] <= WIDTH && staged_x1[b] > staged_x0[b]);
+                if (px < 0) { px = (staged_x0[b] + staged_x1[b]) / 2; py = HEIGHT / 2; }
+            } else {
+                assert(staged_step == 1 || staged_step == -1);
+                assert(staged_clip0 == difference_crop.x && staged_clip1 == difference_crop.x + difference_crop.width);
+                if (px < 0) {
+                    for (int y = difference_crop.y; y < difference_crop.y + difference_crop.height && px < 0; ++y) {
+                        int x0 = staged_x0[b] + staged_step * y;
+                        int x1 = staged_x1[b] + staged_step * y;
+                        if (x0 < staged_clip0) x0 = staged_clip0;
+                        if (x1 > staged_clip1) x1 = staged_clip1;
+                        if (x0 < x1) { px = (x0 + x1) / 2; py = y; }
+                    }
+                    assert(px >= 0);
+                }
+            }
             if (!phase_seen[p]) { phase_seen[p] = true; ++active; }
-            if (px < 0) { px = (staged_x0[b] + staged_x1[b]) / 2; py = HEIGHT / 2; }
+        }
+        if (staged_diag && active == staged_count && tick == (test_bands - 1) * test_launch_step) {
+            // 每行所有斜带必须无缝、无重叠地精确拼满裁剪宽度。
+            // On every row, all diagonal bands must partition the crop width with zero gaps or overlaps.
+            for (int y = difference_crop.y; y < difference_crop.y + difference_crop.height; ++y) {
+                int covered = 0;
+                for (int b = 0; b < staged_count; ++b) {
+                    int a0 = staged_x0[b] + staged_step * y;
+                    int a1 = staged_x1[b] + staged_step * y;
+                    if (a0 < staged_clip0) a0 = staged_clip0;
+                    if (a1 > staged_clip1) a1 = staged_clip1;
+                    if (a0 >= a1) continue;
+                    covered += a1 - a0;
+                    for (int c = b + 1; c < staged_count; ++c) {
+                        int c0 = staged_x0[c] + staged_step * y;
+                        int c1 = staged_x1[c] + staged_step * y;
+                        if (c0 < staged_clip0) c0 = staged_clip0;
+                        if (c1 > staged_clip1) c1 = staged_clip1;
+                        if (c0 < c1) assert(a1 <= c0 || c1 <= a0);
+                    }
+                }
+                assert(covered == difference_crop.width);
+            }
         }
     }
     int expected = 0;
@@ -234,11 +293,20 @@ enum EpdDrawError epd_draw_base(EpdRect area, const uint8_t* data, EpdRect crop,
     if (tick == 0 && check_direction) {
         int lx, ly;
         physical_to_logical(px, py, &lx, &ly);
-        int coord = direction <= E0470_TURN_RTL ? lx : ly;
-        int span = direction <= E0470_TURN_RTL ?
-            ((rotation & 1) ? HEIGHT : WIDTH) : ((rotation & 1) ? WIDTH : HEIGHT);
-        if (direction == E0470_TURN_LTR || direction == E0470_TURN_TTB) assert(coord < span / 4);
-        else assert(coord > span * 3 / 4);
+        const int lw = (rotation & 1) ? HEIGHT : WIDTH;
+        const int lh = (rotation & 1) ? WIDTH : HEIGHT;
+        if (direction <= E0470_TURN_BTT) {
+            int coord = direction <= E0470_TURN_RTL ? lx : ly;
+            int span = direction <= E0470_TURN_RTL ? lw : lh;
+            if (direction == E0470_TURN_LTR || direction == E0470_TURN_TTB) assert(coord < span / 4);
+            else assert(coord > span * 3 / 4);
+        } else {
+            // 斜向第 0 带必须在起手对应角落内。/ Band 0 of a diagonal turn must lie in its origin corner.
+            const bool from_left = direction == E0470_TURN_TL_BR || direction == E0470_TURN_BL_TR;
+            const bool from_top = direction == E0470_TURN_TL_BR || direction == E0470_TURN_TR_BL;
+            assert(from_left ? lx < lw / 2 : lx > lw / 2);
+            assert(from_top ? ly < lh / 2 : ly > lh / 2);
+        }
     }
     now_us += scan_time_us;
     return fail_at == scans ? EPD_DRAW_OTHER_ERROR : EPD_DRAW_SUCCESS;
@@ -275,7 +343,7 @@ static void test_white_field(void) {
 int main(void) {
     test_white_field();
     EpdiyHighlevelState hl = {front, back, diff, dirty_lines, dirty_columns};
-    for (int rot = 0; rot < 4; ++rot) for (int dir = 0; dir < 4; ++dir) {
+    for (int rot = 0; rot < 4; ++rot) for (int dir = 0; dir < 8; ++dir) {
       uint64_t normal_trace=0;
       // PR17的21ms/11.09ms只改变等待；相位、驱动区域与最终帧必须逐拍相同。
       // PR17's 21ms/11.09ms pacing changes only padding; every phase, driven region and final frame must match.
@@ -514,6 +582,31 @@ int main(void) {
         assert(back[WIDTH / 2 - 1] == 0xf0 && back[WIDTH - 1] == (fail_at ? 0xff : 0x0f));
         assert(back[40] == (fail_at ? 0xff : 0x1f));
     }
+    // 同步验证上下与四个斜向在合并顶底栏时同样 44 拍完成且不重复提交。
+    // Verify vertical and all 4 diagonal directions also join top/bottom chrome in 44 ticks.
+    const e0470_turn_dir_t extra_joined_dirs[] = {
+        E0470_TURN_TTB, E0470_TURN_BTT,
+        E0470_TURN_TL_BR, E0470_TURN_TR_BL, E0470_TURN_BL_TR, E0470_TURN_BR_TL,
+    };
+    for (unsigned di = 0; di < sizeof(extra_joined_dirs) / sizeof(extra_joined_dirs[0]); ++di) {
+        direction = extra_joined_dirs[di];
+        fail_at = 0; scans = chrome_scans = 0;
+        memset(back, 0xff, sizeof(back)); memset(front, 0xff, sizeof(front));
+        back[0] = 0; front[0] = 0xf0;
+        back[1] = 0x06; front[1] = 0x60;
+        back[3] = front[3] = 0xfd;
+        back[WIDTH + 10] = 0xfd; front[WIDTH + 14] = 0xfd;
+        back[WIDTH / 2 - 1] = front[WIDTH / 2 - 1] = 0xf0;
+        front[WIDTH - 1] = 0x0f;
+        front[40] = 0x10;
+        const int64_t start = now_us;
+        bool scanned = false;
+        assert(e0470_page_turn_reader_joined(&hl, reader_body, direction, &E0470_WAVEFORM, 4, chrome, &scanned) == EPD_DRAW_SUCCESS);
+        assert(scanned && scans == 44 && chrome_scans == 37);
+        assert(now_us - start == 44 * E0470_TURN_FAST_TICK_US);
+        assert(!staged_outer && back[0] == 0xf0 && back[1] == 0x60 && back[40] == 0x1f && back[WIDTH - 1] == 0x0f);
+    }
+    direction = E0470_TURN_RTL;
     // 无栏整页同样只在准备后上电；不合规的合并栏必须在准备/上电前拒绝。
     // Full-body turns also defer power; invalid overlapping bars must fail before packing or power-on.
     const EpdRect overlap[2] = {{100,0,32,HEIGHT},{0}};
