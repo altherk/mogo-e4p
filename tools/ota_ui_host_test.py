@@ -120,7 +120,11 @@ void pico_online_get_status(pico_update_status_t *out){*out=backend_status;}
 #include "app.h"
 static enum {SETTINGS_MAIN,SETTINGS_TEXT_EDIT,SETTINGS_BLUETOOTH,SETTINGS_BLE_SCAN,SETTINGS_SHELF_STYLE,
  SETTINGS_SYSTEM_FONT,SETTINGS_WALLPAPER,SETTINGS_AVATAR,SETTINGS_UPGRADE,SETTINGS_PIN_ENTRY,SETTINGS_READING_BG,SETTINGS_MEMORY,SETTINGS_LOCK_STYLE} s_page;
-static bool s_input_settle,s_input_layout,s_scroll_present_pending,s_memory_present_pending;
+#define ui_tr(s) (s)
+enum { SETTINGS_CONTENT_TOP = 160 };
+typedef enum { E0470_TURN_RTL, E0470_TURN_LTR } e0470_turn_dir_t;
+static bool s_tab_present_pending,s_tab_switch_water,s_input_settle,s_input_layout,s_scroll_present_pending,s_memory_present_pending;
+static e0470_turn_dir_t s_tab_turn_dir;
 static void memory_render_content(uint8_t *fb){(void)fb;assert(false);}
 static EpdRect memory_area_hint(app_ctx_t *ctx){(void)ctx;assert(false);return (EpdRect){0};}
 static EpdRect display_rect_to_epd(EpdRect rect){return rect;}
@@ -136,7 +140,6 @@ static enum EpdDrawMode pushed_mode;
 static EpdRect pushed_area;
 static const EpdWaveform *pushed_waveform;
 static void render(app_ctx_t *ctx,uint8_t *fb){(void)ctx;(void)fb;++render_calls;feedback_presented=true;}
-static bool list_drag_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 // OTA 夹具不进入存储恢复页。/ The OTA fixture never enters storage recovery.
 static bool recovery_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static bool ui_reader_bg_settings_take_scroll_pending(void){return false;}
@@ -157,6 +160,9 @@ static enum EpdDrawError update_display_area_diff_with(void *hl,const EpdWavefor
 // The main list scroll uses the dilated variant; the display host test covers its bounds, so forward here.
 static enum EpdDrawError update_display_area_diff_padded(void *hl,const EpdWaveform *waveform,enum EpdDrawMode mode,EpdRect area,int pad_y,int pad_x){
  (void)pad_y;(void)pad_x;return update_display_area_diff_with(hl,waveform,mode,area);
+}
+static enum EpdDrawError update_display_main_water_area(void *hl,EpdRect area,e0470_turn_dir_t dir){
+ (void)hl;(void)area;(void)dir;assert(false);return EPD_DRAW_SUCCESS;
 }
 static enum EpdDrawError update_display_area_full_with(void *hl,const EpdWaveform *waveform,enum EpdDrawMode mode,EpdRect area){
  ++full_pushes;return update_display_area_diff_with(hl,waveform,mode,area);

@@ -15,15 +15,20 @@ def unit():
     defines = (ROOT/'main/ui/ui_kit.h').read_text() + native.KIT.read_text()
     for key in ('UI_PX_BTN', 'UI_BTN_RADIUS', 'UI_SEL_INSET', 'UI_SEL_RING'):
         code += re.search(r'^#define '+key+r' \d+', defines, re.M).group() + '\n'
+    for key in ('SETTINGS_IOS_CARD_RADIUS', 'SETTINGS_IOS_CARD_EDGE', 'SETTINGS_IOS_DIVIDER_GRAY',
+                'SETTINGS_IOS_TRACK_FILL', 'SETTINGS_IOS_TRACK_EDGE'):
+        code += re.search(r'^#define '+key+r' [^\n]+', PAGE.read_text(), re.M).group() + '\n'
     code += '''static bool enabled; static unsigned preset; static char s_notice[96];
 static bool app_settings_gestures(void){return enabled;}
 static unsigned app_settings_gesture_width(void){return preset;}
 '''
     code += function('app_settings_gesture_edge_px', ROOT/'main/settings/settings.c')+'\n'
-    for name in ('ui_draw_selected_round_rect', 'ui_draw_choice_round_rect', 'ui_draw_button'):
+    for name in ('ui_text_title_ink_vc',
+                 'ui_draw_selected_round_rect', 'ui_draw_choice_round_rect', 'ui_draw_button'):
         code += function(name, native.KIT) + '\n'
-    for name in ('settings_card', 'settings_divider', 'back_header', 'section', 'setting_toggle_track',
-                 'setting_toggle', 'gesture_width_rect', 'draw_gestures'):
+    for name in ('settings_card', 'settings_divider', 'ios_card', 'ios_divider', 'back_header', 'section',
+                 'ios_toggle_track', 'ios_section_label',
+                 'gesture_width_rect', 'draw_gestures'):
         code += function(name, PAGE) + '\n'
     code += enum_block(PAGE, 'SETTINGS_MAIN', 'settings_page_t')
     code += enum_block(PAGE, 'RECOVERY_IDLE', 'recovery_view_t')
@@ -62,8 +67,8 @@ static app_redraw_t settings_navigate(app_ctx_t *ctx,bool home){
     for(int scale=100;scale<=200;scale+=10)for(int state=0;state<=3;++state){
         enabled=state>0; preset=enabled?(unsigned)state-1:1; font_percent=scale;
         ui_clear_page(fb);ui_nav_status(fb);draw_gestures(fb);
-        assert(pixel_at(fb,42,601)==(enabled?0xb0:0xf0));
-        for(int y=862;y<918;++y)for(int x=48;x<636;++x)assert(pixel_at(fb,x,y)==0xf0);
+        assert(pixel_at(fb,64,520)==(enabled?0xc0:0xf0));
+        for(int y=896;y<960;++y)for(int x=48;x<636;++x)assert(pixel_at(fb,x,y)==0xf0);
         if(scale==100 && state==2){snprintf(path,sizeof(path),"%s/gestures.raw",argv[1]);save(path,fb);}
     }
     free(fb);ttf_font_unload();return 0;

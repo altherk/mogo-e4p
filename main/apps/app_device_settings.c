@@ -12,8 +12,18 @@
  * Approved revision: Bluetooth uses WiFi-style cards/paging, peer details and inline learning.
  * 中文：分组设置页；网络短时对时后 PMU 持续走时，开机恢复系统时钟。
  * English: Grouped settings; temporary WiFi sync seeds the PMU, whose RTC restores time at boot.
- * 冻结：设置列表滚动只刷新列表内容，拖动中不周期插入黑白清屏。
- * Frozen: Settings scrolling updates list content only; never insert periodic black/white wipes during a drag.
+ * 冻结（2026-12-14 用户确认重设计）：设置主页面改用纯白极简高对比 iOS 风格，取消旧版纵向长列表与跟手短 DU 滑动；
+ * 顶部保留 160 px 题头，其下设 4 格分段胶囊栏（连接 / 显示 / 个性 / 系统，选中项采用白卡描边加粗胶囊以避开大块纯黑切页残影）与底部极简分页圆点，4 页一屏装完、零纵向滚动，
+ * 内容区左右滑动首尾循环切页（仅局刷 y: 160..UI_NAV_REFRESH_END，题头与底栏保持稳定），切其他主界面统一走底栏或实体键；
+ * 「系统语言」「开机引导」并入第 4 页「系统」，直接开关项（首页强刷、电源键双击锁屏／唤醒）在行尾使用 iOS 胶囊开关，
+ * 列表左侧使用浅灰圆角方底徽章与黑色线性图标；代表性子页（系统对比度、手势操作、充电档位）同步采用同套纯白分组卡片语言。
+ * Frozen (2026-12-14 user-approved redesign): Settings root adopts a pure-white minimalist high-contrast iOS style,
+ * retiring the legacy vertical-scroll list and short-DU drag tracking. Below the 160 px header sit a 4-segment pill bar
+ * (Connections / Display / Personal / System) and bottom page dots; all 4 tabs fit within one screen with zero vertical
+ * scrolling and cycle cyclically on horizontal swipe (local refresh of y: 160..UI_NAV_REFRESH_END keeping header/nav
+ * stable), while root page switches use the bottom bar or physical keys. System Language and Startup Guide move to
+ * System, direct toggles (Home full refresh, Double-click power) use inline iOS switches, rows use light-gray squircle
+ * icon badges, and representative sub-pages (Contrast, Gestures, Charge Current) adopt the same grouped white-card language.
  * 用户授权新输入法：资料卡和签名共用九宫格/全键盘及离线词语候选，保存仍由设置页负责。
  * Authorized keyboard revision: profile and signature share T9/QWERTY and offline phrases; this page still owns saving.
  * 用户修订：资料卡与签名输入只画变化区域，不因输入次数触发整屏黑白清屏。
@@ -25,18 +35,8 @@
  * User revision: present feedback before starting online work; append black progress without erasing completed segments or counting page cleanup. Release off-screen cover caches before updating.
  * 用户确认：字号并入系统字体并预览；选择字体后询问同步阅读字体，设置按连接/显示/个性化/升级分组。
  * Approved revision: size and preview live with the UI face; ask before syncing the reading face, and group connection/display/personalization/maintenance.
- * 用户修订：设置题头与列表周围留白保持纯白，普通主页切入/周期整理复用书架同轮分区输出；题头柔和，内容白像素只向白擦除，灰阶保留。手动全刷和水波纹切页节奏保持。
- * User revision: keep setting chrome/list whitespace white. Ordinary root entry/periodic cleanup reuse simultaneous shelf regions with soft chrome, directional white content and preserved grays. Retain manual full refresh and ripple navigation pacing.
- * 冻结（用户修订）：仅主列表用短 DU 跟手预览；为避免连续滑动被慢刷打断，松手空闲满 0.8 秒才做一次局部 GL16，再触摸则重新计时。主列表纵拖容差仍为 12 px，按实距跟手且无惯性；子页仍离散翻页。
- * Frozen (user revision): only the root list uses short DU tracking. To avoid stalling consecutive swipes, settle once with local GL16 after 0.8 seconds without touch; a new touch restarts the idle window. Keep 12 px vertical slop, exact displacement, no inertia and discrete selector paging.
- * 冻结（用户修订）：清理实屏对照开关与采集后，设置主列表短 DU 正式使用 FOLLOW 前 6 相；其他 FOLLOW 用途仍为 8 相。
- * Frozen (user revision): with comparison flags and instrumentation removed, the Settings root uses the first six FOLLOW phases; all other FOLLOW users retain eight.
- * 冻结（用户修订）：空闲 GL16 只对旧墨留下的纯白位置做六次推白，不扩大区域、不推黑、不加中间画面或第二遍扫描。
- * Frozen (user revision): idle GL16 gives six white pushes only to final-white old ink, without a wider mask, dark pushes, an intermediate frame or a second scan.
- * 用户继续优化持续跟手：仅用同次触摸的可信预览复用重叠像素；交互、波形和灰阶定稿不变。
- * User requests better sustained tracking: reuse trusted overlap only within the same contact; retain input, waveforms and grayscale settle.
- * 用户使用自定义字体：以内建或外部字形的实际边界保护复用，不切换字体或改字号。
- * Support the user's custom face: protect overlap with actual ink bounds without changing the face or size.
+ * 用户修订：设置题头与内容周围留白保持纯白，普通主页切入/周期整理复用书架同轮分区输出；题头柔和，内容白像素只向白擦除，灰阶保留。手动全刷和水波纹切页节奏保持。
+ * User revision: keep setting chrome/content whitespace white. Ordinary root entry/periodic cleanup reuse simultaneous shelf regions with soft chrome, directional white content and preserved grays. Retain manual full refresh and ripple navigation pacing.
  * 用户 2026-10-27 修订：设置「升级和恢复」恢复系统升级入口，BOOT 刷机入口仍撤下。
  * User revision of 2026-10-27: restore system upgrade in maintenance; keep the BOOT flashing entry withdrawn.
  * 用户 2026-11-02 修订：隐藏 TF 卡升级入口；自动 OTA 默认开启，每十二小时只检查清单并提示确认。
@@ -121,7 +121,6 @@
 #include "esp_timer.h"
 #include "display.h"
 #include "display_refresh.h"
-#include "display_list.h"
 #include "pmu_selftest.h"
 #include "cloudzao_service.h"
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
@@ -145,9 +144,9 @@ static bool s_syslog_clear_confirm;
 static int64_t s_syslog_next_ms;
 static char s_power_log_mac[sizeof("00:00:00:00:00:00")];
 
-static const EpdRect s_syslog_toggle_rect = {36, 268, 612, 126};
-static const EpdRect s_syslog_clear_rect = {36, 564, 612, 74};
-static const EpdRect s_battlog_toggle_rect = {36, 750, 612, 126};
+static const EpdRect s_syslog_toggle_rect = {36, 244, 612, 114};
+static const EpdRect s_syslog_clear_rect = {36, 452, 612, 78};
+static const EpdRect s_battlog_toggle_rect = {36, 632, 612, 114};
 // 主页刷新模式只列出普通与水波纹；快刷已撤下，旧设置加载时回落普通。
 // Main-page refresh lists ordinary and water only; fast was retired and stored values fall back to ordinary.
 static const app_main_refresh_mode_t s_main_refresh_choices[] = {
@@ -193,11 +192,11 @@ static int64_t s_memory_last_present_ms;
 static bool s_memory_present_pending;
 static bool s_memory_dirty;
 enum {
-    NETWORK_TOGGLE_Y = 272,
-    NETWORK_TOGGLE_H = 126,
-    NETWORK_ROUTE_SECTION_Y = 434,
-    NETWORK_ROUTE_ROW_Y = 472,
-    NETWORK_ROW_H = 70,
+    NETWORK_TOGGLE_Y = 244,
+    NETWORK_TOGGLE_H = 122,
+    NETWORK_ROUTE_SECTION_Y = 396,
+    NETWORK_ROUTE_ROW_Y = 434,
+    NETWORK_ROW_H = 80,
 };
 
 static const char *settings_cellular_status(const network_status_t *network) {
@@ -266,45 +265,45 @@ static app_redraw_t pin_setup_tick(app_ctx_t *ctx) {
     }
     return pin_paint(ctx, (EpdRect){122, 218, 440, 247});
 }
-static int s_main_scroll;
+typedef enum {
+    SETTINGS_TAB_CONNECT,  ///< 连接 / Connections
+    SETTINGS_TAB_DISPLAY,  ///< 显示 / Display
+    SETTINGS_TAB_PERSONAL, ///< 个性 / Personal
+    SETTINGS_TAB_SYSTEM,   ///< 系统 / System
+    SETTINGS_TAB_COUNT,
+} settings_main_tab_t;
+static int s_main_tab;
+static bool s_tab_present_pending;
+static bool s_tab_switch_water;
+static e0470_turn_dir_t s_tab_turn_dir = E0470_TURN_RTL;
 static bool s_scroll_present_pending;
-enum { LIST_TOP = 160, LIST_HEIGHT = UI_NAV_REFRESH_END - LIST_TOP, LIST_RULE_X = 88,
-       LIST_RULE_WIDTH = 544, LIST_VERTICAL_SLOP_PX = 12, LIST_REPAINT_EDGE = 48, LIST_SETTLE_IDLE_MS = 800 };
-static const EpdRect s_list_area = {0, LIST_TOP, UI_LOCK_WIDTH, LIST_HEIGHT};
-typedef struct {
-    bool cellular, learning, calibrated;
-    network_route_t route;
-    unsigned charge_ma, scale, contrast;
-    int language;
-} list_live_t;
-typedef struct { int title, profile_bottom, version_top; } list_repaint_bounds_t;
-enum { LIST_CONNECTION, LIST_DISPLAY, LIST_PERSONAL, LIST_MAINTENANCE, LIST_POWER, LIST_GROUP_COUNT };
-static const char *const s_list_title[LIST_GROUP_COUNT] = {"连接与时间", "显示", "个性化功能", "升级和恢复", "电源管理"};
-static struct {
-    bool contact, dragging, released, rendered, bounds_valid;
-    int origin, target, limit;
-    list_live_t shown;
-    list_repaint_bounds_t bounds;
-} s_drag;
-// 新接触或手势取消可以丢弃待提交坐标，但已上屏的预览仍需恢复灰阶。
-// A new contact or canceled gesture drops pending coordinates, but the committed preview still needs grayscale.
-static bool s_list_preview;
-static int64_t s_list_settle_at_ms;
-
-static void list_drag_reset(void) {
-    memset(&s_drag, 0, sizeof(s_drag));
-}
-
-static void list_drag_retouch(void) {
-    list_drag_reset();
-    s_list_settle_at_ms = 0;
-}
-
-static void list_drag_discard(void) {
-    display_list_ghost_reset();
-    list_drag_retouch();
-    s_list_preview = false;
-}
+enum {
+    SETTINGS_CONTENT_TOP = 160,
+    SETTINGS_SEG_X = 36,
+    SETTINGS_SEG_Y = 164,
+    SETTINGS_SEG_W = 612,
+    SETTINGS_SEG_H = 64,
+    SETTINGS_PROFILE_Y = 252,
+    SETTINGS_PROFILE_H = 132,
+    SETTINGS_PROFILE_AVATAR_X = 60,
+    SETTINGS_CONN_CARD_Y = 452,
+    SETTINGS_CONN_ROW_H = 86,
+    SETTINGS_DISP_CARD1_Y = 286,
+    SETTINGS_DISP_CARD2_Y = 680,
+    SETTINGS_DISP_ROW_H = 82,
+    SETTINGS_PERS_CARD1_Y = 282,
+    SETTINGS_PERS_CARD2_Y = 640,
+    SETTINGS_PERS_ROW_H = 74,
+    SETTINGS_SYS_CARD1_Y = 286,
+    SETTINGS_SYS_CARD2_Y = 666,
+    SETTINGS_SYS_ROW_H = 78,
+    SETTINGS_SYS_VERSION_CY = 974,
+    SETTINGS_DOT_Y = 1076,
+    SETTINGS_DOT_HIT_TOP = 1052,
+    SETTINGS_DOT_HIT_X = 240,
+    SETTINGS_DOT_HIT_W = 204,
+};
+static const char *const s_tab_title[SETTINGS_TAB_COUNT] = {"连接", "显示", "个性", "系统"};
 static int s_font_page, s_wallpaper_page;
 static bool s_sync_pending, s_sync_waiting;
 static bool s_font_sync_confirm;
@@ -315,9 +314,9 @@ static recovery_view_t s_recovery;
 static bool s_recovery_automatic, s_recovery_return, s_recovery_confirm_visible;
 static bool s_config_restore_pending;
 static int64_t s_config_ignore_through_ms;
-static const EpdRect s_config_save_button = {36, 561, 612, 83};
-static const EpdRect s_config_restore_button = {36, 681, 612, 83};
-static const EpdRect s_config_restore_feedback = {36, 561, 612, 298};
+static const EpdRect s_config_save_button = {36, 244, 612, 92};
+static const EpdRect s_config_restore_button = {36, 336, 612, 92};
+static const EpdRect s_config_restore_feedback = {36, 244, 612, 260};
 
 static bool config_inputs_blocked(int64_t started_ms) {
     return s_page == SETTINGS_CONFIG && (s_config_restore_pending || s_recovery == RECOVERY_PENDING ||
@@ -507,47 +506,29 @@ static const char *const TAG = "device_settings";
 // Main rows never stack; larger glyphs share one centerline, with extra space only in font previews.
 
 static bool settings_stacked(void) { return app_settings_system_font_size() >= 150; }
-static int settings_profile_height(void) { return 106; }
-static int settings_main_row_height(void) {
-    return 82;
-}
-#define SETTINGS_ROW_H settings_main_row_height()
-#define SETTINGS_DISPLAY_ROWS 9
-#define SETTINGS_PERSONAL_ROWS 9
 // BOOT 刷机入口已按用户要求从设置列表撤下；页面代码保留，恢复入口只需加回一行。
 // The BOOT flashing entry is hidden per the user's request; the page stays, re-adding one row restores it.
-#define SETTINGS_MAINTENANCE_ROWS 2
-#define SETTINGS_WIRELESS_Y (180 + settings_profile_height() + 77)
 static int settings_wireless_rows(void) {
     network_status_t network = {0};
     network_service_get_status(&network);
     return network.cellular_capable ? 4 : 3;
 }
-#define SETTINGS_DISPLAY_Y (SETTINGS_WIRELESS_Y + settings_wireless_rows() * SETTINGS_ROW_H + 78)
-#define SETTINGS_PERSONAL_Y (SETTINGS_DISPLAY_Y + SETTINGS_DISPLAY_ROWS * SETTINGS_ROW_H + 78)
-#define SETTINGS_MAINTENANCE_Y (SETTINGS_PERSONAL_Y + SETTINGS_PERSONAL_ROWS * SETTINGS_ROW_H + 78)
-// 电源管理集中充电档位、本机电量学习及日志。/ Power management groups charge profiles, local battery learning and logging.
-#define SETTINGS_POWER_ROWS 3
-#define SETTINGS_POWER_Y (SETTINGS_MAINTENANCE_Y + SETTINGS_MAINTENANCE_ROWS * SETTINGS_ROW_H + 78)
-// 设置行图标：32 像素盒，在行高 68 里垂直居中；墨色统一，避免一行一个灰度。
-// Setting row icons: a 32 px box centred in the 68 px row with one shared ink level.
-#define SETTINGS_ICON_PX 32
-#define SETTINGS_ICON_INK 0x58
-// 版本行排在最后一组下方，是列表的最后一行内容；间距按行距留白，不跟设置组抢位置。
-// The version footer follows the last group as the list's final content line, spaced like a group
-// gap so it never crowds the settings.
-#define SETTINGS_VERSION_GAP 40
-static int settings_version_center_y(void) {
-    return SETTINGS_POWER_Y + SETTINGS_POWER_ROWS * SETTINGS_ROW_H + SETTINGS_VERSION_GAP
-           + ui_text_effective_px(20) / 2;
-}
-// 主页面滚动上限：把版本行完整推到导航栏之上，多留 12px 余量。
-// Main-page scroll limit: bring the whole version line above the nav bar with 12 px to spare.
-static int settings_scroll_max(void) {
-    return settings_version_center_y() + (ui_text_effective_px(20) + 1) / 2
-           - UI_NAV_REFRESH_END + 12;
-}
-#define SETTINGS_SCROLL_MAX settings_scroll_max()
+#define SETTINGS_DISP_GROUP1_ROWS 4
+#define SETTINGS_DISP_GROUP2_ROWS 3
+#define SETTINGS_PERS_GROUP1_ROWS 4
+#define SETTINGS_PERS_GROUP2_ROWS 5
+#define SETTINGS_SYS_GROUP1_ROWS 4
+#define SETTINGS_SYS_GROUP2_ROWS 3
+// iOS 列表行图标：26 px 线性图标居中落在 46x46 浅灰圆角方底徽章内。
+// iOS row icons: 26 px line icon centered inside a 46x46 light-gray squircle badge.
+#define SETTINGS_ICON_PX 26
+#define SETTINGS_ICON_INK 0x10
+#define SETTINGS_IOS_CARD_RADIUS 26
+#define SETTINGS_IOS_CARD_EDGE 0xA0
+#define SETTINGS_IOS_DIVIDER_GRAY 0xC0
+#define SETTINGS_IOS_BADGE_FILL 0xE0
+#define SETTINGS_IOS_TRACK_FILL 0xE0
+#define SETTINGS_IOS_TRACK_EDGE 0xC0
 static char s_editor[96], s_editor_notice[80];
 static ui_text_edit_t s_editor_input;
 static bool s_editor_signature;
@@ -593,24 +574,26 @@ static EpdRect system_font_item_rect(int slot) {
     return (EpdRect){36,l.first + slot * l.row_height,612,l.row_height - 16};
 }
 static EpdRect system_font_sync_button(bool sync) { return (EpdRect){sync ? 351 : 72,683,261,74}; }
+static void ios_card(uint8_t *fb, EpdRect rect, int radius);
+static void ios_divider(uint8_t *fb, int y, int x, int width);
+static void ios_pill_button(uint8_t *fb, EpdRect rect, const char *label, bool primary);
 static void draw_system_font_sync(uint8_t *fb) {
     // 仅一个有界弹窗，不额外打开阅读字体。/ One bounded dialog; never load the reading face here.
-    settings_card(fb,(EpdRect){48,389,588,401},28,UI_GRAY_WHITE,0x58);
-    ui_text_fixed_vc(fb,342,448,32,"同步到阅读字体？",EPD_DRAW_ALIGN_CENTER,false);
-    char name[80]; snprintf(name,sizeof(name),ui_tr("已选择「%s」"),ui_tr(system_font_label(s_font_sync_path)));
-    while (ui_text_fixed_width_px(27,name) > 520 && strlen(name) > 6) {
+    ios_card(fb, (EpdRect){48, 389, 588, 401}, 28);
+    ui_text_fixed_vc(fb, 342, 448, 32, "同步到阅读字体？", EPD_DRAW_ALIGN_CENTER, false);
+    char name[80]; snprintf(name, sizeof(name), ui_tr("已选择「%s」"), ui_tr(system_font_label(s_font_sync_path)));
+    while (ui_text_fixed_width_px(27, name) > 520 && strlen(name) > 6) {
         size_t n = strlen(name) - 1;
         while (n && ((unsigned char)name[n] & 0xc0) == 0x80) --n;
         name[n] = 0;
     }
-    ui_text_fixed_vc(fb,342,516,27,name,EPD_DRAW_ALIGN_CENTER,false);
-    ui_text_fixed_vc(fb,342,570,ui_text_fit_px(24,532,42,"是否让阅读正文也使用这个字体？"),"是否让阅读正文也使用这个字体？",EPD_DRAW_ALIGN_CENTER,false);
+    ui_text_fixed_vc(fb, 342, 516, 27, name, EPD_DRAW_ALIGN_CENTER, false);
+    ui_text_fixed_vc(fb, 342, 570, ui_text_fit_px(24, 532, 42, "是否让阅读正文也使用这个字体？"), "是否让阅读正文也使用这个字体？", EPD_DRAW_ALIGN_CENTER, false);
     const char *hint = s_notice[0] ? s_notice : "不同步时，保留原来的阅读字体。";
-    ui_text_fixed_vc(fb,342,614,ui_text_fit_px(23,532,42,hint),hint,EPD_DRAW_ALIGN_CENTER,false);
-    for (int i=0;i<2;++i) {
-        EpdRect r=system_font_sync_button(i);
-        settings_card(fb,r,20,i ? UI_GRAY_BLACK : UI_GRAY_WHITE,0x58);
-        ui_text_fixed_vc(fb,r.x+r.width/2,r.y+r.height/2,25,i ? "同步阅读字体" : "仅系统字体",EPD_DRAW_ALIGN_CENTER,i);
+    ui_text_fixed_vc(fb, 342, 614, ui_text_fit_px(23, 532, 42, hint), hint, EPD_DRAW_ALIGN_CENTER, false);
+    for (int i = 0; i < 2; ++i) {
+        EpdRect r = system_font_sync_button(i);
+        ios_pill_button(fb, r, i ? "同步阅读字体" : "仅系统字体", i != 0);
     }
 }
 static int s_year, s_month, s_day, s_hour, s_minute;
@@ -787,15 +770,12 @@ static void section(uint8_t *fb, int y, const char *title) {
 // 渲染与命中测试共用同一组坐标，避免"画在一处、点在别处"。
 // Painting and hit testing share these coordinates, so a control is never drawn where it cannot be tapped.
 enum {
-    TIME_ROW_CURRENT_Y = 296,
-    TIME_ROW_AUTO_Y = 380,
-    TIME_ROW_WIFI_Y = 470,
-    TIME_ROW_MANUAL_Y = 560,
-    TIME_ROW_HIT_H = 70,
-    TIME_LAST_LINE_Y = 660,
-    TIME_HINT_LINE_Y = 700,
-    TIME_ADVICE_LINE_Y = 740,
-    TIME_NOTICE_LINE_Y = 830,
+    TIME_ROW_AUTO_Y = 396,
+    TIME_ROW_WIFI_Y = 480,
+    TIME_ROW_MANUAL_Y = 564,
+    TIME_ROW_HIT_H = 84,
+    TIME_LAST_LINE_Y = 674,
+    TIME_NOTICE_LINE_Y = 720,
 };
 
 // 上次对时按"多久以前"显示比记日期好读；从未对时和时钟无效另说。
@@ -822,39 +802,18 @@ static void time_last_sync_text(char *out, size_t cap) {
     else snprintf(out, cap, ui_tr("上次对时：%lld 天前"), (long long)(age / 86400));
 }
 
-// 自动对时能否生效取决于开关与已保存的网络，缺哪一样就说哪一样。
-// Auto-sync needs the switch and a saved network; name whichever one is missing.
-static void time_auto_hint(char *out, size_t cap) {
-    if (!app_settings_auto_time_sync()) {
-        snprintf(out, cap, ui_tr("自动对时已关闭，只能按上面的按钮手动对时。"));
-        return;
-    }
-    network_status_t network = {0};
-    network_service_get_status(&network);
-    char ssid[33];
-    bool saved_wifi = false;
-    (void)wifi_transfer_get_saved_wifi(ssid, &saved_wifi);
-    const bool wifi_configured = saved_wifi || network.wifi_enabled || network.wifi_ready;
-    const bool cellular_available = network.cellular_capable && network.cellular_enabled;
-    if (!wifi_configured && !cellular_available) {
-        snprintf(out, cap, ui_tr("自动对时需要先启用 Wi-Fi 或 4G 网络。"));
-        return;
-    }
-    snprintf(out, cap, ui_tr("自动对时每 6 小时一次。"));
-}
-
 static void back_header(uint8_t *fb, const char *title) {
     ui_nav_back(fb, 36, 79);
     ui_text_box(fb, (EpdRect){108, 72, 468, 70}, 34, title, EPD_DRAW_ALIGN_CENTER, false);
-    settings_divider(fb, 174, 36, 612);
+    ios_divider(fb, 174, 36, 612);
 }
 
 static EpdRect standby_mode_rect(unsigned row, bool timed) {
-    return (EpdRect){36, 300 + (int)row * 154, 612, row == 2 && timed ? 222 : 132};
+    return (EpdRect){36, 250 + (int)row * 112, 612, row == 2 && timed ? 196 : 112};
 }
 
 static EpdRect standby_duration_rect(unsigned column) {
-    return (EpdRect){64 + (int)column * 188, 738, 172, 66};
+    return (EpdRect){64 + (int)column * 186, 586, 184, 52};
 }
 
 enum {
@@ -904,38 +863,125 @@ static void settings_fit_text(char *value, int px, int width) {
 }
 static void fit_value(char *value, int width) { settings_fit_text(value,20,width); }
 
-// 中部已复用时，绘制器只需要生成两端；仍用原来的视口可见性判定。
-// When the middle is reused, the painter only needs the ends; keep the original visibility gates.
-static bool list_repaint_hits(EpdRect keep, int top, int bottom) {
-    return !keep.height || top < keep.y || bottom > keep.y + keep.height;
+/* ---- 纯白极简 iOS 控件原语 / Minimalist white iOS primitives ---- */
+
+static void ios_card(uint8_t *fb, EpdRect rect, int radius) {
+    ui_fill_round_rect_raw(fb, rect, radius, UI_GRAY_WHITE);
+    ui_draw_round_rect_raw(fb, rect, radius, SETTINGS_IOS_CARD_EDGE);
+    if (rect.width > 2 && rect.height > 2)
+        ui_draw_round_rect_raw(fb, ui_inset_rect(rect, 1), radius > 0 ? radius - 1 : 0, 0xD0);
 }
 
-static void setting_group(uint8_t *fb, int title_y, const char *title,
-                          int card_y, const int icons[], const char *const labels[],
-                          const char *const values[], int count, EpdRect keep) {
-    const int row_height = SETTINGS_ROW_H;
-    title_y -= s_main_scroll;
-    card_y -= s_main_scroll;
-    // 屏外的行不测字、不生成字形；保留卡片边界与原滚动坐标。
-    // Skip off-screen glyph work while preserving card boundaries and scroll coordinates.
-    if (card_y + count * row_height <= 160 || title_y >= UI_NAV_TOP) return;
-    const int title_px = ui_text_effective_px(20);
-    // 无行框约束的组标题继续完整绘制；可能超出标称字号的部分由保护带覆盖。
-    // Always draw unboxed titles; the repaint guards account for ink beyond their nominal height.
-    if (title_y + title_px > LIST_TOP && title_y < UI_NAV_TOP)
-        ui_text(fb, 42, title_y, 20, title, EPD_DRAW_ALIGN_LEFT, false);
-    if (list_repaint_hits(keep, card_y, card_y + count * row_height))
-        settings_card(fb, (EpdRect){36, card_y, 612, count * row_height}, 22,
-                      UI_GRAY_WHITE, 0x70);
+static void ios_divider(uint8_t *fb, int y, int x, int width) {
+    if (width <= 0) return;
+    ui_fill_rect_fast((EpdRect){x, y, width, 1}, SETTINGS_IOS_DIVIDER_GRAY, fb);
+}
+
+static void ios_squircle_icon(uint8_t *fb, int icon_index, int cx, int cy) {
+    ui_fill_round_rect_raw(fb, (EpdRect){cx - 23, cy - 23, 46, 46}, 13, SETTINGS_IOS_BADGE_FILL);
+    setting_icon(fb, icon_index, cx, cy);
+}
+
+static void ios_toggle_track(uint8_t *fb, EpdRect track, bool active) {
+    const int radius = track.height / 2;
+    const int knob_r = radius - 5;
+    if (active) {
+        ui_fill_round_rect_raw(fb, track, radius, UI_GRAY_BLACK);
+        epd_fill_circle(track.x + track.width - radius, track.y + radius, knob_r, UI_GRAY_WHITE, fb);
+    } else {
+        ui_fill_round_rect_raw(fb, track, radius, 0xD0);
+        ui_draw_round_rect_raw(fb, track, radius, 0xA0);
+        const int cx = track.x + radius;
+        epd_fill_circle(cx, track.y + radius, knob_r, UI_GRAY_WHITE, fb);
+        epd_draw_circle(cx, track.y + radius, knob_r, 0x40, fb);
+    }
+}
+
+static void ios_section_label(uint8_t *fb, int y, const char *title) {
+    ui_text_box(fb, (EpdRect){50, y, 584, 34}, 20, title, EPD_DRAW_ALIGN_LEFT, false);
+}
+
+static void ios_pill_button(uint8_t *fb, EpdRect rect, const char *label, bool primary) {
+    const int radius = rect.height >= 44 ? 22 : rect.height / 2;
+    ui_fill_round_rect_raw(fb, rect, radius, UI_GRAY_WHITE);
+    if (primary) {
+        ui_draw_round_rect_raw(fb, rect, radius, 0x10);
+        if (rect.width > 2 && rect.height > 2)
+            ui_draw_round_rect_raw(fb, ui_inset_rect(rect, 1), radius > 0 ? radius - 1 : 0, 0x30);
+        int px = ui_text_fit_px(ui_text_effective_px(25), rect.width - 28, rect.height - 14, label);
+        if (px > 0)
+            ui_text_title_bold_vc(fb, rect.x + rect.width / 2, rect.y + rect.height / 2, px, label,
+                                  NULL, EPD_DRAW_ALIGN_CENTER);
+    } else {
+        ui_draw_round_rect_raw(fb, rect, radius, SETTINGS_IOS_CARD_EDGE);
+        if (rect.width > 2 && rect.height > 2)
+            ui_draw_round_rect_raw(fb, ui_inset_rect(rect, 1), radius > 0 ? radius - 1 : 0, 0xD0);
+        ui_text_box(fb, (EpdRect){rect.x + 14, rect.y + 6, rect.width - 28, rect.height - 12},
+                    25, label, EPD_DRAW_ALIGN_CENTER, false);
+    }
+}
+
+static void settings_draw_segmented_bar(uint8_t *fb, int active_tab) {
+    const EpdRect track = {SETTINGS_SEG_X, SETTINGS_SEG_Y, SETTINGS_SEG_W, SETTINGS_SEG_H};
+    ui_fill_round_rect_raw(fb, track, 20, SETTINGS_IOS_TRACK_FILL);
+    ui_draw_round_rect_raw(fb, track, 20, SETTINGS_IOS_TRACK_EDGE);
+    int px = ui_text_effective_px(24);
+    for (int i = 0; i < SETTINGS_TAB_COUNT; ++i) {
+        int fit = ui_text_fit_px(px, 136, 44, s_tab_title[i]);
+        if (fit > 0 && fit < px) px = fit;
+    }
+    for (int i = 0; i < SETTINGS_TAB_COUNT; ++i) {
+        const EpdRect seg = {SETTINGS_SEG_X + 5 + i * 151, SETTINGS_SEG_Y + 5, 149, SETTINGS_SEG_H - 10};
+        const bool active = i == active_tab;
+        if (active) {
+            // 白底描边加粗胶囊：避开从其他页面切入设置页时大块纯黑残影。
+            // White outlined bold pill: avoids solid-black ghosting when entering Settings from other pages.
+            ui_fill_round_rect_raw(fb, seg, 15, UI_GRAY_WHITE);
+            ui_draw_round_rect_raw(fb, seg, 15, 0x20);
+            ui_draw_round_rect_raw(fb, ui_inset_rect(seg, 1), 14, 0x40);
+            ui_text_title_bold_vc(fb, seg.x + seg.width / 2, seg.y + seg.height / 2, px, s_tab_title[i],
+                                  NULL, EPD_DRAW_ALIGN_CENTER);
+        } else {
+            ui_text_title_ink_vc(fb, seg.x + seg.width / 2, seg.y + seg.height / 2, px, s_tab_title[i],
+                                 NULL, EPD_DRAW_ALIGN_CENTER, 5, SETTINGS_IOS_TRACK_FILL >> 4);
+        }
+    }
+}
+
+static void settings_draw_page_dots(uint8_t *fb, int active_tab) {
+    // 激活页拉长成 34x10 黑色胶囊，其余为 10x10 浅灰圆点；整体水平居中。
+    // Elongate the active tab into a 34x10 black pill with 10x10 gray dots, horizontally centered.
+    const int active_w = 34, dot_w = 10, gap = 12, h = 10;
+    const int total_w = active_w + (SETTINGS_TAB_COUNT - 1) * dot_w + (SETTINGS_TAB_COUNT - 1) * gap;
+    int x = (UI_LOCK_WIDTH - total_w) / 2;
+    for (int i = 0; i < SETTINGS_TAB_COUNT; ++i) {
+        const int w = i == active_tab ? active_w : dot_w;
+        ui_fill_round_rect_raw(fb, (EpdRect){x, SETTINGS_DOT_Y, w, h}, h / 2,
+                               i == active_tab ? UI_GRAY_BLACK : 0xB0);
+        x += w + gap;
+    }
+}
+
+static void settings_ios_group(uint8_t *fb, int title_y, const char *title,
+                               int card_y, int row_height,
+                               const int icons[], const char *const labels[],
+                               const char *const values[], const int8_t toggles[], int count) {
+    ios_section_label(fb, title_y, title);
+    ios_card(fb, (EpdRect){36, card_y, 612, count * row_height}, SETTINGS_IOS_CARD_RADIUS);
     for (int i = 0; i < count; ++i) {
-        int y = card_y + i * row_height;
-        if (y + row_height <= 160 || y >= UI_NAV_TOP || !list_repaint_hits(keep, y, y + row_height)) continue;
-        if (i) settings_divider(fb, y, LIST_RULE_X, LIST_RULE_WIDTH);
-        setting_icon(fb, icons[i], 67, y + row_height / 2);
-        settings_pair(fb, (EpdRect){100, y+4, 494, row_height-8}, 25, labels[i], 20, values[i]);
-        // 导航是图标，不依赖用户字体是否包含 › 字形，也不会被截短掉。
-        // Navigation is an icon, independent of the font cmap and value truncation.
-        ui_draw_icon(fb,625,y+row_height/2,26,UI_ICON_CHEVRON_RIGHT,UI_GRAY_BLACK);
+        const int y = card_y + i * row_height;
+        const int cy = y + row_height / 2;
+        if (i) ios_divider(fb, y, 120, 508);
+        ios_squircle_icon(fb, icons[i], 81, cy);
+        if (toggles && toggles[i] >= 0) {
+            ui_text_box(fb, (EpdRect){120, y + 6, 416, row_height - 12}, 25, labels[i], EPD_DRAW_ALIGN_LEFT, false);
+            ios_toggle_track(fb, (EpdRect){550, cy - 22, 76, 44}, toggles[i] > 0);
+        } else {
+            settings_pair(fb, (EpdRect){120, y + 6, 474, row_height - 12}, 25, labels[i], 20, values[i]);
+            // 导航是图标，不依赖用户字体是否包含 › 字形，也不会被截短掉。
+            // Navigation is an icon, independent of the font cmap and value truncation.
+            ui_draw_icon(fb, 618, cy, 24, UI_ICON_CHEVRON_RIGHT, 0x70);
+        }
     }
 }
 
@@ -947,10 +993,10 @@ static void setting_toggle_track(uint8_t *fb, EpdRect track, bool active) {
 }
 
 static void setting_toggle(uint8_t *fb, int y, const char *title, const char *detail, bool active) {
-    settings_card(fb, (EpdRect){36, y, 612, 126}, 22, UI_GRAY_WHITE, 0x70);
-    ui_text_box(fb, (EpdRect){59, y+10, 478, 54}, 27, title, EPD_DRAW_ALIGN_LEFT, false);
-    ui_text_box(fb, (EpdRect){59, y+66, 478, 50}, 19, detail, EPD_DRAW_ALIGN_LEFT, false);
-    setting_toggle_track(fb, (EpdRect){555, y + 43, 69, 39}, active);
+    ios_card(fb, (EpdRect){36, y, 612, 122}, SETTINGS_IOS_CARD_RADIUS);
+    ui_text_box(fb, (EpdRect){62, y + 12, 468, 48}, 27, title, EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){62, y + 64, 468, 44}, 19, detail, EPD_DRAW_ALIGN_LEFT, false);
+    ios_toggle_track(fb, (EpdRect){546, y + 39, 76, 44}, active);
 }
 
 enum { SHELF_STYLE_CARD_COUNT = 4 };
@@ -1180,32 +1226,39 @@ static void memory_render_content(uint8_t *fb) {
     ui_text_fixed_vc(fb, 342, 1070, 17, status, EPD_DRAW_ALIGN_CENTER, false);
 }
 
-enum { QUICK_SETTINGS_TOP = 286, QUICK_SETTINGS_ROW_H = 70 };
+enum { QUICK_SETTINGS_TOP = 244, QUICK_SETTINGS_ROW_H = 70 };
 static void quick_settings_render(uint8_t *fb) {
     static const char *const labels[APP_QUICK_ITEM_COUNT] = {
         "WiFi", "蓝牙", "全屏刷新", "前光", "移动网络", "旋转锁定", "触摸震动", "内存清理", "锁屏", "截屏"};
     const app_quick_layout_t *layout = app_settings_quick_layout();
     back_header(fb, "快捷栏管理");
-    char summary[64];
-    snprintf(summary, sizeof(summary), ui_tr("已选 %u / %u · 最多两排，每排四个"), layout->count, APP_QUICK_MAX_VISIBLE);
-    ui_text_fixed(fb, 36, 206, 22, summary, EPD_DRAW_ALIGN_LEFT, false);
-    ui_text_fixed(fb, 36, 242, 20, s_quick_notice[0] ? s_quick_notice : "点按名称显示或隐藏，右侧箭头调整位置", EPD_DRAW_ALIGN_LEFT, false);
+    char summary[32];
+    snprintf(summary, sizeof(summary), ui_tr("已选 %u / %u"), layout->count, APP_QUICK_MAX_VISIBLE);
+    ui_text_box(fb, (EpdRect){50, 198, 220, 36}, 21, summary, EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){276, 198, 358, 36}, 20,
+                s_quick_notice[0] ? s_quick_notice : "点按开关 · 箭头排序", EPD_DRAW_ALIGN_RIGHT, false);
+    ios_card(fb, (EpdRect){36, QUICK_SETTINGS_TOP, 612, APP_QUICK_ITEM_COUNT * QUICK_SETTINGS_ROW_H},
+             SETTINGS_IOS_CARD_RADIUS);
     for (unsigned i = 0; i < APP_QUICK_ITEM_COUNT; ++i) {
-        const int cy = QUICK_SETTINGS_TOP + (int)i * QUICK_SETTINGS_ROW_H + QUICK_SETTINGS_ROW_H / 2;
+        const int y = QUICK_SETTINGS_TOP + (int)i * QUICK_SETTINGS_ROW_H;
+        const int cy = y + QUICK_SETTINGS_ROW_H / 2;
         const bool visible = i < layout->count;
-        settings_card(fb, (EpdRect){36, cy - 31, 612, 62}, 14, visible ? 0xe0 : UI_GRAY_WHITE, 0x90);
-        ui_draw_round_rect(fb, (EpdRect){62, cy - 14, 28, 28}, 5, UI_GRAY_BLACK);
-        if (visible) ui_draw_icon(fb, 76, cy, 24, UI_ICON_CHECK, UI_GRAY_BLACK);
-        ui_text_fixed_vc(fb, 112, cy, 26, labels[layout->order[i]], EPD_DRAW_ALIGN_LEFT, false);
+        if (i) ios_divider(fb, y, 112, 516);
+        if (visible) {
+            epd_fill_circle(76, cy, 15, UI_GRAY_BLACK, fb);
+            ui_draw_icon(fb, 76, cy, 20, UI_ICON_CHECK, UI_GRAY_WHITE);
+        } else {
+            epd_draw_circle(76, cy, 15, 0x90, fb);
+        }
+        ui_text_fixed_vc(fb, 112, cy, 25, labels[layout->order[i]], EPD_DRAW_ALIGN_LEFT, false);
         char position[24];
         if (visible) snprintf(position, sizeof(position), "%u-%u", i / 4 + 1, i % 4 + 1);
-        else snprintf(position, sizeof(position), ui_tr("隐藏"));
+        else snprintf(position, sizeof(position), "%s", ui_tr("隐藏"));
         ui_text_fixed_vc(fb, 426, cy, 20, position, EPD_DRAW_ALIGN_CENTER, false);
-        ui_draw_icon(fb, 516, cy, 30, UI_ICON_CHEVRON_UP, visible && i > 0 ? UI_GRAY_BLACK : 0xc0);
-        ui_draw_icon(fb, 596, cy, 30, UI_ICON_CHEVRON_DOWN, visible && i + 1 < layout->count ? UI_GRAY_BLACK : 0xc0);
+        ui_draw_icon(fb, 516, cy, 28, UI_ICON_CHEVRON_UP, visible && i > 0 ? UI_GRAY_BLACK : 0xC0);
+        ui_draw_icon(fb, 596, cy, 28, UI_ICON_CHEVRON_DOWN, visible && i + 1 < layout->count ? UI_GRAY_BLACK : 0xC0);
     }
-    settings_card(fb, (EpdRect){36, 1006, 612, 64}, 16, UI_GRAY_WHITE, 0x70);
-    ui_text_fixed_vc(fb, 342, 1038, 24, "恢复默认", EPD_DRAW_ALIGN_CENTER, false);
+    ios_pill_button(fb, (EpdRect){36, 976, 612, 68}, "恢复默认", false);
 }
 
 static app_redraw_t quick_settings_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
@@ -1219,7 +1272,7 @@ static app_redraw_t quick_settings_gesture(app_ctx_t *ctx, const ui_gesture_even
     }
     app_quick_layout_t layout = *app_settings_quick_layout();
     s_quick_notice[0] = 0;
-    if (ui_rect_hit((EpdRect){36, 1006, 612, 64}, ev->x0, ev->y0)) {
+    if (ui_rect_hit((EpdRect){36, 976, 612, 68}, ev->x0, ev->y0)) {
         layout = (app_quick_layout_t)APP_QUICK_LAYOUT_DEFAULT;
     } else {
         if (ev->x0 < 36 || ev->x0 >= 648 || ev->y0 < QUICK_SETTINGS_TOP ||
@@ -1260,7 +1313,7 @@ static const struct {
 };
 
 static EpdRect charge_choice_rect(unsigned index) {
-    return (EpdRect){36, 394 + (int)index * 158, 612, 136};
+    return (EpdRect){36, 396 + (int)index * 116, 612, 116};
 }
 
 static const char *charge_current_label(unsigned current) {
@@ -1289,12 +1342,17 @@ static void power_log_enter(int64_t now_ms) {
 
 static void power_log_render(uint8_t *fb) {
     back_header(fb, "日志调试");
-    section(fb, 224, "系统日志");
-    setting_toggle(fb, s_syslog_toggle_rect.y, "写入系统日志", "记录重启、刷新与字体异常",
-                   app_settings_sys_log());
-    settings_card(fb, (EpdRect){36, 412, 612, 134}, 20, UI_GRAY_WHITE, 0x70);
+    ios_section_label(fb, 206, "系统日志");
+    const int sys_card_h = s_syslog_toggle_rect.height + 94 + s_syslog_clear_rect.height;
+    ios_card(fb, (EpdRect){36, s_syslog_toggle_rect.y, 612, sys_card_h}, SETTINGS_IOS_CARD_RADIUS);
+    ui_text_box(fb, (EpdRect){62, s_syslog_toggle_rect.y + 12, 468, 46}, 26, "写入系统日志", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){62, s_syslog_toggle_rect.y + 60, 468, 40}, 19, "记录重启、刷新与字体异常", EPD_DRAW_ALIGN_LEFT, false);
+    ios_toggle_track(fb, (EpdRect){546, s_syslog_toggle_rect.y + 35, 76, 44}, app_settings_sys_log());
+
+    const int info_y = s_syslog_toggle_rect.y + s_syslog_toggle_rect.height;
+    ios_divider(fb, info_y, 62, 560);
     if (!s_syslog_ui.sd_ready) {
-        ui_text_box(fb, (EpdRect){58, 424, 568, 38}, 23, "TF 卡未挂载，插卡后自动写入", EPD_DRAW_ALIGN_LEFT, false);
+        ui_text_box(fb, (EpdRect){62, info_y + 12, 560, 34}, 22, "TF 卡未挂载", EPD_DRAW_ALIGN_LEFT, false);
     } else {
         char stats[96];
         const uint64_t total_bytes = (uint64_t)s_syslog_ui.current_bytes + (uint64_t)s_syslog_ui.backup_bytes;
@@ -1306,34 +1364,34 @@ static void power_log_render(uint8_t *fb) {
                      (unsigned long)((total_bytes + 1023ULL) / 1024ULL),
                      (unsigned long)s_syslog_ui.written_lines);
         }
-        ui_text_box(fb, (EpdRect){58, 424, 568, 38}, 23, stats, EPD_DRAW_ALIGN_LEFT, false);
+        ui_text_box(fb, (EpdRect){62, info_y + 12, 560, 34}, 22, stats, EPD_DRAW_ALIGN_LEFT, false);
     }
     if (s_syslog_ui.dropped_lines > 0 || s_syslog_ui.io_errors > 0) {
         char warn[96];
         snprintf(warn, sizeof(warn), ui_tr("跳过 %lu · 写入失败 %lu"),
                  (unsigned long)(s_syslog_ui.dropped_lines + s_syslog_ui.dropped_critical),
                  (unsigned long)s_syslog_ui.io_errors);
-        ui_text_box(fb, (EpdRect){58, 466, 568, 34}, 21, warn, EPD_DRAW_ALIGN_LEFT, false);
+        ui_text_box(fb, (EpdRect){62, info_y + 50, 560, 32}, 20, warn, EPD_DRAW_ALIGN_LEFT, false);
     } else {
-        ui_text_box(fb, (EpdRect){58, 466, 568, 34}, 21, "保存至 /logs/sys.log，支持 WiFi 传书下载", EPD_DRAW_ALIGN_LEFT, false);
+        ui_text_box(fb, (EpdRect){62, info_y + 50, 560, 32}, 20, "/logs/sys.log · 上限 8 MB", EPD_DRAW_ALIGN_LEFT, false);
     }
-    ui_text_box(fb, (EpdRect){58, 504, 568, 32}, 20, "默认关闭；开启立即生效，上限 8 MB 自动覆盖", EPD_DRAW_ALIGN_LEFT, false);
-    ui_draw_button(fb, s_syslog_clear_rect,
-                   s_syslog_clear_confirm ? "再次点击确认清空" : "清空系统日志",
-                   s_syslog_clear_confirm);
-    if (s_notice[0]) {
-        ui_text_box(fb, (EpdRect){48, 650, 588, 36}, 22, s_notice, EPD_DRAW_ALIGN_LEFT, false);
-    }
-    section(fb, 706, "电量校准日志");
-    setting_toggle(fb, s_battlog_toggle_rect.y, "写入 batt.log", "每分钟记录电压、电流与充电状态",
-                   app_settings_batt_log());
-    ui_text_box(fb, (EpdRect){48, 896, 588, 38}, 22, "写入 TF 卡根目录 batt.log，同时输出到串口", EPD_DRAW_ALIGN_LEFT, false);
-    ui_text_box(fb, (EpdRect){48, 938, 588, 38}, 22, "卡不在或正在 USB 读卡时自动跳过", EPD_DRAW_ALIGN_LEFT, false);
-    ui_text_box(fb, (EpdRect){48, 980, 588, 38}, 22, "关闭后不再创建文件；默认关闭，立即生效", EPD_DRAW_ALIGN_LEFT, false);
-    char mac_line[96];
-    snprintf(mac_line, sizeof(mac_line), ui_tr("本机 Wi-Fi MAC 地址：%s"),
-             s_power_log_mac[0] ? s_power_log_mac : ui_tr("暂不可用"));
-    ui_text_box(fb, (EpdRect){48, 1040, 588, 44}, 24, mac_line, EPD_DRAW_ALIGN_LEFT, false);
+    ios_divider(fb, s_syslog_clear_rect.y, 62, 560);
+    ui_text_box(fb, (EpdRect){62, s_syslog_clear_rect.y + 10, 560, s_syslog_clear_rect.height - 20},
+                24, s_syslog_clear_confirm ? "再次点击确认清空" : "清空系统日志", EPD_DRAW_ALIGN_CENTER, false);
+
+    if (s_notice[0])
+        ui_text_box(fb, (EpdRect){50, 544, 584, 36}, 21, s_notice, EPD_DRAW_ALIGN_LEFT, false);
+
+    ios_section_label(fb, 594, "电量日志");
+    ios_card(fb, s_battlog_toggle_rect, SETTINGS_IOS_CARD_RADIUS);
+    ui_text_box(fb, (EpdRect){62, s_battlog_toggle_rect.y + 12, 468, 46}, 26, "写入 batt.log", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){62, s_battlog_toggle_rect.y + 60, 468, 40}, 19, "每分钟记录电压与充电状态", EPD_DRAW_ALIGN_LEFT, false);
+    ios_toggle_track(fb, (EpdRect){546, s_battlog_toggle_rect.y + 35, 76, 44}, app_settings_batt_log());
+
+    ios_section_label(fb, 774, "设备标识");
+    ios_card(fb, (EpdRect){36, 812, 612, 80}, SETTINGS_IOS_CARD_RADIUS);
+    settings_pair(fb, (EpdRect){62, 818, 560, 68}, 24, "Wi-Fi MAC", 21,
+                  s_power_log_mac[0] ? s_power_log_mac : ui_tr("暂不可用"));
     ui_nav_draw(fb, 3);
 }
 
@@ -1381,35 +1439,32 @@ static void charge_current_render(uint8_t *fb) {
     back_header(fb, "充电档位");
     const unsigned current = device_power_charge_current();
 
-    // 状态区只标档位，不模拟电量或充电进度。/ The status block shows the profile, not charge progress.
-    ui_fill_round_rect(fb, (EpdRect){36, 212, 612, 154}, 20, UI_GRAY_BLACK);
-    ui_text_box(fb, (EpdRect){64, 231, 440, 38}, 23, "当前档位", EPD_DRAW_ALIGN_LEFT, true);
-    ui_text_box(fb, (EpdRect){64, 268, 440, 83}, 48, charge_current_label(current), EPD_DRAW_ALIGN_LEFT, true);
-    epd_draw_circle(574, 289, 38, UI_GRAY_WHITE, fb);
-    ui_draw_icon(fb, 574, 289, 43, UI_ICON_ZAP, UI_GRAY_WHITE);
+    // 顶部白底摘要卡只标档位，不模拟电量或充电进度。/ The top white summary card shows only the profile, not charge progress.
+    ios_card(fb, (EpdRect){36, 208, 612, 124}, SETTINGS_IOS_CARD_RADIUS);
+    ui_text_box(fb, (EpdRect){62, 224, 440, 34}, 21, "当前档位", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){62, 260, 440, 58}, 40, charge_current_label(current), EPD_DRAW_ALIGN_LEFT, false);
+    ui_fill_round_rect_raw(fb, (EpdRect){556, 240, 60, 60}, 16, SETTINGS_IOS_BADGE_FILL);
+    ui_draw_icon(fb, 586, 270, 32, UI_ICON_ZAP, SETTINGS_ICON_INK);
 
-    for (unsigned i = 0; i < sizeof(s_charge_choices) / sizeof(s_charge_choices[0]); ++i) {
+    ios_section_label(fb, 358, "充电档位");
+    const unsigned count = (unsigned)(sizeof(s_charge_choices) / sizeof(s_charge_choices[0]));
+    ios_card(fb, (EpdRect){36, 396, 612, (int)count * 116}, SETTINGS_IOS_CARD_RADIUS);
+    for (unsigned i = 0; i < count; ++i) {
         const EpdRect box = charge_choice_rect(i);
-        const bool active = current == s_charge_choices[i].current;
-        settings_card(fb, box, 20, UI_GRAY_WHITE, UI_GRAY_BLACK);
-        ui_text_box(fb, (EpdRect){64, box.y + 16, 475, 52}, 34, s_charge_choices[i].name,
+        const bool active = current && current == s_charge_choices[i].current;
+        if (i) ios_divider(fb, box.y, 62, 560);
+        ui_text_box(fb, (EpdRect){62, box.y + 18, 490, 44}, 30, s_charge_choices[i].name,
                     EPD_DRAW_ALIGN_LEFT, false);
-        ui_text_box(fb, (EpdRect){64, box.y + 76, 552, 42}, 22, s_charge_choices[i].rating,
+        ui_text_box(fb, (EpdRect){62, box.y + 66, 490, 36}, 21, s_charge_choices[i].rating,
                     EPD_DRAW_ALIGN_LEFT, false);
-        if (active) {
-            epd_fill_circle(600, box.y + 43, 19, UI_GRAY_BLACK, fb);
-            ui_draw_icon(fb, 600, box.y + 43, 24, UI_ICON_CHECK, UI_GRAY_WHITE);
-        } else {
-            epd_draw_circle(600, box.y + 43, 18, current ? UI_GRAY_BLACK : UI_GRAY_LIGHT, fb);
-        }
+        if (active) ui_draw_icon(fb, 606, box.y + box.height / 2, 28, UI_ICON_CHECK, UI_GRAY_BLACK);
     }
 
-    const int footer_y = charge_choice_rect(sizeof(s_charge_choices) / sizeof(s_charge_choices[0]) - 1).y + 185;
-    settings_divider(fb, footer_y, 36, 612);
+    const int footer_y = charge_choice_rect(count - 1).y + 116 + 24;
     const char *notice = !current ? "重启设备后再试" :
         s_notice[0] ? s_notice : "点按卡片切换，重启后保留";
-    ui_text_box(fb, (EpdRect){36, footer_y + 22, 612, 53}, 27, notice, EPD_DRAW_ALIGN_LEFT, false);
-    ui_text_box(fb, (EpdRect){36, footer_y + 92, 612, 49}, 23, "实际速度受充电器、线材和电量影响。",
+    ui_text_box(fb, (EpdRect){50, footer_y, 584, 44}, 23, notice, EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){50, footer_y + 52, 584, 42}, 21, "实际速度受充电器、线材和电量影响。",
                 EPD_DRAW_ALIGN_LEFT, false);
     ui_nav_draw(fb, 3);
 }
@@ -1431,39 +1486,40 @@ static void batt_calibration_render(uint8_t *fb) {
     device_power_batt_calibration_status_t status;
     device_power_get_batt_calibration(&status);
     back_header(fb, "自动电量校准(beta)");
-    setting_toggle(fb, 272, "自动电量校准(beta)", "按本机放电学习", status.enabled);
-    section(fb, 438, "学习状态");
-    ui_text_box(fb, (EpdRect){48, 482, 588, 42}, 28, status.applied ? "已应用部分校准" :
-            !status.enabled ? "学习已停止" : status.sampled_bins ? "正在学习" : "等待有效样本", EPD_DRAW_ALIGN_LEFT, false);
-    char coverage[96];
-    snprintf(coverage, sizeof(coverage), ui_tr("已有样本 %u / %u 个区间，可信 %u 个"),
+    setting_toggle(fb, 212, "自动电量校准(beta)", "按本机放电学习", status.enabled);
+    ios_section_label(fb, 362, "学习状态");
+    ios_card(fb, (EpdRect){36, 400, 612, 164}, SETTINGS_IOS_CARD_RADIUS);
+    const char *state_label = status.applied ? "已应用部分校准" :
+        !status.enabled ? "已停止" : status.sampled_bins ? "学习中" : "等待样本";
+    settings_pair(fb, (EpdRect){62, 406, 560, 70}, 25, "当前状态", 21, state_label);
+    ios_divider(fb, 482, 62, 560);
+    char coverage[64];
+    snprintf(coverage, sizeof(coverage), ui_tr("%u / %u（可信 %u）"),
              (unsigned)status.sampled_bins, (unsigned)status.total_bins, (unsigned)status.trusted_bins);
-    ui_text_box(fb, (EpdRect){48, 530, 588, 40}, 23, coverage, EPD_DRAW_ALIGN_LEFT, false);
-    ui_text_box(fb, (EpdRect){48, 578, 588, 40}, 23, "正常使用即可，学习需要多次有效放电", EPD_DRAW_ALIGN_LEFT, false);
-    ui_text_box(fb, (EpdRect){48, 620, 588, 40}, 23, "未覆盖区间继续使用系统估算", EPD_DRAW_ALIGN_LEFT, false);
-    if (!status.enabled)
-        ui_text_box(fb, (EpdRect){48, 662, 588, 40}, 23, "停止学习，已有校准继续生效", EPD_DRAW_ALIGN_LEFT, false);
-    ui_draw_button(fb, (EpdRect){36, 706, 612, 78}, s_batt_calibration_confirm ?
-                   "确认重置校准" : "重置校准", false);
-    if (s_notice[0] || status.save_error)
-        ui_text_box(fb, (EpdRect){48, 836, 588, 52}, 22, status.save_error ? "校准保存失败，请重试" : s_notice,
+    settings_pair(fb, (EpdRect){62, 488, 560, 70}, 25, "样本覆盖", 21, coverage);
+    ui_text_box(fb, (EpdRect){50, 586, 584, 38}, 21,
+                !status.enabled ? "停止学习后已有校准继续生效" : "正常充放电即可自动学习",
                 EPD_DRAW_ALIGN_LEFT, false);
+    ios_pill_button(fb, (EpdRect){36, 654, 612, 78},
+                    s_batt_calibration_confirm ? "确认重置校准" : "重置校准", s_batt_calibration_confirm);
+    if (s_notice[0] || status.save_error)
+        ui_text_box(fb, (EpdRect){50, 756, 584, 48}, 22,
+                    status.save_error ? "校准保存失败，请重试" : s_notice, EPD_DRAW_ALIGN_LEFT, false);
     ui_nav_draw(fb, 3);
-    return;
 }
 
 static app_redraw_t batt_calibration_touch(int x, int y) {
-    if (ui_rect_hit((EpdRect){36, 272, 612, 126}, x, y)) {
+    if (ui_rect_hit((EpdRect){36, 212, 612, 122}, x, y)) {
         device_power_batt_calibration_status_t status;
         device_power_get_batt_calibration(&status);
         const esp_err_t err = device_power_set_batt_calibration(!status.enabled);
         s_batt_calibration_confirm = false;
         snprintf(s_notice, sizeof(s_notice), "%s", err == ESP_OK ?
-                 (status.enabled ? ui_tr("停止学习，已有校准继续生效") : ui_tr("已开启，等待有效放电样本")) : ui_tr("开关保存失败，请重试"));
+                 (status.enabled ? ui_tr("已停止，已有校准继续生效") : ui_tr("已开启，等待放电样本")) : ui_tr("开关保存失败，请重试"));
         device_power_get_batt_calibration(&s_batt_calibration_status);
         return APP_REDRAW_PAGE;
     }
-    if (ui_rect_hit((EpdRect){36, 706, 612, 78}, x, y)) {
+    if (ui_rect_hit((EpdRect){36, 654, 612, 78}, x, y)) {
         if (!s_batt_calibration_confirm) {
             s_batt_calibration_confirm = true;
             s_notice[0] = 0;
@@ -1483,40 +1539,58 @@ static app_redraw_t batt_calibration_touch(int x, int y) {
     return APP_REDRAW_NONE;
 }
 
-static EpdRect gesture_width_rect(int index) { return (EpdRect){36 + 208 * index, 470, 196, 88}; }
+static EpdRect gesture_width_rect(int index) { return (EpdRect){64 + 186 * index, 428, 184, 52}; }
 static void draw_gestures(uint8_t *fb) {
     bool enabled = app_settings_gestures();
     back_header(fb, "手势操作");
-    setting_toggle(fb, 232, "手势操作", "从两侧边缘向内滑动返回", enabled);
-    section(fb, 418, "边缘宽度");
+    ios_card(fb, (EpdRect){36, 212, 612, 122}, SETTINGS_IOS_CARD_RADIUS);
+    ui_text_box(fb, (EpdRect){62, 224, 468, 48}, 27, "手势操作", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){62, 274, 468, 44}, 20, "从两侧边缘向内滑动返回", EPD_DRAW_ALIGN_LEFT, false);
+    ios_toggle_track(fb, (EpdRect){546, 251, 76, 44}, enabled);
+
+    ios_section_label(fb, 362, "边缘宽度");
+    ios_card(fb, (EpdRect){36, 400, 612, 192}, SETTINGS_IOS_CARD_RADIUS);
+    const EpdRect seg_track = {60, 424, 564, 60};
+    ui_fill_round_rect_raw(fb, seg_track, 18, SETTINGS_IOS_TRACK_FILL);
+    ui_draw_round_rect_raw(fb, seg_track, 18, SETTINGS_IOS_TRACK_EDGE);
     const char *const widths[] = {"窄", "标准", "宽"};
+    int seg_px = ui_text_effective_px(24);
     for (int i = 0; i < 3; ++i) {
-        EpdRect r = gesture_width_rect(i);
-        if (enabled) ui_draw_button(fb, r, widths[i], app_settings_gesture_width() == (unsigned)i);
-        else ui_text_box(fb, r, 26, widths[i], EPD_DRAW_ALIGN_CENTER, false);
+        int fit = ui_text_fit_px(seg_px, 168, 42, widths[i]);
+        if (fit > 0 && fit < seg_px) seg_px = fit;
+    }
+    for (int i = 0; i < 3; ++i) {
+        const EpdRect r = gesture_width_rect(i);
+        const bool active = enabled && app_settings_gesture_width() == (unsigned)i;
+        if (active) ui_fill_round_rect_raw(fb, r, 14, UI_GRAY_BLACK);
+        ui_text_title_ink_vc(fb, r.x + r.width / 2, r.y + r.height / 2, seg_px, widths[i],
+                             NULL, EPD_DRAW_ALIGN_CENTER,
+                             active ? UI_INK_WHITE : (enabled ? 4 : 8),
+                             active ? UI_INK_BLACK : (SETTINGS_IOS_TRACK_FILL >> 4));
     }
     // 按实际屏宽比例标出双侧起手区；只在设置改变时重画。/ Show both edge zones to scale, with no tracking refresh.
-    const int edge = 612 * app_settings_gesture_edge_px() / 684;
-    EpdRect strip = {36, 591, 612, 49};
-    ui_draw_control_frame(fb, strip, 0, enabled ? 0x70 : 0xc0);
+    const int edge = 564 * app_settings_gesture_edge_px() / 684;
+    const EpdRect strip = {60, 506, 564, 60};
+    ui_fill_round_rect_raw(fb, strip, 14, UI_GRAY_WHITE);
     if (enabled) {
-        ui_fill_rect_fast((EpdRect){38, 593, edge - 2, 45}, 0xb0, fb);
-        ui_fill_rect_fast((EpdRect){648 - edge, 593, edge - 2, 45}, 0xb0, fb);
-        for (int side = 0; side < 2; ++side) {
-            int sign = side ? -1 : 1, x = side ? 636 : 48, tip = x + sign * 69;
-            epd_draw_line(x, 615, tip, 615, UI_GRAY_BLACK, fb);
-            epd_draw_line(tip - sign * 10, 606, tip, 615, UI_GRAY_BLACK, fb);
-            epd_draw_line(tip - sign * 10, 624, tip, 615, UI_GRAY_BLACK, fb);
-        }
+        ui_fill_rect_fast((EpdRect){strip.x + 2, strip.y + 2, edge - 2, strip.height - 4}, 0xc0, fb);
+        ui_fill_rect_fast((EpdRect){strip.x + strip.width - edge, strip.y + 2, edge - 2, strip.height - 4}, 0xc0, fb);
+        ui_draw_icon(fb, strip.x + edge / 2, strip.y + strip.height / 2, 24, UI_ICON_CHEVRON_RIGHT, UI_GRAY_BLACK);
+        ui_draw_icon(fb, strip.x + strip.width - edge / 2, strip.y + strip.height / 2, 24, UI_ICON_CHEVRON_LEFT, UI_GRAY_BLACK);
     }
-    section(fb, 682, "手势说明");
-    const char *const tips[] = {"边缘向内滑：返回上一级", "内部横滑：切换标签或主界面"};
-    for (int i = 0; i < (int)(sizeof(tips) / sizeof(tips[0])); ++i)
-        ui_text_box(fb, (EpdRect){48, 726 + 68 * i, 588, 56}, 25, tips[i], EPD_DRAW_ALIGN_LEFT, false);
-    if (s_notice[0]) ui_text_box(fb, (EpdRect){48, 968, 588, 64}, 24, s_notice, EPD_DRAW_ALIGN_LEFT, false);
+    ui_draw_round_rect_raw(fb, strip, 14, enabled ? 0x80 : 0xc0);
+    ui_text_box(fb, (EpdRect){strip.x + edge + 8, strip.y + 10, strip.width - 2 * edge - 16, 40},
+                20, "当前两侧热区示意", EPD_DRAW_ALIGN_CENTER, false);
+
+    ios_section_label(fb, 620, "手势说明");
+    ios_card(fb, (EpdRect){36, 658, 612, 148}, SETTINGS_IOS_CARD_RADIUS);
+    ui_text_box(fb, (EpdRect){62, 670, 560, 50}, 24, "边缘向内滑：返回上一级", EPD_DRAW_ALIGN_LEFT, false);
+    ios_divider(fb, 732, 62, 560);
+    ui_text_box(fb, (EpdRect){62, 744, 560, 50}, 24, "设置页内部横滑：循环切换分页", EPD_DRAW_ALIGN_LEFT, false);
+    if (s_notice[0]) ui_text_box(fb, (EpdRect){50, 836, 584, 56}, 23, s_notice, EPD_DRAW_ALIGN_LEFT, false);
     ui_nav_draw(fb, 3);
 }
-static const EpdRect recovery_entry = {36, 1016, 612, 72};
+static const EpdRect recovery_entry = {36, 564, 612, 86};
 static const EpdRect recovery_cancel = {36, 710, 612, 76};
 static const EpdRect recovery_accept = {36, 830, 612, 76};
 
@@ -1629,17 +1703,28 @@ static app_redraw_t recovery_execute(void) {
 
 static void config_render_controls(uint8_t *fb) {
     if (s_config_restore_pending) {
+        ios_card(fb, (EpdRect){36, s_config_save_button.y, 612, 184}, SETTINGS_IOS_CARD_RADIUS);
         ui_text_box(fb, s_config_restore_button, 26, "正在恢复，请稍候…", EPD_DRAW_ALIGN_CENTER, false);
         return;
     }
-    ui_draw_button(fb, s_config_save_button, "保存当前配置到 TF 卡", false);
-    ui_draw_button(fb, s_config_restore_button,
-                   s_config_confirm ? "再次点按，确认恢复配置" : "从 TF 卡恢复配置", false);
-    if (s_notice[0]) ui_text_box(fb, (EpdRect){48, 819, 588, 40}, 21, s_notice, EPD_DRAW_ALIGN_LEFT, false);
-    ui_draw_button(fb, recovery_entry, "重建机内阅读存储", false);
+    ios_card(fb, (EpdRect){36, s_config_save_button.y, 612, 184}, SETTINGS_IOS_CARD_RADIUS);
+    ui_text_box(fb, (EpdRect){62, s_config_save_button.y + 12, 510, 40}, 26, "保存到 TF 卡", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){62, s_config_save_button.y + 52, 510, 32}, 19, "导出设置与阅读记录", EPD_DRAW_ALIGN_LEFT, false);
+    ui_draw_icon(fb, 618, s_config_save_button.y + 46, 24, UI_ICON_CHEVRON_RIGHT, 0x70);
+    ios_divider(fb, s_config_restore_button.y, 62, 560);
+    ui_text_box(fb, (EpdRect){62, s_config_restore_button.y + 12, 510, 40}, 26,
+                s_config_confirm ? "再次点击确认恢复" : "从 TF 卡恢复", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){62, s_config_restore_button.y + 52, 510, 32}, 19, "覆盖设置并合并 WiFi", EPD_DRAW_ALIGN_LEFT, false);
+    ui_draw_icon(fb, 618, s_config_restore_button.y + 46, 24, UI_ICON_CHEVRON_RIGHT, 0x70);
+    if (s_notice[0]) ui_text_box(fb, (EpdRect){50, 444, 584, 42}, 21, s_notice, EPD_DRAW_ALIGN_LEFT, false);
+    ios_section_label(fb, 526, "存储维护");
+    ios_card(fb, recovery_entry, SETTINGS_IOS_CARD_RADIUS);
+    settings_pair(fb, (EpdRect){62, recovery_entry.y + 8, 532, recovery_entry.height - 16},
+                  25, "重建机内阅读存储", 20, "异常时修复");
+    ui_draw_icon(fb, 618, recovery_entry.y + recovery_entry.height / 2, 24, UI_ICON_CHEVRON_RIGHT, 0x70);
 }
 
-static void paint_main_list(uint8_t *fb);
+static void paint_main_tab(uint8_t *fb);
 static void render(app_ctx_t *ctx, uint8_t *fb) {
     (void)ctx;
     if (s_page == SETTINGS_PIN_ENTRY) { ui_pinpad_paint(fb, &s_pinpad, ui_pinpad_full()); return; }
@@ -1661,39 +1746,78 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     }
     if (s_page == SETTINGS_LOCK_PIN) {
         back_header(fb, "锁屏密码");
-        row(fb, 266, "四位数字密码", !lock_pin_available() ? "暂不可用" : lock_pin_enabled() ? "已开启" : "已关闭", false);
-        if (!lock_pin_available()) ui_text_vc(fb, 342, 408, 24, "锁屏设置暂不可用", EPD_DRAW_ALIGN_CENTER, false);
-        else if (lock_pin_enabled()) {
-            row(fb, 406, "修改密码", "验证原密码", true);
-            row(fb, 512, "关闭密码", "验证原密码", true);
-        } else row(fb, 406, "开启密码", "设置四位密码", true);
-        if (s_notice[0]) ui_text_vc(fb, 342, 680, 23, s_notice, EPD_DRAW_ALIGN_CENTER, false);
-        ui_text_vc(fb, 342, 752, 21, "修改和关闭密码需验证原密码", EPD_DRAW_ALIGN_CENTER, false);
-        ui_nav_draw(fb, 3); return;
+        ios_card(fb, (EpdRect){36, 212, 612, 86}, SETTINGS_IOS_CARD_RADIUS);
+        settings_pair(fb, (EpdRect){62, 220, 560, 70}, 25, "四位数字密码", 21,
+                      !lock_pin_available() ? "暂不可用" : lock_pin_enabled() ? "已开启" : "已关闭");
+        if (lock_pin_available()) {
+            const bool enabled = lock_pin_enabled();
+            ios_card(fb, (EpdRect){36, 326, 612, enabled ? 172 : 86}, SETTINGS_IOS_CARD_RADIUS);
+            if (enabled) {
+                ui_text_box(fb, (EpdRect){62, 334, 510, 70}, 26, "修改密码", EPD_DRAW_ALIGN_LEFT, false);
+                ui_draw_icon(fb, 618, 369, 24, UI_ICON_CHEVRON_RIGHT, 0x70);
+                ios_divider(fb, 412, 62, 560);
+                ui_text_box(fb, (EpdRect){62, 420, 510, 70}, 26, "关闭密码", EPD_DRAW_ALIGN_LEFT, false);
+                ui_draw_icon(fb, 618, 455, 24, UI_ICON_CHEVRON_RIGHT, 0x70);
+            } else {
+                ui_text_box(fb, (EpdRect){62, 334, 510, 70}, 26, "开启密码", EPD_DRAW_ALIGN_LEFT, false);
+                ui_draw_icon(fb, 618, 369, 24, UI_ICON_CHEVRON_RIGHT, 0x70);
+            }
+            const int note_y = enabled ? 524 : 438;
+            ui_text_box(fb, (EpdRect){50, note_y, 584, 40}, 21,
+                        s_notice[0] ? s_notice : "修改或关闭需验证原密码", EPD_DRAW_ALIGN_LEFT, false);
+        }
+        ui_nav_draw(fb, 3);
+        return;
     }
     if (s_page == SETTINGS_PROFILE) {
         back_header(fb, "个人资料");
-        ui_text(fb, 42, 214, 21, "自定义名称与头像", EPD_DRAW_ALIGN_LEFT, false);
-        row(fb, 266, "设备名称", app_settings_device_name(), false);
-        row(fb, 366, "更换头像", app_settings_avatar_path()[0] ? "已选择图片" : "默认图标", true);
+        ios_card(fb, (EpdRect){36, 206, 612, 156}, 28);
+        const int ax = (UI_LOCK_WIDTH - 82) / 2, ay = 222;
+        if (s_avatar_ready) {
+            ui_wallpaper_draw_avatar(fb, s_avatar_pixels, (EpdRect){ax, ay, 82, 82}, 41);
+            if (app_settings_main_fast_refresh())
+                ui_image_bw_rect(fb, (EpdRect){ax, ay, 82, 82});
+            epd_draw_circle(ax + 41, ay + 41, 41, 0x90, fb);
+        } else {
+            ui_builtin_avatar_draw(fb, ax, ay, 82);
+        }
+        ui_text_box(fb, (EpdRect){62, 310, 560, 40}, 28, app_settings_device_name(), EPD_DRAW_ALIGN_CENTER, false);
+        ios_card(fb, (EpdRect){36, 392, 612, 172}, SETTINGS_IOS_CARD_RADIUS);
+        settings_pair(fb, (EpdRect){62, 398, 532, 74}, 25, "设备名称", 20, app_settings_device_name());
+        ui_draw_icon(fb, 618, 435, 24, UI_ICON_CHEVRON_RIGHT, 0x70);
+        ios_divider(fb, 478, 62, 560);
+        settings_pair(fb, (EpdRect){62, 484, 532, 74}, 25, "更换头像", 20,
+                      app_settings_avatar_path()[0] ? "自定义图片" : "默认图标");
+        ui_draw_icon(fb, 618, 521, 24, UI_ICON_CHEVRON_RIGHT, 0x70);
         ui_nav_draw(fb, 3);
         return;
     }
     if (s_page == SETTINGS_AVATAR) {
         back_header(fb, "选择头像");
-        section(fb, 232, "TF 卡 pictures 文件夹中的 JPG / PNG 图片");
-        row(fb, 270, "使用默认图标", app_settings_avatar_path()[0] ? "选择" : "当前  ✓", app_settings_avatar_path()[0] != 0);
-        if (!s_wallpaper_count) ui_text(fb, 52, 384, 23, "未找到图片，请放入 pictures 文件夹", EPD_DRAW_ALIGN_LEFT, false);
-        for (int i = 0; i < 7; ++i) {
-            int index = s_wallpaper_page * 7 + i;
-            if (index >= s_wallpaper_count) break;
-            EpdRect box = {36, 374 + i * 96, 612, 80};
-            bool active = !strcmp(s_wallpapers[index].path, app_settings_avatar_path());
-            settings_card(fb, box, 17, active ? 0xd0 : UI_GRAY_WHITE, 0x70);
-            char name[96]; snprintf(name, sizeof(name), "%s", s_wallpapers[index].name);
-            fit_value(name, 490);
-            ui_text_vc(fb, 60, box.y + 40, 24, name, EPD_DRAW_ALIGN_LEFT, false);
-            if (active) epd_fill_circle(611, box.y + 40, 7, UI_GRAY_BLACK, fb);
+        const bool is_default = !app_settings_avatar_path()[0];
+        ios_card(fb, (EpdRect){36, 206, 612, 84}, SETTINGS_IOS_CARD_RADIUS);
+        ui_text_box(fb, (EpdRect){62, 214, 490, 68}, 26, "使用默认图标", EPD_DRAW_ALIGN_LEFT, false);
+        if (is_default) ui_draw_icon(fb, 606, 248, 28, UI_ICON_CHECK, UI_GRAY_BLACK);
+        ios_section_label(fb, 316, "TF 卡 pictures 目录");
+        if (!s_wallpaper_count) {
+            ios_card(fb, (EpdRect){36, 354, 612, 96}, SETTINGS_IOS_CARD_RADIUS);
+            ui_text_box(fb, (EpdRect){62, 374, 560, 56}, 23, "未找到图片，请放入 pictures 目录", EPD_DRAW_ALIGN_CENTER, false);
+        } else {
+            int visible = s_wallpaper_count - s_wallpaper_page * 7;
+            if (visible > 7) visible = 7;
+            if (visible > 0) {
+                ios_card(fb, (EpdRect){36, 354, 612, visible * 90}, SETTINGS_IOS_CARD_RADIUS);
+                for (int i = 0; i < visible; ++i) {
+                    const int index = s_wallpaper_page * 7 + i;
+                    const int y = 354 + i * 90;
+                    const bool active = !strcmp(s_wallpapers[index].path, app_settings_avatar_path());
+                    if (i) ios_divider(fb, y, 62, 560);
+                    char name[96]; snprintf(name, sizeof(name), "%s", s_wallpapers[index].name);
+                    fit_value(name, 490);
+                    ui_text_box(fb, (EpdRect){62, y + 10, 504, 70}, 24, name, EPD_DRAW_ALIGN_LEFT, false);
+                    if (active) ui_draw_icon(fb, 606, y + 45, 28, UI_ICON_CHECK, UI_GRAY_BLACK);
+                }
+            }
         }
         ui_nav_draw(fb, 3);
         return;
@@ -1740,26 +1864,24 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
         return;
     }
     if (s_page == SETTINGS_TIME_EDIT) {
-        ui_nav_back(fb, 36, 79);
-        ui_text(fb, 36, 151, 47, "日期与时间", EPD_DRAW_ALIGN_LEFT, false);
-        ui_text_box(fb, (EpdRect){36, 216, 612, 40}, 23, "北京时间 · UTC+8", EPD_DRAW_ALIGN_LEFT, false);
-        ui_hairline(fb, 259, 36, 612, UI_GRAY_LIGHT);
-        static const char *const labels[] = {"年", "月", "日期", "时", "分"};
+        back_header(fb, "手动设置时间");
+        ios_section_label(fb, 206, "北京时间 · UTC+8");
+        ios_card(fb, (EpdRect){36, 246, 612, 390}, SETTINGS_IOS_CARD_RADIUS);
+        static const char *const labels[] = {"年", "月", "日", "时", "分"};
         int values[] = {s_year, s_month, s_day, s_hour, s_minute};
         for (int i = 0; i < 5; ++i) {
-            int x = 36 + i * 122;
-            ui_text_box(fb, (EpdRect){x,288,106,58}, 24, labels[i], EPD_DRAW_ALIGN_CENTER, false);
-            ui_draw_control_frame(fb, (EpdRect){x, 354, 106, 62}, 8, UI_GRAY_BLACK);
-            ui_text_vc(fb, x + 53, 385, 30, "+", EPD_DRAW_ALIGN_CENTER, false);
+            int x = 52 + i * 118;
+            ui_text_box(fb, (EpdRect){x, 268, 108, 44}, 22, labels[i], EPD_DRAW_ALIGN_CENTER, false);
+            ios_card(fb, (EpdRect){x, 326, 108, 64}, 16);
+            ui_text_vc(fb, x + 54, 358, 30, "+", EPD_DRAW_ALIGN_CENTER, false);
             char value[8]; snprintf(value, sizeof(value), i == 0 ? "%04d" : "%02d", values[i]);
-            ui_text_box(fb, (EpdRect){x,428,106,92}, 34, value, EPD_DRAW_ALIGN_CENTER, false);
-            ui_draw_control_frame(fb, (EpdRect){x, 535, 106, 62}, 8, UI_GRAY_BLACK);
-            ui_text_vc(fb, x + 53, 566, 30, "−", EPD_DRAW_ALIGN_CENTER, false);
+            ui_text_box(fb, (EpdRect){x, 408, 108, 86}, 34, value, EPD_DRAW_ALIGN_CENTER, false);
+            ios_card(fb, (EpdRect){x, 512, 108, 64}, 16);
+            ui_text_vc(fb, x + 54, 544, 30, "−", EPD_DRAW_ALIGN_CENTER, false);
         }
-        ui_text_box(fb, (EpdRect){36, 649, 612, 40}, 23, "点上方 + 或下方 − 调整数字", EPD_DRAW_ALIGN_LEFT, false);
-        ui_draw_button(fb, (EpdRect){36, 767, 612, 78}, "保存时间", false);
-        ui_draw_button(fb, (EpdRect){36, 874, 612, 78}, "取消", false);
-        if (s_notice[0]) ui_text_box(fb, (EpdRect){36, 996, 612, 40}, 22, s_notice, EPD_DRAW_ALIGN_LEFT, false);
+        ios_pill_button(fb, (EpdRect){36, 680, 612, 78}, "保存时间", true);
+        ios_pill_button(fb, (EpdRect){36, 782, 612, 78}, "取消", false);
+        if (s_notice[0]) ui_text_box(fb, (EpdRect){50, 892, 584, 44}, 22, s_notice, EPD_DRAW_ALIGN_LEFT, false);
         return;
     }
     if (s_page == SETTINGS_WIFI) {
@@ -1775,25 +1897,29 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
         network_status_t network;
         network_service_get_status(&network);
         back_header(fb, "移动网络");
-        section(fb, 232, "移动数据");
+        ios_section_label(fb, 206, "移动数据");
         if (network.cellular_capable) {
             setting_toggle(fb, NETWORK_TOGGLE_Y, "4G 移动网络", settings_cellular_status(&network),
                            network.cellular_enabled);
-            section(fb, NETWORK_ROUTE_SECTION_Y, "业务联网方式");
-            row(fb, NETWORK_ROUTE_ROW_Y, "日期、天气、OTA", network_route_name(network.route), false);
-            char detail[96];
-            char signal[12];
-            if (network.cellular_signal == 99) snprintf(signal, sizeof(signal), ui_tr("未知"));
+            ios_section_label(fb, NETWORK_ROUTE_SECTION_Y, "联网方式");
+            ios_card(fb, (EpdRect){36, NETWORK_ROUTE_ROW_Y, 612, 2 * NETWORK_ROW_H}, SETTINGS_IOS_CARD_RADIUS);
+            settings_pair(fb, (EpdRect){62, NETWORK_ROUTE_ROW_Y + 6, 532, NETWORK_ROW_H - 12},
+                          25, "网络通道", 20, network_route_name(network.route));
+            ui_draw_icon(fb, 618, NETWORK_ROUTE_ROW_Y + NETWORK_ROW_H / 2, 24, UI_ICON_CHEVRON_RIGHT, 0x70);
+            ios_divider(fb, NETWORK_ROUTE_ROW_Y + NETWORK_ROW_H, 62, 560);
+            char signal[16];
+            if (network.cellular_signal == 99) snprintf(signal, sizeof(signal), "%s", ui_tr("未知"));
             else snprintf(signal, sizeof(signal), "%d/31", network.cellular_signal);
-            snprintf(detail, sizeof(detail), ui_tr("4G：%s · 信号 %s"), ui_tr(settings_cellular_status(&network)), signal);
-            ui_text_box(fb, (EpdRect){48, 602, 588, 40}, 21, detail, EPD_DRAW_ALIGN_LEFT, false);
-            ui_text_box(fb, (EpdRect){48, 648, 588, 40}, 21, s_network_notice ? s_network_notice :
-                    "移动网络使用内置 SIM 卡；联网方式单独选择。", EPD_DRAW_ALIGN_LEFT, false);
+            settings_pair(fb, (EpdRect){62, NETWORK_ROUTE_ROW_Y + NETWORK_ROW_H + 6, 560, NETWORK_ROW_H - 12},
+                          25, "信号强度", 20, signal);
+            if (s_network_notice)
+                ui_text_box(fb, (EpdRect){50, NETWORK_ROUTE_ROW_Y + 2 * NETWORK_ROW_H + 24, 584, 44},
+                            21, s_network_notice, EPD_DRAW_ALIGN_LEFT, false);
         } else {
-            ui_text_box(fb, (EpdRect){48, 340, 588, 40}, 21, network.cellular_capability_known
-                    ? "当前硬件未检测到移动网络模块。"
-                    : "正在检测移动网络硬件，请稍候。",
-                    EPD_DRAW_ALIGN_LEFT, false);
+            ios_card(fb, (EpdRect){36, NETWORK_TOGGLE_Y, 612, 112}, SETTINGS_IOS_CARD_RADIUS);
+            ui_text_box(fb, (EpdRect){62, NETWORK_TOGGLE_Y + 28, 560, 56}, 23,
+                        network.cellular_capability_known ? "未检测到 4G 模块" : "正在检测 4G 模块…",
+                        EPD_DRAW_ALIGN_CENTER, false);
         }
         ui_nav_draw(fb, 3);
         return;
@@ -1801,89 +1927,110 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     if (s_page == SETTINGS_SYSTEM_FONT) {
         back_header(fb, "系统字体");
         system_font_layout_t l = system_font_layout();
-        settings_card(fb,l.size,22,UI_GRAY_WHITE,0x70);
-        char size[16]; snprintf(size,sizeof(size),"%u%%",app_settings_system_font_size());
+        ios_card(fb, l.size, SETTINGS_IOS_CARD_RADIUS);
+        char size[16]; snprintf(size, sizeof(size), "%u%%", app_settings_system_font_size());
         if (settings_stacked()) {
-            ui_text_vc(fb,60,247,27,"系统字号",EPD_DRAW_ALIGN_LEFT,false);
-            ui_text_vc(fb,589,247,27,size,EPD_DRAW_ALIGN_RIGHT,false);
-            ui_text_vc(fb,60,328,18,"轻点切换，最大 200%",EPD_DRAW_ALIGN_LEFT,false);
+            ui_text_vc(fb, 62, 247, 27, "系统字号", EPD_DRAW_ALIGN_LEFT, false);
+            ui_text_vc(fb, 586, 247, 27, size, EPD_DRAW_ALIGN_RIGHT, false);
+            ui_text_vc(fb, 62, 328, 19, "点按切换（上限 200%）", EPD_DRAW_ALIGN_LEFT, false);
         } else {
-            ui_text_vc(fb,58,227,25,"系统字号",EPD_DRAW_ALIGN_LEFT,false);
-            ui_text_vc(fb,58,269,18,"轻点切换，最大 200%",EPD_DRAW_ALIGN_LEFT,false);
-            ui_text_vc(fb,589,247,26,size,EPD_DRAW_ALIGN_RIGHT,false);
+            ui_text_vc(fb, 62, 227, 25, "系统字号", EPD_DRAW_ALIGN_LEFT, false);
+            ui_text_vc(fb, 62, 269, 19, "点按切换（上限 200%）", EPD_DRAW_ALIGN_LEFT, false);
+            ui_text_vc(fb, 586, 247, 26, size, EPD_DRAW_ALIGN_RIGHT, false);
         }
-        ui_draw_icon(fb,619,247,28,UI_ICON_ROTATE_CW,0x38);
-        section(fb,l.preview_title,"效果预览");
-        settings_card(fb,l.preview,22,UI_GRAY_WHITE,0x70);
-        draw_system_font_sample(fb,l.preview);
-        section(fb,l.font_title,"选择字体");
-        ui_text_fixed_vc(fb,648,l.font_title+12,22,"下载推荐字体",EPD_DRAW_ALIGN_RIGHT,false);
+        ui_draw_icon(fb, 618, 247, 26, UI_ICON_ROTATE_CW, 0x40);
+        ios_section_label(fb, l.preview_title, "效果预览");
+        ios_card(fb, l.preview, SETTINGS_IOS_CARD_RADIUS);
+        draw_system_font_sample(fb, l.preview);
+        ios_section_label(fb, l.font_title, "选择字体");
+        ui_text_fixed_vc(fb, 636, l.font_title + 16, 21, "下载推荐字体", EPD_DRAW_ALIGN_RIGHT, false);
         const char *selected = app_settings_system_font_path();
-        int count = ttf_font_count(), first = s_font_page*l.slots;
-        for (int slot=0;slot<l.slots && first+slot<=count;++slot) {
-            int index=first+slot;
-            const ttf_font_item_t *item=index?ttf_font_item(index-1):NULL;
-            bool active=item?!strcmp(selected,item->path):!selected[0];
-            EpdRect box=system_font_item_rect(slot);
-            settings_card(fb,box,20,active?0xe0:UI_GRAY_WHITE,0x70);
+        int count = ttf_font_count(), first = s_font_page * l.slots;
+        for (int slot = 0; slot < l.slots && first + slot <= count; ++slot) {
+            int index = first + slot;
+            const ttf_font_item_t *item = index ? ttf_font_item(index - 1) : NULL;
+            bool active = item ? !strcmp(selected, item->path) : !selected[0];
+            EpdRect box = system_font_item_rect(slot);
+            ios_card(fb, box, 22);
             char label[TTF_FONT_NAME_MAX];
-            snprintf(label,sizeof(label),"%s",item?ui_tr(system_font_label(item->path)):ui_tr("思源黑体（内建）"));
-            settings_fit_text(label,26,box.width-100);
-            ui_text_vc(fb,60,box.y+box.height/2,26,label,EPD_DRAW_ALIGN_LEFT,false);
-            if (active) epd_fill_circle(613,box.y+box.height/2,6,UI_GRAY_BLACK,fb);
+            snprintf(label, sizeof(label), "%s", item ? ui_tr(system_font_label(item->path)) : ui_tr("思源黑体（内建）"));
+            settings_fit_text(label, 26, box.width - 104);
+            ui_text_vc(fb, 62, box.y + box.height / 2, 26, label, EPD_DRAW_ALIGN_LEFT, false);
+            if (active) ui_draw_icon(fb, 608, box.y + box.height / 2, 28, UI_ICON_CHECK, UI_GRAY_BLACK);
         }
-        char pages[24];snprintf(pages,sizeof(pages),"%d / %d",s_font_page+1,(count+l.slots)/l.slots);
-        ui_text_fixed_vc(fb,648,1080,18,pages,EPD_DRAW_ALIGN_RIGHT,false);
-        if (s_notice[0]) ui_text_fixed_vc(fb,42,1080,18,s_notice,EPD_DRAW_ALIGN_LEFT,false);
-        ui_nav_draw(fb,3);
+        char pages[24]; snprintf(pages, sizeof(pages), "%d / %d", s_font_page + 1, (count + l.slots) / l.slots);
+        ui_text_fixed_vc(fb, 636, 1080, 18, pages, EPD_DRAW_ALIGN_RIGHT, false);
+        if (s_notice[0]) ui_text_fixed_vc(fb, 50, 1080, 18, s_notice, EPD_DRAW_ALIGN_LEFT, false);
+        ui_nav_draw(fb, 3);
         if (s_font_sync_confirm) draw_system_font_sync(fb);
         return;
     }
     if (s_page == SETTINGS_SYSTEM_SIZE) {
         back_header(fb, "系统字号");
-        section(fb, 248, "界面文字大小");
+        ios_section_label(fb, 212, "界面文字大小");
         for (int i = 0; i < 11; ++i) {
             int value = 100 + i * 10;
-            EpdRect box = {36 + (i % 2) * 316, 298 + (i / 2) * 122, 296, 102};
+            EpdRect box = {36 + (i % 2) * 316, 260 + (i / 2) * 116, 296, 98};
             bool active = app_settings_system_font_size() == value;
-            settings_card(fb, box, 20, active ? 0xd0 : UI_GRAY_WHITE, 0x70);
-            char label[48]; snprintf(label, sizeof(label), "%d%%", value);
-            ui_text_vc(fb, box.x + 24, box.y + 51, 29, label, EPD_DRAW_ALIGN_LEFT, false);
-            if (active) epd_fill_circle(box.x + box.width - 25, box.y + 51, 8, UI_GRAY_BLACK, fb);
+            ios_card(fb, box, 22);
+            char label[16]; snprintf(label, sizeof(label), "%d%%", value);
+            ui_text_vc(fb, box.x + 26, box.y + 49, 28, label, EPD_DRAW_ALIGN_LEFT, false);
+            if (active) ui_draw_icon(fb, box.x + box.width - 34, box.y + 49, 26, UI_ICON_CHECK, UI_GRAY_BLACK);
         }
         ui_nav_draw(fb, 3);
         return;
     }
     if (s_page == SETTINGS_MAIN_REFRESH) {
         back_header(fb, "主页刷新模式");
-        section(fb, 248, "首页 · 书架 · 文件管理 · 设置");
-        const char* names[] = {"普通", "水波纹"};
-        const char* details[] = {"保留灰阶层次，兼顾画面清晰度", "以水波纹切换页面，保留灰阶"};
+        ios_section_label(fb, 212, "切换动效");
+        const char *names[] = {"普通", "水波纹"};
+        const char *details[] = {"灰阶直刷，画面干净", "波动切页，顺滑过渡"};
+        ios_card(fb, (EpdRect){36, 250, 612, MAIN_REFRESH_CHOICE_COUNT * 112}, SETTINGS_IOS_CARD_RADIUS);
         for (int i = 0; i < MAIN_REFRESH_CHOICE_COUNT; ++i) {
-            const EpdRect box = {36, 298 + i * 158, 612, 132};
+            const int y = 250 + i * 112;
             const bool active = app_settings_main_refresh_mode() == s_main_refresh_choices[i];
-            settings_card(fb, box, 22, active ? 0xd0 : UI_GRAY_WHITE, 0x58);
-            ui_text_vc(fb, 64, box.y + 38, 30, names[i], EPD_DRAW_ALIGN_LEFT, false);
-            ui_text_box(fb, (EpdRect){64,box.y+62,556,54}, 22, details[i], EPD_DRAW_ALIGN_LEFT, false);
-            if (active) epd_fill_circle(607, box.y + 38, 8, UI_GRAY_BLACK, fb);
+            if (i) ios_divider(fb, y, 62, 560);
+            ui_text_box(fb, (EpdRect){62, y + 16, 490, 44}, 29, names[i], EPD_DRAW_ALIGN_LEFT, false);
+            ui_text_box(fb, (EpdRect){62, y + 62, 490, 38}, 21, details[i], EPD_DRAW_ALIGN_LEFT, false);
+            if (active) ui_draw_icon(fb, 606, y + 56, 28, UI_ICON_CHECK, UI_GRAY_BLACK);
         }
         ui_nav_draw(fb, 3);
         return;
     }
     if (s_page == SETTINGS_SYSTEM_CONTRAST) {
         back_header(fb, "系统对比度");
-        section(fb, 248, "调整系统界面的灰阶层次与清晰度");
         static const char *const names[] = {"柔和", "标准", "清晰", "鲜明", "高对比"};
-        for (int i = 0; i < 5; ++i) {
-            int value = 100 + i * 10;
-            EpdRect box = {36, 298 + i * 116, 612, 90};
-            bool active = app_settings_system_contrast() == value;
-            settings_card(fb, box, 20, active ? 0xd0 : UI_GRAY_WHITE, 0x70);
-            ui_text_vc(fb, 64, box.y + 45, 28, names[i], EPD_DRAW_ALIGN_LEFT, false);
-            char shown[16]; snprintf(shown, sizeof(shown), "%d%%", value);
-            ui_text_vc(fb, 570, box.y + 45, 22, shown, EPD_DRAW_ALIGN_RIGHT, false);
-            if (active) epd_fill_circle(605, box.y + 45, 8, UI_GRAY_BLACK, fb);
+        const int current = app_settings_system_contrast();
+        int active_idx = (current - 100) / 10;
+        if (active_idx < 0) active_idx = 0;
+        if (active_idx > 4) active_idx = 4;
+
+        // 顶部实时灰阶与样文观感预览卡。/ Top live grayscale ramp & typography preview card.
+        ios_card(fb, (EpdRect){36, 204, 612, 196}, SETTINGS_IOS_CARD_RADIUS);
+        ui_text_box(fb, (EpdRect){62, 220, 310, 40}, 20, "实时观感预览", EPD_DRAW_ALIGN_LEFT, false);
+        char active_label[48];
+        snprintf(active_label, sizeof(active_label), "%s · %d%%", ui_tr(names[active_idx]), current);
+        ui_text_box(fb, (EpdRect){380, 220, 242, 40}, 21, active_label, EPD_DRAW_ALIGN_RIGHT, false);
+        ui_text_box(fb, (EpdRect){62, 268, 560, 50}, 27, "纸墨之间，字句清晰如初。", EPD_DRAW_ALIGN_LEFT, false);
+        for (int s = 0; s < 8; ++s) {
+            const uint8_t raw = (uint8_t)(s * 36);
+            ui_fill_rect_fast((EpdRect){62 + s * 70, 336, 70, 30}, ui_contrast_gray(raw), fb);
         }
+        ui_draw_round_rect_raw(fb, (EpdRect){62, 336, 560, 30}, 8, 0xA0);
+
+        ios_section_label(fb, 424, "对比度档位");
+        ios_card(fb, (EpdRect){36, 462, 612, 5 * 84}, SETTINGS_IOS_CARD_RADIUS);
+        for (int i = 0; i < 5; ++i) {
+            const int value = 100 + i * 10;
+            const int y = 462 + i * 84;
+            const bool active = current == value;
+            if (i) ios_divider(fb, y, 62, 560);
+            ui_text_box(fb, (EpdRect){62, y + 10, 320, 64}, 27, names[i], EPD_DRAW_ALIGN_LEFT, false);
+            char shown[16]; snprintf(shown, sizeof(shown), "%d%%", value);
+            ui_text_box(fb, (EpdRect){400, y + 10, 174, 64}, 22, shown, EPD_DRAW_ALIGN_RIGHT, false);
+            if (active) ui_draw_icon(fb, 606, y + 42, 28, UI_ICON_CHECK, UI_GRAY_BLACK);
+        }
+        ui_text_box(fb, (EpdRect){50, 902, 584, 44}, 21, "调整系统界面的灰阶层次与清晰度", EPD_DRAW_ALIGN_LEFT, false);
         ui_nav_draw(fb, 3);
         return;
     }
@@ -1906,58 +2053,66 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
             if (gmtime_r(&local, &tm)) snprintf(shown, sizeof(shown), "%04d-%02d-%02d  %02d:%02d",
                 tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min);
         }
-        section(fb, 253, "当前时间 · 北京时间");
-        row(fb, TIME_ROW_CURRENT_Y, shown, "", false);
-        row(fb, TIME_ROW_AUTO_Y, "自动对时", app_settings_auto_time_sync() ? "开启" : "关闭", true);
-        row(fb, TIME_ROW_WIFI_Y, "通过网络对时", "立即同步", true);
-        row(fb, TIME_ROW_MANUAL_Y, "手动设置", "编辑", true);
+        ios_card(fb, (EpdRect){36, 206, 612, 124}, SETTINGS_IOS_CARD_RADIUS);
+        ui_text_box(fb, (EpdRect){62, 222, 560, 34}, 20, "当前时间 · 北京时间", EPD_DRAW_ALIGN_LEFT, false);
+        ui_text_box(fb, (EpdRect){62, 260, 560, 56}, 36, shown, EPD_DRAW_ALIGN_LEFT, false);
+
+        ios_section_label(fb, 358, "校准与设置");
+        ios_card(fb, (EpdRect){36, TIME_ROW_AUTO_Y, 612, 3 * TIME_ROW_HIT_H}, SETTINGS_IOS_CARD_RADIUS);
+        ui_text_box(fb, (EpdRect){62, TIME_ROW_AUTO_Y + 8, 468, TIME_ROW_HIT_H - 16},
+                    25, "自动对时", EPD_DRAW_ALIGN_LEFT, false);
+        ios_toggle_track(fb, (EpdRect){546, TIME_ROW_AUTO_Y + (TIME_ROW_HIT_H - 44) / 2, 76, 44},
+                         app_settings_auto_time_sync());
+        ios_divider(fb, TIME_ROW_WIFI_Y, 62, 560);
+        settings_pair(fb, (EpdRect){62, TIME_ROW_WIFI_Y + 6, 532, TIME_ROW_HIT_H - 12},
+                      25, "立即网络对时", 20, s_sync_pending || s_sync_waiting ? "同步中…" : "同步");
+        ui_draw_icon(fb, 618, TIME_ROW_WIFI_Y + TIME_ROW_HIT_H / 2, 24, UI_ICON_CHEVRON_RIGHT, 0x70);
+        ios_divider(fb, TIME_ROW_MANUAL_Y, 62, 560);
+        settings_pair(fb, (EpdRect){62, TIME_ROW_MANUAL_Y + 6, 532, TIME_ROW_HIT_H - 12},
+                      25, "手动设置", 20, "编辑");
+        ui_draw_icon(fb, 618, TIME_ROW_MANUAL_Y + TIME_ROW_HIT_H / 2, 24, UI_ICON_CHEVRON_RIGHT, 0x70);
+
         char line[96];
         time_last_sync_text(line, sizeof(line));
-        ui_text_box(fb, (EpdRect){54, TIME_LAST_LINE_Y, 576, 40}, 21, line, EPD_DRAW_ALIGN_LEFT, false);
-        time_auto_hint(line, sizeof(line));
-        ui_text_box(fb, (EpdRect){54, TIME_HINT_LINE_Y, 576, 40}, 21, line, EPD_DRAW_ALIGN_LEFT, false);
-        ui_text_box(fb, (EpdRect){54, TIME_ADVICE_LINE_Y, 576, 40}, 21, "长时间离线可能产生误差，建议定期重新对时。", EPD_DRAW_ALIGN_LEFT, false);
-        if (s_sync_pending || s_sync_waiting || s_notice[0])
-            ui_text_box(fb, (EpdRect){54, TIME_NOTICE_LINE_Y, 576, 40}, 22, s_sync_pending || s_sync_waiting ? "正在获取网络时间…" : s_notice,
-                    EPD_DRAW_ALIGN_LEFT, false);
+        ui_text_box(fb, (EpdRect){50, TIME_LAST_LINE_Y, 584, 38}, 21, line, EPD_DRAW_ALIGN_LEFT, false);
+        if (s_notice[0])
+            ui_text_box(fb, (EpdRect){50, TIME_NOTICE_LINE_Y, 584, 40}, 22, s_notice, EPD_DRAW_ALIGN_LEFT, false);
         ui_nav_draw(fb, 3);
         return;
     }
     if (s_page == SETTINGS_AUTO_LOCK) {
         back_header(fb, "自动休眠锁屏");
-        section(fb, 228, "无操作后自动锁屏");
+        ios_section_label(fb, 212, "无操作自动锁屏");
         const char *labels[] = {"1 分钟", "5 分钟", "10 分钟", "关闭"};
         const uint8_t values[] = {1, 5, 10, 0};
+        ios_card(fb, (EpdRect){36, 250, 612, 4 * 86}, SETTINGS_IOS_CARD_RADIUS);
         for (int i = 0; i < 4; ++i) {
-            EpdRect box = {36, 272 + i * 112, 612, 92};
-            bool active = app_settings_auto_lock_minutes() == values[i];
-            settings_card(fb, box, 20, active ? 0xd0 : UI_GRAY_WHITE, 0x70);
-            ui_text_vc(fb, 64, box.y + box.height / 2, 30, labels[i], EPD_DRAW_ALIGN_LEFT, false);
-            if (active) epd_fill_circle(609, box.y + box.height / 2, 8, UI_GRAY_BLACK, fb);
+            const int y = 250 + i * 86;
+            const bool active = app_settings_auto_lock_minutes() == values[i];
+            if (i) ios_divider(fb, y, 62, 560);
+            ui_text_box(fb, (EpdRect){62, y + 10, 490, 66}, 27, labels[i], EPD_DRAW_ALIGN_LEFT, false);
+            if (active) ui_draw_icon(fb, 606, y + 43, 28, UI_ICON_CHECK, UI_GRAY_BLACK);
         }
-        ui_text_box(fb, (EpdRect){48, 760, 588, 40}, 23, "操作后重新计时，传输和升级期间暂停", EPD_DRAW_ALIGN_LEFT, false);
-        ui_text_box(fb, (EpdRect){48, 810, 588, 40}, 23, "待机方式可选仅浅睡、定时关机或立即关机", EPD_DRAW_ALIGN_LEFT, false);
+        ui_text_box(fb, (EpdRect){50, 618, 584, 40}, 21, "传输与升级期间暂停计时", EPD_DRAW_ALIGN_LEFT, false);
         ui_nav_draw(fb, 3);
         return;
     }
     if (s_page == SETTINGS_GESTURES) { draw_gestures(fb); return; }
     if (s_page == SETTINGS_HAPTIC) {
         back_header(fb, "触摸震动");
-        section(fb, 228, "单指按下时短震一次");
-        setting_toggle(fb, 272, "触摸震动", "点击屏幕时震一下", app_settings_touch_haptics());
-        section(fb, 438, "震动强度");
+        setting_toggle(fb, 212, "触摸震动", "点按时短震反馈", app_settings_touch_haptics());
+        ios_section_label(fb, 362, "震动强度");
         const char *labels[] = {"弱", "中", "强"};
-        const char *details[] = {"最轻，默认", "适中", "最明显"};
+        const char *details[] = {"轻柔", "适中", "明显"};
+        ios_card(fb, (EpdRect){36, 400, 612, 3 * 86}, SETTINGS_IOS_CARD_RADIUS);
         for (int i = 0; i < 3; ++i) {
-            EpdRect box = {36, 482 + i * 112, 612, 92};
-            bool active = app_settings_haptic_intensity() == (uint8_t)i;
-            settings_card(fb, box, 20, active ? 0xd0 : UI_GRAY_WHITE, 0x70);
-            ui_text_box(fb, (EpdRect){64,box.y+8,208,76}, 30, labels[i], EPD_DRAW_ALIGN_LEFT, false);
-            ui_text_box(fb, (EpdRect){288,box.y+8,295,76}, 21, details[i], EPD_DRAW_ALIGN_LEFT, false);
-            if (active) epd_fill_circle(609, box.y + box.height / 2, 8, UI_GRAY_BLACK, fb);
+            const int y = 400 + i * 86;
+            const bool active = app_settings_haptic_intensity() == (uint8_t)i;
+            if (i) ios_divider(fb, y, 62, 560);
+            ui_text_box(fb, (EpdRect){62, y + 10, 200, 66}, 27, labels[i], EPD_DRAW_ALIGN_LEFT, false);
+            ui_text_box(fb, (EpdRect){280, y + 10, 290, 66}, 21, details[i], EPD_DRAW_ALIGN_RIGHT, false);
+            if (active) ui_draw_icon(fb, 606, y + 43, 28, UI_ICON_CHECK, UI_GRAY_BLACK);
         }
-        ui_text_box(fb, (EpdRect){48, 830, 588, 40}, 23, "选中后立即震一下，可反复比较", EPD_DRAW_ALIGN_LEFT, false);
-        ui_text_box(fb, (EpdRect){48, 880, 588, 40}, 23, "关闭后不再震，档位仍保留", EPD_DRAW_ALIGN_LEFT, false);
         ui_nav_draw(fb, 3);
         return;
     }
@@ -1966,26 +2121,46 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     if (s_page == SETTINGS_POWER_LOG) { power_log_render(fb); return; }
     if (s_page == SETTINGS_POWER_SLEEP) {
         back_header(fb, "待机方式");
-        section(fb, 248, "选择锁屏后的待机方式");
-        bool timed = app_settings_shutdown_minutes() != 0;
+        ios_section_label(fb, 212, "锁屏后电源策略");
+        const bool timed = app_settings_shutdown_minutes() != 0;
         const char *labels[] = {"彻底关机", "仅浅睡", "浅睡后关机"};
-        const char *details[] = {"锁屏即彻底断电；画面保留，长按电源键约 1 秒开机",
-                                 "锁屏画面保留；不断电，按键返回关机前页面",
-                                 "锁屏后开始计时；提前唤醒取消本轮计时"};
+        const char *details[] = {"锁屏即断电，长按电源键开机",
+                                 "低功耗待机，短按快速唤醒",
+                                 "超时自动断电，提前唤醒重置"};
+        const int card_h = 2 * 112 + (timed ? 196 : 112);
+        ios_card(fb, (EpdRect){36, 250, 612, card_h}, SETTINGS_IOS_CARD_RADIUS);
         for (int i = 0; i < 3; ++i) {
-            EpdRect box = standby_mode_rect((unsigned)i, timed);
-            bool active = i == 2 ? timed :
+            const EpdRect box = standby_mode_rect((unsigned)i, timed);
+            const bool active = i == 2 ? timed :
                 app_settings_shutdown_style() == (app_shutdown_style_t)(APP_SHUTDOWN_STAGED + i);
-            settings_card(fb, box, 22, active ? 0xd0 : UI_GRAY_WHITE, 0x70);
-            ui_text_box(fb, (EpdRect){64,box.y+12,526,50}, 29, labels[i], EPD_DRAW_ALIGN_LEFT, false);
-            ui_text_box(fb, (EpdRect){64,box.y+74,556,46}, 20, details[i], EPD_DRAW_ALIGN_LEFT, false);
-            if (active) epd_fill_circle(609, box.y + 66, 8, UI_GRAY_BLACK, fb);
+            if (i) ios_divider(fb, box.y, 62, 560);
+            ui_text_box(fb, (EpdRect){62, box.y + 16, 490, 44}, 29, labels[i], EPD_DRAW_ALIGN_LEFT, false);
+            ui_text_box(fb, (EpdRect){62, box.y + 62, 490, 38}, 20, details[i], EPD_DRAW_ALIGN_LEFT, false);
+            if (active) ui_draw_icon(fb, 606, box.y + 56, 28, UI_ICON_CHECK, UI_GRAY_BLACK);
         }
         if (timed) {
+            const EpdRect seg_track = {60, 582, 564, 60};
+            ui_fill_round_rect_raw(fb, seg_track, 18, SETTINGS_IOS_TRACK_FILL);
+            ui_draw_round_rect_raw(fb, seg_track, 18, SETTINGS_IOS_TRACK_EDGE);
             const char *durations[] = {"10 分钟", "30 分钟", "60 分钟"};
+            int seg_px = ui_text_effective_px(23);
             for (unsigned i = 0; i < 3; ++i) {
-                bool active = app_settings_shutdown_style() == (app_shutdown_style_t)(APP_SHUTDOWN_LIGHT_10 + i);
-                ui_draw_button(fb, standby_duration_rect(i), durations[i], active);
+                int fit = ui_text_fit_px(seg_px, 168, 42, durations[i]);
+                if (fit > 0 && fit < seg_px) seg_px = fit;
+            }
+            for (unsigned i = 0; i < 3; ++i) {
+                const EpdRect r = standby_duration_rect(i);
+                const bool active = app_settings_shutdown_style() == (app_shutdown_style_t)(APP_SHUTDOWN_LIGHT_10 + i);
+                if (active) {
+                    ui_fill_round_rect_raw(fb, r, 14, UI_GRAY_WHITE);
+                    ui_draw_round_rect_raw(fb, r, 14, 0x20);
+                    ui_draw_round_rect_raw(fb, ui_inset_rect(r, 1), 13, 0x40);
+                    ui_text_title_bold_vc(fb, r.x + r.width / 2, r.y + r.height / 2, seg_px, durations[i],
+                                          NULL, EPD_DRAW_ALIGN_CENTER);
+                } else {
+                    ui_text_title_ink_vc(fb, r.x + r.width / 2, r.y + r.height / 2, seg_px, durations[i],
+                                         NULL, EPD_DRAW_ALIGN_CENTER, 5, SETTINGS_IOS_TRACK_FILL >> 4);
+                }
             }
         }
         ui_nav_draw(fb, 3);
@@ -2002,61 +2177,55 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     }
     if (s_page == SETTINGS_UPGRADE) {
         back_header(fb, "系统升级");
-        settings_card(fb, (EpdRect){36, 202, 612, 120}, 22, UI_GRAY_WHITE, 0x70);
-        ui_text_box(fb, (EpdRect){60, 224, 564, 40}, 22, "当前版本", EPD_DRAW_ALIGN_LEFT, false);
-        ui_text(fb, 60, 264, 29, esp_app_get_description()->version, EPD_DRAW_ALIGN_LEFT, false);
+        ios_card(fb, (EpdRect){36, 204, 612, 114}, SETTINGS_IOS_CARD_RADIUS);
+        settings_pair(fb, (EpdRect){62, 224, 560, 74}, 25, "当前版本", 26, esp_app_get_description()->version);
         if (s_upgrade_confirm) {
-            settings_card(fb, (EpdRect){36, 356, 612, s_upgrade_online ? 574 : 344}, 22, UI_GRAY_WHITE, 0x70);
-            ui_text_fixed(fb, 60, 383, 31, s_upgrade_online ? "发现新版本" : "确认 TF 卡升级", EPD_DRAW_ALIGN_LEFT, false);
-            ui_text_fixed(fb, 60, 447, 28, s_upgrade_online ? s_update.release.version : s_local_update.candidate_version,
+            ios_card(fb, (EpdRect){36, 356, 612, s_upgrade_online ? 574 : 344}, SETTINGS_IOS_CARD_RADIUS);
+            ui_text_fixed(fb, 60, 383, 30, s_upgrade_online ? "发现新版本" : "确认 TF 卡升级", EPD_DRAW_ALIGN_LEFT, false);
+            ui_text_fixed(fb, 60, 447, 27, s_upgrade_online ? s_update.release.version : s_local_update.candidate_version,
                     EPD_DRAW_ALIGN_LEFT, false);
             if (s_upgrade_online) {
-                ui_text_fixed(fb, 60, 494, 26, "本次更新", EPD_DRAW_ALIGN_LEFT, false);
+                ui_text_fixed(fb, 60, 494, 24, "更新内容", EPD_DRAW_ALIGN_LEFT, false);
                 draw_upgrade_notes(fb);
             }
-            ui_text_fixed(fb, 60, s_upgrade_online ? 770 : 513, 24, "升级期间请保持供电", EPD_DRAW_ALIGN_LEFT, false);
-            ui_text_fixed(fb, 60, s_upgrade_online ? 806 : 560, 23, "设置、阅读记录与 TF 卡文件保留", EPD_DRAW_ALIGN_LEFT, false);
-            ui_draw_button(fb, upgrade_confirm_button(s_upgrade_online, false), s_upgrade_online ? "稍后" : "取消", false);
-            ui_draw_button(fb, upgrade_confirm_button(s_upgrade_online, true), s_upgrade_online ? "开始更新" : "确认升级", true);
+            ui_text_fixed(fb, 60, s_upgrade_online ? 778 : 532, 22, "升级期间保持供电，数据保留", EPD_DRAW_ALIGN_LEFT, false);
+            ios_pill_button(fb, upgrade_confirm_button(s_upgrade_online, false), s_upgrade_online ? "稍后" : "取消", false);
+            ios_pill_button(fb, upgrade_confirm_button(s_upgrade_online, true), s_upgrade_online ? "开始更新" : "确认升级", true);
         } else {
-            settings_card(fb, (EpdRect){36, 356, 612, 278}, 22, UI_GRAY_WHITE, 0x70);
-            ui_text(fb, 60, 383, 29, "联网 OTA", EPD_DRAW_ALIGN_LEFT, false);
+            ios_card(fb, (EpdRect){36, 352, 612, 282}, SETTINGS_IOS_CARD_RADIUS);
+            ui_text_box(fb, (EpdRect){62, 376, 560, 44}, 28, "联网升级", EPD_DRAW_ALIGN_LEFT, false);
             char detail[96];
-            snprintf(detail, sizeof(detail), "%s", s_update.message[0] ? s_update.message : ui_tr("连接网络，检查官网发布的新版本"));
+            snprintf(detail, sizeof(detail), "%s", s_update.message[0] ? s_update.message : ui_tr("检查官网新版本"));
             fit_value(detail, 540);
-            ui_text_box(fb, (EpdRect){60, 436, 564, 40}, 21, detail, EPD_DRAW_ALIGN_LEFT, false);
+            ui_text_box(fb, (EpdRect){62, 428, 560, 38}, 21, detail, EPD_DRAW_ALIGN_LEFT, false);
             if (s_update.state == PICO_UPDATE_AVAILABLE)
-                ui_text(fb, 60, 477, 24, s_update.release.version, EPD_DRAW_ALIGN_LEFT, false);
+                ui_text(fb, 62, 474, 24, s_update.release.version, EPD_DRAW_ALIGN_LEFT, false);
             if (s_update.state == PICO_UPDATE_DOWNLOADING) draw_upgrade_progress(fb);
-            ui_draw_button(fb, (EpdRect){60, 550, 564, 62}, s_update.busy ? "取消联网更新" :
-                s_update.state == PICO_UPDATE_AVAILABLE ? "开始更新" : "检查更新", s_update.state == PICO_UPDATE_AVAILABLE);
-            setting_toggle(fb, 662, "自动检查 OTA 更新", "每 12 小时检查一次", app_settings_auto_ota());
+            ios_pill_button(fb, (EpdRect){60, 550, 564, 62}, s_update.busy ? "取消更新" :
+                s_update.state == PICO_UPDATE_AVAILABLE ? "开始更新" : "检查更新",
+                s_update.state == PICO_UPDATE_AVAILABLE);
+            setting_toggle(fb, 662, "自动检查 OTA 更新", "每 12 小时静默检查", app_settings_auto_ota());
         }
-        if (s_upgrade_notice[0]) ui_text_box(fb, (EpdRect){48, 957, 588, 40}, 21, s_upgrade_notice, EPD_DRAW_ALIGN_LEFT, false);
-        ui_text_box(fb, (EpdRect){48, 1010, 588, 40}, 20, "首次安装或修复，请通过官网完整刷机", EPD_DRAW_ALIGN_LEFT, false);
+        if (s_upgrade_notice[0])
+            ui_text_box(fb, (EpdRect){50, 954, 584, 42}, 21, s_upgrade_notice, EPD_DRAW_ALIGN_LEFT, false);
         ui_nav_draw(fb, 3);
         return;
     }
     if (s_page == SETTINGS_CONFIG) {
         if (s_recovery >= RECOVERY_CONFIRM) { recovery_render(fb); return; }
-        back_header(fb, "保存与恢复配置");
-        section(fb, 248, "换机或刷机后，快速恢复个性化设置");
-        settings_card(fb, (EpdRect){36, 299, 612, 197}, 22, UI_GRAY_WHITE, 0x70);
-        ui_text(fb, 60, 326, 26, "TF 卡根目录", EPD_DRAW_ALIGN_LEFT, false);
-        ui_text_box(fb, (EpdRect){60, 377, 564, 40}, 23, "配置备份文件", EPD_DRAW_ALIGN_LEFT, false);
-        ui_text_box(fb, (EpdRect){60, 435, 564, 40}, 19, "文字排版、设备资料、阅读记录与书签", EPD_DRAW_ALIGN_LEFT, false);
+        back_header(fb, "保存与恢复");
+        ios_section_label(fb, 206, "TF 卡备份");
         config_render_controls(fb);
-        ui_text_box(fb, (EpdRect){48, 874, 588, 40}, 19, "包含阅读记录、用户偏好和全部已存 WiFi。", EPD_DRAW_ALIGN_LEFT, false);
-        ui_text_box(fb, (EpdRect){48, 914, 588, 40}, 19, "书籍、字体和图片仍需留在 TF 卡。", EPD_DRAW_ALIGN_LEFT, false);
-        ui_text_box(fb, (EpdRect){48, 954, 588, 40}, 19, "备份含明文 WiFi 密码，请妥善保管。", EPD_DRAW_ALIGN_LEFT, false);
+        if (!s_notice[0])
+            ui_text_box(fb, (EpdRect){50, 444, 584, 42}, 19, "含偏好、阅读记录与明文 WiFi，不含书籍与字体",
+                        EPD_DRAW_ALIGN_LEFT, false);
         ui_nav_draw(fb, 3);
         return;
     }
     if (s_page == SETTINGS_BLUETOOTH) { settings_bluetooth_render(fb); return; }
-    paint_main_list(fb);
-    // 主列表也要有一行提示位：确认、修复结果都写在这里，不然点了没有任何回音。
-    // The main list needs a notice line too: confirmation and the repair result land here, or a tap
-    // would have no answer at all.
+    paint_main_tab(fb);
+    // 主页题头与底栏保持固定；切分页只刷新 y: 160..UI_NAV_REFRESH_END。
+    // Keep the root header and bottom bar fixed; tab switches refresh only y: 160..UI_NAV_REFRESH_END.
     ui_fill_rect_fast((EpdRect){0,0,UI_LOCK_WIDTH,160},UI_GRAY_WHITE,fb);
     ui_nav_status(fb);
     ui_text(fb, 36, 91, 52, "设置", EPD_DRAW_ALIGN_LEFT, false);
@@ -2072,33 +2241,9 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     }
 }
 
-static list_live_t list_live_read(void) {
-    network_status_t network;
-    network_service_get_status(&network);
-    device_power_batt_calibration_status_t calibration;
-    device_power_get_batt_calibration(&calibration);
-    return (list_live_t){.cellular = network.cellular_capable, .route = network.route,
-        .learning = calibration.enabled, .calibrated = calibration.applied,
-        .charge_ma = device_power_charge_current(), .scale = app_settings_system_font_size(),
-        .contrast = app_settings_system_contrast(), .language = ui_language()};
-}
-
-static bool list_live_equal(const list_live_t *a, const list_live_t *b) {
-    // 其余行值由主循环的设置操作修改，翻页或手势撤销时清除复用资格。
-    // The UI loop owns other row values; page redraw or contact dismissal drops reuse eligibility.
-    return a->cellular == b->cellular && a->route == b->route && a->learning == b->learning &&
-        a->calibrated == b->calibrated && a->charge_ma == b->charge_ma && a->scale == b->scale &&
-        a->contrast == b->contrast && a->language == b->language;
-}
-
-static int list_power_y(const list_live_t *live) {
-    return SETTINGS_WIRELESS_Y + ((live->cellular ? 4 : 3) + SETTINGS_DISPLAY_ROWS +
-        SETTINGS_PERSONAL_ROWS + SETTINGS_MAINTENANCE_ROWS) * SETTINGS_ROW_H + 4 * 78;
-}
-
-static void list_profile_name(char name[64]) {
+static void settings_profile_name(char name[64]) {
     snprintf(name, 64, "%s", app_settings_device_name());
-    const int width = 588 - ui_text_fixed_width_px(ui_text_effective_px(20), "编辑") - 188;
+    const int width = 544 - ui_text_fixed_width_px(ui_text_effective_px(20), "编辑") - 166;
     while (name[0] && ui_text_fixed_width_px(ui_text_effective_px(32), name) > width) {
         size_t n = strlen(name) - 1;
         while (n && ((unsigned char)name[n] & 0xc0) == 0x80) --n;
@@ -2106,150 +2251,138 @@ static void list_profile_name(char name[64]) {
     }
 }
 
-static list_repaint_bounds_t list_measure_repaint_bounds(void) {
-    // 设置行走按真实字形适配的文本框；只有标题、资料卡和版本未限高。每次触摸测一次。
-    // Row text is fitted to measured boxes; only titles, profile and version are unbounded. Measure once per contact.
-    const int title_px = ui_text_effective_px(20);
-    list_repaint_bounds_t b = {.title = LIST_REPAINT_EDGE, .profile_bottom = settings_profile_height()};
-    for (int i = 0; i < LIST_GROUP_COUNT; ++i) {
-        int top, end;
-        ui_text_ink_y_px(title_px, s_list_title[i], false, &top, &end);
-        // 标题越过视口可见门槛时，可能仍有超出标称行高的墨迹需要重画。
-        // A title crossing the viewport visibility gate can still leave ink outside its nominal line.
-        if (2 - top > b.title) b.title = 2 - top;
-        if (end - title_px + 2 > b.title) b.title = end - title_px + 2;
-    }
-    char name[64];
-    list_profile_name(name);
-    int end;
-    ui_text_ink_y_px(ui_text_effective_px(32), name, true, NULL, &end);
-    if (53 + end + 2 > b.profile_bottom) b.profile_bottom = 53 + end + 2;
-    ui_text_ink_y_px(title_px, "编辑", true, NULL, &end);
-    if (53 + end + 2 > b.profile_bottom) b.profile_bottom = 53 + end + 2;
-    const char *version = settings_version_text();
-    ui_text_ink_y_px(settings_version_px(version), version, true, &b.version_top, NULL);
-    b.version_top += title_px / 2 - 2;
-    return b;
-}
-
-static void list_repaint_edges(const list_live_t *live, const list_repaint_bounds_t *bounds,
-                               int previous, int next, int *top, int *bottom) {
-    const int lower_scroll = previous < next ? previous : next;
-    const int higher_scroll = previous > next ? previous : next;
-    const int profile_edge = 180 + bounds->profile_bottom - LIST_TOP - lower_scroll;
-    const int version_edge = UI_NAV_TOP - (list_power_y(live) + SETTINGS_POWER_ROWS * SETTINGS_ROW_H +
-        SETTINGS_VERSION_GAP + bounds->version_top - higher_scroll);
-    // 标题保护两端；头像只扩大顶部保护带，版本只扩大底部保护带。
-    // Titles guard both ends; screen-anchored avatar dithering expands only the top, the version visibility gate only the bottom.
-    *top = *bottom = bounds->title;
-    if (lower_scroll < 180 + settings_profile_height() - LIST_TOP && profile_edge > *top) *top = profile_edge;
-    if (version_edge > *bottom) *bottom = version_edge;
-}
-
-static void paint_main_list_slice(uint8_t *fb, EpdRect keep, const void *arg) {
-    const list_live_t *live = arg;
-    const int profile_y=180-s_main_scroll, profile_h=settings_profile_height();
-    if (profile_y+profile_h>160) {
-        settings_card(fb,(EpdRect){36,profile_y,612,profile_h},24,UI_GRAY_WHITE,0x70);
-        int avatar_y=profile_y+(profile_h-82)/2;
-        bool avatar_ok=s_avatar_ready;
-        if (avatar_ok) ui_wallpaper_draw_avatar(fb,s_avatar_pixels,(EpdRect){57,avatar_y,82,82},20);
-        if (app_settings_main_fast_refresh() && avatar_ok) ui_image_bw_rect(fb,(EpdRect){57,avatar_y,82,82});
-        if (!avatar_ok) {
-            ui_builtin_avatar_draw(fb,57,avatar_y,82);
+static void paint_main_tab(uint8_t *fb) {
+    settings_draw_segmented_bar(fb, s_main_tab);
+    if (s_main_tab == SETTINGS_TAB_CONNECT) {
+        // 第 1 页：Apple ID 风格资料卡 + 连接与时间。/ Page 1: Apple-ID-style profile card + connections & time.
+        ios_card(fb, (EpdRect){36, SETTINGS_PROFILE_Y, 612, SETTINGS_PROFILE_H}, 28);
+        const int avatar_y = SETTINGS_PROFILE_Y + (SETTINGS_PROFILE_H - 82) / 2;
+        if (s_avatar_ready) {
+            ui_wallpaper_draw_avatar(fb, s_avatar_pixels, (EpdRect){SETTINGS_PROFILE_AVATAR_X, avatar_y, 82, 82}, 41);
+            if (app_settings_main_fast_refresh())
+                ui_image_bw_rect(fb, (EpdRect){SETTINGS_PROFILE_AVATAR_X, avatar_y, 82, 82});
+            epd_draw_circle(SETTINGS_PROFILE_AVATAR_X + 41, avatar_y + 41, 41, 0x90, fb);
+        } else {
+            ui_builtin_avatar_draw(fb, SETTINGS_PROFILE_AVATAR_X, avatar_y, 82);
         }
         char name[64];
-        list_profile_name(name);
-        ui_text_vc(fb,164,profile_y+53,32,name,EPD_DRAW_ALIGN_LEFT,false);
-        ui_text_vc(fb,588,profile_y+53,20,"编辑",EPD_DRAW_ALIGN_RIGHT,false);
-        ui_draw_icon(fb,625,profile_y+profile_h/2,26,UI_ICON_CHEVRON_RIGHT,UI_GRAY_BLACK);
-    }
-    char wifi[56];snprintf(wifi,sizeof(wifi),"%s",s_main_wifi_saved?s_main_wifi:ui_tr("未配置"));
-    const char *connection_labels[4];
-    const char *connection_values[4];
-    int connection_icons[4];
-    int connection_rows = 0;
-    connection_labels[connection_rows] = "WiFi";
-    connection_values[connection_rows] = wifi;
-    connection_icons[connection_rows++] = 0;
-    if (live->cellular) {
-        connection_labels[connection_rows] = "移动网络";
-        connection_values[connection_rows] = live->route == NETWORK_ROUTE_CELLULAR ? "4G" :
-            live->route == NETWORK_ROUTE_AUTO ? "自动" : "Wi-Fi";
-        connection_icons[connection_rows++] = 22;
-    }
-    connection_labels[connection_rows] = "蓝牙翻页器";
-    connection_values[connection_rows] = app_settings_ble_turner() ? "已开启" : "已关闭";
-    connection_icons[connection_rows++] = 1;
-    connection_labels[connection_rows] = "日期与时间";
-    connection_values[connection_rows] = "设置";
-    connection_icons[connection_rows++] = 6;
-    const int wireless_y = SETTINGS_WIRELESS_Y;
-    const int display_y = wireless_y + connection_rows * SETTINGS_ROW_H + 78;
-    const int personal_y = display_y + SETTINGS_DISPLAY_ROWS * SETTINGS_ROW_H + 78;
-    const int maintenance_y = personal_y + SETTINGS_PERSONAL_ROWS * SETTINGS_ROW_H + 78;
-    const int power_y = list_power_y(live);
-    setting_group(fb,wireless_y-49,s_list_title[LIST_CONNECTION],wireless_y,
-                  connection_icons,connection_labels,connection_values,connection_rows,keep);
-    char font_name[96],contrast[24],idle[24],signature[96],standby[48];
-    snprintf(font_name,sizeof(font_name),"%s · %u%%",ui_tr(system_font_label(app_settings_system_font_path())),app_settings_system_font_size());
-    snprintf(contrast,sizeof(contrast),"%u%%",app_settings_system_contrast());
-    unsigned minutes=app_settings_auto_lock_minutes();
-    if(minutes)snprintf(idle,sizeof(idle),ui_tr("%u 分钟"),minutes);else strcpy(idle,ui_tr("关闭"));
-    unsigned shutdown_minutes=app_settings_shutdown_minutes();
-    if(shutdown_minutes)snprintf(standby,sizeof(standby),ui_tr("浅睡 %u 分钟后关机"),shutdown_minutes);
-    else snprintf(standby,sizeof(standby),"%s",app_settings_shutdown_style()==APP_SHUTDOWN_LIGHT?ui_tr("仅浅睡"):ui_tr("彻底关机"));
-    const char *display_labels[]={"系统字体","系统对比度","主页刷新模式","首页强刷","自动休眠锁屏","待机方式","电源键双击锁屏／唤醒","系统语言","开机引导"};
-    const char *display_values[]={font_name,contrast,
-        app_settings_main_refresh_mode()==APP_MAIN_REFRESH_WATER?"水波纹":"普通",
-        app_settings_home_full_refresh()?"开启":"关闭",idle,
-        standby,app_settings_power_double_lock()?"开启":"关闭",ui_language_name(ui_language()),""};
-    const int display_icons[]={2,7,15,11,14,SETTINGS_MARK_STANDBY,SETTINGS_MARK_POWER_DOUBLE,2,SETTINGS_MARK_STARTUP_GUIDE};
-    setting_group(fb,display_y-49,s_list_title[LIST_DISPLAY],display_y,
-                  display_icons,display_labels,display_values,SETTINGS_DISPLAY_ROWS,keep);
-    snprintf(signature,sizeof(signature),"%s",app_settings_status_signature()[0]?app_settings_status_signature():ui_tr("未设置"));
-    const char *personal_labels[]={"书架样式","壁纸","锁屏密码","状态栏签名","触摸震动","手势操作","阅读背景","组件库","快捷栏管理"};
-    char haptic_value[24];
-    if(!haptics_available())snprintf(haptic_value,sizeof(haptic_value),ui_tr("不支持"));
-    else if(!app_settings_touch_haptics())snprintf(haptic_value,sizeof(haptic_value),ui_tr("关闭"));
-    else snprintf(haptic_value,sizeof(haptic_value),ui_tr("开启 · %s"),
-        app_settings_haptic_intensity()==APP_HAPTIC_STRONG?ui_tr("强"):
-        app_settings_haptic_intensity()==APP_HAPTIC_MEDIUM?ui_tr("中"):ui_tr("弱"));
-    char background_value[96];
-    ui_reader_bg_settings_summary(background_value, sizeof(background_value));
-    const char *personal_values[]={shelf_style_name(app_settings_shelf_style()),
-        app_settings_lock_style()==APP_LOCK_STYLE_BOOK_COVER?"书籍封面":
-        app_settings_lock_style()==APP_LOCK_STYLE_CLOCK?"简约时钟":app_settings_lock_style()==4?"日历":app_settings_lock_style()==3?"透明书封":app_settings_lock_style()==2?"书架拼贴":app_settings_lock_style()==1?"壁纸":"阅读票根",
-        lock_pin_enabled()?"已开启":"已关闭",signature,haptic_value,app_settings_gestures()?"已开启":"已关闭",background_value,"","显示与排序"};
-    const int personal_icons[]={4,5,16,10,18,23,19,21,15};
-    setting_group(fb,personal_y-49,s_list_title[LIST_PERSONAL],personal_y,
-                  personal_icons,personal_labels,personal_values,SETTINGS_PERSONAL_ROWS,keep);
-    const char *maintenance_labels[]={"保存与恢复","系统升级"};
-    const char *maintenance_values[]={"配置","TF 卡 / 联网"};
-    const int maintenance_icons[]={8,12};
-    setting_group(fb,maintenance_y-49,s_list_title[LIST_MAINTENANCE],maintenance_y,
-                  maintenance_icons,maintenance_labels,maintenance_values,SETTINGS_MAINTENANCE_ROWS,keep);
-    const bool sys_log_on = app_settings_sys_log();
-    const bool batt_log_on = app_settings_batt_log();
-    const char *log_debug_value = (sys_log_on && batt_log_on) ? "系统 · 电量" :
-                                  sys_log_on ? "系统" :
-                                  batt_log_on ? "电量" : "关闭";
-    const char *power_labels[]={"自动电量校准(beta)", "日志调试", "充电档位"};
-    const char *power_values[]={live->learning ? "学习中" : live->calibrated ? "已保留校准" : "关闭", log_debug_value,
-        charge_current_label(live->charge_ma)};
-    const int power_icons[]={20,20,20};
-    setting_group(fb,power_y-49,s_list_title[LIST_POWER],power_y,
-                  power_icons,power_labels,power_values,SETTINGS_POWER_ROWS,keep);
-    const int version_half = (ui_text_effective_px(20) + 1) / 2;
-    const int version_center_y = power_y + SETTINGS_POWER_ROWS * SETTINGS_ROW_H + SETTINGS_VERSION_GAP
-        + ui_text_effective_px(20) / 2 - s_main_scroll;
-    if (version_center_y - version_half > 160 && version_center_y + version_half < UI_NAV_TOP)
-        draw_settings_version(fb, version_center_y);
-}
+        settings_profile_name(name);
+        ui_text_box(fb, (EpdRect){166, SETTINGS_PROFILE_Y + 20, 360, 48}, 30, name, EPD_DRAW_ALIGN_LEFT, false);
+        ui_text_box(fb, (EpdRect){166, SETTINGS_PROFILE_Y + 74, 360, 38}, 19, "设备名称、头像与签名", EPD_DRAW_ALIGN_LEFT, false);
+        ui_text_box(fb, (EpdRect){524, SETTINGS_PROFILE_Y + 42, 72, 48}, 20, "编辑", EPD_DRAW_ALIGN_RIGHT, false);
+        ui_draw_icon(fb, 618, SETTINGS_PROFILE_Y + SETTINGS_PROFILE_H / 2, 24, UI_ICON_CHEVRON_RIGHT, 0x70);
 
-static void paint_main_list(uint8_t *fb) {
-    const list_live_t live = list_live_read();
-    paint_main_list_slice(fb, (EpdRect){0}, &live);
+        network_status_t network = {0};
+        network_service_get_status(&network);
+        char wifi[56];
+        snprintf(wifi, sizeof(wifi), "%s", s_main_wifi_saved ? s_main_wifi : ui_tr("未配置"));
+        const char *labels[4];
+        const char *values[4];
+        int icons[4];
+        int rows = 0;
+        labels[rows] = "WiFi"; values[rows] = wifi; icons[rows++] = 0;
+        if (network.cellular_capable) {
+            labels[rows] = "移动网络";
+            values[rows] = network.route == NETWORK_ROUTE_CELLULAR ? "4G" :
+                           network.route == NETWORK_ROUTE_AUTO ? "自动" : "Wi-Fi";
+            icons[rows++] = 22;
+        }
+        labels[rows] = "蓝牙翻页器";
+        values[rows] = app_settings_ble_turner() ? "已开启" : "已关闭";
+        icons[rows++] = 1;
+        labels[rows] = "日期与时间";
+        values[rows] = "设置";
+        icons[rows++] = 6;
+        settings_ios_group(fb, 414, "连接与时间", SETTINGS_CONN_CARD_Y, SETTINGS_CONN_ROW_H,
+                           icons, labels, values, NULL, rows);
+    } else if (s_main_tab == SETTINGS_TAB_DISPLAY) {
+        // 第 2 页：显示（画面与刷新 4 项 + 休眠与按键 3 项，直接开关项用 iOS 拨动开关）。
+        // Page 2: Display (4 screen/refresh rows + 3 sleep/key rows, inline iOS switches on direct toggles).
+        char font_name[96], contrast[24], idle[24], standby[48];
+        snprintf(font_name, sizeof(font_name), "%s · %u%%",
+                 ui_tr(system_font_label(app_settings_system_font_path())), app_settings_system_font_size());
+        snprintf(contrast, sizeof(contrast), "%u%%", app_settings_system_contrast());
+        unsigned minutes = app_settings_auto_lock_minutes();
+        if (minutes) snprintf(idle, sizeof(idle), ui_tr("%u 分钟"), minutes);
+        else strcpy(idle, ui_tr("关闭"));
+        unsigned shutdown_minutes = app_settings_shutdown_minutes();
+        if (shutdown_minutes) snprintf(standby, sizeof(standby), ui_tr("浅睡 %u 分钟后关机"), shutdown_minutes);
+        else snprintf(standby, sizeof(standby), "%s",
+                      app_settings_shutdown_style() == APP_SHUTDOWN_LIGHT ? ui_tr("仅浅睡") : ui_tr("彻底关机"));
+
+        const char *g1_labels[] = {"系统字体", "系统对比度", "主页刷新模式", "首页强刷"};
+        const char *g1_values[] = {font_name, contrast,
+                                   app_settings_main_refresh_mode() == APP_MAIN_REFRESH_WATER ? "水波纹" : "普通", ""};
+        const int g1_icons[] = {2, 7, 15, 11};
+        const int8_t g1_toggles[] = {-1, -1, -1, app_settings_home_full_refresh() ? 1 : 0};
+        settings_ios_group(fb, 248, "画面与刷新", SETTINGS_DISP_CARD1_Y, SETTINGS_DISP_ROW_H,
+                           g1_icons, g1_labels, g1_values, g1_toggles, SETTINGS_DISP_GROUP1_ROWS);
+
+        const char *g2_labels[] = {"自动休眠锁屏", "待机方式", "电源键双击锁屏／唤醒"};
+        const char *g2_values[] = {idle, standby, ""};
+        const int g2_icons[] = {14, SETTINGS_MARK_STANDBY, SETTINGS_MARK_POWER_DOUBLE};
+        const int8_t g2_toggles[] = {-1, -1, app_settings_power_double_lock() ? 1 : 0};
+        settings_ios_group(fb, 642, "休眠与按键", SETTINGS_DISP_CARD2_Y, SETTINGS_DISP_ROW_H,
+                           g2_icons, g2_labels, g2_values, g2_toggles, SETTINGS_DISP_GROUP2_ROWS);
+    } else if (s_main_tab == SETTINGS_TAB_PERSONAL) {
+        // 第 3 页：个性化（外观与锁屏 4 项 + 交互与布局 5 项，74 px 行高一屏装完）。
+        // Page 3: Personalization (4 appearance/lock rows + 5 interaction/layout rows, 74 px rows fit one screen).
+        char signature[96], haptic_value[24], background_value[96];
+        snprintf(signature, sizeof(signature), "%s",
+                 app_settings_status_signature()[0] ? app_settings_status_signature() : ui_tr("未设置"));
+        if (!haptics_available()) snprintf(haptic_value, sizeof(haptic_value), ui_tr("不支持"));
+        else if (!app_settings_touch_haptics()) snprintf(haptic_value, sizeof(haptic_value), ui_tr("关闭"));
+        else snprintf(haptic_value, sizeof(haptic_value), ui_tr("开启 · %s"),
+                      app_settings_haptic_intensity() == APP_HAPTIC_STRONG ? ui_tr("强") :
+                      app_settings_haptic_intensity() == APP_HAPTIC_MEDIUM ? ui_tr("中") : ui_tr("弱"));
+        ui_reader_bg_settings_summary(background_value, sizeof(background_value));
+        const char *lock_name =
+            app_settings_lock_style() == APP_LOCK_STYLE_BOOK_COVER ? "书籍封面" :
+            app_settings_lock_style() == APP_LOCK_STYLE_CLOCK ? "简约时钟" :
+            app_settings_lock_style() == 4 ? "日历" :
+            app_settings_lock_style() == 3 ? "透明书封" :
+            app_settings_lock_style() == 2 ? "书架拼贴" :
+            app_settings_lock_style() == 1 ? "壁纸" : "阅读票根";
+
+        const char *g1_labels[] = {"书架样式", "壁纸", "锁屏密码", "状态栏签名"};
+        const char *g1_values[] = {shelf_style_name(app_settings_shelf_style()), lock_name,
+                                   lock_pin_enabled() ? "已开启" : "已关闭", signature};
+        const int g1_icons[] = {4, 5, 16, 10};
+        settings_ios_group(fb, 244, "外观与锁屏", SETTINGS_PERS_CARD1_Y, SETTINGS_PERS_ROW_H,
+                           g1_icons, g1_labels, g1_values, NULL, SETTINGS_PERS_GROUP1_ROWS);
+
+        const char *g2_labels[] = {"触摸震动", "手势操作", "阅读背景", "组件库", "快捷栏管理"};
+        const char *g2_values[] = {haptic_value, app_settings_gestures() ? "已开启" : "已关闭",
+                                   background_value, "", "显示与排序"};
+        const int g2_icons[] = {18, 23, 19, 21, 15};
+        settings_ios_group(fb, 604, "交互与布局", SETTINGS_PERS_CARD2_Y, SETTINGS_PERS_ROW_H,
+                           g2_icons, g2_labels, g2_values, NULL, SETTINGS_PERS_GROUP2_ROWS);
+    } else {
+        // 第 4 页：系统与电源（通用与维护 4 项 + 电源管理 3 项 + 版本尾注）。
+        // Page 4: System & Power (4 general/maintenance rows + 3 power rows + version footer).
+        const char *g1_labels[] = {"系统语言", "开机引导", "保存与恢复", "系统升级"};
+        const char *g1_values[] = {ui_language_name(ui_language()), "", "配置", "TF 卡 / 联网"};
+        const int g1_icons[] = {2, SETTINGS_MARK_STARTUP_GUIDE, 8, 12};
+        settings_ios_group(fb, 248, "通用与维护", SETTINGS_SYS_CARD1_Y, SETTINGS_SYS_ROW_H,
+                           g1_icons, g1_labels, g1_values, NULL, SETTINGS_SYS_GROUP1_ROWS);
+
+        device_power_batt_calibration_status_t calibration;
+        device_power_get_batt_calibration(&calibration);
+        const bool sys_log_on = app_settings_sys_log();
+        const bool batt_log_on = app_settings_batt_log();
+        const char *log_debug_value = (sys_log_on && batt_log_on) ? "系统 · 电量" :
+                                      sys_log_on ? "系统" :
+                                      batt_log_on ? "电量" : "关闭";
+        const char *g2_labels[] = {"自动电量校准(beta)", "日志调试", "充电档位"};
+        const char *g2_values[] = {calibration.enabled ? "学习中" : calibration.applied ? "已保留校准" : "关闭",
+                                   log_debug_value, charge_current_label(device_power_charge_current())};
+        const int g2_icons[] = {20, 20, 20};
+        settings_ios_group(fb, 628, "电源管理", SETTINGS_SYS_CARD2_Y, SETTINGS_SYS_ROW_H,
+                           g2_icons, g2_labels, g2_values, NULL, SETTINGS_SYS_GROUP2_ROWS);
+
+        draw_settings_version(fb, SETTINGS_SYS_VERSION_CY);
+    }
+    settings_draw_page_dots(fb, s_main_tab);
 }
 
 static void settings_prepare_profile(void) {
@@ -2292,8 +2425,11 @@ static void on_enter(app_ctx_t *ctx) {
     pin_setup_close();
     s_notice[0] = 0;
     s_page = SETTINGS_MAIN;
-    s_main_scroll = s_font_page = s_wallpaper_page = 0;
-    list_drag_discard();
+    s_main_tab = SETTINGS_TAB_CONNECT;
+    s_tab_present_pending = false;
+    s_tab_switch_water = false;
+    s_tab_turn_dir = E0470_TURN_RTL;
+    s_font_page = s_wallpaper_page = 0;
     s_scroll_present_pending = false;
 
     s_sync_pending = false;
@@ -2400,31 +2536,9 @@ static app_redraw_t config_restore_tick(app_ctx_t *ctx) {
     return APP_REDRAW_DONE;
 }
 
-static app_redraw_t list_drag_tick(app_ctx_t *ctx) {
-    const bool touched = ctx->touch && ctx->touch->touched;
-    if (touched) {
-        if (s_drag.released) list_drag_retouch();
-        s_list_settle_at_ms = 0;
-        return s_drag.contact && s_drag.dragging && s_drag.target != s_main_scroll ? APP_REDRAW_AREA : APP_REDRAW_NONE;
-    }
-    if (s_drag.contact) list_drag_retouch();
-    if (s_drag.released && s_drag.target != s_main_scroll) return APP_REDRAW_AREA;
-    if (s_list_preview) {
-        // 丢失或被其他控件接管的抬手，用首个已知空闲轮次保守起算。
-        // For a lost or routed-away lift, start conservatively at the first known idle tick.
-        if (!s_list_settle_at_ms) s_list_settle_at_ms = ctx->now_ms + LIST_SETTLE_IDLE_MS;
-        if (ctx->now_ms >= s_list_settle_at_ms) return APP_REDRAW_AREA;
-    } else if (s_drag.released) list_drag_retouch();
-    return APP_REDRAW_NONE;
-}
-
 static app_redraw_t on_tick(app_ctx_t *ctx) {
     if (s_page == SETTINGS_CONFIG && s_config_restore_pending) return config_restore_tick(ctx);
     if (s_page == SETTINGS_CONFIG && s_recovery == RECOVERY_PENDING) return recovery_execute();
-    if (s_page == SETTINGS_MAIN && (s_drag.dragging || s_list_preview)) {
-        app_redraw_t motion = list_drag_tick(ctx);
-        if (motion != APP_REDRAW_NONE || s_drag.contact || s_list_preview) return motion;
-    }
     if (s_page == SETTINGS_BATT_CALIBRATION && ctx->now_ms >= s_batt_calibration_next_ms) {
         device_power_batt_calibration_status_t next;
         device_power_get_batt_calibration(&next);
@@ -2462,15 +2576,14 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         }
         return APP_REDRAW_NONE;
     }
-    if (s_page==SETTINGS_MAIN && s_avatar_pending && !(ctx->touch && ctx->touch->touched)) {
-        ui_avatar_state_t state=ui_avatar_poll(s_avatar_path,82,s_avatar_pixels);
-        s_avatar_pending=state==UI_AVATAR_PENDING;
-        s_avatar_ready=state==UI_AVATAR_READY;
-        if (s_avatar_ready && s_main_scroll < 180+settings_profile_height()-160) {
-            render(ctx,ctx->fb);
-            EpdRect area={57,180-s_main_scroll+(settings_profile_height()-82)/2,82,82};
-            if (area.y<160) { area.height-=160-area.y; area.y=160; }
-            if(area.height>0)guard_draw_result(ctx->hl,display_refresh_area(ctx->hl, DISPLAY_REFRESH_MAIN_DETAIL, area, DISPLAY_REFRESH_DEFAULT));
+    if (s_page == SETTINGS_MAIN && s_avatar_pending && !(ctx->touch && ctx->touch->touched)) {
+        ui_avatar_state_t state = ui_avatar_poll(s_avatar_path, 82, s_avatar_pixels);
+        s_avatar_pending = state == UI_AVATAR_PENDING;
+        s_avatar_ready = state == UI_AVATAR_READY;
+        if (s_avatar_ready && s_main_tab == SETTINGS_TAB_CONNECT) {
+            render(ctx, ctx->fb);
+            EpdRect area = {SETTINGS_PROFILE_AVATAR_X, SETTINGS_PROFILE_Y + (SETTINGS_PROFILE_H - 82) / 2, 82, 82};
+            guard_draw_result(ctx->hl, display_refresh_area(ctx->hl, DISPLAY_REFRESH_MAIN_DETAIL, area, DISPLAY_REFRESH_DEFAULT));
             return APP_REDRAW_DONE;
         }
     }
@@ -2637,44 +2750,16 @@ save_text:
     return APP_REDRAW_PAGE;
 }
 
-static uint16_t list_drag_slop(const app_ctx_t *ctx, int x, int y) {
-    (void)ctx; (void)x;
-    return s_page == SETTINGS_MAIN && y >= LIST_TOP && y < UI_NAV_TOUCH_TOP ? LIST_VERTICAL_SLOP_PX : 0;
-}
-
-// 移动和抬手只记录目的地；采样回放排空后再预览或定稿。
-// Moves and lifts only record a destination; preview or settle after input replay drains.
-static bool list_drag_event(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
-    if (ev->type == UI_GESTURE_PRESS) {
-        list_drag_retouch();
-        s_drag.contact = list_drag_slop(ctx, ev->x0, ev->y0) != 0;
-        if (s_drag.contact) {
-            s_drag.origin = s_drag.target = s_main_scroll;
-            s_drag.limit = SETTINGS_SCROLL_MAX;
-        }
-        return true;
-    }
-    const bool lift = ctx->released && !ctx->consumed && ctx->touch && !ctx->touch->touched;
-    if (lift && s_list_preview) s_list_settle_at_ms = ctx->now_ms + LIST_SETTLE_IDLE_MS;
-    if (!s_drag.contact) return ev->type != UI_GESTURE_TAP;
-    // 纵拖有明确的 RELEASE；抢占、多指等取消不提交位置。
-    // A claimed vertical drag has an explicit RELEASE; ownership loss or multitouch never commits.
-    if (ev->type == UI_GESTURE_CANCEL) { list_drag_reset(); return true; }
-    if (ev->type == UI_GESTURE_TAP) { list_drag_reset(); return false; }
-    if (ev->type != UI_GESTURE_MOVE && !lift) return true;
-    int dy = (int)ev->y - ev->y0, dx = (int)ev->x - ev->x0;
-    if (!s_drag.dragging && abs(dy) > LIST_VERTICAL_SLOP_PX && abs(dy) > abs(dx)) s_drag.dragging = true;
-    if (s_drag.dragging) {
-        int target = s_drag.origin - dy;
-        target = target < 0 ? 0 : target > s_drag.limit ? s_drag.limit : target;
-        s_drag.target = target;
-    }
-    if (lift) {
-        s_drag.contact = false;
-        s_drag.released = s_drag.dragging;
-        if (s_drag.released) s_list_settle_at_ms = ctx->now_ms + LIST_SETTLE_IDLE_MS;
-    }
-    return true;
+static app_redraw_t settings_main_switch_tab(int next, int dir_hint) {
+    next = ((next % SETTINGS_TAB_COUNT) + SETTINGS_TAB_COUNT) % SETTINGS_TAB_COUNT;
+    if (next == s_main_tab) return APP_REDRAW_NONE;
+    const int delta = dir_hint ? dir_hint : (next > s_main_tab ? 1 : -1);
+    s_main_tab = next;
+    s_notice[0] = 0;
+    s_tab_present_pending = true;
+    s_tab_switch_water = true;
+    s_tab_turn_dir = delta > 0 ? E0470_TURN_RTL : E0470_TURN_LTR;
+    return APP_REDRAW_AREA;
 }
 
 static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
@@ -2736,10 +2821,10 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         return APP_REDRAW_DONE;
     }
     if (s_page == SETTINGS_LOCK_PIN && ev->type == UI_GESTURE_TAP && lock_pin_available() &&
-        (ui_rect_hit((EpdRect){36,406,612,70},ev->x0,ev->y0) ||
-         (lock_pin_enabled() && ui_rect_hit((EpdRect){36,512,612,70},ev->x0,ev->y0)))) {
+        (ui_rect_hit((EpdRect){36, 326, 612, 86}, ev->x0, ev->y0) ||
+         (lock_pin_enabled() && ui_rect_hit((EpdRect){36, 412, 612, 86}, ev->x0, ev->y0)))) {
         if (ctx->now_ms < s_pin_retry_at) { snprintf(s_notice, sizeof(s_notice), ui_tr("请等待后重试")); return APP_REDRAW_PAGE; }
-        pin_setup_open(ctx, ev->y0 >= 512); return APP_REDRAW_PAGE;
+        pin_setup_open(ctx, ev->y0 >= 412); return APP_REDRAW_PAGE;
     }
 
     if (s_page == SETTINGS_BOOT) {
@@ -2814,8 +2899,15 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         }
         return settings_bluetooth_gesture(ev) ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
     }
-    if (s_page == SETTINGS_MAIN) {
-        if (list_drag_event(ctx, ev)) return APP_REDRAW_NONE;
+    if (s_page == SETTINGS_MAIN &&
+        (ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R)) {
+        // 关闭全局手势时仍保留设置页内左右滑动首尾循环切页。
+        // Retain cyclic horizontal tab swiping inside Settings even when global gestures are off.
+        if (ev->y0 < UI_NAV_TOUCH_TOP) {
+            const int step = ev->type == UI_GESTURE_SWIPE_L ? 1 : -1;
+            return settings_main_switch_tab(s_main_tab + step, step);
+        }
+        return APP_REDRAW_NONE;
     }
 
     if (s_page == SETTINGS_AVATAR && (ev->type == UI_GESTURE_SWIPE_U || ev->type == UI_GESTURE_SWIPE_D)) {
@@ -2844,17 +2936,17 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
 
     if (s_page == SETTINGS_TIME_EDIT) {
         if (ev->y0 < 190) { s_page = SETTINGS_TIME; return APP_REDRAW_PAGE; }
-        if (ev->y0 >= 354 && ev->y0 < 597) {
-            int field = (ev->x0 - 36) / 122;
-            if (ev->x0 >= 36 && field >= 0 && field < 5 && (ev->x0 - 36) % 122 < 106) {
-                if (ev->y0 < 416) time_adjust(field, 1);
-                else if (ev->y0 >= 535) time_adjust(field, -1);
+        if (ev->y0 >= 326 && ev->y0 < 576) {
+            int field = (ev->x0 - 52) / 118;
+            if (ev->x0 >= 52 && field >= 0 && field < 5 && (ev->x0 - 52) % 118 < 108) {
+                if (ev->y0 < 390) time_adjust(field, 1);
+                else if (ev->y0 >= 512) time_adjust(field, -1);
                 else return APP_REDRAW_NONE;
                 return APP_REDRAW_PAGE;
             }
         }
-        if (ev->y0 >= 767 && ev->y0 < 845) { (void)time_save(); return APP_REDRAW_PAGE; }
-        if (ev->y0 >= 874 && ev->y0 < 952) { s_page = SETTINGS_TIME; return APP_REDRAW_PAGE; }
+        if (ev->y0 >= 680 && ev->y0 < 758) { (void)time_save(); return APP_REDRAW_PAGE; }
+        if (ev->y0 >= 782 && ev->y0 < 860) { s_page = SETTINGS_TIME; return APP_REDRAW_PAGE; }
         return APP_REDRAW_NONE;
     }
     if (s_page == SETTINGS_MEMORY) {
@@ -2888,16 +2980,16 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     int y = ev->y0;
     if (s_page == SETTINGS_PROFILE) {
         if (y < 190) { s_page = SETTINGS_MAIN; (void)wifi_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
-        if (y >= 266 && y < 350) { profile_editor_open(false); return APP_REDRAW_PAGE; }
-        if (y >= 366 && y < 450) { wallpaper_scan(); s_page = SETTINGS_AVATAR; return APP_REDRAW_PAGE; }
+        if (y >= 392 && y < 478) { profile_editor_open(false); return APP_REDRAW_PAGE; }
+        if (y >= 478 && y < 564) { wallpaper_scan(); s_page = SETTINGS_AVATAR; return APP_REDRAW_PAGE; }
         return APP_REDRAW_NONE;
     }
     if (s_page == SETTINGS_AVATAR) {
         if (y < 190) { s_page = SETTINGS_PROFILE; return APP_REDRAW_PAGE; }
-        if (y >= 270 && y < 354) { app_settings_set_avatar_path(""); s_page = SETTINGS_PROFILE; return APP_REDRAW_PAGE; }
-        if (y >= 374 && y < 1046) {
-            int i = (y - 374) / 96, index = s_wallpaper_page * 7 + i;
-            if (index >= 0 && index < s_wallpaper_count && (y - 374) % 96 < 80) {
+        if (y >= 206 && y < 290) { app_settings_set_avatar_path(""); s_page = SETTINGS_PROFILE; return APP_REDRAW_PAGE; }
+        if (y >= 354 && y < 354 + 7 * 90) {
+            int i = (y - 354) / 90, index = s_wallpaper_page * 7 + i;
+            if (index >= 0 && index < s_wallpaper_count) {
                 app_settings_set_avatar_path(s_wallpapers[index].path);
                 s_page = SETTINGS_PROFILE;
                 return APP_REDRAW_PAGE;
@@ -2949,7 +3041,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     if (s_page == SETTINGS_GESTURES) {
         bool enabled = app_settings_gestures();
         unsigned width = app_settings_gesture_width();
-        if (ui_rect_hit((EpdRect){36,232,612,126}, ev->x0, y)) enabled = !enabled;
+        if (ui_rect_hit((EpdRect){36, 212, 612, 122}, ev->x0, y)) enabled = !enabled;
         else {
             if (!enabled) return APP_REDRAW_NONE;
             unsigned i = 0;
@@ -2962,15 +3054,15 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     }
     if (s_page == SETTINGS_AUTO_LOCK) {
         const uint8_t values[] = {1, 5, 10, 0};
-        for (int i = 0; i < 4; ++i) if (ui_rect_hit((EpdRect){36, 272 + i * 112, 612, 92}, ev->x0, y)) {
-            app_settings_set_auto_lock_minutes(values[i]);
+        if (y >= 250 && y < 250 + 4 * 86) {
+            app_settings_set_auto_lock_minutes(values[(y - 250) / 86]);
             return APP_REDRAW_PAGE;
         }
         return APP_REDRAW_NONE;
     }
     if (s_page == SETTINGS_HAPTIC) {
         if (!haptics_available()) return APP_REDRAW_NONE;
-        if (ui_rect_hit((EpdRect){36, 272, 612, 126}, ev->x0, y)) {
+        if (ui_rect_hit((EpdRect){36, 212, 612, 122}, ev->x0, y)) {
             // 打开时震一下作预览；关闭不再震。
             // / Enabling previews one pulse; disabling stays silent.
             bool on = !app_settings_touch_haptics();
@@ -2978,8 +3070,8 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             if (on) haptics_pulse();
             return APP_REDRAW_PAGE;
         }
-        for (int i = 0; i < 3; ++i) if (ui_rect_hit((EpdRect){36, 482 + i * 112, 612, 92}, ev->x0, y)) {
-            app_settings_set_haptic_intensity((uint8_t)i);
+        if (y >= 400 && y < 400 + 3 * 86) {
+            app_settings_set_haptic_intensity((uint8_t)((y - 400) / 86));
             haptics_pulse();
             return APP_REDRAW_PAGE;
         }
@@ -3031,7 +3123,6 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
                 snprintf(s_notice,sizeof(s_notice),ui_tr("保存失败，请重试"));return APP_REDRAW_PAGE;
             }
             s_font_page=0;
-            if (s_main_scroll>SETTINGS_SCROLL_MAX) s_main_scroll=SETTINGS_SCROLL_MAX;
             ui_text_set_system_scale(true);s_notice[0]=0;return APP_REDRAW_PAGE;
         }
         for (int slot=0;slot<l.slots;++slot) {
@@ -3052,16 +3143,15 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         return APP_REDRAW_NONE;
     }
     if (s_page == SETTINGS_MAIN_REFRESH) {
-        for (int i = 0; i < MAIN_REFRESH_CHOICE_COUNT; ++i) {
-            if (!ui_rect_hit((EpdRect){36, 298 + i * 158, 612, 132}, ev->x0, y)) continue;
-            app_settings_set_main_refresh_mode(s_main_refresh_choices[i]);
+        if (y >= 250 && y < 250 + MAIN_REFRESH_CHOICE_COUNT * 112) {
+            app_settings_set_main_refresh_mode(s_main_refresh_choices[(y - 250) / 112]);
             return APP_REDRAW_PAGE;
         }
         return APP_REDRAW_NONE;
     }
     if (s_page == SETTINGS_SYSTEM_SIZE) {
         for (int index = 0; index < 11; ++index) {
-            EpdRect box = {36 + (index % 2) * 316, 298 + (index / 2) * 122, 296, 102};
+            EpdRect box = {36 + (index % 2) * 316, 260 + (index / 2) * 116, 296, 98};
             if (!ui_rect_hit(box, ev->x0, y)) continue;
             app_settings_set_system_font_size((uint8_t)(100 + index * 10));
             ui_text_set_system_scale(true);
@@ -3070,8 +3160,8 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         return APP_REDRAW_NONE;
     }
     if (s_page == SETTINGS_SYSTEM_CONTRAST) {
-        if (y < 298 || y >= 878) return APP_REDRAW_NONE;
-        int index = (y - 298) / 116;
+        if (y < 462 || y >= 462 + 5 * 84) return APP_REDRAW_NONE;
+        int index = (y - 462) / 84;
         app_settings_set_system_contrast((uint8_t)(100 + index * 10));
         return APP_REDRAW_PAGE;
     }
@@ -3153,79 +3243,121 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         }
         return APP_REDRAW_NONE;
     }
-    if (y<160 || y>=UI_NAV_TOP || ev->x0<36 || ev->x0>=648) return APP_REDRAW_NONE;
-    y+=s_main_scroll;
-    if (y>=180 && y<180+settings_profile_height()) { s_page=SETTINGS_PROFILE;return APP_REDRAW_PAGE; }
-    int row;
-    const int wireless_rows = settings_wireless_rows();
-    if (y>=SETTINGS_WIRELESS_Y && y<SETTINGS_WIRELESS_Y+wireless_rows*SETTINGS_ROW_H) {
-        row=(y-SETTINGS_WIRELESS_Y)/SETTINGS_ROW_H;
-        if(row==0) {
-            extern const app_desc_t app_transfer;app_transfer_request_wifi_setup();ctx->request_app=&app_transfer;return APP_REDRAW_NONE;
-        }
-        network_status_t network;
-        network_service_get_status(&network);
-        if(network.cellular_capable && row==1) {
-            s_page=SETTINGS_NETWORK;s_network_notice=NULL;return APP_REDRAW_PAGE;
-        }
-        const int bluetooth_row = network.cellular_capable ? 2 : 1;
-        if(row==bluetooth_row) {
-            s_page=SETTINGS_BLUETOOTH;settings_bluetooth_open();return APP_REDRAW_PAGE;
-        }
-        s_page=SETTINGS_TIME;return APP_REDRAW_PAGE;
+    if (y < SETTINGS_CONTENT_TOP || y >= UI_NAV_TOP) return APP_REDRAW_NONE;
+    // 顶部分段胶囊栏：点击直达 4 个主题页。/ Top segmented pill bar: tap to jump directly to any of the 4 tabs.
+    if (ev->x0 >= SETTINGS_SEG_X && ev->x0 < SETTINGS_SEG_X + SETTINGS_SEG_W &&
+        y >= SETTINGS_SEG_Y && y < SETTINGS_SEG_Y + SETTINGS_SEG_H) {
+        int next = (ev->x0 - SETTINGS_SEG_X) * SETTINGS_TAB_COUNT / SETTINGS_SEG_W;
+        return settings_main_switch_tab(next, 0);
     }
-    if(y>=SETTINGS_DISPLAY_Y && y<SETTINGS_DISPLAY_Y+SETTINGS_DISPLAY_ROWS*SETTINGS_ROW_H) {
-        row=(y-SETTINGS_DISPLAY_Y)/SETTINGS_ROW_H;
-        if(row==0) { ttf_font_scan();s_font_page=0;s_notice[0]=0;s_page=SETTINGS_SYSTEM_FONT; }
-        else if(row==1)s_page=SETTINGS_SYSTEM_CONTRAST;
-        else if(row==2)s_page=SETTINGS_MAIN_REFRESH;
-        else if(row==3)app_settings_set_home_full_refresh(!app_settings_home_full_refresh());
-        else if(row==4)s_page=SETTINGS_AUTO_LOCK;
-        else if(row==5)s_page=SETTINGS_POWER_SLEEP;
-        else if(row==6)(void)app_settings_set_power_double_lock(!app_settings_power_double_lock());
-        else if(row==7)ctx->request_app=app_setup_start(APP_SETUP_LANGUAGE_ONLY);
-        else if(row==8)ctx->request_app=app_setup_start(APP_SETUP_REPLAY);
+    // 底部极简分页圆点热区。/ Bottom minimalist page-dot tap strip.
+    if (y >= SETTINGS_DOT_HIT_TOP && y < UI_NAV_TOP &&
+        ev->x0 >= SETTINGS_DOT_HIT_X && ev->x0 < SETTINGS_DOT_HIT_X + SETTINGS_DOT_HIT_W) {
+        int next = (ev->x0 - SETTINGS_DOT_HIT_X) * SETTINGS_TAB_COUNT / SETTINGS_DOT_HIT_W;
+        return settings_main_switch_tab(next, 0);
+    }
+    if (ev->x0 < 36 || ev->x0 >= 648) return APP_REDRAW_NONE;
+
+    if (s_main_tab == SETTINGS_TAB_CONNECT) {
+        if (y >= SETTINGS_PROFILE_Y && y < SETTINGS_PROFILE_Y + SETTINGS_PROFILE_H) {
+            s_page = SETTINGS_PROFILE;
+            return APP_REDRAW_PAGE;
+        }
+        const int wireless_rows = settings_wireless_rows();
+        if (y >= SETTINGS_CONN_CARD_Y && y < SETTINGS_CONN_CARD_Y + wireless_rows * SETTINGS_CONN_ROW_H) {
+            int row = (y - SETTINGS_CONN_CARD_Y) / SETTINGS_CONN_ROW_H;
+            if (row == 0) {
+                extern const app_desc_t app_transfer;
+                app_transfer_request_wifi_setup();
+                ctx->request_app = &app_transfer;
+                return APP_REDRAW_NONE;
+            }
+            network_status_t network;
+            network_service_get_status(&network);
+            if (network.cellular_capable && row == 1) {
+                s_page = SETTINGS_NETWORK; s_network_notice = NULL;
+                return APP_REDRAW_PAGE;
+            }
+            const int bluetooth_row = network.cellular_capable ? 2 : 1;
+            if (row == bluetooth_row) {
+                s_page = SETTINGS_BLUETOOTH; settings_bluetooth_open();
+                return APP_REDRAW_PAGE;
+            }
+            s_page = SETTINGS_TIME;
+            return APP_REDRAW_PAGE;
+        }
+        return APP_REDRAW_NONE;
+    }
+
+    if (s_main_tab == SETTINGS_TAB_DISPLAY) {
+        if (y >= SETTINGS_DISP_CARD1_Y && y < SETTINGS_DISP_CARD1_Y + SETTINGS_DISP_GROUP1_ROWS * SETTINGS_DISP_ROW_H) {
+            int row = (y - SETTINGS_DISP_CARD1_Y) / SETTINGS_DISP_ROW_H;
+            if (row == 0) { ttf_font_scan(); s_font_page = 0; s_notice[0] = 0; s_page = SETTINGS_SYSTEM_FONT; return APP_REDRAW_PAGE; }
+            if (row == 1) { s_page = SETTINGS_SYSTEM_CONTRAST; return APP_REDRAW_PAGE; }
+            if (row == 2) { s_page = SETTINGS_MAIN_REFRESH; return APP_REDRAW_PAGE; }
+            app_settings_set_home_full_refresh(!app_settings_home_full_refresh());
+            s_tab_present_pending = true;
+            s_tab_switch_water = false;
+            return APP_REDRAW_AREA;
+        }
+        if (y >= SETTINGS_DISP_CARD2_Y && y < SETTINGS_DISP_CARD2_Y + SETTINGS_DISP_GROUP2_ROWS * SETTINGS_DISP_ROW_H) {
+            int row = (y - SETTINGS_DISP_CARD2_Y) / SETTINGS_DISP_ROW_H;
+            if (row == 0) { s_page = SETTINGS_AUTO_LOCK; return APP_REDRAW_PAGE; }
+            if (row == 1) { s_page = SETTINGS_POWER_SLEEP; return APP_REDRAW_PAGE; }
+            (void)app_settings_set_power_double_lock(!app_settings_power_double_lock());
+            s_tab_present_pending = true;
+            s_tab_switch_water = false;
+            return APP_REDRAW_AREA;
+        }
+        return APP_REDRAW_NONE;
+    }
+
+    if (s_main_tab == SETTINGS_TAB_PERSONAL) {
+        if (y >= SETTINGS_PERS_CARD1_Y && y < SETTINGS_PERS_CARD1_Y + SETTINGS_PERS_GROUP1_ROWS * SETTINGS_PERS_ROW_H) {
+            int row = (y - SETTINGS_PERS_CARD1_Y) / SETTINGS_PERS_ROW_H;
+            if (row == 0) { s_page = SETTINGS_SHELF_STYLE; s_notice[0] = 0; }
+            else if (row == 1) { ui_lock_style_open(ctx->fb); s_page = SETTINGS_LOCK_STYLE; }
+            else if (row == 2) { s_page = SETTINGS_LOCK_PIN; s_notice[0] = 0; }
+            else profile_editor_open(true);
+            return APP_REDRAW_PAGE;
+        }
+        if (y >= SETTINGS_PERS_CARD2_Y && y < SETTINGS_PERS_CARD2_Y + SETTINGS_PERS_GROUP2_ROWS * SETTINGS_PERS_ROW_H) {
+            int row = (y - SETTINGS_PERS_CARD2_Y) / SETTINGS_PERS_ROW_H;
+            if (row == 0) {
+                if (!haptics_available()) return APP_REDRAW_NONE;
+                s_page = SETTINGS_HAPTIC;
+            } else if (row == 1) { s_page = SETTINGS_GESTURES; s_notice[0] = 0; }
+            else if (row == 2) { ui_reader_bg_settings_open(); s_page = SETTINGS_READING_BG; }
+            else if (row == 3) { app_components_open(ctx, false); return APP_REDRAW_NONE; }
+            else { s_page = SETTINGS_QUICK_BAR; s_quick_notice[0] = 0; }
+            return APP_REDRAW_PAGE;
+        }
+        return APP_REDRAW_NONE;
+    }
+
+    if (y >= SETTINGS_SYS_CARD1_Y && y < SETTINGS_SYS_CARD1_Y + SETTINGS_SYS_GROUP1_ROWS * SETTINGS_SYS_ROW_H) {
+        int row = (y - SETTINGS_SYS_CARD1_Y) / SETTINGS_SYS_ROW_H;
+        if (row == 0) { ctx->request_app = app_setup_start(APP_SETUP_LANGUAGE_ONLY); return APP_REDRAW_PAGE; }
+        if (row == 1) { ctx->request_app = app_setup_start(APP_SETUP_REPLAY); return APP_REDRAW_PAGE; }
+        if (row == 2) { s_page = SETTINGS_CONFIG; s_config_confirm = false; recovery_check(); return APP_REDRAW_PAGE; }
+        upgrade_open();
         return APP_REDRAW_PAGE;
     }
-    if(y>=SETTINGS_PERSONAL_Y && y<SETTINGS_PERSONAL_Y+SETTINGS_PERSONAL_ROWS*SETTINGS_ROW_H) {
-        row=(y-SETTINGS_PERSONAL_Y)/SETTINGS_ROW_H;
-        if(row==0) {s_page=SETTINGS_SHELF_STYLE;s_notice[0]=0;}
-        else if(row==1){ui_lock_style_open(ctx->fb);s_page=SETTINGS_LOCK_STYLE;}
-        else if(row==2){s_page=SETTINGS_LOCK_PIN;s_notice[0]=0;}
-        else if(row==3)profile_editor_open(true);
-        else if(row==4){
-            if(!haptics_available())return APP_REDRAW_NONE;
-            s_page=SETTINGS_HAPTIC;
-        }
-        else if(row==5){s_page=SETTINGS_GESTURES;s_notice[0]=0;}
-        else if(row==6){
-            ui_reader_bg_settings_open();
-            s_page=SETTINGS_READING_BG;
-        }
-        else if(row==7){app_components_open(ctx,false);return APP_REDRAW_NONE;}
-        else if(row==8){s_page=SETTINGS_QUICK_BAR;s_quick_notice[0]=0;}
-        return APP_REDRAW_PAGE;
-    }
-    if(y>=SETTINGS_MAINTENANCE_Y && y<SETTINGS_MAINTENANCE_Y+SETTINGS_MAINTENANCE_ROWS*SETTINGS_ROW_H) {
-        row=(y-SETTINGS_MAINTENANCE_Y)/SETTINGS_ROW_H;
-        if(row==0){s_page=SETTINGS_CONFIG;s_config_confirm=false;recovery_check();}
-        else if(row==1) upgrade_open();
-        return APP_REDRAW_PAGE;
-    }
-    if(y>=SETTINGS_POWER_Y && y<SETTINGS_POWER_Y+SETTINGS_POWER_ROWS*SETTINGS_ROW_H) {
-        row=(y-SETTINGS_POWER_Y)/SETTINGS_ROW_H;
-        if(row==0) {
-            s_page=SETTINGS_BATT_CALIBRATION;
-            s_batt_calibration_confirm=false;
-            s_notice[0]=0;
+    if (y >= SETTINGS_SYS_CARD2_Y && y < SETTINGS_SYS_CARD2_Y + SETTINGS_SYS_GROUP2_ROWS * SETTINGS_SYS_ROW_H) {
+        int row = (y - SETTINGS_SYS_CARD2_Y) / SETTINGS_SYS_ROW_H;
+        if (row == 0) {
+            s_page = SETTINGS_BATT_CALIBRATION;
+            s_batt_calibration_confirm = false;
+            s_notice[0] = 0;
             device_power_get_batt_calibration(&s_batt_calibration_status);
-            s_batt_calibration_next_ms=ctx->now_ms+1000;
-        }
-        else if(row==1) {
-            s_page=SETTINGS_POWER_LOG;
+            s_batt_calibration_next_ms = ctx->now_ms + 1000;
+        } else if (row == 1) {
+            s_page = SETTINGS_POWER_LOG;
             power_log_enter(ctx->now_ms);
+        } else {
+            s_page = SETTINGS_CHARGE_CURRENT;
+            s_notice[0] = 0;
         }
-        else if(row==2) { s_page=SETTINGS_CHARGE_CURRENT; s_notice[0]=0; }
         return APP_REDRAW_PAGE;
     }
     return APP_REDRAW_NONE;
@@ -3303,7 +3435,8 @@ static app_redraw_t on_key(app_ctx_t *ctx, int key) {
     return settings_navigate(ctx, key == 1);
 }
 static void settings_exit(app_ctx_t *ctx) {
-    list_drag_discard();
+    s_tab_present_pending = false;
+    s_tab_switch_water = false;
     s_recovery = RECOVERY_IDLE;
     s_recovery_automatic = s_recovery_return = s_recovery_confirm_visible = false;
     s_config_restore_pending = false;
@@ -3318,7 +3451,8 @@ static void settings_exit(app_ctx_t *ctx) {
 }
 static void on_before_lock(app_ctx_t *ctx) {
     recovery_interrupt();
-    list_drag_discard();
+    s_tab_present_pending = false;
+    s_tab_switch_water = false;
     // 锁屏先于 tick 时取消尚未开始的恢复，不在解锁后补做。
     // If locking wins before the tick, cancel the unstarted restore rather than run it on unlock.
     s_config_restore_pending = false;
@@ -3334,7 +3468,8 @@ static void on_before_lock(app_ctx_t *ctx) {
 static bool no_menu_handle(app_ctx_t *ctx) { (void)ctx; return false; }
 static void settings_media_lost(app_ctx_t *ctx) {
     recovery_interrupt();
-    list_drag_retouch();
+    s_tab_present_pending = false;
+    s_tab_switch_water = false;
     ui_lock_style_media_lost();
     if (s_page == SETTINGS_READING_BG) ui_reader_bg_settings_media_lost();
     (void)ctx; s_avatar_ready=s_avatar_pending=false; s_avatar_path[0]=0;
@@ -3371,70 +3506,20 @@ static app_back_result_t settings_edge_back(app_ctx_t *ctx) {
 }
 static app_horizontal_zone_t settings_zone(app_ctx_t *ctx, int x, int y) {
     (void)ctx;
+    if (s_page == SETTINGS_MAIN) return y < UI_NAV_TOUCH_TOP ? APP_HORIZONTAL_TABS : APP_HORIZONTAL_DEFAULT;
     if (s_page == SETTINGS_TEXT_EDIT) return ui_keyboard_contains(x, y, 560) ? APP_HORIZONTAL_LOCAL : APP_HORIZONTAL_BLOCK;
     if (s_page == SETTINGS_READING_BG) return ui_reader_bg_settings_zone(x, y);
     return s_page == SETTINGS_LOCK_STYLE ? ui_lock_style_zone(x, y) : APP_HORIZONTAL_DEFAULT;
 }
 static app_redraw_t settings_step_tab(app_ctx_t *ctx, int delta) {
     (void)ctx;
+    if (s_page == SETTINGS_MAIN && delta) {
+        const int step = delta > 0 ? 1 : -1;
+        return settings_main_switch_tab(s_main_tab + step, step);
+    }
     return s_page == SETTINGS_LOCK_STYLE && ui_lock_style_step_tab(delta) ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
 }
 static bool main_page_visible(app_ctx_t *ctx) { (void)ctx; return s_page == SETTINGS_MAIN; }
-static bool list_drag_present(app_ctx_t *ctx, app_redraw_t redraw) {
-    if (redraw == APP_REDRAW_FULL || redraw == APP_REDRAW_PAGE) list_drag_discard();
-    if (redraw != APP_REDRAW_AREA || s_page != SETTINGS_MAIN || list_drag_tick(ctx) != APP_REDRAW_AREA) return false;
-    // 松手只用 DU 提交尚未显示的最终位置；空闲定稿不再改坐标。
-    // A lift only uses DU for an unpublished final position; the idle settle never moves it.
-    const bool preview = s_drag.contact || (s_drag.released && s_drag.target != s_main_scroll);
-    const bool had_preview = s_list_preview;
-    const int previous = s_main_scroll;
-    const bool held = display_present_begin();
-    // 列表出口已裁到题头与底栏之间；先消费主循环为通用区刷挂起的入口，再判断基准是否可信。
-    // The list exit already clips out header and nav; cancel the generic area permission before checking baseline trust.
-    display_main_transition_cancel();
-    if (s_drag.dragging) s_main_scroll = s_drag.target;
-    const list_live_t live = list_live_read();
-    const bool baseline = preview && display_local_feedback_ready();
-    const bool stable = baseline && s_drag.rendered && list_live_equal(&live, &s_drag.shown);
-    if (!stable) s_drag.bounds_valid = false;
-    const int delta = stable ? s_main_scroll - previous : 0;
-    int edge_top = LIST_REPAINT_EDGE, edge_bottom = LIST_REPAINT_EDGE;
-    if (delta) {
-        if (!s_drag.bounds_valid) {
-            s_drag.bounds = list_measure_repaint_bounds();
-            s_drag.bounds_valid = true;
-        }
-        list_repaint_edges(&live, &s_drag.bounds, previous, s_main_scroll, &edge_top, &edge_bottom);
-    }
-    if (!display_list_paint(ctx->hl, s_list_area, paint_main_list_slice, &live, preview, delta, edge_top, edge_bottom)) {
-        s_main_scroll = previous;
-        list_drag_discard();
-        display_present_end(held);
-        return true;
-    }
-    // 仅空闲定稿恢复灰阶；全窗口覆盖让白→白也能接受 GL16 白推。
-    // Restore grays only at idle settle; full coverage lets GL16 drive white→white too.
-    bool preview_scanned;
-    enum EpdDrawError err = display_list_refresh(ctx->hl, s_list_area, preview, &preview_scanned);
-    s_list_preview = preview && (err == EPD_DRAW_SUCCESS || had_preview);
-    s_drag.rendered = baseline && err == EPD_DRAW_SUCCESS && display_local_feedback_ready();
-    if (s_drag.rendered) s_drag.shown = live;
-    if (err != EPD_DRAW_SUCCESS) {
-        // 失败位置不提交；恢复命中坐标和绘图目标，再走显示层既有恢复。
-        // Do not commit a failed position; restore hit coordinates and paint target before normal display recovery.
-        s_main_scroll = previous;
-        display_list_paint(ctx->hl, s_list_area, paint_main_list_slice, &live, s_list_preview, 0, 0, 0);
-    }
-    if (!preview || err != EPD_DRAW_SUCCESS) list_drag_retouch();
-    guard_draw_result(ctx->hl, err);
-    // 只沿用成功 DU 扫描留下的空闲期限，不给未扫描或恢复路径保电。
-    // Use the existing idle deadline only for a successful DU scan, never for a skip or recovery.
-    if (preview_scanned && display_local_feedback_ready())
-        display_list_present_end_idle(held);
-    else
-        display_present_end(held);
-    return true;
-}
 
 static bool recovery_present(app_ctx_t *ctx, app_redraw_t redraw) {
     if (s_page == SETTINGS_CONFIG && s_recovery_automatic && s_recovery == RECOVERY_CONFIRM &&
@@ -3452,7 +3537,25 @@ static bool recovery_present(app_ctx_t *ctx, app_redraw_t redraw) {
 }
 
 static bool settings_present(app_ctx_t *ctx, app_redraw_t redraw) {
-    if (list_drag_present(ctx, redraw) || recovery_present(ctx, redraw)) return true;
+    if (redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL) {
+        s_tab_present_pending = false;
+        s_tab_switch_water = false;
+    }
+    if (redraw == APP_REDRAW_AREA && s_page == SETTINGS_MAIN && s_tab_present_pending) {
+        const bool water = s_tab_switch_water && app_settings_main_refresh_mode() == APP_MAIN_REFRESH_WATER;
+        const e0470_turn_dir_t dir = s_tab_turn_dir;
+        s_tab_present_pending = false;
+        s_tab_switch_water = false;
+        display_main_transition_cancel();
+        render(ctx, ctx->fb);
+        const EpdRect area = {0, SETTINGS_CONTENT_TOP, UI_LOCK_WIDTH, UI_NAV_REFRESH_END - SETTINGS_CONTENT_TOP};
+        enum EpdDrawError err = water
+            ? update_display_main_water_area(ctx->hl, area, dir)
+            : display_refresh_area(ctx->hl, DISPLAY_REFRESH_MAIN_SCROLL, area, DISPLAY_REFRESH_DEFAULT);
+        guard_draw_result(ctx->hl, err);
+        return true;
+    }
+    if (recovery_present(ctx, redraw)) return true;
     if (redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL) {
         const bool wallpaper_preview = s_page == SETTINGS_LOCK_STYLE && ui_lock_style_preview_open();
         const bool ready = wallpaper_preview ? ui_lock_style_preview_ready() :
@@ -3524,7 +3627,6 @@ static bool settings_present(app_ctx_t *ctx, app_redraw_t redraw) {
 const app_desc_t app_device_settings = {
     .title = "设置 Settings", .detail = "显示、连接与设备", .enter_full = false,
     .owns_keys = true, .menu_handle_enabled = no_menu_handle, .modal_input_owned = settings_modal_input_owned,
-    .on_deferred_press = list_drag_retouch, .gesture_long_drag = main_page_visible, .gesture_vertical_slop = list_drag_slop,
     .edge_back = settings_edge_back, .horizontal_zone = settings_zone, .step_tab = settings_step_tab,
     .main_page_visible = main_page_visible,
     .on_enter = on_enter, .on_exit = settings_exit, .on_before_lock = on_before_lock, .render = render, .on_tick = on_tick, .on_gesture = on_gesture, .on_key = on_key,

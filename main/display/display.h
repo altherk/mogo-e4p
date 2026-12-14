@@ -182,6 +182,10 @@ enum EpdDrawError update_display_reader_comic(EpdiyHighlevelState* hl, const Epd
 /// Optional staggered GL16 reader turn using the vendor table; fall back on missing phases and rebuild the baseline after failure.
 enum EpdDrawError update_display_water_turn(EpdiyHighlevelState* hl, EpdRect area,
                                              e0470_turn_dir_t dir);
+/// 主页内容区局部水波纹切页（复用主页水波纹波形与紧凑条带，不触碰题头和底栏）。
+/// Main-page local water ripple for content-band tab switches (reuses main water waveform and compact bands, keeping header/nav untouched).
+enum EpdDrawError update_display_main_water_area(EpdiyHighlevelState* hl, EpdRect area,
+                                                 e0470_turn_dir_t dir);
 /// 动画中间帧使用灰阶波形，但不累计周期清屏计数；动画最终帧走普通刷新出口。
 /// Use grayscale for animation strips without advancing periodic cleanup; the final frame uses the normal path.
 

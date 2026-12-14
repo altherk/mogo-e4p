@@ -94,9 +94,9 @@ int main(void){
   assert(s_page==SETTINGS_HAPTIC&&s_haptics_shortcut_back==(origin!=0));
   assert(s_enter_page==SETTINGS_MAIN&&!s_enter_haptics_from_quick&&!s_enter_ble_from_quick);
   enabled=false;unsigned old_writes=writes,old_pulses=pulses;
-  assert(tap(&ctx,500,320)==APP_REDRAW_PAGE&&enabled&&writes==old_writes+1&&pulses==old_pulses+1);
+  assert(tap(&ctx,500,270)==APP_REDRAW_PAGE&&enabled&&writes==old_writes+1&&pulses==old_pulses+1);
   for(int level=0;level<3;++level){
-   assert(tap(&ctx,500,500+level*112)==APP_REDRAW_PAGE&&intensity==level&&!ctx.request_return);
+   assert(tap(&ctx,500,430+level*86)==APP_REDRAW_PAGE&&intensity==level&&!ctx.request_return);
    assert(s_haptics_shortcut_back==(origin!=0));
   }
   app_redraw_t redraw=back==0?tap(&ctx,58,114):press(&ctx,back==1?0:2);
@@ -113,9 +113,9 @@ int main(void){
  app_device_settings_request_bluetooth(true);app_device_settings_request_haptics(false);enter_shortcut();
  assert(s_page==SETTINGS_HAPTIC&&!s_haptics_shortcut_back&&!s_ble_shortcut_back);
  ctx=(app_ctx_t){0};available=false;unsigned old_writes=writes;
- assert(tap(&ctx,500,320)==APP_REDRAW_NONE&&writes==old_writes&&!ctx.request_return);
+ assert(tap(&ctx,500,270)==APP_REDRAW_NONE&&writes==old_writes&&!ctx.request_return);
  app_device_settings_request_haptics(true);enter_shortcut();s_page=SETTINGS_MAIN;
- assert(tap(&ctx,500,320)==APP_REDRAW_NONE&&!s_haptics_shortcut_back);
+ assert(tap(&ctx,500,270)==APP_REDRAW_NONE&&!s_haptics_shortcut_back);
  puts("PASS: haptics shortcut entry is one-shot; controls retain origin; touch/left/right return to origin; internal visits return to Settings; Home and superseding requests cannot retain a stale target");
  return 0;
 }

@@ -31,11 +31,13 @@ def fn(name):
 start=s.index('static app_redraw_t on_gesture(')
 modal=block(s.index('    if (s_page==SETTINGS_SYSTEM_FONT && s_font_sync_confirm)',start))
 choose=block(s.index('    if (s_page == SETTINGS_SYSTEM_FONT) {',start))
-main=s[s.index('    if (y<160 || y>=UI_NAV_TOP || ev->x0<36',start):s.index('\nstatic app_redraw_t settings_navigate(',start)].rstrip()
+main=s[s.index('    if (y < SETTINGS_CONTENT_TOP || y >= UI_NAV_TOP)',start):s.index('\nstatic app_redraw_t settings_navigate(',start)].rstrip()
 assert main.endswith('}')
 main=main[:-1]
 enum=s[s.index('typedef enum { SETTINGS_MAIN'):s.index('} settings_page_t;')+len('} settings_page_t;')]
-macros='\n'.join(re.findall(r'^#define SETTINGS_(?:ROW_H|DISPLAY_ROWS|PERSONAL_ROWS|MAINTENANCE_ROWS|POWER_ROWS|WIRELESS_Y|DISPLAY_Y|PERSONAL_Y|MAINTENANCE_Y|POWER_Y|VERSION_GAP|SCROLL_MAX)[^\n]*',s,re.M))
+tab_enum=s[s.index('typedef enum {\n    SETTINGS_TAB_CONNECT'):s.index('} settings_main_tab_t;')+len('} settings_main_tab_t;')]
+tab_metrics=s[s.index('enum {\n    SETTINGS_CONTENT_TOP'):s.index('static const char *const s_tab_title')]
+macros='\n'.join(re.findall(r'^#define SETTINGS_(?:DISP|PERS|SYS)_GROUP\d_ROWS[^\n]*',s,re.M))
 layout=s[s.index('typedef struct {\n    EpdRect size, preview;'):s.index('static system_font_layout_t system_font_layout(')]
 unit=r'''
 #include <assert.h>
@@ -45,7 +47,7 @@ unit=r'''
 #include <string.h>
 #include "ui_nav_layout.h"
 typedef struct{int x,y,width,height;}EpdRect;
-typedef enum{APP_REDRAW_NONE,APP_REDRAW_PAGE}app_redraw_t;
+typedef enum{APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE}app_redraw_t;
 typedef struct{int type,x0,y0;}ui_gesture_event_t;
 enum{UI_GESTURE_TAP,UI_GESTURE_SWIPE_U};
 typedef struct{int unused;}app_desc_t;
@@ -77,7 +79,10 @@ static void app_settings_set_system_font_path(const char*p){if(!write_fail)snpri
 static void app_settings_set_font_path(const char*p){++reader_writes;if(!write_fail)snprintf(reader_path,sizeof(reader_path),"%s",p);}
 static void app_font_activate_system(void){++system_activations;}
 static void ui_text_set_system_scale(bool b){assert(b);}
-static int s_font_page,s_main_scroll;
+static int s_font_page,s_main_tab;
+static bool s_tab_present_pending,s_tab_switch_water;
+typedef enum { E0470_TURN_RTL, E0470_TURN_LTR } e0470_turn_dir_t;
+static e0470_turn_dir_t s_tab_turn_dir;
 static bool s_font_sync_confirm,s_config_confirm;
 static bool s_batt_calibration_confirm;
 static int64_t s_batt_calibration_next_ms;
@@ -117,12 +122,12 @@ typedef struct {
  bool wifi_enabled,wifi_ready; int route,auto_priority,active_bearer;
 } network_status_t;
 static void network_service_get_status(network_status_t *status){memset(status,0,sizeof(*status));}
-'''+enum+'\nstatic settings_page_t s_page;\nstatic const char *s_network_notice;\n'+macros+'''
+'''+enum+'\n'+tab_enum+'\n'+tab_metrics+'\nstatic settings_page_t s_page;\nstatic const char *s_network_notice;\n'+macros+'''
 '''
 unit += 'static int settings_wireless_rows(void);\n'
 unit += fn('settings_wireless_rows') + '\n'
-unit += fn('settings_stacked')+'\n'+fn('settings_profile_height')+'\n'+fn('settings_main_row_height')+'\n'
-unit += fn('settings_version_center_y')+'\n'+fn('settings_scroll_max')+'\n'
+unit += fn('settings_stacked') + '\n'
+unit += fn('settings_main_switch_tab') + '\n'
 unit += layout+fn('system_font_layout')+'\n'+fn('system_font_item_rect')+'\n'+fn('system_font_sync_button')+'\n'
 unit+='static app_redraw_t font_tap(int x,int y){app_ctx_t *ctx=&font_ctx;ui_gesture_event_t e={UI_GESTURE_TAP,x,y};const ui_gesture_event_t*ev=&e;'+modal+choose+'return APP_REDRAW_NONE;}\n'
 unit+='static app_redraw_t modal_swipe(void){ui_gesture_event_t e={UI_GESTURE_SWIPE_U,400,700};const ui_gesture_event_t*ev=&e;'+modal+'return APP_REDRAW_NONE;}\n'
@@ -138,47 +143,58 @@ int main(void){
    assert(l.size.y+l.size.height<l.preview_title&&l.preview.y+l.preview.height<l.font_title);
    assert(l.font_title<l.first&&l.first+l.slots*l.row_height<UI_NAV_TOP);
    for(int i=0;i<l.slots;++i){EpdRect r=system_font_item_rect(i);assert(r.y+r.height<UI_NAV_TOP);if(i)assert(system_font_item_rect(i-1).y+system_font_item_rect(i-1).height<r.y);}
-   assert(SETTINGS_WIRELESS_Y>=180+settings_profile_height()+70);
-   assert(SETTINGS_DISPLAY_Y>SETTINGS_WIRELESS_Y+3*SETTINGS_ROW_H);
-   assert(SETTINGS_PERSONAL_Y>SETTINGS_DISPLAY_Y+SETTINGS_DISPLAY_ROWS*SETTINGS_ROW_H);
-   const int tops[]={SETTINGS_WIRELESS_Y,SETTINGS_DISPLAY_Y,SETTINGS_PERSONAL_Y,SETTINGS_MAINTENANCE_Y,SETTINGS_POWER_Y};
-   const int counts[]={3,9,9,2,3};
-   assert(SETTINGS_DISPLAY_ROWS==9&&SETTINGS_MAINTENANCE_ROWS==2&&SETTINGS_POWER_ROWS==3);
-   const int destinations[][9]={{-1,SETTINGS_BLUETOOTH,SETTINGS_TIME},
-     {SETTINGS_SYSTEM_FONT,SETTINGS_SYSTEM_CONTRAST,SETTINGS_MAIN_REFRESH,-2,SETTINGS_AUTO_LOCK,SETTINGS_POWER_SLEEP,-8,-6,-7},
-     {SETTINGS_SHELF_STYLE,SETTINGS_LOCK_STYLE,SETTINGS_LOCK_PIN,-3,SETTINGS_HAPTIC,SETTINGS_GESTURES,SETTINGS_READING_BG,-5,SETTINGS_QUICK_BAR},
-     {SETTINGS_CONFIG,SETTINGS_UPGRADE},{SETTINGS_BATT_CALIBRATION,SETTINGS_POWER_LOG,SETTINGS_CHARGE_CURRENT}};
-   for(int group=0;group<5;++group)for(int i=0;i<counts[group];++i){
-     s_page=SETTINGS_MAIN;s_quick_notice[0]='x';int center=tops[group]+i*SETTINGS_ROW_H+SETTINGS_ROW_H/2;s_main_scroll=center-500;ctx.request_app=NULL;
-     s_syslog_clear_confirm=true;
-     main_tap(&ctx,300,500);
-     if(destinations[group][i]>=0)assert((int)s_page==destinations[group][i]);
-     else if(destinations[group][i]==-1)assert(ctx.request_app==&app_transfer);
-     else if(destinations[group][i]==-2)assert(s_page==SETTINGS_MAIN);
-     else if(destinations[group][i]==-5)assert(ctx.request_app==&app_components);
-     else if(destinations[group][i]==-8){
-       assert(power_double_lock&&s_page==SETTINGS_MAIN&&!ctx.request_app);
-       assert(main_tap(&ctx,300,500)==APP_REDRAW_PAGE&&!power_double_lock);
+   // All 4 tabs fit strictly above the bottom page-dot strip (zero vertical scrolling).
+   assert(SETTINGS_PROFILE_Y >= SETTINGS_SEG_Y + SETTINGS_SEG_H + 16);
+   assert(SETTINGS_CONN_CARD_Y + 4 * SETTINGS_CONN_ROW_H < SETTINGS_DOT_HIT_TOP);
+   assert(SETTINGS_DISP_CARD2_Y + SETTINGS_DISP_GROUP2_ROWS * SETTINGS_DISP_ROW_H < SETTINGS_DOT_HIT_TOP);
+   assert(SETTINGS_PERS_CARD2_Y + SETTINGS_PERS_GROUP2_ROWS * SETTINGS_PERS_ROW_H < SETTINGS_DOT_HIT_TOP);
+   assert(SETTINGS_SYS_CARD2_Y + SETTINGS_SYS_GROUP2_ROWS * SETTINGS_SYS_ROW_H < SETTINGS_SYS_VERSION_CY);
+   assert(SETTINGS_SYS_VERSION_CY + (ui_text_effective_px(20) + 1) / 2 < SETTINGS_DOT_HIT_TOP);
+   // Segmented bar and page-dot taps switch directly to each of the 4 tabs.
+   s_page=SETTINGS_MAIN;s_main_tab=0;
+   for(int t=1;t<SETTINGS_TAB_COUNT;++t){
+     s_tab_present_pending=false;
+     assert(main_tap(&ctx,SETTINGS_SEG_X+t*153+70,SETTINGS_SEG_Y+32)==APP_REDRAW_AREA&&s_main_tab==t&&s_tab_present_pending);
+   }
+   assert(main_tap(&ctx,SETTINGS_DOT_HIT_X+10,SETTINGS_DOT_HIT_TOP+20)==APP_REDRAW_AREA&&s_main_tab==0);
+   // Profile card opens profile page on tab 0.
+   s_page=SETTINGS_MAIN;assert(main_tap(&ctx,300,SETTINGS_PROFILE_Y+60)==APP_REDRAW_PAGE&&s_page==SETTINGS_PROFILE);
+   const struct { int tab, top, row_h, count; int dest[5]; } groups[] = {
+     {SETTINGS_TAB_CONNECT, SETTINGS_CONN_CARD_Y, SETTINGS_CONN_ROW_H, 3, {-1, SETTINGS_BLUETOOTH, SETTINGS_TIME, 0, 0}},
+     {SETTINGS_TAB_DISPLAY, SETTINGS_DISP_CARD1_Y, SETTINGS_DISP_ROW_H, 4, {SETTINGS_SYSTEM_FONT, SETTINGS_SYSTEM_CONTRAST, SETTINGS_MAIN_REFRESH, -2, 0}},
+     {SETTINGS_TAB_DISPLAY, SETTINGS_DISP_CARD2_Y, SETTINGS_DISP_ROW_H, 3, {SETTINGS_AUTO_LOCK, SETTINGS_POWER_SLEEP, -8, 0, 0}},
+     {SETTINGS_TAB_PERSONAL, SETTINGS_PERS_CARD1_Y, SETTINGS_PERS_ROW_H, 4, {SETTINGS_SHELF_STYLE, SETTINGS_LOCK_STYLE, SETTINGS_LOCK_PIN, -3, 0}},
+     {SETTINGS_TAB_PERSONAL, SETTINGS_PERS_CARD2_Y, SETTINGS_PERS_ROW_H, 5, {SETTINGS_HAPTIC, SETTINGS_GESTURES, SETTINGS_READING_BG, -5, SETTINGS_QUICK_BAR}},
+     {SETTINGS_TAB_SYSTEM, SETTINGS_SYS_CARD1_Y, SETTINGS_SYS_ROW_H, 4, {-6, -7, SETTINGS_CONFIG, SETTINGS_UPGRADE, 0}},
+     {SETTINGS_TAB_SYSTEM, SETTINGS_SYS_CARD2_Y, SETTINGS_SYS_ROW_H, 3, {SETTINGS_BATT_CALIBRATION, SETTINGS_POWER_LOG, SETTINGS_CHARGE_CURRENT, 0, 0}},
+   };
+   for(size_t g=0;g<sizeof(groups)/sizeof(groups[0]);++g)for(int i=0;i<groups[g].count;++i){
+     s_page=SETTINGS_MAIN;s_main_tab=groups[g].tab;s_quick_notice[0]='x';ctx.request_app=NULL;
+     s_syslog_clear_confirm=true;s_tab_present_pending=false;
+     int cy=groups[g].top+i*groups[g].row_h+groups[g].row_h/2;
+     app_redraw_t r=main_tap(&ctx,300,cy);
+     int d=groups[g].dest[i];
+     if(d>=0)assert((int)s_page==d&&r==APP_REDRAW_PAGE);
+     else if(d==-1)assert(ctx.request_app==&app_transfer);
+     else if(d==-2){assert(s_page==SETTINGS_MAIN&&r==APP_REDRAW_AREA&&s_tab_present_pending);}
+     else if(d==-5)assert(ctx.request_app==&app_components);
+     else if(d==-8){
+       assert(power_double_lock&&s_page==SETTINGS_MAIN&&r==APP_REDRAW_AREA&&s_tab_present_pending&&!ctx.request_app);
+       assert(main_tap(&ctx,300,cy)==APP_REDRAW_AREA&&!power_double_lock);
      }
-     else if(destinations[group][i]==-6||destinations[group][i]==-7)
-       assert(ctx.request_app==&setup && setup_mode==(destinations[group][i]==-6?APP_SETUP_LANGUAGE_ONLY:APP_SETUP_REPLAY));
+     else if(d==-6||d==-7)
+       assert(ctx.request_app==&setup && setup_mode==(d==-6?APP_SETUP_LANGUAGE_ONLY:APP_SETUP_REPLAY));
      else assert(profile_edits>0);
-     if(destinations[group][i]==SETTINGS_QUICK_BAR)assert(!s_quick_notice[0]);
-     if(destinations[group][i]==SETTINGS_BATT_CALIBRATION)assert(!s_batt_calibration_confirm&&s_batt_calibration_status.total_bins==21&&s_batt_calibration_next_ms==ctx.now_ms+1000);
-     if(destinations[group][i]==SETTINGS_POWER_LOG){
+     if(d==SETTINGS_QUICK_BAR)assert(!s_quick_notice[0]);
+     if(d==SETTINGS_BATT_CALIBRATION)assert(!s_batt_calibration_confirm&&s_batt_calibration_status.total_bins==21&&s_batt_calibration_next_ms==ctx.now_ms+1000);
+     if(d==SETTINGS_POWER_LOG){
        assert(!s_syslog_clear_confirm&&s_syslog_next_ms==ctx.now_ms+2000);
        assert(!strcmp(s_power_log_mac,"02:12:34:56:AB:CD"));
      }
-     s_page=SETTINGS_MAIN;assert(main_tap(&ctx,10,500)==APP_REDRAW_NONE&&s_page==SETTINGS_MAIN);
+     s_page=SETTINGS_MAIN;assert(main_tap(&ctx,10,cy)==APP_REDRAW_NONE&&s_page==SETTINGS_MAIN);
    }
-   s_main_scroll=SETTINGS_SCROLL_MAX;s_page=SETTINGS_MAIN;
-   int last=SETTINGS_POWER_Y+SETTINGS_POWER_ROWS*SETTINGS_ROW_H-1-s_main_scroll;
-   assert(last<UI_NAV_TOP&&main_tap(&ctx,300,last)==APP_REDRAW_PAGE&&s_page==SETTINGS_CHARGE_CURRENT);
-   int footer_half=(ui_text_effective_px(20)+1)/2;
-   int footer_y=settings_version_center_y()-s_main_scroll;
-   assert(footer_y-footer_half>last&&footer_y+footer_half<UI_NAV_TOP);
  }
- scale=100;s_page=SETTINGS_SYSTEM_FONT;s_font_page=0;s_main_scroll=0;s_font_sync_confirm=false;
+ scale=100;s_page=SETTINGS_SYSTEM_FONT;s_font_page=0;s_main_tab=0;s_font_sync_confirm=false;
  for(int i=0;i<11;++i){EpdRect r=system_font_layout().size;assert(font_tap(300,r.y+r.height/2)==APP_REDRAW_PAGE);assert(scale==((i+1)%11)*10+100);}
  assert(font_tap(500,system_font_layout().font_title+12)==APP_REDRAW_NONE && font_ctx.request_app==&setup && setup_mode==APP_SETUP_FONT_ONLY);
  EpdRect r=system_font_item_rect(1);

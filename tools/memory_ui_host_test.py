@@ -59,9 +59,10 @@ static void ui_draw_button(uint8_t *fb,EpdRect rect,const char *text,bool active
  ui_draw_control_frame(fb,rect,8,UI_GRAY_BLACK);ui_text_box(fb,rect,24,text,EPD_DRAW_ALIGN_CENTER,false);
 }
 '''
+    code += "#define SETTINGS_IOS_DIVIDER_GRAY 0xC0\n"
     code += re.search(r"typedef enum \{ SETTINGS_MAIN,.*?\} settings_page_t;", source, re.S).group(0)
     code += "\nstatic settings_page_t s_page,s_enter_page;\n"
-    for name in ("settings_card", "settings_divider", "back_header", "memory_size_text", "memory_clean_state_text",
+    for name in ("settings_card", "settings_divider", "ios_divider", "back_header", "memory_size_text", "memory_clean_state_text",
                  "memory_snapshot_changed", "memory_pool_card", "memory_area_hint", "memory_render_content",
                  "app_device_settings_request_memory"):
         code += host.function(name, SETTINGS) + "\n"

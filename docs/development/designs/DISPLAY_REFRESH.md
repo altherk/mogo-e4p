@@ -50,7 +50,12 @@ AUTO retains the old exit behavior: area GL16 drives all pixels, DU uses the ori
 仅 READER_BODY 接受 QUICK/IMAGE，READER_LAYOUT 接受 QUICK，RESTORE 接受 HOLD_GRAY；其余意图只接受 DEFAULT。无效意图、无效标志或整屏组合返回 `EPD_DRAW_INVALID_CROP`，缺表返回 `EPD_DRAW_NO_PHASES_AVAILABLE`；都不扫描。
 Only READER_BODY accepts QUICK/IMAGE, READER_LAYOUT accepts QUICK, and RESTORE accepts HOLD_GRAY. Other intents accept DEFAULT only. Invalid intents, flags or screen combinations return EPD_DRAW_INVALID_CROP; missing tables return EPD_DRAW_NO_PHASES_AVAILABLE. Neither scans.
 
-### 设置主列表滚动 / Settings root list scrolling
+### 设置分页局部水波纹与保留列表出口 / Settings tabbed local ripple and retained list exit
+
+2026-12-14 起设置主页改为四页一屏横向循环切换，不再使用纵向拖动。主页刷新模式为「水波纹」时，标签切换调用 `update_display_main_water_area()`，复用 `main-water` 与 `E0470_TURN_FAST_BANDS` / `E0470_TURN_FAST_TICK_US`，将定向水波纹严格裁在内容带（`y: 160..1112`）内而不触碰状态栏与底栏（缺相回退局部 GL16，失败走 `main_recover()`）；普通刷新模式与行内开关切换仍走 `MAIN_SCROLL` 局部 GL16。下方 `display_list.h` 及两张 `settings-scroll-*` 派生波形继续保留在显示层与目录中，供既有显示测试与未来列表视图复用。
+Since 2026-12-14, the Settings root uses four single-screen cyclic horizontal tabs instead of vertical scrolling. When Home Refresh Mode is Water Ripple, tab switches call `update_display_main_water_area()`, reusing `main-water` with `E0470_TURN_FAST_BANDS` / `E0470_TURN_FAST_TICK_US` clipped strictly to the content band (`y: 160..1112`) while leaving status bar and navigation untouched (falling back to local GL16 on missing phases and `main_recover()` on failure); normal refresh mode and inline toggles keep `MAIN_SCROLL` local GL16. `display_list.h` and both `settings-scroll-*` waveforms remain in the display layer and catalog for existing display tests and future list views.
+
+### 设置主列表滚动（保留出口）/ Settings root list scrolling (retained exit)
 
 仅从主列表内起手的接触使用 12 px 容差；超过容差且纵向位移大于横向才开始跟手，一旦确认不转成横滑或点按。题头、底栏、子页与其他页面继续使用原手势门槛。触摸回放只更新目标，主循环按最新位置绘制列表窗口并使用 `FOLLOW` 前 6 相执行 DU 差分；预览像素按灰度 8 量化到黑白端点，成功扫描后才更新显示基准。不分配新帧缓冲，题头、底栏与子页刷新保持原样。
 Contacts that begin in the root list use a 12 px slop. Scroll only when vertical displacement exceeds both the slop and horizontal displacement; once claimed, the drag does not become a swipe or tap. Chrome, subpages and other pages retain their usual thresholds. Replay updates the destination only; the loop paints the latest viewport and presents it with the first six `FOLLOW` phases as a DU differential. Preview pixels are quantized to binary endpoints at gray level 8 and committed to the display baseline only after a successful scan. No new framebuffer is allocated. Header, navigation and subpage refresh are unchanged.

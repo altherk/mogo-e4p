@@ -1908,6 +1908,45 @@ done:
     return handled;
 }
 
+static enum EpdDrawError update_display_main_water_area_unlocked(EpdiyHighlevelState* hl, EpdRect area,
+                                                                 e0470_turn_dir_t dir) {
+    if (!hl || !hl->front_fb || !hl->back_fb || area.x < 0 || area.y < 0 ||
+        area.width <= 0 || area.height <= 0 ||
+        (int64_t)area.x + area.width > epd_rotated_display_width() ||
+        (int64_t)area.y + area.height > epd_rotated_display_height()) return EPD_DRAW_INVALID_CROP;
+    enum EpdDrawError intercepted;
+    if (main_before_update(hl, &intercepted)) return intercepted;
+    if (!display_power_ready()) return DISPLAY_DRAW_POWER_NOT_READY;
+    board_epd_use_scan(BOARD_EPD_SCAN_FAST);
+    epd_lcd_set_prefill_lines(DISPLAY_PREFILL_BULK_IO_LINES);
+    const int prior_tick = e0470_page_turn_tick_us();
+    e0470_page_turn_set_tick_us(E0470_TURN_FAST_TICK_US);
+    enum EpdDrawError result = e0470_page_turn_with_waveform_compact(
+        hl, area, dir, display_main_water_waveform(), E0470_TURN_FAST_BANDS);
+    e0470_page_turn_set_tick_us(prior_tick);
+    if (result == EPD_DRAW_NO_PHASES_AVAILABLE) {
+        system_log_display_event("EPD_FALLBACK", "main_water_area", result,
+                                 s_pclk_mhz, s_pclk_mhz, 0, 0, s_bulk_io,
+                                 s_power_fault, s_main_fault, "no_phases");
+        use_scan_for(&E0470_WAVEFORM, MODE_GL16);
+        epd_hl_waveform(hl, &E0470_WAVEFORM);
+        result = epd_hl_update_area_padded(hl, MODE_GL16, 25, area, 1, 1);
+    }
+    e0470_page_turn_release();
+    if (result != EPD_DRAW_SUCCESS) result = main_recover(hl, result);
+    use_scan_for(&E0470_WAVEFORM, MODE_GL16);
+    epd_hl_waveform(hl, &E0470_WAVEFORM);
+    return result;
+}
+
+enum EpdDrawError update_display_main_water_area(EpdiyHighlevelState* hl, EpdRect area,
+                                                 e0470_turn_dir_t dir) {
+    bool held = present_begin();
+    enum EpdDrawError result = display_needs_full()
+        ? update_display_full_unlocked(hl) : update_display_main_water_area_unlocked(hl, area, dir);
+    return present_end(held, result, true);
+}
+
 enum EpdDrawError update_display_water_turn(EpdiyHighlevelState* hl, EpdRect area,
                                              e0470_turn_dir_t dir) {
     bool held = present_begin();

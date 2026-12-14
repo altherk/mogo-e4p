@@ -23,6 +23,8 @@ unit = r'''
 #include "ui_nav_layout.h"
 
 #define EPD_DRAW_ALIGN_LEFT 0
+#define EPD_DRAW_ALIGN_CENTER 2
+#define SETTINGS_IOS_CARD_RADIUS 26
 #define UI_GRAY_WHITE 0xff
 #define UI_GRAY_BLACK 0
 #define ESP_OK 0
@@ -37,9 +39,9 @@ static system_log_status_t s_syslog_ui;
 static bool s_syslog_clear_confirm;
 static int64_t s_syslog_next_ms;
 static char s_power_log_mac[sizeof("00:00:00:00:00:00")];
-static const EpdRect s_syslog_toggle_rect = {36, 268, 612, 126};
-static const EpdRect s_syslog_clear_rect = {36, 564, 612, 74};
-static const EpdRect s_battlog_toggle_rect = {36, 750, 612, 126};
+static const EpdRect s_syslog_toggle_rect = {36, 244, 612, 114};
+static const EpdRect s_syslog_clear_rect = {36, 452, 612, 78};
+static const EpdRect s_battlog_toggle_rect = {36, 632, 612, 114};
 
 static bool g_sys_log_on;
 static bool g_batt_log_on;
@@ -115,35 +117,33 @@ bool system_log_clear(void) {
 }
 
 static void back_header(uint8_t *fb, const char *title) { (void)fb; append_text(title); }
-static void section(uint8_t *fb, int y, const char *title) {
+static void ios_section_label(uint8_t *fb, int y, const char *title) {
     (void)fb;
-    record_top_box((EpdRect){40, y - 2, 604, 40});
+    record_top_box((EpdRect){50, y, 584, 34});
     append_text(title);
 }
-static void setting_toggle(uint8_t *fb, int y, const char *title, const char *detail, bool active) {
-    (void)fb;
-    (void)active;
-    record_top_box((EpdRect){36, y, 612, 126});
-    append_text(title);
-    append_text(detail);
-}
-static void settings_card(uint8_t *fb, EpdRect r, int radius, uint8_t fill, uint8_t edge) {
-    (void)fb; (void)radius; (void)edge;
-    assert(fill == UI_GRAY_WHITE);
+static void ios_card(uint8_t *fb, EpdRect r, int radius) {
+    (void)fb; (void)radius;
     record_top_box(r);
+}
+static void ios_divider(uint8_t *fb, int y, int x, int width) {
+    (void)fb; (void)y; (void)x; (void)width;
+}
+static void ios_toggle_track(uint8_t *fb, EpdRect r, bool active) {
+    (void)fb; (void)r; (void)active;
+}
+static void settings_pair(uint8_t *fb, EpdRect r, int lpx, const char *l, int vpx, const char *v) {
+    (void)fb; (void)lpx; (void)vpx;
+    assert(r.x >= 36 && r.x + r.width <= 648 && r.y >= 174 && r.y + r.height <= UI_NAV_TOP);
+    append_text(l);
+    append_text(v);
 }
 static void ui_text_box(uint8_t *fb, EpdRect r, int px, const char *s, int align, bool inverted) {
     (void)fb; (void)px; (void)inverted;
-    assert(align == EPD_DRAW_ALIGN_LEFT);
+    assert(align == EPD_DRAW_ALIGN_LEFT || align == EPD_DRAW_ALIGN_CENTER);
     assert(r.x >= 36 && r.x + r.width <= 648);
     assert(r.y >= 174 && r.y + r.height <= UI_NAV_TOP);
-    if (r.y >= 896) record_top_box(r);
     append_text(s);
-}
-static void ui_draw_button(uint8_t *fb, EpdRect r, const char *label, bool active) {
-    (void)fb; (void)active;
-    record_top_box(r);
-    append_text(label);
 }
 static void ui_nav_draw(uint8_t *fb, int page) { (void)fb; assert(page == 3); }
 static bool ui_rect_hit(EpdRect r, int x, int y) {
@@ -173,13 +173,13 @@ int main(void) {
     assert(g_mac_reads == 1 && s_syslog_next_ms == 3000);
     paint_check();
     assert(g_refresh_calls == 1 && g_clear_calls == 0);
-    assert(strstr(g_painted, "本机 Wi-Fi MAC 地址：02:0A:00:B4:CE:F9\n"));
-    assert(power_log_touch(100, 1060) == APP_REDRAW_NONE);
-    assert(strstr(g_painted, "日志调试") && strstr(g_painted, "系统日志") && strstr(g_painted, "电量校准日志"));
-    assert(strstr(g_painted, "TF 卡未挂载，插卡后自动写入"));
+    assert(strstr(g_painted, "Wi-Fi MAC\n02:0A:00:B4:CE:F9\n"));
+    assert(power_log_touch(100, 850) == APP_REDRAW_NONE);
+    assert(strstr(g_painted, "日志调试") && strstr(g_painted, "系统日志") && strstr(g_painted, "电量日志"));
+    assert(strstr(g_painted, "TF 卡未挂载"));
     assert(strstr(g_painted, "清空系统日志"));
 
-    assert(power_log_touch(100, 580) == APP_REDRAW_PAGE);
+    assert(power_log_touch(100, 480) == APP_REDRAW_PAGE);
     assert(!s_syslog_clear_confirm && g_clear_calls == 0 && strstr(s_notice, "TF 卡未挂载"));
     paint_check();
     assert(strstr(g_painted, "TF 卡未挂载"));
@@ -191,7 +191,7 @@ int main(void) {
         .current_bytes = 20480, .backup_bytes = 4096,
         .written_lines = 321, .dropped_lines = 2, .dropped_critical = 1, .io_errors = 4,
     };
-    assert(power_log_touch(100, 300) == APP_REDRAW_PAGE);
+    assert(power_log_touch(100, 290) == APP_REDRAW_PAGE);
     assert(g_sys_log_on && g_sys_toggles == 1 && g_refresh_calls == 2 && !s_notice[0]);
     paint_check();
     assert(strstr(g_painted, "日志占用 24 KB · 已写 321 行"));
@@ -206,29 +206,29 @@ int main(void) {
     s_syslog_ui.io_errors = 0;
     paint_check();
     assert(strstr(g_painted, "日志占用 2.5 MB · 已写 321 行"));
-    assert(strstr(g_painted, "保存至 /logs/sys.log，支持 WiFi 传书下载"));
+    assert(strstr(g_painted, "/logs/sys.log · 上限 8 MB"));
 
     // 4. 清空系统日志二次确认：点外取消，连续两次点击才执行清空。
     // 4. Two-tap clear confirmation: outside tap cancels; second tap clears.
-    assert(power_log_touch(100, 580) == APP_REDRAW_PAGE && s_syslog_clear_confirm && g_clear_calls == 0);
+    assert(power_log_touch(100, 480) == APP_REDRAW_PAGE && s_syslog_clear_confirm && g_clear_calls == 0);
     paint_check();
     assert(strstr(g_painted, "再次点击确认清空"));
-    assert(power_log_touch(10, 580) == APP_REDRAW_PAGE && !s_syslog_clear_confirm && g_clear_calls == 0);
+    assert(power_log_touch(10, 480) == APP_REDRAW_PAGE && !s_syslog_clear_confirm && g_clear_calls == 0);
 
-    assert(power_log_touch(100, 580) == APP_REDRAW_PAGE && s_syslog_clear_confirm);
-    assert(power_log_touch(100, 580) == APP_REDRAW_PAGE && !s_syslog_clear_confirm && g_clear_calls == 1);
+    assert(power_log_touch(100, 480) == APP_REDRAW_PAGE && s_syslog_clear_confirm);
+    assert(power_log_touch(100, 480) == APP_REDRAW_PAGE && !s_syslog_clear_confirm && g_clear_calls == 1);
     assert(strstr(s_notice, "系统日志已清空") && s_syslog_ui.current_bytes == 0 && s_syslog_ui.written_lines == 0);
 
     // 5. 清空失败反馈。/ 5. Clear failure feedback.
     g_clear_ok = false;
-    assert(power_log_touch(100, 580) == APP_REDRAW_PAGE && s_syslog_clear_confirm);
-    assert(power_log_touch(100, 580) == APP_REDRAW_PAGE && !s_syslog_clear_confirm && g_clear_calls == 2);
+    assert(power_log_touch(100, 480) == APP_REDRAW_PAGE && s_syslog_clear_confirm);
+    assert(power_log_touch(100, 480) == APP_REDRAW_PAGE && !s_syslog_clear_confirm && g_clear_calls == 2);
     assert(strstr(s_notice, "清空失败，请检查 TF 卡"));
 
     // 6. 电量校准日志开关独立且会取消系统日志清空确认。
     // 6. Battery log toggle is independent and cancels system-log clear confirmation.
-    assert(power_log_touch(100, 580) == APP_REDRAW_PAGE && s_syslog_clear_confirm);
-    assert(power_log_touch(100, 780) == APP_REDRAW_PAGE && !s_syslog_clear_confirm);
+    assert(power_log_touch(100, 480) == APP_REDRAW_PAGE && s_syslog_clear_confirm);
+    assert(power_log_touch(100, 680) == APP_REDRAW_PAGE && !s_syslog_clear_confirm);
     assert(g_batt_log_on && g_batt_toggles == 1 && g_sys_log_on);
     assert(power_log_touch(100, 950) == APP_REDRAW_NONE);
 
@@ -239,7 +239,7 @@ int main(void) {
     power_log_enter(3000);
     paint_check();
     assert(g_mac_reads == 2 && s_syslog_next_ms == 5000);
-    assert(strstr(g_painted, "本机 Wi-Fi MAC 地址：暂不可用\n"));
+    assert(strstr(g_painted, "Wi-Fi MAC\n暂不可用\n"));
     assert(!strstr(g_painted, "02:0A:00:B4:CE:F9"));
 
     puts("PASS: power-log UI MAC entry/fallback, pure render, bounds, log stats, two-tap clear and independent toggles");

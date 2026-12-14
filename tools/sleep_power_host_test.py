@@ -412,14 +412,19 @@ ui_unit = r'''
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {int x0,y0;} ui_gesture_event_t;
 #define SETTINGS_POWER_SLEEP 1
+#define SETTINGS_IOS_CARD_RADIUS 26
+#define SETTINGS_IOS_TRACK_FILL 0xE0
+#define SETTINGS_IOS_TRACK_EDGE 0xC0
 #define UI_GRAY_WHITE 255
 #define UI_GRAY_BLACK 0
+#define UI_ICON_CHECK 1
 #define EPD_DRAW_ALIGN_LEFT 0
+#define EPD_DRAW_ALIGN_CENTER 2
 #define APP_REDRAW_NONE 0
 #define APP_REDRAW_PAGE 1
 static int s_page=SETTINGS_POWER_SLEEP;
-static unsigned cards,circles,changes,texts,buttons,selected_buttons;
-static EpdRect boxes[3],button_boxes[3];
+static unsigned cards,checks,changes,texts,buttons,selected_buttons;
+static EpdRect card_box;
 '''
 ui_unit += style_enum + r'''
 static app_shutdown_style_t s_shutdown_style;
@@ -433,32 +438,45 @@ for name in ('standby_mode_rect', 'standby_duration_rect'):
 ui_unit += r'''
 static void app_settings_set_shutdown_style(app_shutdown_style_t style){chosen=style;++changes;}
 static bool ui_rect_hit(EpdRect box,int x,int y){return x>=box.x&&x<box.x+box.width&&y>=box.y&&y<box.y+box.height;}
+static EpdRect ui_inset_rect(EpdRect r,int d){return (EpdRect){r.x+d,r.y+d,r.width-2*d,r.height-2*d};}
+static int ui_text_effective_px(int px){return px;}
+static int ui_text_fit_px(int px,int w,int h,const char *s){(void)w;(void)h;(void)s;return px;}
 static void back_header(uint8_t *fb,const char *title){(void)fb;assert(!strcmp(title,"待机方式"));}
-static void section(uint8_t *fb,int y,const char *title){(void)fb;(void)y;(void)title;}
-static void settings_card(uint8_t *fb,EpdRect box,int radius,int gray,int border){
-    (void)fb;(void)radius;(void)border;assert(cards<3);boxes[cards]=box;
+static void ios_section_label(uint8_t *fb,int y,const char *title){(void)fb;assert(y==212&&title&&title[0]);}
+static void ios_card(uint8_t *fb,EpdRect box,int radius){
+    (void)fb;(void)radius;assert(!cards);card_box=box;
     bool timed=chosen>=APP_SHUTDOWN_LIGHT_10;
-    bool active=cards==2?timed:chosen==(app_shutdown_style_t)(cards+1);
-    assert(box.x==36&&box.width==612&&box.y==300+(int)cards*154);
-    assert(box.height==(cards==2&&timed?222:132)&&box.y+box.height<1112);
-    assert(gray==(active?0xd0:UI_GRAY_WHITE));++cards;
+    assert(box.x==36&&box.width==612&&box.y==250&&box.height==(timed?420:336)&&box.y+box.height<1112);
+    ++cards;
 }
+static void ios_divider(uint8_t *fb,int y,int x,int w){(void)fb;assert(x==62&&w==560&&(y==362||y==474));}
 static void ui_text_box(uint8_t *fb,EpdRect r,int px,const char *text,int align,bool inv){
-    (void)fb;(void)align;(void)inv;assert(text&&text[0]);++texts;
-    EpdRect card=boxes[cards-1];assert(r.x>=card.x&&r.x+r.width<card.x+card.width);
-    assert(r.y>=card.y&&r.y+r.height<card.y+132);
-    if(px==29){const char *labels[]={"彻底关机","仅浅睡","浅睡后关机"};assert(!strcmp(text,labels[cards-1]));}
+    (void)fb;(void)align;(void)inv;assert(text&&text[0]);
+    assert(r.x>=card_box.x&&r.x+r.width<card_box.x+card_box.width);
+    assert(r.y>=card_box.y&&r.y+r.height<=card_box.y+card_box.height);
+    if(px==29){const char *labels[]={"彻底关机","仅浅睡","浅睡后关机"};assert(!strcmp(text,labels[texts/2]));}
+    ++texts;
 }
-static void epd_fill_circle(int x,int y,int r,int color,uint8_t *fb){(void)x;(void)r;(void)color;(void)fb;assert(y==300+(chosen>=APP_SHUTDOWN_LIGHT_10?2:(int)chosen-1)*154+66);++circles;}
-static void ui_draw_button(uint8_t *fb,EpdRect box,const char *label,bool active){
-    (void)fb;assert(chosen>=APP_SHUTDOWN_LIGHT_10&&buttons<3);
+static void ui_draw_icon(uint8_t *fb,int x,int y,int sz,int icon,int gray){
+    (void)fb;(void)x;(void)sz;(void)gray;assert(icon==UI_ICON_CHECK);
+    assert(y==250+(chosen>=APP_SHUTDOWN_LIGHT_10?2:(int)chosen-1)*112+56);
+    ++checks;
+}
+static void ui_fill_round_rect_raw(uint8_t *fb,EpdRect box,int r,int fill){(void)fb;(void)box;(void)r;(void)fill;}
+static void ui_draw_round_rect_raw(uint8_t *fb,EpdRect box,int r,int edge){(void)fb;(void)box;(void)r;(void)edge;}
+static void ui_text_title_bold_vc(uint8_t *fb,int x,int cy,int px,const char *label,const char *sample,int align){
+    (void)fb;(void)x;(void)cy;(void)px;(void)sample;(void)align;
     const char *labels[]={"10 分钟","30 分钟","60 分钟"};
-    assert(!strcmp(label,labels[buttons]));
-    assert(box.x==64+(int)buttons*188&&box.y==738&&box.width==172&&box.height==66);
-    assert(box.x>boxes[2].x&&box.x+box.width<boxes[2].x+boxes[2].width);
-    assert(box.y>boxes[2].y&&box.y+box.height<boxes[2].y+boxes[2].height);
-    assert(active==(chosen==(app_shutdown_style_t)(APP_SHUTDOWN_LIGHT_10+buttons)));
-    button_boxes[buttons++]=box;if(active)++selected_buttons;
+    assert(chosen>=APP_SHUTDOWN_LIGHT_10&&buttons<3&&!strcmp(label,labels[buttons]));
+    assert(chosen==(app_shutdown_style_t)(APP_SHUTDOWN_LIGHT_10+buttons));
+    ++buttons;++selected_buttons;
+}
+static void ui_text_title_ink_vc(uint8_t *fb,int x,int cy,int px,const char *label,const char *sample,int align,int ink,int paper){
+    (void)fb;(void)x;(void)cy;(void)px;(void)sample;(void)align;(void)ink;(void)paper;
+    const char *labels[]={"10 分钟","30 分钟","60 分钟"};
+    assert(chosen>=APP_SHUTDOWN_LIGHT_10&&buttons<3&&!strcmp(label,labels[buttons]));
+    assert(chosen!=(app_shutdown_style_t)(APP_SHUTDOWN_LIGHT_10+buttons));
+    ++buttons;
 }
 static void ui_nav_draw(uint8_t *fb,int tab){(void)fb;assert(tab==3);}
 static void draw_standby(uint8_t *fb){
@@ -468,20 +486,20 @@ ui_unit += standby_branch('on_gesture') + '\nreturn APP_REDRAW_NONE;\n}\n'
 ui_unit += r'''
 int main(void){
     for(unsigned style=1;style<=5;++style){
-        chosen=(app_shutdown_style_t)style;cards=circles=texts=buttons=selected_buttons=0;draw_standby(NULL);
+        chosen=(app_shutdown_style_t)style;cards=checks=texts=buttons=selected_buttons=0;draw_standby(NULL);
         assert(lock_light_only()==(style>=APP_SHUTDOWN_LIGHT));
-        assert(cards==3&&circles==1&&texts==6);
+        assert(cards==1&&checks==1&&texts==6);
         assert(buttons==(style>=3?3u:0u)&&selected_buttons==(style>=3?1u:0u));
         for(unsigned i=0;i<3;++i){
             chosen=(app_shutdown_style_t)style;
-            EpdRect b=boxes[i];ui_gesture_event_t e={b.x,b.y};changes=0;
+            EpdRect b=standby_mode_rect(i, style>=3);ui_gesture_event_t e={b.x,b.y};changes=0;
             assert(hit_standby(&e)==APP_REDRAW_PAGE);
             assert(chosen==(app_shutdown_style_t)(i<2?i+1:style>=3?style:APP_SHUTDOWN_LIGHT_10));
             assert(changes==(i==2&&style>=3?0u:1u));
             chosen=(app_shutdown_style_t)style;
             e=(ui_gesture_event_t){b.x+b.width-1,b.y+b.height-1};assert(hit_standby(&e)==APP_REDRAW_PAGE);
-            const ui_gesture_event_t misses[]={{b.x-1,b.y},{b.x+b.width,b.y},{b.x,b.y-1},{b.x,b.y+b.height}};
-            for(unsigned j=0;j<4;++j){chosen=(app_shutdown_style_t)style;changes=0;assert(hit_standby(&misses[j])==APP_REDRAW_NONE&&!changes);}
+            const ui_gesture_event_t misses[]={{b.x-1,b.y},{b.x+b.width,b.y}};
+            for(unsigned j=0;j<2;++j){chosen=(app_shutdown_style_t)style;changes=0;assert(hit_standby(&misses[j])==APP_REDRAW_NONE&&!changes);}
         }
         for(unsigned i=0;i<3;++i){
             chosen=(app_shutdown_style_t)style;

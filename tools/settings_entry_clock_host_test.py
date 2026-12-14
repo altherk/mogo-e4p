@@ -20,9 +20,8 @@ unit=r'''
 #define UI_LOCK_HEIGHT 1216
 #define UI_GRAY_WHITE 255
 #define UI_GRAY_BLACK 0
-#define SETTINGS_ROW_H settings_main_row_height()
-#define SETTINGS_ICON_PX 32
-enum { LIST_TOP=160, LIST_RULE_X=88, LIST_RULE_WIDTH=544 };
+#define SETTINGS_IOS_CARD_RADIUS 26
+#define SETTINGS_ICON_PX 26
 #define UI_ICON_CHEVRON_RIGHT 7
 #define EPD_DRAW_ALIGN_RIGHT 1
 #define EPD_DRAW_ALIGN_LEFT 0
@@ -36,13 +35,13 @@ enum {APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE,APP_REDRAW_FULL};
 enum {READING,SHELF};
 typedef struct {bool touched;}touch_t;
 typedef struct {touch_t *touch;uint8_t *fb;void *hl;}app_ctx_t;
-static unsigned scale=100,text_calls,icons,arrows,measures,profile_calls;
-static int s_main_scroll,last_label_y;
+static unsigned scale=100,text_calls,icons,arrows,toggles_drawn,measures,profile_calls;
+static int last_label_y;
 static unsigned pairs;
 static int ui_text_effective_px(int px){return (px+2)*scale/100;}
 static int ui_text_fixed_width_px(int px,const char *value){++measures;return (int)strlen(value)*px/3;}
 static void ui_text(uint8_t *fb,int x,int y,int px,const char *text,int align,bool inv){(void)fb;(void)x;(void)y;(void)px;(void)align;(void)inv;assert(!strstr(text,"›"));++text_calls;}
-static void ui_text_vc(uint8_t *fb,int x,int y,int px,const char *text,int align,bool inv){if(x==100)last_label_y=y;if(x==594){assert(y==last_label_y);++pairs;}ui_text(fb,x,y,px,text,align,inv);}
+static void ui_text_vc(uint8_t *fb,int x,int y,int px,const char *text,int align,bool inv){if(x==120)last_label_y=y;if(x==594){assert(y==last_label_y);++pairs;}ui_text(fb,x,y,px,text,align,inv);}
 static int label_right;
 static void ui_text_box(uint8_t *fb,EpdRect r,int px,const char *text,int align,bool inv){
  assert(r.width>0 && r.height>0);
@@ -50,12 +49,15 @@ static void ui_text_box(uint8_t *fb,EpdRect r,int px,const char *text,int align,
  ui_text_vc(fb,align==EPD_DRAW_ALIGN_LEFT?r.x:r.x+r.width,r.y+r.height/2,px,text,align,inv);
 }
 static void ui_draw_icon(uint8_t *fb,int x,int y,int px,int icon,int gray){(void)fb;(void)x;(void)y;(void)px;(void)gray;assert(icon==UI_ICON_CHEVRON_RIGHT);++arrows;}
-static void setting_icon(uint8_t *fb,int index,int x,int y){(void)fb;(void)index;(void)x;(void)y;++icons;}
-static void settings_card(uint8_t *fb,EpdRect r,int radius,int fill,int edge){(void)fb;(void)r;(void)radius;(void)fill;(void)edge;}
+static void ios_squircle_icon(uint8_t *fb,int index,int x,int y){(void)fb;(void)index;(void)x;(void)y;++icons;}
+static void ios_card(uint8_t *fb,EpdRect r,int radius){(void)fb;(void)r;(void)radius;}
+static void ios_divider(uint8_t *fb,int y,int x,int width){(void)fb;(void)y;(void)x;(void)width;}
+static void ios_section_label(uint8_t *fb,int y,const char *title){ui_text(fb,50,y,20,title,EPD_DRAW_ALIGN_LEFT,false);}
+static void ios_toggle_track(uint8_t *fb,EpdRect r,bool active){(void)fb;(void)r;(void)active;++toggles_drawn;}
 static void settings_divider(uint8_t *fb,int y,int x,int width){(void)fb;(void)y;(void)x;(void)width;}
 '''
 unit+=function('ui_text_value_box',ROOT/'main/ui/ui_kit.c').replace('enum EpdFontFlags','int')+'\n'
-for name in ('settings_main_row_height','settings_pair','row','list_repaint_hits','setting_group'):
+for name in ('settings_pair','row','settings_ios_group'):
  unit+=function(name,settings)+'\n'
 unit+=r'''
 static int s_view=READING;
@@ -131,21 +133,14 @@ typedef struct {bool mounted,space_valid;uint64_t filesystem_bytes,free_bytes,ca
 for name in ('storage_space_valid','storage_amount','storage_usage'):unit+=function(name,files)+'\n'
 unit+=r'''
 int main(void){
- uint8_t pixels[1]={0};const int marks[]={0,1,2,3,4,5};
- const char *labels[]={"WiFi","系统字体","系统对比度","主页刷新模式","自动休眠锁屏","关机睡眠"};
- const char *values[]={"很长的网络名称","用户导入的非常长的字体名称","100%","水波纹","10 分钟","先浅后深"};
+ uint8_t pixels[1]={0};const int marks[]={0,1,2,3};
+ const char *labels[]={"系统字体","系统对比度","主页刷新模式","首页强刷"};
+ const char *values[]={"用户导入的非常长的字体名称","100%","水波纹",""};
+ const int8_t toggles[]={-1,-1,-1,1};
  for(scale=100;scale<=200;scale+=10){
-  assert(SETTINGS_ROW_H==82);pairs=0;
-  text_calls=icons=arrows=measures=0;s_main_scroll=0;
-  setting_group(pixels,1600,"hidden",1649,marks,labels,values,6,(EpdRect){0});
-  assert(!text_calls&&!icons&&!arrows&&!measures);
-  setting_group(pixels,300,"visible",349,marks,labels,values,6,(EpdRect){0});
-  unsigned visible=(1096-349+SETTINGS_ROW_H-1)/SETTINGS_ROW_H;
-  if(visible>6)visible=6;
-  assert(icons==visible&&arrows==visible&&text_calls==1+visible*2&&pairs==visible);
-  s_main_scroll=1500;text_calls=icons=arrows=measures=0;
-  setting_group(pixels,300,"hidden",349,marks,labels,values,6,(EpdRect){0});
-  assert(!text_calls&&!icons&&!arrows&&!measures);
+  pairs=0;text_calls=icons=arrows=toggles_drawn=measures=0;
+  settings_ios_group(pixels,248,"画面与刷新",286,82,marks,labels,values,toggles,4);
+  assert(icons==4&&arrows==3&&toggles_drawn==1&&pairs==3&&text_calls==1+3*2+1);
  }
  scale=100;arrows=0;row(pixels,200,"Network","Saved",true);assert(arrows==1);
  row(pixels,200,"Network","",true);assert(arrows==2);

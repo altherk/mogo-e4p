@@ -22,6 +22,9 @@ unit = r'''
 #define UI_GRAY_LIGHT 0x90
 #define UI_ICON_ZAP 0
 #define UI_ICON_CHECK 1
+#define SETTINGS_IOS_CARD_RADIUS 26
+#define SETTINGS_IOS_BADGE_FILL 0xE0
+#define SETTINGS_ICON_INK 0x10
 #define APP_REDRAW_NONE 0
 #define APP_REDRAW_PAGE 1
 typedef int app_redraw_t;
@@ -37,19 +40,24 @@ void device_power_get_batt_calibration(device_power_batt_calibration_status_t *o
 esp_err_t device_power_set_batt_calibration(bool enabled){++toggles;if(fail)return -1;status.enabled=enabled;return 0;}
 esp_err_t device_power_reset_batt_calibration(void){++resets;if(fail)return -1;status.applied=false;status.sampled_bins=status.trusted_bins=0;return 0;}
 static void back_header(uint8_t *fb,const char *s){(void)fb;append(s);}
-static void section(uint8_t *fb,int y,const char *s){(void)fb;assert(y==438);append(s);}
-static void setting_toggle(uint8_t *fb,int y,const char *s,const char *detail,bool enabled){(void)fb;assert(y==272&&enabled==status.enabled);append(s);append(detail);}
+static void setting_toggle(uint8_t *fb,int y,const char *s,const char *detail,bool enabled){(void)fb;assert(y==212&&enabled==status.enabled);append(s);append(detail);}
 static void ui_text_box(uint8_t *fb,EpdRect r,int px,const char *s,int align,bool inverted){
     (void)fb;assert(align==0);
     if(charge_layout){
-        assert(r.x>=36&&r.x+r.width<=648&&r.y>=212&&r.y+r.height<1112);
-        assert(inverted==(r.y<366));
+        assert(r.x>=36&&r.x+r.width<=648&&r.y>=208&&r.y+r.height<1112);
+        assert(!inverted);
     }else{
-        assert(r.x==48&&r.width==588&&r.y>=482&&r.y+r.height<=888&&r.height>=40&&px>=22&&px<=28);
+        assert(r.x==50&&r.width==584&&r.y>=580&&r.y+r.height<=820&&r.height>=38&&px>=21&&px<=28);
     }
     append(s);
 }
-static void ui_draw_button(uint8_t *fb,EpdRect r,const char *s,bool enabled){(void)fb;(void)enabled;assert(r.x==36&&r.y==706&&r.width==612&&r.height==78);append(s);}
+static void settings_pair(uint8_t *fb,EpdRect r,int lpx,const char *l,int vpx,const char *v){
+    (void)fb;(void)lpx;(void)vpx;assert(r.x==62&&r.width==560&&r.y>=400&&r.y+r.height<=564);
+    append(l);append(v);
+}
+static void ios_pill_button(uint8_t *fb,EpdRect r,const char *s,bool primary){
+    (void)fb;(void)primary;assert(r.x==36&&r.y==654&&r.width==612&&r.height==78);append(s);
+}
 static void ui_nav_draw(uint8_t *fb,int page){(void)fb;assert(page==3);}
 static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
 static unsigned charge_current=DEVICE_POWER_CHARGE_1A, charge_changes;
@@ -58,25 +66,24 @@ unsigned device_power_charge_current(void){return charge_current;}
 esp_err_t device_power_set_charge_current(device_power_charge_current_t current){
     ++charge_changes;if(fail)return -1;charge_current=current;return ESP_OK;
 }
-static void settings_card(uint8_t *fb,EpdRect r,int radius,uint8_t fill,uint8_t border){
-    (void)fb;(void)radius;(void)border;
-    assert(r.x==36&&r.width==612&&fill==UI_GRAY_WHITE);
+static void ios_card(uint8_t *fb,EpdRect r,int radius){
+    (void)fb;(void)radius;
+    assert(r.x==36&&r.width==612);
     card_bottom=r.y+r.height;
 }
-static void ui_fill_round_rect(uint8_t *fb,EpdRect r,int rad,uint8_t fill){
-    (void)fb;(void)rad;assert(r.x==36&&r.y==212&&r.width==612&&fill==UI_GRAY_BLACK);
+static void ios_section_label(uint8_t *fb,int y,const char *s){
+    (void)fb;assert(y>0&&s&&s[0]);
+}
+static void ios_divider(uint8_t *fb,int y,int x,int width){
+    (void)fb;assert(y>396&&x==62&&width==560);
+}
+static void ui_fill_round_rect_raw(uint8_t *fb,EpdRect r,int rad,uint8_t fill){
+    (void)fb;(void)rad;assert(r.x==556&&r.y==240&&r.width==60&&r.height==60&&fill==SETTINGS_IOS_BADGE_FILL);
 }
 static void ui_draw_icon(uint8_t *fb,int x,int y,int size,int icon,uint8_t ink){
-    (void)fb;(void)x;(void)y;(void)size;assert((icon==UI_ICON_ZAP||icon==UI_ICON_CHECK)&&ink==UI_GRAY_WHITE);
-}
-static void epd_draw_circle(int x,int y,int r,uint8_t color,uint8_t *fb){
-    (void)x;(void)y;(void)r;(void)color;(void)fb;
-}
-static void settings_divider(uint8_t *fb,int y,int x,int width){
-    (void)fb;assert(y>card_bottom&&x==36&&width==612);
-}
-static void epd_fill_circle(int x,int y,int r,uint8_t color,uint8_t *fb){
-    (void)x;(void)r;(void)color;(void)fb;selected_y=y;
+    (void)fb;(void)x;(void)size;
+    if(icon==UI_ICON_CHECK){assert(ink==UI_GRAY_BLACK);selected_y=y;}
+    else assert(icon==UI_ICON_ZAP&&ink==SETTINGS_ICON_INK);
 }
 '''
 source = ROOT / "main/apps/app_device_settings.c"
@@ -90,29 +97,29 @@ unit += r'''
 int main(void){
     uint8_t fb=0;
     batt_calibration_render(&fb);assert(queries==1&&!toggles&&!resets);
-    assert(strstr(painted,"自动电量校准(beta)")&&strstr(painted,"学习已停止")&&strstr(painted,"0 / 21"));
-    assert(batt_calibration_touch(48,300)==APP_REDRAW_PAGE&&status.enabled&&toggles==1);
+    assert(strstr(painted,"自动电量校准(beta)")&&strstr(painted,"已停止")&&strstr(painted,"0 / 21"));
+    assert(batt_calibration_touch(48,260)==APP_REDRAW_PAGE&&status.enabled&&toggles==1);
     assert(strstr(s_notice,"已开启"));
     status.sampled_bins=4;status.trusted_bins=3;painted[0]=0;
-    batt_calibration_render(&fb);assert(strstr(painted,"正在学习")&&strstr(painted,"4 / 21"));
-    assert(batt_calibration_touch(48,300)==APP_REDRAW_PAGE&&!status.enabled&&!status.applied);
+    batt_calibration_render(&fb);assert(strstr(painted,"学习中")&&strstr(painted,"4 / 21"));
+    assert(batt_calibration_touch(48,260)==APP_REDRAW_PAGE&&!status.enabled&&!status.applied);
     painted[0]=0;batt_calibration_render(&fb);
-    assert(strstr(painted,"学习已停止")&&!strstr(painted,"正在学习")&&strstr(painted,"4 / 21"));
-    assert(batt_calibration_touch(48,300)==APP_REDRAW_PAGE&&status.enabled);
+    assert(strstr(painted,"已停止")&&!strstr(painted,"学习中")&&strstr(painted,"4 / 21"));
+    assert(batt_calibration_touch(48,260)==APP_REDRAW_PAGE&&status.enabled);
     status.applied=true;
-    assert(batt_calibration_touch(48,300)==APP_REDRAW_PAGE&&!status.enabled&&status.applied);
+    assert(batt_calibration_touch(48,260)==APP_REDRAW_PAGE&&!status.enabled&&status.applied);
     assert(strstr(s_notice,"已有校准继续生效"));painted[0]=0;
     batt_calibration_render(&fb);assert(strstr(painted,"已应用部分校准"));
-    assert(batt_calibration_touch(48,720)==APP_REDRAW_PAGE&&s_batt_calibration_confirm&&!resets);
+    assert(batt_calibration_touch(48,680)==APP_REDRAW_PAGE&&s_batt_calibration_confirm&&!resets);
     painted[0]=0;batt_calibration_render(&fb);assert(strstr(painted,"确认重置校准"));
-    assert(batt_calibration_touch(20,720)==APP_REDRAW_PAGE&&!s_batt_calibration_confirm&&!resets);
-    assert(batt_calibration_touch(48,720)==APP_REDRAW_PAGE);
-    assert(batt_calibration_touch(48,720)==APP_REDRAW_PAGE&&resets==1&&!status.applied&&!status.enabled);
+    assert(batt_calibration_touch(20,680)==APP_REDRAW_PAGE&&!s_batt_calibration_confirm&&!resets);
+    assert(batt_calibration_touch(48,680)==APP_REDRAW_PAGE);
+    assert(batt_calibration_touch(48,680)==APP_REDRAW_PAGE&&resets==1&&!status.applied&&!status.enabled);
     assert(strstr(s_notice,"学习开关保持不变"));
     fail=true;
-    assert(batt_calibration_touch(48,300)==APP_REDRAW_PAGE&&!status.enabled&&strstr(s_notice,"保存失败"));
-    assert(batt_calibration_touch(48,720)==APP_REDRAW_PAGE);
-    assert(batt_calibration_touch(48,720)==APP_REDRAW_PAGE&&!s_batt_calibration_confirm&&strstr(s_notice,"未完整保存"));
+    assert(batt_calibration_touch(48,260)==APP_REDRAW_PAGE&&!status.enabled&&strstr(s_notice,"保存失败"));
+    assert(batt_calibration_touch(48,680)==APP_REDRAW_PAGE);
+    assert(batt_calibration_touch(48,680)==APP_REDRAW_PAGE&&!s_batt_calibration_confirm&&strstr(s_notice,"未完整保存"));
     status.save_error=true;strcpy(s_notice,"旧的成功提示");painted[0]=0;
     batt_calibration_render(&fb);assert(strstr(painted,"校准保存失败")&&!strstr(painted,"旧的成功提示"));
     assert(batt_calibration_touch(48,800)==APP_REDRAW_NONE);
@@ -124,7 +131,8 @@ int main(void){
     assert(strstr(painted,"日常充电\n1 A · 默认\n")&&strstr(painted,"快速充电\n1.5 A\n"));
     assert(strstr(painted,"慢速充电\n0.5 A\n")&&strstr(painted,"重启后保留"));
     assert(charge_current_touch(daily.x,daily.y)==APP_REDRAW_NONE&&!charge_changes);
-    assert(charge_current_touch(daily.x,daily.y+daily.height)==APP_REDRAW_NONE&&!charge_changes);
+    assert(charge_current_touch(slow.x,slow.y-1)==APP_REDRAW_NONE&&!charge_changes);
+    assert(charge_current_touch(fast.x,fast.y+fast.height)==APP_REDRAW_NONE&&!charge_changes);
     assert(charge_current_touch(fast.x-1,fast.y)==APP_REDRAW_NONE&&!charge_changes);
     assert(charge_current_touch(fast.x,fast.y)==APP_REDRAW_PAGE&&charge_changes==1&&charge_current==DEVICE_POWER_CHARGE_1_5A);
     painted[0]=0;charge_current_render(&fb);
