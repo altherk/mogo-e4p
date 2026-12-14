@@ -14,6 +14,11 @@ jobs:
     container: espressif/idf:v6.1
     steps:
       - uses: actions/checkout@v4
+      - name: Offline release regression gates
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          python3 tools/test_release_fast.py
 
       # CI 与 OTA 使用同一套 S31 产品配置；CI 叠加编译警告，不另建硬件参数副本。
       # CI and OTA share S31 product defaults; CI overlays warnings without duplicating hardware settings.

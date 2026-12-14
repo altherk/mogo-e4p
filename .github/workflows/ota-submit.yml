@@ -14,15 +14,20 @@ on:
         type: string
 permissions:
   contents: read
+concurrency:
+  group: ota-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  RELEASE_VALIDATION_COMMIT: ${{ inputs.validation_commit }}
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
     container: espressif/idf:v6.1
-    env:
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-      RELEASE_VALIDATION_COMMIT: ${{ inputs.validation_commit }}
-      PLATFORM_URL: ${{ vars.MOGO_PLATFORM_URL }}
-      PLATFORM_TOKEN: ${{ secrets.MOGO_FIRMWARE_SUBMISSION_TOKEN }}
+    timeout-minutes: 10
+    outputs:
+      source: ${{ steps.source.outputs.commit }}
+      sha256: ${{ steps.snapshot.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,6 +49,19 @@ jobs:
       - name: Validate release notes
         shell: bash
         run: python3 tools/prepare_platform_submission.py --check-notes
+      - name: Pin tag and validation helpers before compilation
+        id: source
+        shell: bash
+        run: |
+          commit=$(git -c safe.directory="$PWD" rev-parse HEAD)
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then test "$commit" = "$GITHUB_SHA"; fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          git -c safe.directory="$PWD" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          for tool in prepare_release_validation test_release_validation release_checks; do
+            git -c safe.directory="$PWD" show "$GITHUB_SHA:tools/$tool.py" > "$RUNNER_TEMP/$tool.py"
+          done
+          python3 "$RUNNER_TEMP/prepare_release_validation.py" --check-commit --validation-commit "$RELEASE_VALIDATION_COMMIT"
+          python3 "$RUNNER_TEMP/test_release_validation.py"
       - name: Build production firmware for ESP32-S31
         shell: bash
         env:
@@ -83,6 +101,66 @@ jobs:
           idf.py --version >> build/relink-environment.txt
           riscv32-esp-elf-g++ --version >> build/relink-environment.txt
           git -c safe.directory="$IDF_PATH" -C "$IDF_PATH" rev-parse HEAD >> build/relink-environment.txt
+      - name: Seal candidate and locked host dependencies
+        id: snapshot
+        shell: bash
+        run: |
+          mkdir -p build/release-tools
+          cp "$RUNNER_TEMP"/{prepare_release_validation,release_checks}.py build/release-tools/
+          tar czf candidate.tar.gz sdkconfig managed_components build/release-tools \
+            build/Read_Pico.bin build/bootloader/bootloader.bin build/partition_table/partition-table.bin \
+            build/ota_data_initial.bin build/config/sdkconfig.h build/project_description.json \
+            build/flasher_args.json build/flash_args
+          echo "sha256=$(sha256sum candidate.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-${{ steps.snapshot.outputs.sha256 }}
+          path: candidate.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+      - name: Preserve LGPL relinking inputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: lgpl-relink-${{ env.RELEASE_TAG }}-${{ github.run_id }}
+          if-no-files-found: error
+          path: |
+            build/esp-idf/**/*.a
+            build/esp-idf/**/*.ld
+            build/CMakeFiles/Read_Pico.elf.dir/**/*.obj
+            build/Read_Pico.elf
+            build/Read_Pico.map
+            build/compile_commands.json
+            build/config/
+            build/toolchain/
+            build/specs/
+            build/relink-command.sh
+            build/relink-environment.txt
+            sdkconfig
+            managed_components/
+
+  host:
+    needs: build
+    timeout-minutes: 12
+    container: espressif/idf:v6.1
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    env:
+      CANDIDATE_SHA256: ${{ needs.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build.outputs.source }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate-${{ needs.build.outputs.sha256 }}
+      - name: Restore exact build inputs
+        shell: bash
+        run: |
+          echo "$CANDIDATE_SHA256  candidate.tar.gz" | sha256sum -c -
+          tar xzf candidate.tar.gz
       - name: Prepare strict host compiler
         shell: bash
         run: |
@@ -104,45 +182,53 @@ jobs:
           cp build/host-compiler/cc build/host-compiler/gcc
           echo "$PWD/build/host-compiler" >> "$GITHUB_PATH"
           echo "CC=$PWD/build/host-compiler/cc" >> "$GITHUB_ENV"
-      - name: Prepare immutable release validation
+      - name: Validate one isolated shard and check immutable sources
         shell: bash
         run: |
-          set -eu
-          git -c safe.directory="$PWD" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
-          git -c safe.directory="$PWD" show "$GITHUB_SHA:tools/prepare_release_validation.py" > "$RUNNER_TEMP/prepare_release_validation.py"
-          git -c safe.directory="$PWD" show "$GITHUB_SHA:tools/test_release_validation.py" > "$RUNNER_TEMP/test_release_validation.py"
-          python3 "$RUNNER_TEMP/test_release_validation.py"
-          python3 "$RUNNER_TEMP/prepare_release_validation.py" --source "$PWD" \
-            --validation-commit "$RELEASE_VALIDATION_COMMIT"
-      - name: Host regression tests with build dependencies
-        shell: bash
-        run: |
-          cd "$HOST_VALIDATION_ROOT"
           . "$IDF_PATH/export.sh"
-          mkdir -p build/book-tests
-          python3 tools/run_reader_baseline.py
-          python3 tools/boot_panel_actions_host_test.py
-          python3 tools/lock_pin_host_test.py
-          python3 tools/lock_screen_host_test.py
-          # 旧标签没有行距适配器时仍执行原夹具。/ Older tags without the spacing adapter still run the original fixture.
-          if test -f tools/reader_line_controls_host_test.py; then
-            python3 tools/reader_line_controls_host_test.py
-          else
-            python3 tools/reader_spacing_host_test.py
-          fi
-          python3 tools/test_book_toc.py
-          python3 tools/vertical_punctuation_host_test.py
-          python3 tools/vertical_number_host_test.py
-          python3 tools/test_platform_submission.py
-      - name: Verify and prepare submission
+          python3 build/release-tools/release_checks.py --shard ${{ matrix.shard }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: checked-${{ env.CANDIDATE_SHA256 }}-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: build/receipt.json
+          if-no-files-found: error
+      - name: Preserve host regression diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ota-host-regressions-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: build/reader-baseline/
+
+  verify:
+    needs: [build, host]
+    timeout-minutes: 4
+    runs-on: ubuntu-latest
+    env:
+      CANDIDATE_SHA256: ${{ needs.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build.outputs.source }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate-${{ needs.build.outputs.sha256 }}
+      - name: Restore exact build inputs
         shell: bash
         run: |
-          set -eu
-          python3 "$RUNNER_TEMP/prepare_release_validation.py" --source "$PWD" --verify
-          release_source_commit=$(git -c safe.directory="$PWD" rev-parse HEAD)
-          test "${#release_source_commit}" -eq 40
-          GITHUB_REF_NAME="$RELEASE_TAG" GITHUB_SHA="$release_source_commit" python3 tools/prepare_platform_submission.py
+          echo "$CANDIDATE_SHA256  candidate.tar.gz" | sha256sum -c -
+          tar xzf candidate.tar.gz
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: checked-${{ env.CANDIDATE_SHA256 }}-*
+          path: ${{ runner.temp }}/receipts
+      - name: Require complete coverage before preparing submission
+        shell: bash
+        run: |
+          python3 build/release-tools/release_checks.py --merge "$RUNNER_TEMP/receipts"
+          PICO_PROJECT_VER="${RELEASE_TAG#v}" GITHUB_REF_NAME="$RELEASE_TAG" GITHUB_SHA="$(git rev-parse HEAD)" \
+            python3 tools/prepare_platform_submission.py
       - name: Preserve verified production build
+        id: firmware
         uses: actions/upload-artifact@v4
         with:
           name: firmware-${{ env.RELEASE_TAG }}-${{ github.run_id }}
@@ -159,38 +245,37 @@ jobs:
             build/platform-submission.json
             build/validation-provenance.json
             build/host-validation-patch.diff
-      - name: Preserve LGPL relinking inputs
-        uses: actions/upload-artifact@v4
-        with:
-          name: lgpl-relink-${{ env.RELEASE_TAG }}-${{ github.run_id }}
-          if-no-files-found: error
-          path: |
-            build/esp-idf/**/*.a
-            build/esp-idf/**/*.ld
-            build/CMakeFiles/Read_Pico.elf.dir/**/*.obj
-            build/Read_Pico.elf
-            build/Read_Pico.map
-            build/compile_commands.json
-            build/config/
-            build/toolchain/
-            build/specs/
-            build/relink-command.sh
-            build/relink-environment.txt
-            sdkconfig
-            managed_components/
-      - name: Preserve host regression diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ota-host-regressions
-          path: build/reader-baseline/
+
+    outputs:
+      digest: ${{ steps.firmware.outputs.artifact-digest }}
+      artifact: ${{ steps.firmware.outputs.artifact-id }}
+
+  submit:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+    steps:
+      - name: Fetch verified firmware without checking out test code
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA256: ${{ needs.verify.outputs.digest }}
+          ARTIFACT_ID: ${{ needs.verify.outputs.artifact }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" > firmware.zip
+          echo "${EXPECTED_SHA256#sha256:}  firmware.zip" | sha256sum -c -
+          unzip -q firmware.zip -d build
       - name: Upload draft to platform
+        env:
+          PLATFORM_URL: ${{ vars.MOGO_PLATFORM_URL }}
+          PLATFORM_TOKEN: ${{ secrets.MOGO_FIRMWARE_SUBMISSION_TOKEN }}
         shell: bash
         run: |
           set -eu
           case "$PLATFORM_URL" in https://*) ;; *) echo 'MOGO_PLATFORM_URL must be HTTPS' >&2; exit 1;; esac
           test -n "$PLATFORM_TOKEN"
-          curl --fail-with-body --silent --show-error --retry 3 --retry-delay 3 \
+          curl --output "$RUNNER_TEMP/draft.json" --fail-with-body --silent --show-error --connect-timeout 10 --max-time 90 \
             -H "Authorization: Bearer $PLATFORM_TOKEN" \
             -F 'metadata=@build/platform-submission.json;type=application/json' \
             -F 'bootloader=@build/bootloader/bootloader.bin;type=application/octet-stream' \
@@ -198,3 +283,11 @@ jobs:
             -F 'app=@build/Read_Pico.bin;type=application/octet-stream' \
             -F 'ota-data-initial=@build/ota_data_initial.bin;type=application/octet-stream' \
             "${PLATFORM_URL%/}/api/v2/integrations/firmware/submissions"
+          python3 - "$RUNNER_TEMP/draft.json" <<'PY'
+          import json, sys
+          with open(sys.argv[1]) as f:
+              receipt = json.load(f)
+          if receipt.get('status') != 'DRAFT' or type(receipt.get('id')) is not int:
+              raise SystemExit('Unexpected platform response; check the draft before retrying')
+          print(json.dumps({k: receipt[k] for k in ('id', 'status', 'reused')}))
+          PY

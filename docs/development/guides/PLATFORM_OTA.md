@@ -6,6 +6,14 @@
 4. 在网站后台检查版本、来源、文件、更新说明和最低基础版本后手动发布。第一次使用联网升级的设备可能需要先通过网页或 TF 卡安装包含升级入口和正确分区布局的引导版本。
 5. 在真实设备上验证升级、断网恢复、数据保留后再宣布可用。更换密钥时同步更新网站和 GitHub Secret。不要把密钥提交到仓库。
 
+## 分段与恢复 / Stages and recovery
+
+执行命令和计时见[正式发布契约](RELEASE.md)。同一标签串行，不取消前次提交。`build` 只编译一次并验证原命令重链接，封存候选固件、配置和实际托管组件；`host` 在五个独立检出中分别校验候选 SHA-256、执行完整基线的互斥子集和分配的独立测试，保留严格编译器、ASan/UBSan 与 30 秒静默上限。`verify` 从验证提交重新枚举所有套件，五组成功凭证、候选、源/工作流/夹具 SHA、补丁和应用摘要一致才产生正式 `firmware`。`submit` 不检出源码，核对该归档 ID 和摘要，只有上传步骤获得平台令牌。`candidate-*`、`checked-*`、失败诊断和提前可见的 LGPL 归档都不能单独证明可发布。
+
+经授权且输入不变时，网络或单组暂态故障优先 `gh run rerun "$RUN" --failed`，不重跑已成功的构建；分组失败看对应 `ota-host-regressions-<分组>-<尝试>`。平台超时先查询草稿，已写入或状态未知时不要重复 POST。输入变化、证据过期或构建已留同名正式附件且需重建时，核实是否已经分发，必要时另开新 run，不跨 run 混用。已发布的 tag/附件不得改变。
+
+Build once, validate five isolated shards, verify exact coverage and provenance, then submit the verified archive from a separate job. Retry failed jobs only for unchanged inputs and inspect ambiguous draft writes first. A new run requires new evidence. Never use the candidate or early LGPL artifact alone as approval.
+
 既有标签的宿主测试夹具失效时，可从当前工作流手动重试原标签，并将 `validation_commit` 指定为已提交修复的完整 SHA。入口拒绝该提交在 `tools/` 以外的任何差异；正式构建仍使用原标签的干净源码，完整宿主回归在独立检出中运行。验证前后核对应用摘要与两份源码身份，保存验证提交、差异补丁和 `validation-provenance.json`。不得借此改变产品实现或移动标签。
 When only the tagged host harness needs repair, retry the unchanged tag with an exact committed `validation_commit`. Reject every difference outside `tools/`, build clean tagged sources and run the full host suite in a separate checkout. Verify source identities and the application digest afterward, preserving the validation commit, patch and provenance. This cannot change product implementation or move a tag.
 

@@ -29,12 +29,11 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def prepare(root: Path, validation: str, output: Path) -> dict:
+def check_commit(root: Path, validation: str) -> tuple[str, str, list[str]]:
     unchanged(root)
     source = git(root, "rev-parse", "HEAD")
     target = source
     changed: list[str] = []
-    validation_root = root
     if validation:
         if not re.fullmatch(r"[0-9a-f]{40}", validation):
             raise ValueError("Validation commit must be an exact lowercase 40-digit SHA")
@@ -51,21 +50,27 @@ def prepare(root: Path, validation: str, output: Path) -> dict:
         changed = [path for path in changes if path]
         if any(not path.startswith("tools/") for path in changed):
             raise ValueError("Validation commit changes files outside tools/")
-        if target != source:
-            validation_root = Path(tempfile.mkdtemp(
-                prefix="release-host-validation-", dir=os.environ.get("RUNNER_TEMP")))
-            subprocess.run(git_command(root, "worktree", "add", "--detach",
-                                       str(validation_root), target), check=True)
-            for name in ("build", "managed_components", "sdkconfig"):
-                original = root / name
-                if original.exists():
-                    (validation_root / name).symlink_to(
-                        original, target_is_directory=original.is_dir())
-            unchanged(validation_root)
+    return source, target, changed
+
+
+def prepare(root: Path, validation: str, output: Path) -> dict:
+    source, target, changed = check_commit(root, validation)
+    validation_root = root
+    if target != source:
+        validation_root = Path(tempfile.mkdtemp(
+            prefix="release-host-validation-", dir=os.environ.get("RUNNER_TEMP")))
+        subprocess.run(git_command(root, "worktree", "add", "--detach",
+                                   str(validation_root), target), check=True)
+        for name in ("build", "managed_components", "sdkconfig"):
+            original = root / name
+            if original.exists():
+                (validation_root / name).symlink_to(
+                    original, target_is_directory=original.is_dir())
+        unchanged(validation_root)
     output.parent.mkdir(parents=True, exist_ok=True)
     patch = output.with_name("host-validation-patch.diff")
     patch.write_bytes(subprocess.check_output(
-        git_command(root, "diff", "--binary", source, target, "--", "tools/")))
+        git_command(root, "diff", "--binary", "--abbrev=7", source, target, "--", "tools/")))
     result = {
         "schema": 1, "sourceCommit": source, "validationCommit": target,
         "workflowCommit": os.environ.get("GITHUB_SHA", source),
@@ -104,9 +109,14 @@ def main() -> None:
     parser.add_argument("--source", type=Path, default=Path.cwd())
     parser.add_argument("--validation-commit", default="")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--verify", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify", action="store_true")
+    mode.add_argument("--check-commit", action="store_true")
     args = parser.parse_args()
     root = args.source.resolve()
+    if args.check_commit:
+        print(json.dumps(check_commit(root, args.validation_commit)))
+        return
     output = args.output or root / "build/validation-provenance.json"
     result = verify(root, output) if args.verify else prepare(root, args.validation_commit, output)
     print(json.dumps(result, indent=2))

@@ -9,6 +9,34 @@ This is the authority for tags, naming and consistent delivery; platform draft o
 
 For each OTA version tag, summarize actual changes since the appropriate previous release in `docs/ota-release-notes/<version>.txt`, commit it before tagging, and keep the nonempty UTF-8 text within 383 bytes. Never invent changes or verification. The workflow submits it with the firmware draft; an administrator still reviews and publishes. Do not overwrite existing versions or move tags.
 
+### 30 分钟发布路径 / 30-minute release path
+
+从收到明确发布请求计时，涵盖预检、正式 CI、GitHub Release、平台草稿与公开状态核对，不计管理员审核和未获授权的设备操作。目标分配：0–4 分钟预检与打标，4–15 分钟构建和回归，15–25 分钟材料与分发，25–30 分钟核验和恢复余量。排队、重试也计时；第 25 分钟仍有阻塞就报告原因，不再盲开新 run。到 30 分钟保留断点、报告缺口，未经确认不继续新写入；不取消进行中的远端写入，不跳过门禁或把未完成写成成功。
+Start the clock at authorization. Include queues and retries, not human approval or unauthorized device work. Budget 4 min for preflight, 11 for CI, 10 for delivery and 5 for verification/recovery. Report blockers at minute 25 and checkpoint at 30 without cancelling in-flight writes or weakening gates.
+
+1. 按[上手指南](../../ONBOARDING.md)激活固定 IDF、Python 与 CLT。确认版本、当前 `origin`、源树、远端标签/Release/平台版本无冲突，已具备当前依赖及 Docker 的 CI 同摘要 `linux/amd64` 镜像。先运行 `python3 tools/release_checks.py --preflight "$VERSION"`（不带 `v`），检查中文日志、易失效阅读夹具和八个独立入口；独立入口不借用基线的强制头文件。受影响区域另补定向验证。先修失败再提交和推标签。`--plan` 只输出套件分组，不执行测试。普通分支构建不作正式来源，也不串行等待两轮 CI。
+2. 明确授权推送标签后锁定唯一 `ota-submit.yml` 的 `RUN`（数字 ID），不要再 dispatch。下列命令在仓库根目录运行；各阶段只写 `build/`，不创建 Git 引用、上传或部署。第一条在排队或构建时跑；第二条在 `build` 成功且 `host` 运行时跑；第三条仅在整轮成功后跑。预取不是放行。`--baseline` 必须在本次官网上线前保存旧版清单；重新执行时不能以新版覆盖旧证据。
+
+```sh
+TAG="v$VERSION"; B="build/release-$VERSION-$RUN"
+python3 tools/release_fetch.py "$TAG" "$RUN" --baseline
+python3 tools/release_fetch.py "$TAG" "$RUN" --prefetch
+python3 tools/release_fetch.py "$TAG" "$RUN"
+python3 tools/release_materials.py "$B"
+```
+
+3. `release_fetch.py` 仅从当前 GitHub `origin` 对应的正式 run 按精确名称读取，校验大小、SHA-256、来源和解包内容；分片超时后重跑同一命令续传。只有本机已获准且在线时，才可按次设置 `RELEASE_ARTIFACT_PROXY=http://127.0.0.1:<端口>`，首次分片失败后仅切换剩余下载，不改全局代理。`release_materials.py` 以同摘要镜像、原始路径和标签源码离线重链接，生成 `materials/` 与核验记录。已有成功记录直接复用，不重新重链接。Docker 镜像缺失或配置不符时停下，不换浮动镜像。
+4. 仅在本次正式分发授权内，确认 `refs/heads/codex/relink-$VERSION` 不存在，将 **`$B/materials/` 内容作为独立 Git 根**，只提交 `chunks/`、`README.md`、`SHA256SUMS`、`INPUT_SHA256SUMS`、`RELINK_ARCHIVE.sha256`，遵守中文提交规范，在同一 `origin` 创建该新引用。不把父项目、日志或 `.git` 内容混入；不强推，不替换既有引用。写入失败先查远端，已存在则仅接受已核实的同一提交。取得完整 `MATERIAL_COMMIT` 后执行：
+
+```sh
+python3 tools/release_bundle.py "$B" "$MATERIAL_COMMIT"
+(cd "$B/delivery/assets" && shasum -a 256 -c SHA256SUMS)
+```
+
+5. 当前打包入口仅适用于 stable、未改变的基础布局和新建的 DRAFT。工具匿名核对材料公开引用和完整 Git 树、来源、主题镜像、兼容性、USB 部件及许可，原子生成 `delivery/{assets,web-stage,release-body.md,packaging-result.json}`；不覆盖现有目录。`web-stage` 仅为本地核验，不能覆盖线上链接。按下文契约检查说明，在同库创建 GitHub 草稿，按返回的 ID 上传六项并比对文件名、大小与摘要后再公开；若已有部分附件，仅补缺失项。上传后执行 `python3 tools/release_verify.py "$B" "$RELEASE_ID" --draft`，公开后去掉 `--draft` 再执行，按 ID 与匿名 tag 核对六个附件及平台清单（不代表设备或全部公网字节验收）。摘要缺失时停止并单独核验文件。官网/TF/OTA 依管理员审核状态如实报告。rc、布局迁移、复用的草稿或来源冲突需单独核实，不自动放行。
+
+Run the preflight before tagging. Capture the old public baseline during the build and prefetch LGPL inputs while isolated tests run. After success, fetch verified inputs and replay the link offline. Publish only the separate materials tree under an authorized new ref, then verify it anonymously and stage the six stable assets. These scripts neither push nor deploy; human approval remains separate. For failed jobs see [平台 OTA](PLATFORM_OTA.md).
+
 ### 正式版发布 / Official releases
 
 GitHub Release 只手动上传经验证的固件、USB 刷机包、校验值和构建来源文件；不制作、不上传整仓源码包或包含源码的自定义附件。此规则不影响 GitHub 按 tag 自动生成的 `Source code (zip)` / `Source code (tar.gz)` 链接，也不取消单独的 LGPL 合规和重链接验证。
