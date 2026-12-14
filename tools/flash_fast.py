@@ -244,23 +244,14 @@ def changed_spans(old, new):
     return spans
 
 
-def normalize_mac(value):
-    compact = re.sub(r"[:-]", "", value or "").lower()
-    require(bool(re.fullmatch(r"[0-9a-f]{12}", compact)), "A USB serial / --expect-mac with a six-byte MAC is required.")
-    return ":".join(compact[index:index + 2] for index in range(0, 12, 2))
-
-
-def select_port(requested, expected):
+def select_port(requested):
     from serial.tools import list_ports
 
     ports = [p for p in list_ports.comports() if p.vid == 0x303A and p.pid == 0x1001]
     if requested:
         ports = [p for p in ports if p.device == requested]
-    if expected:
-        ports = [p for p in ports if re.sub(r"[:-]", "", p.serial_number or "").lower() == expected.replace(":", "")]
-    require(len(ports) == 1, "Expected one matching native ESP USB port; connect it or specify --port / --expect-mac.")
-    port = ports[0]
-    return port.device, expected or normalize_mac(port.serial_number)
+    require(len(ports) == 1, "Expected one matching native ESP USB port; connect it or specify --port.")
+    return ports[0].device
 
 
 class Device:
@@ -409,14 +400,13 @@ def boot_checks(text, bundle, offset):
             "ui_ready": "UI ready on" in text}
 
 
-def flash_bundle(bundle, device, expected_mac, budget, output, receipt, rewrite_app=False):
-    require(device.mac == expected_mac, "Connected MAC differs; nothing written.")
+def flash_bundle(bundle, device, budget, output, receipt, rewrite_app=False):
     require(device.read(bundle["table_offset"], len(bundle["table"])) == bundle["table"],
             "Partition table differs; no automatic full-device flash.")
     receipt["bootloader"] = device.check_bootloader(bundle)
     selection = device.read(bundle["otadata"].offset, bundle["otadata"].size)
     slot = active_slot(selection, bundle["slots"])
-    baseline = STORE / f"{expected_mac.replace(':', '')}-{slot.offset:x}.bin"
+    baseline = STORE / f"{device.mac.replace(':', '')}-{slot.offset:x}.bin"
     image = bundle["padded"]
     old = None
     if baseline.is_file():
@@ -463,7 +453,6 @@ def main():
     parser.add_argument("mode", choices=("status", "prepare", "flash"), nargs="?", default="status")
     parser.add_argument("--build-dir", help="Existing configured product build under build/")
     parser.add_argument("--port", help="Native USB port; never guessed when ambiguous")
-    parser.add_argument("--expect-mac", help="Required device identity, otherwise use native USB serial")
     parser.add_argument("--expect-image-sha256", help="Pin the rebuilt image for an explicit one-shot flash without changing the default build")
     parser.add_argument("--yes", action="store_true", help="Confirm a current user-authorized app-only flash")
     parser.add_argument("--rewrite-app", action="store_true", help="Explicitly rewrite the selected app even if already installed")
@@ -472,9 +461,9 @@ def main():
     require(args.mode != "flash" or args.yes, "Flashing requires current user authorization and --yes.")
     require(not args.rewrite_app or args.mode == "flash", "--rewrite-app is only valid with flash.")
     pin = args.expect_image_sha256
-    require(pin is None or (args.mode == "flash" and args.build_dir and args.port and args.expect_mac
+    require(pin is None or (args.mode == "flash" and args.build_dir and args.port
                             and re.fullmatch(r"[0-9a-f]{64}", pin)),
-            "Image pin requires an explicit flash build, port, MAC and lowercase SHA-256.")
+            "Image pin requires an explicit flash build, port and lowercase SHA-256.")
     budget = Budget(args.timeout)
     work_budget = Budget(max(0, args.timeout - CLEANUP_SECONDS)) if args.mode == "flash" else budget
 
@@ -495,12 +484,10 @@ def main():
     except BlockingIOError as error:
         raise FlashError("Another fast-flash operation is running; no retry or forced process termination.") from error
     with lock:
-        expected = args.expect_mac or config.get("expect_mac")
-        expected = normalize_mac(expected) if expected else None
         if args.mode == "status":
             bundle = load_bundle(build)
             print(json.dumps({"build_dir": str(build), "version": bundle["version"],
-                              "image_sha256": bundle["image_sha256"], "expect_mac": expected,
+                              "image_sha256": bundle["image_sha256"],
                               "device_opened": False, "flash_limit_seconds": LIMIT}, indent=2))
             return 0
         output = STORE / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
@@ -519,9 +506,9 @@ def main():
                 receipt["expected_image_sha256"] = pin
                 require(bundle["image_sha256"] == pin, "Rebuilt app did not match the pinned SHA-256; device untouched.")
             else:
-                save_json(STORE / "config.json", {"root": str(ROOT), "build_dir": str(build), "expect_mac": expected})
+                save_json(STORE / "config.json", {"root": str(ROOT), "build_dir": str(build)})
             if args.mode == "flash":
-                port, expected = select_port(args.port, expected)
+                port = select_port(args.port)
                 work_budget.need(40, "Not enough time for device preflight; device untouched.")
                 lsof = shutil.which("lsof")
                 if lsof:
@@ -529,12 +516,12 @@ def main():
                     require(not busy.stdout.strip(), f"Serial port is occupied: {port}; no processes were stopped.")
                 receipt.update(port=port)
                 save_json(output / "result.json", receipt)
-                print(f"Connect S31 {expected} on {port}; app-only, no full backup or erase", flush=True)
+                print(f"Connect S31 on {port}; app-only, no full backup or erase", flush=True)
                 device = Device(port)
                 device.connect()
                 receipt["device_opened"] = True
                 receipt["transport"] = "official-s31-ram-stub"
-                flash_bundle(bundle, device, expected, work_budget, output, receipt, args.rewrite_app)
+                flash_bundle(bundle, device, work_budget, output, receipt, args.rewrite_app)
             receipt["status"] = "success"
         except BaseException as error:
             receipt.update(status="failed", error=str(error))

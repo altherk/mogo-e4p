@@ -111,7 +111,7 @@ class FlashTests(unittest.TestCase):
         self.receipt = {"status": "running", "write_started": False, "flash_verified": False}
 
     def execute(self, device, budget=None):
-        return fast.flash_bundle(self.bundle, device, "1c:29:04:d0:48:e0", budget or fast.Budget(),
+        return fast.flash_bundle(self.bundle, device, budget or fast.Budget(),
                                  self.folder, self.receipt)
 
     def test_select_both_ota_slots_from_sequence(self):
@@ -204,21 +204,26 @@ class FlashTests(unittest.TestCase):
     def test_explicit_rewrite_exercises_real_write_even_when_image_matches(self):
         device = MemoryDevice(self.bundle)
         device.set(0x10000, self.bundle["padded"])
-        fast.flash_bundle(self.bundle, device, device.mac, fast.Budget(), self.folder, self.receipt, rewrite_app=True)
+        fast.flash_bundle(self.bundle, device, fast.Budget(), self.folder, self.receipt, rewrite_app=True)
         self.assertEqual(device.writes, [(0x10000, len(self.bundle["padded"]))])
         self.assertTrue(self.receipt["flash_verified"])
 
-    def test_identity_layout_and_bootloader_mismatch_write_nothing(self):
-        for mismatch in ("mac", "table", "boot"):
+    def test_layout_and_bootloader_mismatch_write_nothing(self):
+        for mismatch in ("table", "boot"):
             with self.subTest(mismatch=mismatch):
                 device = MemoryDevice(self.bundle)
-                if mismatch == "mac":
-                    device.mac = "00:00:00:00:00:00"
-                else:
-                    device.set(self.bundle["table_offset" if mismatch == "table" else "boot_offset"], b"X")
+                device.set(self.bundle["table_offset" if mismatch == "table" else "boot_offset"], b"X")
                 with self.assertRaises(fast.FlashError):
                     self.execute(device)
                 self.assertEqual(device.writes, [])
+
+    def test_any_mac_flashes_and_keeps_per_device_baseline(self):
+        device = MemoryDevice(self.bundle)
+        device.mac = "aa:bb:cc:dd:ee:ff"
+        self.execute(device)
+        self.assertTrue(self.receipt["flash_verified"])
+        self.assertEqual(self.receipt["mac"], "aa:bb:cc:dd:ee:ff")
+        self.assertTrue((self.folder / "aabbccddeeff-10000.bin").is_file())
 
     def test_insufficient_time_never_starts_write(self):
         device = MemoryDevice(self.bundle)
@@ -268,12 +273,15 @@ class FlashTests(unittest.TestCase):
                                 ("abcdef123", "000000000"), ("UI ready on", "starting")):
             self.assertFalse(all(fast.boot_checks(text.replace(previous, wrong), self.bundle, 0x10000).values()))
 
-    def test_mac_normalization_rejects_missing_or_partial_identity(self):
-        self.assertEqual(fast.normalize_mac("1C:29:04:D0:48:E0"), "1c:29:04:d0:48:e0")
-        self.assertEqual(fast.normalize_mac("1C2904D048E0"), "1c:29:04:d0:48:e0")
-        for value in (None, "", "1c:29", "not-a-device"):
+    def test_select_port_ignores_mac_and_rejects_ambiguous_ports(self):
+        one = SimpleNamespace(vid=0x303A, pid=0x1001, device="/dev/cu.usbmodem1", serial_number="not-a-mac")
+        two = SimpleNamespace(vid=0x303A, pid=0x1001, device="/dev/cu.usbmodem2", serial_number="1C:29:04:D0:48:E0")
+        with patch("serial.tools.list_ports.comports", return_value=[one]):
+            self.assertEqual(fast.select_port(None), "/dev/cu.usbmodem1")
+        with patch("serial.tools.list_ports.comports", return_value=[one, two]):
             with self.assertRaises(fast.FlashError):
-                fast.normalize_mac(value)
+                fast.select_port(None)
+            self.assertEqual(fast.select_port("/dev/cu.usbmodem2"), "/dev/cu.usbmodem2")
 
     def test_real_subprocess_timeout_returns_quickly(self):
         started = time.monotonic()
@@ -309,7 +317,7 @@ class FlashTests(unittest.TestCase):
             build = stack.enter_context(patch.object(fast, "build_product", return_value="current-source"))
             stack.enter_context(patch.object(fast, "load_bundle", return_value=self.bundle))
             stack.enter_context(patch.object(fast, "source_digest", return_value="current-source"))
-            stack.enter_context(patch.object(fast, "select_port", return_value=("/dev/test-only", "1c:29:04:d0:48:e0")))
+            stack.enter_context(patch.object(fast, "select_port", return_value="/dev/test-only"))
             stack.enter_context(patch.object(fast.shutil, "which", return_value=None))
             opener = stack.enter_context(patch.object(fast, "Device", return_value=device))
             yield build, opener
@@ -325,7 +333,7 @@ class FlashTests(unittest.TestCase):
 
     def test_pinned_flash_stops_before_port_if_rebuilt_image_changed(self):
         args = ["flash_fast.py", "flash", "--yes", "--build-dir", "build/one-shot", "--port", "/dev/test-only",
-                "--expect-mac", "1c:29:04:d0:48:e0", "--expect-image-sha256", "f" * 64]
+                "--expect-image-sha256", "f" * 64]
         with self.main_mocks("flash") as (_, opener), patch.object(sys, "argv", args), patch.object(fast, "select_port") as port:
             with self.assertRaisesRegex(fast.FlashError, "pinned SHA-256"):
                 fast.main()
@@ -338,7 +346,7 @@ class FlashTests(unittest.TestCase):
 
     def test_matching_pin_flashes_without_replacing_the_default_build(self):
         args = ["flash_fast.py", "flash", "--yes", "--build-dir", "build/one-shot", "--port", "/dev/test-only",
-                "--expect-mac", "1c:29:04:d0:48:e0", "--expect-image-sha256", self.bundle["image_sha256"]]
+                "--expect-image-sha256", self.bundle["image_sha256"]]
         config = self.folder / "config.json"
         config.write_text('{"build_dir":"build/normal"}')
         device = MemoryDevice(self.bundle)
@@ -510,7 +518,7 @@ class FlashTests(unittest.TestCase):
                         patch.object(fast, "cleanup_device", wraps=fast.cleanup_device) as cleanup:
                     self.assertEqual(fast.main(), 0)
                     expected = 180 if timeout is None else timeout
-                    self.assertEqual(flash.call_args.args[3].end, fast.STARTED + (expected - fast.CLEANUP_SECONDS))
+                    self.assertEqual(flash.call_args.args[2].end, fast.STARTED + (expected - fast.CLEANUP_SECONDS))
                     self.assertEqual(cleanup.call_args.args[2].end, fast.STARTED + expected)
                 self.assertTrue(device.closed)
 

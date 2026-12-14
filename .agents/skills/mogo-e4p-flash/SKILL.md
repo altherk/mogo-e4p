@@ -32,7 +32,7 @@ With a prepared local build, execute once:
 python3 tools/flash_fast.py flash --yes
 ```
 
-明确指定现有构建或设备时可加 `--build-dir build/<product>`、`--port /dev/cu.usbmodem...`、`--expect-mac xx:xx:xx:xx:xx:xx`；从该次构建生成信息自动选择 IDF Python，不反复激活/寻找环境。无准备记录时不要扫描全部历史构建，使用本次开发已经验证的产品构建；无法确定则立即询问，不猜测。
+明确指定现有构建或设备时可加 `--build-dir build/<product>`、`--port /dev/cu.usbmodem...`；从该次构建生成信息自动选择 IDF Python，不反复激活/寻找环境。无准备记录时不要扫描全部历史构建，使用本次开发已经验证的产品构建；无法确定则立即询问，不猜测。
 Optional arguments select an explicitly known product build or device. The helper selects the build's IDF Python; do not scan historical builds or guess a candidate.
 
 执行工具使用短等待取得运行会话，随后按剩余时间等待完成；不要把整段脚本重复粘到命令中，不每几秒重复轮询。到时如失败，读取输出指向的单个 `result.json`，区分未写入、部分写入、写入校验通过但未确认启动；不宣称超时失败为成功。
@@ -56,8 +56,8 @@ Preparation opens no serial port and grants no later permission. Keep configurat
 
 ## 保护与结果 / Protection And Result
 
-脚本核对芯片/MAC/安全状态/16MB，使用官方 esptool S31 **RAM stub** 完成同一连接内的读取与写入；不回退到已复现读取中断的 ROM 路径，stub 不写设备 bootloader。核对生成分区表与 bootloader，实读 otadata 选择 VALID 活动槽；仅写该应用分区，不改 bootloader、分区表、otadata、备用应用、NVS、storage 或 TF。首次/基线不匹配时整写**活动应用**，不是整机；只有设备摘要匹配本机基线时才按完整 4KB 扇区增量写。固件已一致时不重复写入。始终验证完整应用摘要，最多观察 20 秒以确认槽位、版本、ELF 和 `UI ready`，随后关闭串口。
-Use the official S31 RAM stub, not the failing ROM read path; it does not replace the device bootloader. Validate identity/layout, derive the active VALID OTA slot, write only that app and verify its complete digest. Deltas need a device-verified baseline; identical firmware skips writes. Confirm boot within 20 seconds, then close the port.
+脚本核对芯片/安全状态/16MB（不再绑定 MAC，仍按当前设备 MAC 区分本地差分基线），使用官方 esptool S31 **RAM stub** 完成同一连接内的读取与写入；不回退到已复现读取中断的 ROM 路径，stub 不写设备 bootloader。核对生成分区表与 bootloader，实读 otadata 选择 VALID 活动槽；仅写该应用分区，不改 bootloader、分区表、otadata、备用应用、NVS、storage 或 TF。首次/基线不匹配时整写**活动应用**，不是整机；只有设备摘要匹配本机基线时才按完整 4KB 扇区增量写。固件已一致时不重复写入。始终验证完整应用摘要，最多观察 20 秒以确认槽位、版本、ELF 和 `UI ready`，随后关闭串口。
+Use the official S31 RAM stub, not the failing ROM read path; it does not replace the device bootloader. Validate chip/security/16MB/layout without MAC binding (still keying local delta baselines by the connected MAC), derive the active VALID OTA slot, write only that app and verify its complete digest. Deltas need a device-verified baseline; identical firmware skips writes. Confirm boot within 20 seconds, then close the port.
 
 最终简短给出成功/失败、实际耗时和版本；已一致而跳过写入时如实说明，有失败时说明写入和恢复状态。启动通过不等于显示、天气或阅读功能验收；用户说刷完停止，就不再自动操作页面或继续试验。
 Report outcome, duration and version; disclose skipped writes and failed write/recovery state. Boot confirmation is not optical or feature acceptance. Stop after flashing when requested.
