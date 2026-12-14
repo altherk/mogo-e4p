@@ -60,7 +60,7 @@ jobs:
           python3 tools/boot_panel_actions_host_test.py
           python3 tools/lock_pin_host_test.py
           python3 tools/lock_screen_host_test.py
-          python3 tools/reader_spacing_host_test.py
+          python3 tools/reader_line_controls_host_test.py
           python3 tools/test_book_toc.py
           python3 tools/vertical_punctuation_host_test.py
           python3 tools/vertical_number_host_test.py

@@ -124,7 +124,12 @@ jobs:
           python3 tools/boot_panel_actions_host_test.py
           python3 tools/lock_pin_host_test.py
           python3 tools/lock_screen_host_test.py
-          python3 tools/reader_spacing_host_test.py
+          # 旧标签没有行距适配器时仍执行原夹具。/ Older tags without the spacing adapter still run the original fixture.
+          if test -f tools/reader_line_controls_host_test.py; then
+            python3 tools/reader_line_controls_host_test.py
+          else
+            python3 tools/reader_spacing_host_test.py
+          fi
           python3 tools/test_book_toc.py
           python3 tools/vertical_punctuation_host_test.py
           python3 tools/vertical_number_host_test.py
