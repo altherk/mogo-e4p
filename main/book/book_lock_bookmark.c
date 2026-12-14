@@ -346,6 +346,18 @@ static bool canvas_for(const char *path,bool crop_to_fill,unsigned *w,unsigned *
     if(!cw||!ch)return false;
     *w=cw;*h=ch;return true;
 }
+static void bookmark_tone_table(uint8_t tone[256]) {
+    for(unsigned g=0;g<256;++g)tone[g]=ui_image_wallpaper_tone((uint8_t)g);
+}
+// 仅对书封前景套用壁纸调色，不压暗底页或透明棋盘；纯黑纯白保持不变。
+// Tone only the cover foreground with the wallpaper curve without darkening the underlay or checker; preserve black and white.
+static uint8_t bookmark_blend_tone(uint8_t premul,unsigned a,unsigned bg,const uint8_t tone[256]) {
+    if(a>=255u)return tone[premul];
+    unsigned fg=((unsigned)premul*255u+a/2u)/a;
+    if(fg>255u)fg=255u;
+    unsigned value=((unsigned)tone[fg]*a+bg*(255u-a)+127u)/255u;
+    return value>255u?255u:(uint8_t)value;
+}
 static bool lock_draw(uint8_t *fb,const char *path,bool store,bool crop_to_fill) {
     const int64_t lock_t0=LOCK_US();
     unsigned w,h;
@@ -409,11 +421,12 @@ static bool lock_draw(uint8_t *fb,const char *path,bool store,bool crop_to_fill)
             fb_put(fb,xx,yy,ui_image_dither_gray((bg*(255-a/5)+127)/255,xx,yy));
         }
         lock_t5=LOCK_US();
+        uint8_t tone[256];
+        bookmark_tone_table(tone);
         for(unsigned y=min_y;has_content&&y<=max_y;++y)for(unsigned x=min_x;x<=max_x;++x){
             size_t at=(size_t)y*w+x;unsigned a=alpha[at];if(!a)continue;
             int xx=ox+x,yy=oy+y;
-            unsigned value=layers[at]+(fb_gray(fb,xx,yy)*(255-a)+127)/255;
-            if(value>255)value=255;
+            unsigned value=a==255u?tone[layers[at]]:bookmark_blend_tone(layers[at],a,fb_gray(fb,xx,yy),tone);
             fb_put(fb,xx,yy,ui_image_dither_gray(value,xx,yy));
         }
         lock_t6=LOCK_US();
@@ -486,11 +499,15 @@ bool book_lock_bookmark_thumbnail(const char *path,unsigned width,unsigned heigh
     if(ok){
         // 淡棋盘仅表示透明区域，不冒充当前阅读页；完整画布居中而不裁切。
         // A quiet checker identifies transparency; center the complete canvas without cropping.
+        uint8_t tone[256];
+        bookmark_tone_table(tone);
         for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x)out[y*width+x]=((x/12+y/12)&1)?238:255;
         unsigned ox=(width-w)/2,oy=(height-h)/2;
         for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){
             size_t at=y*w+x,to=(y+oy)*width+x+ox;
-            out[to]=layer[at]+(out[to]*(255u-layer[count+at])+127u)/255u;
+            unsigned a=layer[count+at];
+            if(!a)continue;
+            out[to]=bookmark_blend_tone(layer[at],a,out[to],tone);
         }
     }
     free(layer);return ok;

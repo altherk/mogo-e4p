@@ -14,6 +14,8 @@
  * 透明书封、透明票根与拼贴保留快速策略；待机透明叠加与圆锁有可靠历史时不清屏。透明书封原先直接差分，避免叠加同一底页时额外清屏。先备图，刷新失败不在本次出图中重试。
  * Frozen revision (2026-12-08): a single clear left ghosts on large white areas; eligible art offers Fast (one clear/GL16) and Standard (three clears/GC16).
  * Transparent covers, transparent tickets and collages keep the fast policy. Standby transparent overlays and badges reuse valid history; this restores differential drawing for transparent covers without clearing their unchanged underlay. Prepare art before scanning and do not retry inline.
+ * 冻结修订（2026-12-14）：实屏验证直刷 GC16（含 36 相裁剪表与 48 相完整表）在透明书封中灰区仍留下明显底层黑字残影，且 48 相 GC16 的白底 15→15 反极性驱动会在字列空隙产生纵向白条串扰；改为保留当前页合成后走单轮清屏 + 48 相白底 GL16（`update_display_full_clean_once`，约 620 ms），在保持快速锁屏的同时统一擦齐底页并消除纵向串扰。透明票根与圆锁仍沿用可靠历史不清屏。
+ * Frozen revision (2026-12-14): panel testing showed direct GC16 (both trimmed 36-phase and full 48-phase) still left heavy black-text ghosting under midtone transparent covers and introduced vertical white gate-line crosstalk from opposing 15->15 white pulses; transparent covers now composite over the current page and present via one clear plus complete 48-phase GL16 from white (`update_display_full_clean_once`, ~620 ms) to equalize underlay history and eliminate crosstalk while keeping fast locking. Transparent tickets and badges still reuse valid history.
  * 用户修订：拼贴的新整帧缓存移到完整显示之后写入，密码层覆盖前提交。
  * User revision: persist new collage frames after complete presentation and before PIN overlays.
  * 用户修订：主动拼贴锁屏提前显示白底圆锁；可靠的圆锁历史直接输出完整拼贴，不额外清屏；取消占位和四步显影。
@@ -925,9 +927,9 @@ void enter_lock_and_sleep(
         (void)ui_builtin_image_draw(framebuffer, UI_BUILTIN_IMAGE_LOCK);
     }
     const int64_t lock_t_art = esp_timer_get_time();
-    // 成功叠加的透明票根、透明书封及圆锁沿用可靠历史；独立画面和坏图回退按样式刷新。
-    // Reuse valid history for successful transparent overlays and badges; standalone art and fallback use the selected refresh mode.
-    const bool reuse_history = feedback_visible || (overlay && lock_drawn);
+    // 成功叠加的透明票根及圆锁沿用可靠历史；透明书封与其余快速样式走单轮清屏+48相白底GL16，避免底字残影与纵向白条串扰。
+    // Reuse valid history for successful transparent tickets and badges; transparent covers and other fast styles use one clear plus 48-phase GL16 from white to prevent text ghosting and vertical crosstalk bands.
+    const bool reuse_history = feedback_visible || (ticket && overlay && lock_drawn);
     const int64_t lock_t_clear = esp_timer_get_time();
     enum EpdDrawError result;
     if (reuse_history) result = update_display_full_clean_once_if_needed(hl);

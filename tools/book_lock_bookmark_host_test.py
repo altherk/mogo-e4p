@@ -20,6 +20,7 @@ u=r'''
 #include <errno.h>
 #include <utime.h>
 #include "png.h"
+#include "ui_image_dither.h"
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 #define BYTES (684u*1216u/2u)
@@ -184,10 +185,21 @@ int main(int argc,char **argv){
  assert(pixel(fb,300,100)==170&&pixel(fb,300,1150)==170);
  assert(pixel(fb,80,350)==170);assert(pixel(fb,520,350)==0);
  assert(pixel(fb,80,800)>=187&&pixel(fb,80,800)<=221);assert(pixel(fb,520,800)==255);
- if(argc>=10){
-  FILE *bg=fopen(argv[8],"rb");assert(bg&&fread(original,1,BYTES,bg)==BYTES);fclose(bg);
+ // 验证中间灰前景套用壁纸调色曲线，且不改变纯黑、纯白、透明底页与缩图棋盘。
+ // Verify midtone foregrounds apply the wallpaper tone curve while preserving black, white, underlay and thumbnail checker.
+ uint8_t tone_thumb[160*284];
+ assert(book_lock_bookmark_thumbnail(argv[8],160,284,tone_thumb,NULL,NULL));
+ assert(tone_thumb[15*160+15]>=238);
+ assert(tone_thumb[142*160+120]==ui_image_wallpaper_tone(160));
+ memset(fb,0xaa,BYTES);
+ assert(book_lock_bookmark_draw(fb,argv[8]));
+ assert(pixel(fb,300,100)==170&&pixel(fb,80,350)==170);
+ assert(pixel(fb,520,350)==ui_image_dither_gray(ui_image_wallpaper_tone(160),520,350));
+ assert(pixel(fb,80,800)==ui_image_dither_gray((ui_image_wallpaper_tone(160)*128u+170u*127u+127u)/255u,80,800));
+ if(argc>=11){
+  FILE *bg=fopen(argv[9],"rb");assert(bg&&fread(original,1,BYTES,bg)==BYTES);fclose(bg);
   memcpy(fb,original,BYTES);
-  assert(book_lock_bookmark_draw(fb,argv[9]));
+  assert(book_lock_bookmark_draw(fb,argv[10]));
   FILE *out=fopen("preview.pgm","wb");assert(out);fprintf(out,"P5\n684 1216\n255\n");
   for(int y=0;y<1216;++y)for(int x=0;x<684;++x)fputc(pixel(fb,x,y),out);fclose(out);
  }
@@ -283,19 +295,21 @@ with tempfile.TemporaryDirectory() as d:
  (d/'wide.jpg').write_bytes(b'\xff\xd8\xff\xd9')
  white_raw=b''.join(b'\0'+b''.join(bytes((0,0,0)) if 3<=x<=28 and 3<=y<=28 and not (9<=x<=22 and 9<=y<=22) else bytes((255,255,255)) for x in range(32)) for y in range(32))
  (d/'white.png').write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',32,32,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(white_raw))+chunk(b'IEND',b''))
+ mid_raw=b''.join(b'\0'+b''.join(bytes((160,160,160,0)) if x<16 and y<16 else bytes((160,160,160,128)) if x<16 else bytes((160,160,160,255)) for x in range(32)) for y in range(32))
+ (d/'mid.png').write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',32,32,8,6,0,0,0))+chunk(b'IDAT',zlib.compress(mid_raw))+chunk(b'IEND',b''))
  vendor=r/'managed_components/espressif__libpng/libpng'
  if not vendor.exists():vendor=Path('/private/tmp/kiikoread-rc90-lock-build-20261011/managed_components/espressif__libpng/libpng')
  if not vendor.exists():vendor=Path('/private/tmp/kiikoread-rc90-lock-build-20261011/managed_components/espressif__libpng/libpng')
  (d/'pnglibconf.h').write_bytes((vendor/'scripts/pnglibconf.h.prebuilt').read_bytes())
  names='png pngerror pngget pngmem pngpread pngread pngrio pngrtran pngrutil pngset pngtrans pngwrite pngwio pngwtran pngwutil'.split()
  env,compiler=toolchain(d)
- base=[str(d/'cc'),'-std=gnu11','-O2','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-misleading-indentation','-fsanitize=address,undefined','-DPNG_ARM_NEON_OPT=0','-DPNG_INTEL_SSE_OPT=0','-DCACHE_ROOT="'+str(d/'cache')+'"','-DLOCK_LAYER_ROOT="'+str(d/'cache')+'"','-I'+str(d),'-I'+str(vendor),str(d/'test.c')]+[str(vendor/(n+'.c')) for n in names]+['-lz','-lm']
+ base=[str(d/'cc'),'-std=gnu11','-O2','-Wall','-Wextra','-Werror','-Wno-unused-function','-Wno-misleading-indentation','-fsanitize=address,undefined','-DPNG_ARM_NEON_OPT=0','-DPNG_INTEL_SSE_OPT=0','-DCACHE_ROOT="'+str(d/'cache')+'"','-DLOCK_LAYER_ROOT="'+str(d/'cache')+'"','-I'+str(d),'-I'+str(r/'main/ui'),'-I'+str(vendor),str(d/'test.c')]+[str(vendor/(n+'.c')) for n in names]+['-lz','-lm']
  # 同一套断言跑两遍：通用几何(rotation 0)走 pixel()/epd_draw_pixel，产品几何走直写快速路径。
  # The same assertions run twice: generic geometry (rotation 0) uses pixel()/epd_draw_pixel, product geometry uses the direct fast path.
  for variant,extra in (('generic',[]),('mirror',['-DMIRROR'])):
   exe=str(d/('test_'+variant))
   subprocess.run(base+extra+['-o',exe],check=True)
-  args=[exe,str(d),str(d/'fixture.png'),str(d/'white.png'),str(d/'fixture.jpg'),str(d/'dark.jpg'),str(d/'coral.jpg'),str(d/'wide.jpg')]
+  args=[exe,str(d),str(d/'fixture.png'),str(d/'white.png'),str(d/'fixture.jpg'),str(d/'dark.jpg'),str(d/'coral.jpg'),str(d/'wide.jpg'),str(d/'mid.png')]
   if os.environ.get('BOOKMARK_SAMPLE') and os.environ.get('BOOKMARK_BACKGROUND'):args += [os.environ['BOOKMARK_BACKGROUND'],os.environ['BOOKMARK_SAMPLE']]
   subprocess.run(args,check=True)
   print(variant,'ok')

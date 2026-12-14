@@ -4,9 +4,9 @@
 
 浏览壁纸或透明书封时，标题右侧可选择「裁剪填满」或「完整显示」。裁剪填满按屏幕比例铺满并裁掉超出边缘的部分；完整显示保持图片原比例，缩放到屏幕内并在四周留下当前页面，适合高分辨率或尺寸较大的图片。两种显示方式分别保存，切换图片或重启后仍保留；壁纸旧设置默认使用裁剪填满，透明书封默认完整显示以保持既有行为。
 
-自定义待机和关机壁纸在生成 16 级灰阶前会压深中间调，重点拉开高亮和浅灰之间的层次，并用有序抖动保留相邻灰阶之间的细节；纯黑、纯白和完整显示的白边不变。待机壁纸、缩图和密码背景的旧成品缓存会自动重建。已保存的旧关机壁纸仍能显示，不需要原图；旧缓存只在显示前调色，不改写 TF 卡；对已经过初版调色的成品只补偿浅灰，不重复压深中间调。原图还在时，重新选图可在量化前调色，保留更多浅灰细节。已经是纯白的原图区域无法恢复细节。
+自定义待机和关机壁纸在生成 16 级灰阶前会压深中间调，重点拉开高亮和浅灰之间的层次，并用有序抖动保留相邻灰阶之间的细节；纯黑、纯白和完整显示的白边不变。待机壁纸、缩图和密码背景的旧成品缓存会自动重建。透明书封在锁屏合成和选图缩图时仅对前景像素套用同一调色曲线与有序抖动，保留纯黑、纯白、原底页亮度与缩图棋盘，不改变既有抠图阈值；缩图和密码背景旧缓存自动重建。已保存的旧关机壁纸仍能显示，不需要原图；旧缓存只在显示前调色，不改写 TF 卡；对已经过初版调色的成品只补偿浅灰，不重复压深中间调。原图还在时，重新选图可在量化前调色，保留更多浅灰细节。已经是纯白的原图区域无法恢复细节。
 
-Custom standby and shutdown wallpaper deepens midtones and widens the separation of near-white tones before ordered 16-level dithering, keeping pure black, pure white and white fit margins unchanged. Old standby, thumbnail and PIN backdrop caches rebuild automatically. Existing shutdown art still works without its source; validated legacy pixels are toned in memory without rewriting the card. Art rendered with the first curve receives only the added highlight correction, not a second midtone adjustment. Reselect the source, if available, to apply the adjustment before quantization and retain more near-white detail. Detail already clipped to white in the source cannot be recovered.
+Custom standby and shutdown wallpaper deepens midtones and widens the separation of near-white tones before ordered 16-level dithering, keeping pure black, pure white and white fit margins unchanged. Old standby, thumbnail and PIN backdrop caches rebuild automatically. Transparent covers apply the same tone curve and ordered dithering only to foreground pixels during lock compositing and thumbnail generation, preserving pure black, pure white, underlay brightness, thumbnail checkers and existing keying thresholds while invalidating older thumbnail and PIN backdrop caches. Existing shutdown art still works without its source; validated legacy pixels are toned in memory without rewriting the card. Art rendered with the first curve receives only the added highlight correction, not a second midtone adjustment. Reselect the source, if available, to apply the adjustment before quantization and retain more near-white detail. Detail already clipped to white in the source cannot be recovered.
 
 壁纸与书封每页三张图，点左右箭头或在图片区滑动翻页。点尚未加载的图片会显示「加载后应用」，切页、切分类、再选别图、离页或锁屏取消旧选择。长按图片可放大查看，返回保留分页，不自动启用。坏图、无卡和保存失败保留原选择。系统字号100–200%参与排版，卡片文字受区域大小限制，长文件名截短。
 
@@ -14,11 +14,11 @@ Custom standby and shutdown wallpaper deepens midtones and widens the separation
 
 待机与关机页可为各个可选样式独立设置「刷新方式」：**快速**先清屏一轮，再从白底以完整 48 相 GL16 输出；**标准**先清屏三轮，再以完整 48 相 GC16 输出。默认标准，推荐给大片白底、容易看出残影的壁纸；快速减少闪烁和等待。切换速度不应用图片、不重新生成缓存。失败不在同一次出图中重试。
 
-透明书封、透明背景阅读票根与书架拼贴不显示选项，保留快速策略。透明书封与透明票根叠加成功后沿用当前页；屏幕历史可靠时，透明叠加及已显示圆锁的主动拼贴都不额外清屏。关机票根的同名透明背景仍落在独立白底，不保留锁屏前的页面。文件管理打开 TF 图片、壁纸长按大图和自定义阅读背景全屏预览固定用快速，预览不修改壁纸偏好；普通缩略图及内置对比图不受影响。
+透明书封、透明背景阅读票根与书架拼贴不显示选项，保留快速策略。透明书封仍叠加当前页合成，再通过单轮清屏与白底完整 48 相 GL16 输出，以统一擦齐底字残影并避免直刷 GC16 产生的纵向白条串扰；透明票根合成成功、主动拼贴已显示圆锁且屏幕历史可靠时不额外清屏。关机票根的同名透明背景仍落在独立白底，不保留锁屏前的页面。文件管理打开 TF 图片、壁纸长按大图和自定义阅读背景全屏预览固定用快速，预览不修改壁纸偏好；普通缩略图及内置对比图不受影响。
 
 Each eligible standby/shutdown style remembers its own setting: **Fast** clears once and presents from white with complete 48-phase GL16; **Standard** clears three times and presents with complete 48-phase GC16. Standard is the default and helps limit ghosting on large white backgrounds. Changing refresh mode neither applies the art nor rebuilds caches. Failed draws do not retry inline.
 
-Transparent covers, transparent-background tickets and library collages keep the existing fast policy and have no selector. A successful transparent cover or ticket composite, or an already displayed manual collage badge, skips the extra clear when display history is valid. The transparent shutdown ticket still uses its independent white canvas. Full-size SD previews from Files, the wallpaper picker and the custom reading-background gallery always use Fast without changing preferences; ordinary thumbnails and built-in test art are unchanged.
+Transparent covers, transparent-background tickets and library collages keep the existing fast policy and have no selector. Transparent covers composite over the current page and present with Fast refresh (one clear plus complete 48-phase GL16 from white) to clear underlay text ghosting and avoid vertical gate-line crosstalk; a valid standby ticket composite or manual collage badge skips the extra clear when display history is valid. The transparent shutdown ticket still uses its independent white canvas. Full-size SD previews from Files, the wallpaper picker and the custom reading-background gallery always use Fast without changing preferences; ordinary thumbnails and built-in test art are unchanged.
 
 ## 书籍封面 / Book Cover
 

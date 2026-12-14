@@ -26,7 +26,7 @@
 #define CACHE_DIR LOCK_THUMB_ROOT "/thumbnails"
 #define RAM_SLOTS 12
 #define DISK_SLOTS 128
-#define BOOKMARK_CACHE_VERSION 2
+#define BOOKMARK_CACHE_VERSION 3
 #define WALLPAPER_CACHE_VERSION 4
 #define CACHE_MAGIC UINT32_C(0x4c544831)
 #define LOCK_SCAN_INITIAL_CAPACITY 64u
@@ -126,8 +126,14 @@ static uint8_t *load_image(const char *path,bool bookmark,bool large,unsigned ge
         ? book_lock_bookmark_thumbnail(path,h.width,h.height,gray,cancelled,&generation)
         : book_image_file_grayscale_cancel(path,!strcasecmp(ext,".png"),h.width,h.height,gray,cancelled,&generation));
     if (ok && bookmark) {
-        for (unsigned i = 0; i < h.width * h.height; i += 2)
-            pixels[i / 2] = (uint8_t)(((gray[i] + 8u) / 17u) | (((gray[i + 1] + 8u) / 17u) << 4));
+        for (unsigned y = 0; y < h.height; ++y) {
+            for (unsigned x = 0; x < h.width; x += 2) {
+                size_t i = (size_t)y * h.width + x;
+                unsigned lo = ui_image_dither_gray(gray[i], x, y) / 17u;
+                unsigned hi = ui_image_dither_gray(gray[i + 1], x + 1, y) / 17u;
+                pixels[i / 2] = (uint8_t)(lo | (hi << 4));
+            }
+        }
     } else if (ok) {
         for (unsigned y = 0; y < h.height; ++y) {
             for (unsigned x = 0; x < h.width; x += 2) {

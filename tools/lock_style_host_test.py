@@ -98,7 +98,7 @@ static bool app_settings_wallpaper_fast(bool shutdown,uint8_t id){
 static enum EpdDrawError update_display_full_clean_once_if_needed(EpdiyHighlevelState *h){
  (void)h;++full_presents;
  if(feedback_seen)assert(!s_lock_feedback_visible&&panel[0]==255&&panel[1]==0);
- else assert(overlay()&&draw_ok&&panel[0]==current_background);
+ else assert(style==0&&overlay()&&draw_ok&&panel[0]==current_background);
  if(!history_valid)++entry_clears;
  if(!final_ok){panel[0]=0x77;return EPD_DRAW_FAULT;}
  memcpy(panel,pixels,FRAME_BYTES);++presents;return EPD_DRAW_SUCCESS;
@@ -178,9 +178,9 @@ int main(void){
   reset();style=s;pin=password;reader=body;cover_crop=body;prefer_fast=fast;
   enter_lock_and_sleep(&hl,&ignore,(void*)1,(void*)2,reader,true);
   assert(draws[s]==1&&draws[(s+1)%LOCK_STYLES]==0&&draws[(s+2)%LOCK_STYLES]==0&&!fallback&&presents==1);
-  // 快速一轮、标准三轮；成功叠加的透明样式沿用可靠历史。
-  // Fast clears once, Standard three times; successful transparent overlays reuse valid history.
-  const bool uses_history=overlay(), quick=fast||s==2||s==3;
+  // 快速一轮、标准三轮；透明票根沿用可靠历史，拼贴及透明书封走单轮快速清屏。
+  // Fast clears once, Standard three times; transparent tickets reuse valid history, while collage and transparent covers clear once.
+  const bool uses_history=s==0&&overlay(), quick=fast||s==2||s==3;
   assert(entry_clears==(uses_history?0u:quick?1u:3u)&&single_clear_presents==(!uses_history&&quick));
   assert(standard_presents==(!uses_history&&!quick)&&full_presents==uses_history&&!wake_clears);
   assert(wallpaper_cache_commits==(s==1));
@@ -198,11 +198,11 @@ int main(void){
   bookmark_mode=crop?APP_BOOKMARK_MODE_CROP:APP_BOOKMARK_MODE_FIT;
   memset(pixels,current_background,FRAME_BYTES);memset(panel,current_background,FRAME_BYTES);
   enter_lock_and_sleep(&hl,&ignore,(void*)1,(void*)2,false,true);
-  assert(draws[s]==1&&presents==1&&!fallback&&!entry_clears);
-  assert(!single_clear_presents&&full_presents==1);
+  assert(draws[s]==1&&presents==1&&!fallback&&entry_clears==(s==3));
+  assert(single_clear_presents==(s==3)&&full_presents==(s==0));
   if(s==3)assert(panel[0]==0x13&&panel[1]==current_background);
  }
- reset();style=3;pin=false;history_valid=false;
+ reset();style=0;pin=false;history_valid=false;
  enter_lock_and_sleep(&hl,&ignore,(void*)1,(void*)2,false,true);
  assert(full_presents==1&&entry_clears==1&&presents==1&&!fallback);
  // 圆锁历史成功才提交拼贴缓存；失败时等待正常唤醒恢复，不在出图中重试。/ Cache only after a successful badge-based draw; on error wait for wake recovery without an inline retry.

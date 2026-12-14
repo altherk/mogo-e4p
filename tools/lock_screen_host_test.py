@@ -199,6 +199,16 @@ int main(void){
  assert(!fseek(pre_tone,0,SEEK_SET)&&fwrite(&old_art,1,sizeof(old_art),pre_tone)==sizeof(old_art)&&!fclose(pre_tone));
  memset(f,0xee,FRAME_BYTES);assert(!lock_screen_restore(f)&&f[0]==0xee);
  lock_screen_save(framebuffer);assert(lock_screen_restore(f));
+ // 透明书封调色前的PIN背景不能被复用。 / Reject pre-tone PIN backgrounds for transparent covers.
+ selected_style=3;lock_screen_save(framebuffer);assert(lock_screen_restore(f));
+ uint64_t old_cover_key=UINT64_C(14695981039346656037);
+ for(const char *p=app_settings_bookmark_path();*p;++p)old_cover_key=(old_cover_key^(uint8_t)*p)*UINT64_C(1099511628211);
+ FILE *pre_cover=fopen(LOCK_ART_PATH,"r+b");assert(pre_cover);
+ art_header_t old_cover_art;assert(fread(&old_cover_art,1,sizeof(old_cover_art),pre_cover)==sizeof(old_cover_art));old_cover_art.wallpaper=old_cover_key;
+ assert(!fseek(pre_cover,0,SEEK_SET)&&fwrite(&old_cover_art,1,sizeof(old_cover_art),pre_cover)==sizeof(old_cover_art)&&!fclose(pre_cover));
+ memset(f,0xee,FRAME_BYTES);assert(!lock_screen_restore(f)&&f[0]==0xee);
+ lock_screen_save(framebuffer);assert(lock_screen_restore(f));
+ selected_style=1;
  wallpaper=LOCK_SCREEN_CACHE_PARENT "/b.jpg";memset(f,0xee,FRAME_BYTES);assert(!lock_screen_restore(f)&&f[0]==0xee);
  lock_screen_save(framebuffer);assert(lock_screen_restore(f));
  FILE *image=fopen(wallpaper,"wb");assert(image);assert(fputs("new image",image)>=0&&fclose(image)==0);

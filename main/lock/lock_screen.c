@@ -58,6 +58,9 @@ static uint64_t wallpaper_key(void){
         key = (key ^ mode) * UINT64_C(1099511628211);
         // 壁纸色调升级后不复用旧密码背景。/ Do not reuse pre-tone wallpaper PIN backgrounds.
         key = (key ^ UINT64_C(0x57414c4c544f4e32)) * UINT64_C(1099511628211);
+    } else if (app_settings_lock_style() == 3) {
+        // 透明书封色调升级后不复用旧密码背景。/ Do not reuse pre-tone transparent cover PIN backgrounds.
+        key = (key ^ UINT64_C(0x434f56544f4e4531)) * UINT64_C(1099511628211);
     }
     return key;
 }

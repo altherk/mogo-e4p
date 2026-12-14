@@ -1074,6 +1074,14 @@ int main(void) {
     assert(update_display_full_clean_once_if_needed(&hl) == EPD_DRAW_SUCCESS);
     assert(!clears && !clear_cycles && draws == 1 && last_mode == MODE_GC16);
     assert(waveform_at_draw == &E0470_WAVEFORM && !memcmp(back, target, FB_BYTES));
+    // 透明书封请求完整 48 相 GC16：历史可靠时不清白且直接用完整表，成功后恢复默认波形。
+    // Transparent covers request complete 48-phase GC16: skip clearing on valid history, use the full table, and restore the default waveform on success.
+    memset(back, 0x55, FB_BYTES);
+    clears = draws = clear_cycles = 0;
+    display_request_full_refresh();
+    assert(update_display_full_clean_once_if_needed(&hl) == EPD_DRAW_SUCCESS);
+    assert(!clears && !clear_cycles && draws == 1 && last_mode == MODE_GC16);
+    assert(waveform_at_draw == &E0470_FULL_WAVEFORM && hl.waveform == &E0470_WAVEFORM && !memcmp(back, target, FB_BYTES));
     memset(back, 0x55, FB_BYTES);
     next_draw_error = EPD_DRAW_OTHER_ERROR;
     assert(update_display_full_clean_once_if_needed(&hl) == EPD_DRAW_OTHER_ERROR);

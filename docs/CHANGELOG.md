@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 改善透明书封锁屏的底字残影、纵向白条与画面偏淡问题：保留当前页叠加合成后改为单轮清屏加白底完整 48 相 GL16 输出（约 620 ms），并为书封前景及选图缩图套用与壁纸一致的灰阶调色曲线与有序抖动（保留纯黑、纯白与底页原亮度，旧缩图与密码背景缓存自动重建）。/ Reduce underlay text ghosting, vertical crosstalk bands and pale tones on transparent cover locks: composite over the current page and present via one clear plus complete 48-phase GL16 from white (~620 ms), and apply the wallpaper grayscale tone curve and ordered dithering to cover foregrounds and picker thumbnails (preserving black, white and underlay brightness while rebuilding older thumbnail and PIN backdrop caches).
+
 - 打开 TXT 时跳过书架封面上弹和回位，先显示正文再同步保存进度，原位重开最近一本时避免重复写入，横排使用大字体文件时减少读卡回跳。加快 TXT 首次建目录和短章读取，补识别带标点的编号章名，避免章末空行单独成页。关闭「书内样式」后，TXT 横竖排统一段首缩进和段距，收起相邻重复题头及章前横线；不改原书或旧分段。/ Skip the shelf cover bounce for TXT and save progress synchronously after first presentation. Avoid redundant writes when reopening the latest book in place and reduce backward seeks with large fonts in horizontal TXT. Speed up initial TXT indexing and short chapter reads, recognize punctuated chapter titles and avoid blank trailing pages. With Book Styles off, both writing directions use reader indents and spacing and fold adjacent identical headings and chapter rules without changing source files or segment boundaries.
 
 ## v1.3.3 · 2026-12-14

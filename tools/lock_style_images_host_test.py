@@ -91,11 +91,16 @@ int main(void){
  for(unsigned y=0;y<LOCK_THUMB_HEIGHT;++y)for(unsigned x=0;x<LOCK_THUMB_WIDTH;++x){
   unsigned i=y*LOCK_THUMB_WIDTH+x,shift=(i&1u)*4u;uint8_t gray=(uint8_t)i;
   assert(((p[i/2]>>shift)&15u)==ui_image_dither_gray(ui_image_wallpaper_tone(gray),x,y)/17u);
-  assert(((bookmark[i/2]>>shift)&15u)==(gray+8u)/17u);
+  assert(((bookmark[i/2]>>shift)&15u)==ui_image_dither_gray(gray,x,y)/17u);
  }
  cache_header_t wall,book;char wall_file[160],book_file[160];
  assert(identity(a,false,false,&wall,wall_file)&&identity(a,true,false,&book,book_file));
- assert(wall.version==4&&book.version==2);
+ assert(wall.version==4&&book.version==3);
+ FILE *old_book=fopen(book_file,"r+b");assert(old_book);uint32_t old_book_version=2;
+ assert(!fseek(old_book,sizeof(uint32_t),SEEK_SET)&&fwrite(&old_book_version,sizeof(uint32_t),1,old_book)==1&&!fclose(old_book));
+ assert(!cache_read(book_file,&book,expected));
+ book.version=old_book_version;assert(cache_read(book_file,&book,expected));
+ book.version=3;cache_write(book_file,book,expected);
  FILE *old=fopen(wall_file,"r+b");assert(old);uint32_t version=3;
  assert(!fseek(old,sizeof(uint32_t),SEEK_SET)&&fwrite(&version,sizeof(uint32_t),1,old)==1&&!fclose(old));
  assert(!cache_read(wall_file,&wall,expected));
