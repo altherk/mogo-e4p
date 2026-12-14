@@ -267,7 +267,7 @@ static int err,s_view,s_reader_panel,redraw,images,fallback_image;
 static const char *s_text="body";
 static size_t s_jump_page=1,s_jump_offset=SIZE_MAX,body_start;
 static EpdRect s_area;
-static const struct {EpdRect body_area;} output_request={.body_area={10,20,100,200}};
+static EpdRect reader_area(void){return (EpdRect){10,20,100,200};}
 static size_t book_layout_page_start_offset(size_t page){return page==1?body_start:page*100;}
 static int book_layout_page_image_count(size_t page){assert(page==1);return images;}
 static int book_layout_page_image(size_t page){assert(page==1);return fallback_image;}
@@ -296,13 +296,18 @@ GATE += "\n".join(function(name, CONTROLLER) for name in ("excerpt_begin", "read
 GATE += "\n" + "\n".join(function(name, BOOK) for name in
                   ("reader_page_offset", "reader_excerpt_slice", "reader_excerpt_presented"))
 GATE += "\n" + function("reader_image_slots", ROOT / "main/book/reader_art.c")
-GATE += "\nstatic void confirmed(void){\n" + present[present.index("    const bool reader_frame_ok"):present.index("    s_reader_text_frame =")] + "}\n"
+# 复用实际正文覆盖与摘句判定，不引入两者之间的插图缓存更新。
+# Exercise the actual coverage and excerpt gates without the intervening artwork cache update.
+GATE += "\nstatic void confirmed(void){\n"
+GATE += present[present.index("    const EpdRect body=reader_area();"):present.index("    const unsigned current_count=")]
+GATE += present[present.index("    const bool reader_frame_ok"):present.index("    if (err!=EPD_DRAW_SUCCESS || !art_body)")]
+GATE += present[present.index("    reader_excerpt_presented("):present.index("    s_reader_text_frame =")] + "}\n"
 GATE += r'''
 int main(void){
  for(int scenario=0;scenario<25;++scenario){
   err=EPD_DRAW_SUCCESS;s_view=READING;s_text="body";s_reader_panel=READER_PANEL_NONE;
   s_dictionary_selection.active=s_dictionary_view.open=tools_band=s_toolbar=s_clear_confirm=s_landscape_notice_open=false;
-  images=0;fallback_image=-1;redraw=APP_REDRAW_PAGE;s_area=output_request.body_area;s_excerpt_forward=true;
+  images=0;fallback_image=-1;redraw=APP_REDRAW_PAGE;s_area=reader_area();s_excerpt_forward=true;
   s_reader_notice[0]=0;s_dictionary_notice_until=0;s_jump_offset=SIZE_MAX;body_start=100;
   switch(scenario){
    case 1:err=EPD_DRAW_FAILED;break;case 2:s_view=SHELF;break;case 3:s_text=NULL;break;

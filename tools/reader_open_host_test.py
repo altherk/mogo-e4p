@@ -233,6 +233,8 @@ static unsigned excerpt_begins;
 static void book_excerpt_begin(const char *path){assert(!prefetch_borrowed&&s_reader_session.content.utf8&&!strcmp(path,s_reader_session.book.path));++excerpt_begins;}
 static bool book_excerpt_flush(const char *path){(void)path;return true;}
 static void book_excerpt_reset(void){}
+static bool auto_turn_active;
+static void reader_auto_turn_stop(void){auto_turn_active=false;}
 static void reader_bind_chapter(void){s_text=s_reader_session.content.utf8;}
 static void release_page_images(void){s_page_images=NULL;if(trace_close)event('A');}
 #define reader_art_clear() release_page_images()
@@ -469,7 +471,9 @@ int main(void){
         reset();assert(open_checked(&ctx,a));background_path=background?"/sdcard/paper.png":"";
         display_orientation=DISPLAY_ORIENTATION_RIGHT;
         s_orientation=(reader_orientation_t){.automatic=true,.locked=DISPLAY_ORIENTATION_RIGHT,.candidate=2,.since_ms=500};
+        auto_turn_active=true;
         s_orientation_retry_ms=900;s_checkpoint.frame_ms=900;free_book();
+        assert(!auto_turn_active);
         assert(display_orientation==DISPLAY_ORIENTATION_PORTRAIT&&!s_orientation.automatic);
         assert(s_orientation.locked==DISPLAY_ORIENTATION_PORTRAIT&&!s_orientation.candidate&&!s_orientation.since_ms&&!s_orientation_retry_ms);
         assert(!s_checkpoint.frame_ms);

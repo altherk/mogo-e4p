@@ -223,6 +223,8 @@ static void dictionary_cancel(void){}
 static void ui_reader_bg_sheet_close(void){}
 static int book_excerpt_flush(const char *path){(void)path;return 0;}
 static void book_excerpt_reset(void){}
+static bool auto_turn_active;
+static void reader_auto_turn_stop(void){auto_turn_active=false;}
 static void flush_ticket_stats(void){}
 static bool app_reading_journal_flush(void){return true;}
 static void e0470_page_turn_release(void){}
@@ -368,7 +370,9 @@ int main(void){
  assert(reader_orientation_apply(DISPLAY_ORIENTATION_RIGHT));assert(direction==0&&s_view==SHELF&&!s_text&&!s_reader_session.layout_owned&&!s_orientation.automatic);
  fail_mask=0;open_book();s_orientation.automatic=true;
  assert(reader_orientation_apply(DISPLAY_ORIENTATION_LEFT));s_orientation.locked=DISPLAY_ORIENTATION_LEFT;
+ auto_turn_active=true;
  free_book();assert(direction==0&&!s_text&&!s_reader_session.layout_owned&&!s_orientation.automatic&&!s_orientation_retry_ms&&!locks&&!s_reader_notice[0]&&!s_landscape_notice_open);
+ assert(!auto_turn_active);
  // 关闭后仍记住上次手动锁定的方向，而非退出前未锁定的自动方向。/ Remember the last explicit lock, not the last automatic direction before exit.
  s_view=SHELF;assert(!reader_orientation_sync()&&direction==DISPLAY_ORIENTATION_PORTRAIT);
  open_book();

@@ -53,6 +53,8 @@ static void app_reading_journal_record(const char *path,const char *title,uint32
 static bool app_reading_journal_poll(void){++polls;return false;}
 static bool app_reading_journal_flush(void){++flushes;return true;}
 static void reader_indent_hold_cancel(void){}
+static bool auto_turn_active;
+static void reader_auto_turn_stop(void){auto_turn_active=false;}
 static int s_category_ui;
 static unsigned category_suspends;
 static void book_category_ui_suspend(int *ui){assert(ui==&s_category_ui);++category_suspends;}
@@ -109,7 +111,9 @@ int main(void){
     // Pre-present before_lock settles memory and publishes the live snapshot with zero writes/polls; lock_persist commits and syncs revision.
     unsigned polls_before=polls;
     s_reader_panel=READER_PANEL_BACKGROUND;
+    auto_turn_active=true;
     before_lock(&ctx);
+    assert(!auto_turn_active);
     assert(s_reader_panel==READER_PANEL_NONE&&bg_sheet_closes==1);
     assert(journal_ms==4000&&!saves&&!flushes&&!latest&&polls==polls_before&&!ticket_seconds&&!s_stats_last_ms);
     assert(overlay_calls==1&&!overlay_saved_after);
