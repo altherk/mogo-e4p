@@ -231,6 +231,7 @@ int main(void){
    assert(ui_click_feedback_release(frame,&r)&&!live&&!memcmp(frame,saved,BYTES));
    if(fast)break;
   }
+  fprintf(stderr,"quick pixels: rotation %d/4 verified\n",rotation+1);
  }
  // 原尺寸保持精确位图；缩放产生中间覆盖率且不改变空白与满墨端点。
  // Native sizes remain exact; scaling produces intermediate coverage with preserved blank/full endpoints.

@@ -543,7 +543,7 @@ layout_unit += r'''
 int main(void){
  char text[4097];for(size_t i=0;i<sizeof(text)-1;++i)text[i]="abcdefghijklmnopqrstuvxyz"[i%25];text[4096]=0;
  const int sizes[]={18,24,36,48,60,72,90};unsigned gained[4]={0};uint8_t fb=0;
- for(unsigned full=0;full<2;++full)for(unsigned size=0;size<sizeof(sizes)/sizeof(sizes[0]);++size)
+ for(unsigned full=0;full<2;++full)for(unsigned size=0;size<sizeof(sizes)/sizeof(sizes[0]);++size){
  for(unsigned line=100;line<=200;line+=10)for(int footer=57;footer<=121;footer+=64)
  for(unsigned variant=0;variant<4;++variant){
   s_chrome_visible[0]=s_chrome_visible[1]=true;
@@ -587,6 +587,8 @@ int main(void){
   s_chrome_visible[0]=s_chrome_visible[1]=true;s_reader_progress_bar=true;
   assert(book_layout_build_plain(text,strlen(text),shown,px,0,false,NULL));
   assert(book_layout_page_start_offset(1)==shown_end&&book_layout_page_count()==shown_pages);
+ }
+  fprintf(stderr,"pagination: statusbar=%u, font=%d px verified\n",full,sizes[size]);
  }
  assert(gained[0]&&gained[1]&&gained[2]&&gained[3]);
  // 横排预读按完整标量分批，禁超读借用文本，逐字测量仍照旧。/ Hint whole scalars in bounded batches; keep measuring in source order.
