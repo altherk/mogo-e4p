@@ -67,6 +67,9 @@ esp_err_t book_progress_list(book_progress_visit_fn visit, void* ctx);
 /// 保存 v2 进度，忽略输入 last_open_s 并预留持久单调序号；路径最长 287 字节，碰撞拒绝覆盖。
 /// Save v2 progress, replacing input last_open_s with a reserved persistent sequence; paths up to 287 bytes, reject collision overwrites.
 esp_err_t book_progress_save(const char* path, const book_progress_t* progress);
+/// 仅复开时允许复用与当前序号、最近路径完全一致的已提交书位；其他情况正常保存。
+/// On reopen only, reuse an identical committed position matching the current sequence and last path; otherwise save normally.
+esp_err_t book_progress_save_reopen(const char* path, const book_progress_t* progress);
 /// 清除此路径的进度，不删除碰撞记录。/ Clear this path without deleting colliding records.
 esp_err_t book_progress_clear(const char* path);
 /// 清除此路径进度及匹配的 last；任一步失败返回错误，允许幂等重试，保留碰撞记录。

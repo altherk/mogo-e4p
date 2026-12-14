@@ -25,6 +25,13 @@ static void scalar(char out[5],uint32_t cp){
 }
 size_t reader_native_warm_bounds(void *ctx,const re_style_t *s,const char *text,size_t bytes){
     if(!s || bytes<6 || face(ctx,s)!=TTF_FONT_SLOT_SYSTEM)return bytes;
+    const reader_native_fonts_t *fonts=ctx;
+    if(fonts && fonts->txt_bounds && bytes>256){
+        int old=ttf_font_select(TTF_FONT_SLOT_SYSTEM);
+        bool warmed=ttf_warm_bounds_leaf_px(font_px(s),text,bytes);
+        ttf_font_select(old);
+        if(warmed)return bytes;
+    }
     // 借用的文本叶不保证 NUL 结尾；不要提前扫描整个长段或把正文指针留给字体层。
     // Borrowed leaves need not end in NUL. Limit lookahead and never hand text pointers to the font cache.
     uint32_t cps[64];

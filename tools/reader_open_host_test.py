@@ -202,7 +202,9 @@ void book_set_embedded_fonts(bool on){assert(reader_session_has_source(&s_reader
 static bool book_title_from_path(const char *path,char *out,size_t cap){(void)path;event('T');snprintf(out,cap,"indexed title");return false;}
 esp_err_t book_open(const char *path){(void)path;assert(!prefetch_borrowed);++source_opens;event('O');return source_error;}
 void book_close(void){++source_closes;event('C');}
-book_kind_t book_kind(void){return BOOK_KIND_EPUB;}
+static bool test_txt;
+book_kind_t book_kind(void){return test_txt ? BOOK_KIND_TXT : BOOK_KIND_EPUB;}
+static void reader_stage_jump_position(void){assert(test_txt && s_reader_entry_full);event('Q');}
 size_t book_chapter_count(void){return chapters;}
 size_t book_layout_page_count(void){return 9;}
 int book_layout_page_image_count(size_t page){(void)page;return 1;}
@@ -422,6 +424,8 @@ int main(void){
     assert(open_checked(&ctx,b)); assert(events[0]=='c'&&!strchr(events,'[')&&checkpoints==1);
     reset(); peak_heap.psram_block=after_covers.psram_block=40000; draw_busy=true;
     assert(!open_checked(&ctx,b)); assert(!strcmp(events,"c")&&!checkpoints&&peak_finishes==1);
+    reset();test_txt=true;assert(open_checked(&ctx,b));test_txt=false;
+    assert(strchr(events,'Q') && !strchr(strchr(events,'Q'),'S') && s_view==READING);
     reset();assert(open_checked(&ctx,a));assert(!strcmp(s_reader_session.book.title,"测试书"));
     assert(loaded_chapter==0&&loaded_offset==0&&s_px==59&&s_view==READING);
     assert(s_reader_entry_full&&s_reader_image_refresh_pending&&s_stats_last_ms==ctx.now_ms);
@@ -537,6 +541,7 @@ def main():
 bool book_progress_watch_invalidated(const book_progress_watch_t *w){(void)w;return false;}
 uint32_t book_progress_revision(void){return 0;}
 esp_err_t book_progress_save(const char *path,const book_progress_t *p){(void)path;(void)p;abort();}
+esp_err_t book_progress_save_reopen(const char *path,const book_progress_t *p){(void)path;(void)p;abort();}
 esp_err_t book_progress_set_last_path(const char *path){(void)path;abort();}
 """
     code = checkpoint_types() + HARNESS.replace('/* reader_progress_module */', storage_fake +

@@ -300,6 +300,10 @@ static int book_progress_save(const char* p,const book_progress_t* value){
     if(!test_save_error)test_saved_progress=*value;
     return test_save_error;
 }
+static int test_reopen_checks;
+static int book_progress_save_reopen(const char* p,const book_progress_t* value){
+    ++test_reopen_checks;return book_progress_save(p,value);
+}
 static int book_progress_set_last_path(const char* p){test_last_calls++;if(!test_last_error)snprintf(test_last_path,sizeof(test_last_path),"%s",p);book_progress_bump();return test_last_error;}
 static void save_progress(void);
 static int test_excerpt_flush_calls;
@@ -811,6 +815,24 @@ static void test_native_checkpoint(void) {
     assert(test_saved_progress.position[1]==1 && slice_maps==mappings+3);
     s_reader_session.sliced=false;test_can_capture=false;
     pending_discard(s_path);
+}
+static void test_txt_reopen_progress(void) {
+    const char *path="/flash/books/reopen.txt";
+    s_px=48;s_view=READING;s_text="text";s_chapter=2;s_page=1;s_checkpoint=(reader_checkpoint_t){0};
+    strcpy(s_path,path);assert(reader_progress_reserve(path));reader_progress_mark_latest(path);
+    int checks=test_reopen_checks,writes=test_save_calls;
+    reader_stage_jump_position();assert(test_save_calls==writes);
+    save_progress();assert(test_reopen_checks==checks+1 && test_save_calls==writes+1 && !reader_progress_dirty());
+    save_progress();assert(test_save_calls==writes+1);
+    ++s_page;reader_stage_jump_position();save_progress();
+    assert(test_reopen_checks==checks+1 && test_save_calls==writes+2 && test_saved_progress.byte_off==200);
+    assert(reader_progress_discard_clean(path));
+    assert(reader_progress_reserve(path));reader_progress_mark_latest(path);
+    reader_stage_jump_position();test_save_error=ESP_FAIL;save_progress();
+    assert(test_reopen_checks==checks+2 && reader_progress_dirty() && s_checkpoint.failed);
+    test_save_error=0;retry_progress();
+    assert(test_reopen_checks==checks+2 && test_save_calls==writes+4 && !reader_progress_dirty());
+    assert(reader_progress_discard_clean(path));
 }
 static void test_jump_progress(void) {
     const char *path="/flash/books/jump.txt";
@@ -1500,6 +1522,7 @@ int main(void) {
     show_open_error();
     assert(on_key(&ctx,UI_KEY_2)==APP_REDRAW_PAGE&&!open_error_input_owned(&ctx));
     test_idle_progress();
+    test_txt_reopen_progress();
     test_jump_progress();
     test_close_progress();
     test_native_checkpoint();

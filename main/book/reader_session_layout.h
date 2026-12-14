@@ -19,6 +19,9 @@ bool reader_session_build_layout(reader_session_t *session, const html_text_t *c
 
 #if defined(ESP_PLATFORM) || defined(READER_NATIVE_TEXT_HOST)
 struct re_doc;
+/// 载入和重排共用同一套纯文本题头设置。/ Use the same plain-text heading settings for load and reflow.
+bool reader_session_build_plain(const struct re_doc *doc,size_t fragment,const html_text_t *chapter,
+                                EpdRect rect,int px,size_t offset,bool last,size_t *page);
 /// 仅在当前会话持有书源时借用文档。/ Borrow the document only while this session owns the source.
 const struct re_doc *reader_session_document(const reader_session_t *session);
 /// 从兼容命中索引借用一条角标，不向弹层暴露旧正文。/ Borrow one marker by compatibility hit index without exposing the old chapter to note UI.

@@ -6,8 +6,8 @@
  * 冻结：原始偏移用于进度；排版分段上限 2048；长书可另建最多 4096 项目录；不加载整本书。
  * Frozen: Keep source offsets and at most 2048 layout segments. Long books may add up to
  * 4096 independent TOC entries; never load the whole book.
- * 中文：卷章识别仅影响逻辑目录；保留原 UTF-8/GBK 分段以兼容续读与书签。
- * English: Volume and chapter matching affects only navigation, preserving old UTF-8/GBK segments for resume and bookmarks.
+ * 中文：卷章识别用于逻辑目录与题头；保留原 UTF-8/GBK 分段以兼容续读与书签。
+ * English: Volume and chapter matching supplies navigation and headings, preserving old UTF-8/GBK segments for resume and bookmarks.
  */
 #include "../diagnostics/reader_perf.h"
 #include "book_source_internal.h"
@@ -20,8 +20,9 @@
 #include <limits.h>
 #define READ_BLOCK (64 * 1024)
 #define PART_TARGET (48 * 1024)
+#define PART_HARD_LIMIT (BOOK_CHAPTER_BYTES_MAX - 4u)
 #define HEADING_LINE_BYTES 256
-#define TXT_CACHE_VERSION 4u
+#define TXT_CACHE_VERSION 5u
 typedef struct {
     uint32_t total;
     uint32_t bom;
@@ -38,14 +39,20 @@ typedef struct {
     book_txt_encoding_t encoding; ///< 编码 / Encoding
 } reader_t;
 
-static bool next(reader_t *r, book_txt_unit_t *unit) {
-    if (r->used - r->pos < 4) {
+static size_t read_block(reader_t *r, unsigned char *dst, size_t want) {
 #if CONFIG_READER_PERF
-        READER_PERF_SCOPE(READER_PERF_READ);
+    READER_PERF_SCOPE(READER_PERF_READ);
 #endif
-        size_t tail = r->used - r->pos;
+    return fread(dst, 1, want, r->file);
+}
+static bool next(reader_t *r, uint32_t end, book_txt_unit_t *unit) {
+    size_t tail = r->used - r->pos;
+    if (tail < 4 && end - r->offset > tail) {
+        // 限制到分段末端，不为短章预读后续章节。/ Never prefetch later chapters for a short segment.
+        size_t remaining = end - r->offset - tail;
+        size_t want = remaining < READ_BLOCK ? remaining : READ_BLOCK;
         memmove(r->bytes, r->bytes + r->pos, tail);
-        r->used = tail + fread(r->bytes + tail, 1, READ_BLOCK, r->file); r->pos = 0;
+        r->used = tail + read_block(r, r->bytes + tail, want); r->pos = 0;
     }
     size_t n = r->used - r->pos;
     if (!n) return false;
@@ -53,7 +60,7 @@ static bool next(reader_t *r, book_txt_unit_t *unit) {
     r->pos += k; r->offset += k; return true;
 }
 static esp_err_t reset(reader_t *r, book_txt_t *b, uint32_t offset) {
-    memset(r, 0, sizeof(*r)); r->file = b->file; r->encoding = b->encoding; r->offset = offset;
+    r->used = r->pos = 0; r->file = b->file; r->encoding = b->encoding; r->offset = offset;
     clearerr(b->file);
     return fseek(b->file, (long)offset, SEEK_SET) ? ESP_FAIL : ESP_OK;
 }
@@ -131,10 +138,24 @@ static const char *roman_number_end(const char *s) {
     }
     return p;
 }
+// 标点只放宽到有独立章号和短标题的行，不改变旧分段或把“第九集团军”视作题头。
+// Allow punctuation only after a distinct chapter marker in a short title, never in legacy segmentation.
+static bool numbered_title(const char *s) {
+    if (strlen(s) > 96) return false;
+    uint32_t unit;
+    size_t n = heading_marker(s, &unit);
+    while (n) {
+        if (unit == 0x7ae0 || unit == 0x56de || unit == 0x8282)
+            return s[n] == ' ' && s[n + 1];
+        if (!volume_unit(unit) && unit != 0x96c6) return false;
+        s = strstr(s + n, "第");
+        n = s ? heading_marker(s, &unit) : 0;
+    }
+    return false;
+}
 static bool nav_heading(const char *s, char key[HEADING_LINE_BYTES + 1], bool *volume) {
-    // 句末标点与正文中的常见分隔符不是题头。/ Reject end-of-sentence and common prose punctuation.
-    if (strstr(s, "。") || strstr(s, "！") || strstr(s, "？") || strstr(s, "，") ||
-        strchr(s, '!') || strchr(s, '?') || strchr(s, ';') || strchr(s, ',')) return false;
+    if (strstr(s, "。") || ((strstr(s, "！") || strstr(s, "？") || strstr(s, "，") ||
+        strchr(s, '!') || strchr(s, '?') || strchr(s, ';') || strchr(s, ',')) && !numbered_title(s))) return false;
     static const struct {
         const char *name;
         bool volume;
@@ -191,7 +212,9 @@ static bool nav_heading(const char *s, char key[HEADING_LINE_BYTES + 1], bool *v
             break;
         }
     }
-    if (!n) return false;
+    // 目录回退也要排除报更语。/ The TOC fallback must also reject update announcements.
+    if (!n || (unit == 0x7ae0 && !strncmp(s + n, "到", 3) &&
+               (!s[n + 3] || s[n + 3] == '~' || !strncmp(s + n + 3, "～", 3)))) return false;
     bool is_volume = volume_unit(unit), compound = false;
     if (is_volume) for (const char *p = strstr(s + n, "第"); p; p = strstr(p + 3, "第")) {
         uint32_t nested;
@@ -241,6 +264,13 @@ static void append_heading_char(heading_line_t *line, uint32_t cp) {
         if (!line->len || line->text[line->len - 1] == ' ') return;
         cp = ' ';
     }
+    // 非题头正文不再逐字重编码；保留非空标记以结束题头去重区间。
+    // Stop rebuilding prose as UTF-8, but keep it nonempty for the duplicate-heading state.
+    if (!line->len && cp > 127 && cp != U'第' && cp != U'序' && cp != U'前' && cp != U'楔' &&
+        cp != U'尾' && cp != U'后' && cp != U'後' && cp != U'番') {
+        line->overflow = true;
+        return;
+    }
     char bytes[4]; size_t n = book_txt_utf8_encode(cp, bytes);
     if (line->len + n <= HEADING_LINE_BYTES) {
         memcpy(line->text + line->len, bytes, n); line->len += n; line->text[line->len] = 0;
@@ -264,10 +294,9 @@ static const char *skip_outer_number(const char *line) {
 static const char *distinct_heading(heading_line_t *line, heading_state_t *state,
                                     bool *volume) {
     char key[HEADING_LINE_BYTES + 1];
-    if (line->len && line->text[line->len - 1] == ' ') line->text[line->len - 1] = 0;
     const char *text = volume ? skip_outer_number(line->text) : line->text;
-    if (line->overflow || !(volume ? nav_heading(text, key, volume) : heading(text, key))) {
-        if (line->overflow || *text) state->before_body = false;
+    if (!(volume ? nav_heading(text, key, volume) : heading(text, key))) {
+        state->before_body = false;
         return NULL;
     }
     if (state->before_body) {
@@ -306,39 +335,6 @@ static esp_err_t add_navigation(book_txt_t *b, uint32_t part, uint32_t text_offs
     return ESP_OK;
 }
 
-static esp_err_t index_book(reader_t *r, book_txt_t *b) {
-    esp_err_t err = reset(r, b, b->bom); if (err) return err;
-    heading_line_t line = {0}; heading_state_t state = {0};
-    bool cr = false;
-    uint32_t start = b->bom; book_txt_unit_t unit;
-    while (next(r, &unit)) {
-        uint32_t cp = unit.cp;
-        if (cp == '\n' && cr) { start = r->offset; cr = false; continue; }
-        cr = cp == '\r';
-        if (cp == '\n' || cr) {
-            const char *title = distinct_heading(&line, &state, NULL);
-            if (title && !add(b, start, title)) { b->count = 0; return ESP_OK; }
-            start = r->offset; clear_heading_line(&line);
-        } else {
-            append_heading_char(&line, cp);
-            if (unit.extra) append_heading_char(&line, unit.extra);
-        }
-    }
-    if (ferror(b->file)) return ESP_FAIL;
-    const char *title = distinct_heading(&line, &state, NULL);
-    if (title && !add(b, start, title)) { b->count = 0; return ESP_OK; }
-    bool fallback = !b->count;
-    if (b->count) b->entries[0].offset = 0;
-    for (size_t i = 0; i < b->count; ++i) {
-        uint32_t end = i + 1 < b->count ? b->entries[i + 1].offset : b->total;
-        if (end - b->entries[i].offset > BOOK_CHAPTER_BYTES_MAX) fallback = true;
-    }
-    if (fallback) b->count = 0;
-    return ESP_OK;
-}
-
-// 扫描到实际可跳转的 UTF-8 行首，不改动原始分段或复用目录行号作坐标。
-// Resolve TOC rows to real UTF-8 line starts without changing layout segments or using row indices as coordinates.
 static bool navigation_matches_layout(const book_txt_t *b) {
     if (b->nav_count != b->count) return false;
     for (size_t i = 0; i < b->count; ++i) {
@@ -348,59 +344,140 @@ static bool navigation_matches_layout(const book_txt_t *b) {
     return true;
 }
 
-static esp_err_t index_navigation(reader_t *r, book_txt_t *b, bool *cacheable) {
-    esp_err_t err = reset(r, b, b->bom);
-    if (err) return err;
-    bool make_parts = !b->count;
-    if (make_parts) add(b, 0, NULL);
-    heading_line_t line = {0}; heading_state_t state = {0};
-    bool cr = false, in_volume = false;
-    esp_err_t nav_err = ESP_OK;
-    uint32_t part = 0, part_text = 0, line_part = 0, line_text = 0;
-    book_txt_unit_t unit = {0};
-    while (true) {
-        bool more = next(r, &unit);
+// 同时记录两套候选边界。目录项临时使用绝对源字节和绝对 UTF-8 字节，结尾只换算一次。
+// Track both candidate segmentations. TOC rows hold absolute source/UTF-8 bytes until final rebasing.
+typedef struct {
+    uint32_t chapter_text[BOOK_CHAPTER_MAX];
+    uint32_t part_source[BOOK_CHAPTER_MAX], part_text[BOOK_CHAPTER_MAX];
+    size_t parts;
+    bool fallback, in_volume;
+    heading_state_t layout, nav;
+    esp_err_t nav_error;
+} index_scan_t;
+
+static void index_line(index_scan_t *scan, book_txt_t *b, heading_line_t *line,
+                       uint32_t source, uint32_t text) {
+    if (line->overflow) {
+        scan->layout.before_body = scan->nav.before_body = false;
+        return;
+    }
+    if (!line->len) return;
+    if (line->text[line->len - 1] == ' ') line->text[line->len - 1] = 0;
+    if (!scan->fallback) {
+        const char *title = distinct_heading(line, &scan->layout, NULL);
+        if (title) {
+            bool first = !b->count;
+            if (!add(b, first ? 0 : source, title)) scan->fallback = true;
+            else scan->chapter_text[b->count - 1] = first ? 0 : text;
+        }
+    }
+    if (!scan->nav_error) {
+        bool volume = false;
+        const char *title = distinct_heading(line, &scan->nav, &volume);
+        if (title) {
+            scan->nav_error = add_navigation(b, source, text, scan->in_volume && !volume, title);
+            if (volume) scan->in_volume = true;
+        }
+    }
+}
+
+static esp_err_t finish_index(index_scan_t *scan, book_txt_t *b, bool *cacheable) {
+    for (size_t i = 0; i < b->count; ++i) {
+        uint32_t end = i + 1 < b->count ? b->entries[i + 1].offset : b->total;
+        if (end - b->entries[i].offset > BOOK_CHAPTER_BYTES_MAX) scan->fallback = true;
+    }
+    const uint32_t *base = scan->chapter_text;
+    if (scan->fallback || !b->count) {
+        if (scan->parts > BOOK_CHAPTER_MAX) return ESP_ERR_INVALID_SIZE;
+        b->count = 0;
+        for (size_t i = 0; i < scan->parts; ++i) add(b, scan->part_source[i], NULL);
+        base = scan->part_text;
+    }
+    if (scan->nav_error == ESP_ERR_NO_MEM) {
+        clear_navigation(b);
+        *cacheable = false;
+    }
+    size_t part = 0;
+    for (size_t i = 0; i < b->nav_count; ++i) {
+        book_txt_nav_t *row = &b->nav[i];
+        while (part + 1 < b->count && b->entries[part + 1].offset <= row->part) ++part;
+        row->part = (uint32_t)part;
+        row->text_offset -= base[part];
+    }
+    if (navigation_matches_layout(b)) clear_navigation(b);
+    return ESP_OK;
+}
+
+// 正文行不可能再成为题头后，常见 UTF-8 汉字和单字节正文可按原字节推进。
+// Once a line is known to be prose, advance common UTF-8 CJK and ASCII runs by their original widths.
+static size_t skip_utf8_prose(reader_t *r, size_t limit) {
+    size_t available = r->used - r->pos;
+    if (available > limit) available = limit;
+    const unsigned char *p = r->bytes + r->pos;
+    size_t i = 0;
+    while (i < available) {
+        unsigned c = p[i];
+        // 排除可能过长或编码代理项的 E0 和 ED；其余三字节只需验证两个续字节。
+        // Leave E0 and ED (overlong or surrogate risk) to the decoder. Other three-byte leads need only two continuations.
+        if (c >= 0xe1 && c <= 0xef && c != 0xed && available - i >= 3 &&
+            (p[i + 1] & 0xc0u) == 0x80 && (p[i + 2] & 0xc0u) == 0x80) i += 3;
+        else if (c > 0 && c < 0x80 && c != '\r' && c != '\n') ++i;
+        else break;
+    }
+    r->pos += i;
+    r->offset += i;
+    return i;
+}
+
+static esp_err_t index_book(reader_t *r, book_txt_t *b, bool *cacheable) {
+    // 受分段数量与长度上限约束，三倍展开仍可用 32 位临时坐标。
+    // Even a threefold expansion of every admissible segment fits 32-bit scan coordinates.
+    if (b->total > BOOK_CHAPTER_MAX * BOOK_CHAPTER_BYTES_MAX) return ESP_ERR_INVALID_SIZE;
+    index_scan_t *scan = heap_caps_calloc(1, sizeof(*scan), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!scan) return ESP_ERR_NO_MEM;
+    scan->parts = 1;
+    heading_line_t line = {0};
+    bool cr = false;
+    uint32_t start = b->bom, line_text = 0, text = 0;
+    book_txt_unit_t unit;
+    while (next(r, b->total, &unit)) {
         uint32_t cp = unit.cp;
-        bool followed_cr = more && cp == '\n' && cr;
-        cr = more && cp == '\r';
-        if (!nav_err && !followed_cr && (!more || cr || cp == '\n')) {
-            bool volume = false;
-            const char *title = distinct_heading(&line, &state, &volume);
-            if (title) {
-                nav_err = add_navigation(b, line_part, line_text, in_volume && !volume, title);
-                if (nav_err && !make_parts) break;
-                if (volume) in_volume = true;
-            }
+        // UTF-8 合法标量的宽度不变，NUL 和坏字节仍按 U+FFFD 计数。
+        // Count NUL and malformed bytes as U+FFFD; valid UTF-8 scalars retain their width.
+        text += !cp ? 3 : cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4;
+        if (unit.extra) {
+            char bytes[4];
+            text += book_txt_utf8_encode(unit.extra, bytes);
+        }
+        if (cp == '\n' || cp == '\r') {
+            if (!(cr && cp == '\n')) index_line(scan, b, &line, start, line_text);
+            start = r->offset;
+            line_text = text;
             clear_heading_line(&line);
-        } else if (!nav_err && !followed_cr) {
+        } else if (!line.overflow) {
             append_heading_char(&line, cp);
             if (unit.extra) append_heading_char(&line, unit.extra);
         }
-        if (!more) break;
-        // 与旧版 Part 切分一致；回退时切分和建逻辑目录只进行一遍流扫描。
-        // Keep legacy Part boundaries and build the fallback segments and TOC in one streaming pass.
-        if (make_parts) {
-            uint32_t consumed = r->offset - b->entries[part].offset;
-            if (r->offset < b->total && ((consumed >= PART_TARGET && cp == '\n') || consumed >= BOOK_CHAPTER_BYTES_MAX - 4)) {
-                if (!add(b, r->offset, NULL)) return ESP_ERR_INVALID_SIZE;
-                ++part; part_text = 0;
-                if (cr || cp == '\n') { line_part = part; line_text = 0; }
-                continue;
+        cr = cp == '\r';
+        if (scan->parts <= BOOK_CHAPTER_MAX && r->offset < b->total) {
+            uint32_t consumed = r->offset - scan->part_source[scan->parts - 1];
+            if ((consumed >= PART_TARGET && cp == '\n') || consumed >= PART_HARD_LIMIT) {
+                if (scan->parts < BOOK_CHAPTER_MAX) {
+                    scan->part_source[scan->parts] = r->offset;
+                    scan->part_text[scan->parts] = text;
+                }
+                ++scan->parts;
+            } else if (line.overflow && r->encoding == BOOK_TXT_UTF8) {
+                // 换行和触及硬上限的标量仍逐个判定，保持旧书位和目录偏移。
+                // Process newlines and the scalar reaching the hard limit normally to preserve progress and TOC offsets.
+                text += skip_utf8_prose(r, PART_HARD_LIMIT - consumed - 1);
             }
         }
-        if (!make_parts && part + 1 < b->count && r->offset == b->entries[part + 1].offset) {
-            ++part;
-            part_text = 0;
-        } else {
-            char bytes[4]; part_text += (uint32_t)book_txt_utf8_encode(cp, bytes);
-            if (unit.extra) part_text += (uint32_t)book_txt_utf8_encode(unit.extra, bytes);
-        }
-        if (cr || cp == '\n') { line_part = part; line_text = part_text; }
     }
-    if (ferror(b->file)) return ESP_FAIL;
-    if (nav_err == ESP_ERR_NO_MEM) { clear_navigation(b); *cacheable = false; }
-    else if (navigation_matches_layout(b)) clear_navigation(b);
-    return ESP_OK;
+    index_line(scan, b, &line, start, line_text);
+    esp_err_t err = ferror(b->file) || r->offset != b->total ? ESP_FAIL : finish_index(scan, b, cacheable);
+    free(scan);
+    return err;
 }
 
 static bool txt_cache_load(const char* source, book_txt_t* b) {
@@ -475,13 +552,19 @@ esp_err_t book_txt_open(book_txt_t *b, const char *path) {
     if (!r) return ESP_ERR_NO_MEM;
     esp_err_t err = reset(r, b, 0);
     if (!err) {
-        size_t n = fread(r->bytes, 1, READ_BLOCK + 3, b->file);
+        size_t probe = b->total < READ_BLOCK + 3 ? b->total : READ_BLOCK + 3;
+        size_t n = read_block(r, r->bytes, probe);
         if (ferror(b->file)) err = ESP_FAIL;
-        else b->encoding = book_txt_detect_encoding(r->bytes, n, READ_BLOCK, &b->bom);
+        else {
+            // 直接消费探测样本，不再回卷重读。/ Consume the probe in place without rewinding the file.
+            b->encoding = book_txt_detect_encoding(r->bytes, n, READ_BLOCK, &b->bom);
+            r->encoding = b->encoding;
+            r->used = n;
+            r->pos = r->offset = b->bom;
+        }
     }
     bool cacheable = true;
-    if (!err) err = index_book(r, b);
-    if (!err) err = index_navigation(r, b, &cacheable);
+    if (!err) err = index_book(r, b, &cacheable);
     if (!err && cacheable) txt_cache_save(path, b);
     free(r); return err;
 }
@@ -497,7 +580,7 @@ static esp_err_t decode_part(book_txt_t *b, reader_t *r, uint32_t start, uint32_
     esp_err_t err = reset(r, b, start);
     size_t used = 0;
     book_txt_unit_t unit;
-    while (err == ESP_OK && r->offset < end && next(r, &unit)) {
+    while (err == ESP_OK && r->offset < end && next(r, end, &unit)) {
         // 文件被外部改写时拒绝越过已索引边界。/ Reject crossing indexed bounds if the file changed externally.
         if (r->offset > end) return sink ? ESP_ERR_INVALID_SIZE : ESP_FAIL;
         char bytes[8];

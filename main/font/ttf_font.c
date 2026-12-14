@@ -2918,13 +2918,29 @@ bool ttf_horizontal_ink_px(int pixel_height, uint32_t cp, int edges[2]) {
     return edges && measure_glyph_box(cp, clamp_px(pixel_height), &top, &under, edges) && edges[1] > edges[0];
 }
 
-bool ttf_warm_bounds_px(int pixel_height, const uint32_t *codepoints, size_t count) {
-    if (!font_ready || font_fd < 0 || !codepoints || count > TTF_PREFETCH_MAX || s_draw_runs ||
+static bool can_warm_bounds(void) {
+    if (!font_ready || font_fd < 0 || s_draw_runs ||
         file_glyf_len <= TTF_MAP_MAX || s_cur->f_failed_length || touch_n ||
         (gvar_ready && current_weight != wght_def)) return false;
     stream_boxes_prepare();
-    if (!exact_outline()) return false;
+    return exact_outline();
+}
 
+static bool warm_sorted_bounds(int pixel_height, const uint32_t *codepoints, const uint32_t *pending, unsigned n) {
+    pixel_height = clamp_px(pixel_height);
+    for (unsigned i = 0; i < n; ++i) {
+        // 不为预读淘汰现有字框；沿用逐字测量的校验、取整和读错恢复。
+        // Never evict a box for speculation. Keep scalar validation, rounding and read recovery.
+        if (bbox_slot(pending[i] >> 16)->gid >= 0) continue;
+        int top, under;
+        measure_glyph_vertical(codepoints[pending[i] & 0xffffu], pixel_height, &top, &under);
+        if (s_cur->f_failed_length) return false;
+    }
+    return true;
+}
+
+bool ttf_warm_bounds_px(int pixel_height, const uint32_t *codepoints, size_t count) {
+    if (!codepoints || count > TTF_PREFETCH_MAX || !can_warm_bounds()) return false;
     // 精读不使用分块预取队列。借其空闲数组按 loca 顺序插入，每个字形只保留一个码点索引。
     // Exact reads bypass block prefetch. Borrow its idle array, sorting one codepoint index per glyph in loca order.
     uint32_t *pending = s_cur->f_blocks.f_touch_blocks;
@@ -2939,16 +2955,55 @@ bool ttf_warm_bounds_px(int pixel_height, const uint32_t *codepoints, size_t cou
         pending[j] = ((unsigned)gid << 16) | i;
         ++n;
     }
-    pixel_height = clamp_px(pixel_height);
-    for (unsigned i = 0; i < n; ++i) {
-        // 不为预读淘汰现有字框；沿用逐字测量的校验、取整和读错恢复。
-        // Never evict a box for speculation. Keep scalar validation, rounding and read recovery.
-        if (bbox_slot(pending[i] >> 16)->gid >= 0) continue;
-        int top, under;
-        measure_glyph_vertical(codepoints[pending[i] & 0xffffu], pixel_height, &top, &under);
-        if (s_cur->f_failed_length) return false;
+    return warm_sorted_bounds(pixel_height, codepoints, pending, n);
+}
+
+// 一次处理一个不超过 2 KiB 的 UTF-8 叶。静态轮廓精读绕过块缓存，借用其闲置的连续读缓冲；
+// 不跨字体保存字框，不保留正文指针。每个非 ASCII 标量至少两字节，非法单字节另做上限检查。
+// Warm one UTF-8 leaf up to 2 KiB. Exact static reads bypass block I/O, so borrow its idle run scratch.
+// Never retain a text pointer or carry bounds across faces. Cap malformed single-byte replacements separately.
+enum { BOUNDS_LEAF_BYTES = 2048, BOUNDS_SCALARS = BOUNDS_LEAF_BYTES / 2 };
+typedef struct {
+    uint32_t cps[BOUNDS_SCALARS], order[BOUNDS_SCALARS], temp[BOUNDS_SCALARS];
+    uint16_t counts[256];
+    char text[BOUNDS_LEAF_BYTES + 1];
+} bounds_leaf_t;
+_Static_assert(sizeof(bounds_leaf_t) <= TTF_IO_RUN_MAX * TTF_IO_BLOCK, "bounds scratch exceeds block run");
+
+bool ttf_warm_bounds_leaf_px(int pixel_height, const char *text, size_t bytes) {
+    if (!text || !bytes || bytes > BOUNDS_LEAF_BYTES || !can_warm_bounds()) return false;
+    bounds_leaf_t *work = (void *)s_cur->f_blocks.f_io_run_buf;
+    if (!work) return false;
+    memcpy(work->text, text, bytes);
+    work->text[bytes] = 0;
+    unsigned n = 0;
+    const char *p = work->text;
+    while (*p) {
+        const uint32_t cp = decode_utf8(&p);
+        if (cp <= 0x7f) continue;
+        int gid = stbtt_FindGlyphIndex(&font_info, (int)cp);
+        if (gid <= 0 || gid >= num_glyphs || bbox_slot((unsigned)gid)->gid >= 0) continue;
+        if (n == BOUNDS_SCALARS) return false;
+        work->cps[n] = cp;
+        work->order[n] = ((unsigned)gid << 16) | n;
+        ++n;
     }
-    return true;
+    if (!n) return true;
+    // 两次稳定计数排序按字形号递增读卡；重复项在读前再查字框，命中即跳过。
+    // Two stable counting passes visit glyphs in loca order. Recheck bounds before I/O to skip duplicates.
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        const unsigned shift = 16 + 8 * pass;
+        const uint32_t *src = pass ? work->temp : work->order;
+        uint32_t *dst = pass ? work->order : work->temp;
+        memset(work->counts, 0, sizeof(work->counts));
+        for (unsigned i = 0; i < n; ++i) ++work->counts[(src[i] >> shift) & 255u];
+        for (unsigned i = 1; i < 256; ++i) work->counts[i] += work->counts[i - 1];
+        for (unsigned i = n; i; --i) {
+            const uint32_t item = src[i - 1];
+            dst[--work->counts[(item >> shift) & 255u]] = item;
+        }
+    }
+    return warm_sorted_bounds(pixel_height, work->cps, work->order, n);
 }
 
 void ttf_measure_line_px(

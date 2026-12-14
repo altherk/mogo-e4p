@@ -26,6 +26,7 @@ static bool reader_orientation_sync(void){return false;}
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <stddef.h>
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {void *hl;uint8_t *fb;int64_t now_ms;unsigned leaf;void *request_app;bool user_activity,request_menu;} app_ctx_t;
@@ -97,7 +98,7 @@ static bool app_settings_main_fast_refresh(void){return test_fast;}
 #define APP_SHELF_STYLE_NOTEPAD 6
 #define UI_NOTEPAD_ROWS 10
 static int shelf_rows(void){return test_style==APP_SHELF_STYLE_NOTEPAD?UI_NOTEPAD_ROWS:test_style==5?4:9;}
-typedef struct {char name[20],author[20];bool selected,has_progress,author_checked,author_pending;unsigned pct;} shelf_entry_t;
+typedef struct {char name[20],author[20],path[32];bool removed,selected,has_progress,author_checked,author_pending;unsigned pct;} shelf_entry_t;
 static shelf_entry_t s_shelf[10];
 static int s_visible_count;
 static unsigned s_shelf_author_rows;
@@ -165,7 +166,8 @@ static void render(app_ctx_t *ctx,uint8_t *fb){(void)ctx;(void)fb;++test_body_dr
 static void prepare_covers(app_ctx_t *ctx){(void)ctx;++test_prepares;if(test_check_cached)test_prepare_order=++test_step;}
 static bool kick_prep(void){return false;}
 static void gather_cover_entry(app_ctx_t *ctx){(void)ctx;}
-static void reader_prefetch_end(bool started){(void)started;s_prep_page=-1;s_prep_cursor.started=false;s_prep_cursor.generation=0;}
+static unsigned joined_after_push;
+static void reader_prefetch_end(bool started){joined_after_push=pushes;(void)started;s_prep_page=-1;s_prep_cursor.started=false;s_prep_cursor.generation=0;}
 static bool reader_prefetch_resume(size_t page){(void)page;return false;}
 static int64_t esp_timer_get_time(void){return 1000000;}
 static void test_log(const char *tag,const char *format,...){(void)tag;(void)format;}
@@ -215,7 +217,11 @@ static unsigned book_chapter_count(void){return 2;}
 static bool app_settings_reader_hide_images(void){return test_hide_images;}
 static uint8_t app_settings_reader_full_pages(void){return test_full_pages;}
 static int app_settings_reader_turn_effect(void){return test_effect;}
-static void save_progress(void){}
+enum {BOOK_KIND_TXT=0,BOOK_KIND_EPUB=1};
+static int test_kind=BOOK_KIND_EPUB;
+static int book_kind(void){return test_kind;}
+static unsigned saved_after_push,save_calls;
+static void save_progress(void){if(test_kind==BOOK_KIND_TXT)assert(joined_after_push==pushes);saved_after_push=pushes;++save_calls;}
 static void reader_presets_reset_state(bool clear_cache){assert(!clear_cache);}
 static void track_ticket_stats_at(app_ctx_t *ctx,bool flush,unsigned chapter,int pct){(void)ctx;(void)flush;(void)chapter;(void)pct;}
 static void app_reading_journal_record(const char *path,const char *title,uint32_t size,unsigned chapter,uint32_t ms,uint32_t turns,int pct){
@@ -339,6 +345,16 @@ int main(void){
    pushes=trace_count=0;
  }
  test_style=0;test_fast=false;
+ s_visible_count=1;strcpy(s_shelf[0].path,"/sdcard/Test.TxT");
+ for(int style=0;style<=5;style+=5){
+   test_style=style;EpdRect row=row_rect(0);
+   assert(press_control(&ctx,0,row)==APP_REDRAW_NONE&&s_pressed_control==-1);
+   s_shelf_selecting=true;assert(press_control(&ctx,0,row)==APP_REDRAW_AREA);s_shelf_selecting=false;
+   s_shelf[0].removed=true;assert(press_control(&ctx,0,row)==APP_REDRAW_AREA);s_shelf[0].removed=false;
+   strcpy(s_shelf[0].path,"x.epub");assert(press_control(&ctx,0,row)==APP_REDRAW_AREA);
+   strcpy(s_shelf[0].path,"x.txt");
+ }
+ s_shelf_feedback_pending=false;s_pressed_control=-1;test_style=0;s_visible_count=0;test_list_draws=0;
  puts("PASS: notepad pagination uses the ordinary shelf presenter with one target output");
 
  // 缓存封面在合成前就绪；进入书架只有一次输出，不再等待框架先显示。
@@ -419,6 +435,15 @@ int main(void){
  // 阅读翻页只有一次正文灰阶推屏；页脚、图片、水波纹与设置面板保持原路由；清残影改走整屏 GC16。
  // One grayscale body commit per text turn; footer, images, water and settings keep their routes, while cleanup uses whole-screen GC16.
  s_view=s_presented_view=READING;s_text="text";s_reader_panel=READER_PANEL_NONE;
+ // 仅 TXT 首帧后写入一次；即使推屏报错也不能漏存。/ Save once after TXT entry, including failed output.
+ for(int failed=0;failed<2;++failed){
+   test_kind=BOOK_KIND_TXT;s_reader_entry_full=true;test_push_error=failed;
+   unsigned before=pushes,writes=save_calls;
+   assert(present(&ctx,APP_REDRAW_PAGE)&&saved_after_push==pushes&&pushes>before&&save_calls==writes+1);
+   test_push_error=0;assert(present(&ctx,APP_REDRAW_PAGE)&&save_calls==writes+1);
+   test_kind=BOOK_KIND_EPUB;s_reader_entry_full=true;
+   assert(present(&ctx,APP_REDRAW_PAGE)&&save_calls==writes+1);
+ }
  s_area=reader_area();s_mode=MODE_GL16;s_reader_turn_pending=s_reader_footer_pending=true;
  trace_count=0;assert(present(&ctx,APP_REDRAW_AREA));
  assert(trace_count==2&&trace_route[0]==DIFF&&trace_mode[0]==MODE_GL16&&trace_wave[0]==E0470_SOFT_TEXTTURN_WAVEFORM);

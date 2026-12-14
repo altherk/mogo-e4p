@@ -59,7 +59,7 @@ typedef struct {
     unsigned count, rubies, depth;
     int y, visual, float_x, float_bottom;
     uint16_t fragment;
-    bool space_pending, measure_only, table_row, plain_cr;
+    bool space_pending, measure_only, table_row, plain_cr, plain_in_line;
     inline_t space;
     esp_err_t err;
 } layout_t;
@@ -512,10 +512,12 @@ static void text(layout_t *l,uint32_t id,uint32_t link,int rise){
     bool pre=ws==RE_CSS_WS_PRE||ws==RE_CSS_WS_PRE_WRAP;
     const re_css_prefs_t *pref=re_css_prefs(l->styles);
     bool plain=pref->plain_text;
+    const bool uniform=plain && l->g->uniform_plain && !n->parent;
     uint32_t warmed=l->m && l->m->warm_bounds ? 0 : n->text_len;
     for(uint32_t off=0;off<n->text_len&&l->err==ESP_OK;){
         uint32_t cp;unsigned step=re_utf8_read_nonzero(p+off,n->text_len-off,&cp);
         if(!step){failure(l,ESP_ERR_INVALID_RESPONSE);return;}
+        if(uniform && re_plain_skip(cp,&l->plain_in_line)){off+=step;continue;}
         if(off>=warmed && cp>0x7f){
             size_t bytes=l->m->warm_bounds(l->m->ctx,s,p+off,n->text_len-off);
             warmed=bytes && bytes<n->text_len-off ? off+(uint32_t)bytes : n->text_len;
@@ -526,11 +528,11 @@ static void text(layout_t *l,uint32_t id,uint32_t link,int rise){
             if(!plain&&cp=='\r'&&off+step<n->text_len&&p[off+step]=='\n')++step;
             // 空白行也有结构起点，续读与重排不用推断上一页的字节位置。
             // Blank lines get a structural start so resume and reflow need not infer their source offset.
-            if(plain&&!l->count){
+            if(plain&&!uniform&&!l->count){
                 inline_t blank={.node=id,.offset=off,.bytes=(uint8_t)step,.cp=cp};
                 inline_item(l,blank);
             }
-            flush(l,true);
+            flush(l,!uniform);
             if(plain){
                 box(l)->first_line=true;
                 if (!l->m || !l->m->plain_no_paragraph_gap ||

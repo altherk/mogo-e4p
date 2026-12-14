@@ -13,6 +13,7 @@ typedef struct {
     uint32_t family[TTF_FONT_SLOTS]; ///< 对应已装载槽；0 不绑定字体族 / Family keys for loaded slots; zero is unbound
     int8_t tracking, stroke; ///< 阅读字距与额外笔画微调 / Reader tracking and extra stroke adjustment
     bool antialias; ///< 从当前阅读模式快照取得 / Snapshotted from the current reading mode
+    bool txt_bounds; ///< TXT 长文本叶可整批预读字框 / Allow whole-leaf bounds hints for long TXT spans
 } reader_native_fonts_t;
 
 typedef struct {

@@ -32,6 +32,7 @@ bool reader_progress_dirty(void);
 /// 当前路径是否有仍有效的写入监视。/ Whether this path has a valid write watch.
 bool reader_progress_watch_ready(const char *path);
 /// 沿用两阶段写入：先保存书位，再保存最近路径。/ Retain two-stage writes: checkpoint first, then last path.
+/// TXT 开书暂存至首帧推屏返回。/ Stage TXT entry until first presentation returns.
 /// 跳章起点可只暂存在队列，落点覆盖或失败时同步提交。/ A jump origin may wait for replacement or synchronous failure recovery.
 bool reader_progress_write(const char *path, const book_progress_t *position, bool stage);
 /// 同步提交跳章前暂存的书位；关书后只释放已提交的记录。/ Flush a staged origin; release only a committed entry after close.

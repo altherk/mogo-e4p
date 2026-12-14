@@ -106,7 +106,7 @@ const char *reader_session_legacy_window(const void *ctx,uint16_t chapter,uint32
 const re_doc_t *reader_session_document(const reader_session_t *session) {
     return reader_session_has_source(session)?book_active_doc():NULL;
 }
-static void bind_native_faces(void) {
+static void bind_native_heading(void) {
     unsigned heading=app_settings_book_title_style();
     static const uint8_t themes[APP_BOOK_TITLE_STYLE_COUNT]={
         [APP_BOOK_TITLE_STYLE_EMBLEM]=RE_HEADING_EMBLEM, [APP_BOOK_TITLE_STYLE_FRAME]=RE_HEADING_FRAME,
@@ -114,6 +114,14 @@ static void bind_native_faces(void) {
         [APP_BOOK_TITLE_STYLE_ORIGINAL]=RE_HEADING_BOOK, [APP_BOOK_TITLE_STYLE_DIAMOND]=RE_HEADING_DIAMOND,
     };
     book_layout_set_native_heading(heading<APP_BOOK_TITLE_STYLE_COUNT?themes[heading]:RE_HEADING_BOOK,app_settings_book_title_size());
+}
+bool reader_session_build_plain(const struct re_doc *doc,size_t fragment,const html_text_t *chapter,
+                                EpdRect rect,int px,size_t offset,bool last,size_t *page) {
+    if (doc && doc->format==RE_DOC_TXT) bind_native_heading();
+    return book_layout_build_plain_doc(doc,fragment,chapter->utf8,chapter->len,rect,px,offset,last,page);
+}
+static void bind_native_faces(void) {
+    bind_native_heading();
     for (unsigned slot=1;slot<TTF_FONT_SLOTS;++slot) {
         const char *name=book_active_font_family(slot);
         book_layout_set_native_face(slot,name?re_css_family_key(name,strlen(name)):0);

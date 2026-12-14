@@ -17,6 +17,13 @@ HARNESS = r'''
 #include <sys/stat.h>
 #include <unistd.h>
 
+// 仅统计 TXT 解析器的读取，不计测试比对与缓存头。/ Count parser reads, not fixture checks or cache headers.
+static size_t bytes_read;
+size_t txt_test_read(void *ptr, size_t size, size_t count, FILE *file) {
+    size_t got = fread(ptr, size, count, file);
+    bytes_read += size * got;
+    return got;
+}
 static char cache_path[512];
 int cache_test_mkdir(const char *path, mode_t mode) {
     (void)mode;
@@ -51,7 +58,9 @@ static void verify_encoded(const char *dir, const char *name, book_txt_encoding_
     assert(feof(f) && !fclose(f));
     for (unsigned open = 0; open < 2; ++open) {
         book_txt_t b = {0};
+        bytes_read = 0;
         assert(book_txt_open(&b, source) == ESP_OK);
+        if (!open) assert(bytes_read == b.total);
         assert(b.encoding == encoding && b.bom == bom);
         const char *titles[] = {"序言", "第一卷 星图", "第1章 夜航", "Chapter II Landing", "Part III: Crossing", "Volume 2: Return", "第３幕 大结局", "Epilogue: Home"};
         uint8_t levels[] = {0, 0, 1, 1, 1, 0, 1, 1};
@@ -67,10 +76,21 @@ static void verify_encoded(const char *dir, const char *name, book_txt_encoding_
                 free(part);
             }
         }
+        if (!strcmp(name, "utf8-prose")) {
+            // 三字节字符跨过硬分段；坏字节和 NUL 的替换量不能让后续目录偏移漂移。
+            // A three-byte scalar crosses the hard split. Replacements must not shift later navigation offsets.
+            assert(b.count == 2 && b.entries[1].offset == BOOK_CHAPTER_BYTES_MAX - 4 + 2);
+            assert(b.nav_count == 2 && b.nav[0].part == 1 && b.nav[1].part == 1);
+            assert(b.nav[0].text_offset == strlen("正�文�\r\n"));
+            assert(b.nav[1].text_offset == strlen("正�文�\r\n序章 开始\r\n正文。\r"));
+        }
         size_t start = 0;
         for (size_t part = 0; part < b.count; ++part) {
             char *text; size_t n;
+            bytes_read = 0;
             assert(book_txt_load(&b, part, &text, &n) == ESP_OK);
+            size_t end = part + 1 < b.count ? b.entries[part+1].offset : b.total;
+            assert(bytes_read == end - (part ? b.entries[part].offset : b.bom));
             assert(start + n <= expected_n && !memcmp(want + start, text, n));
             start += n; free(text);
         }
@@ -102,7 +122,7 @@ int main(int argc, char **argv) {
     assert(strlen(book.entries[0].title) == strlen("第1章 ") + 39 * 3);
     assert(!strcmp(book.entries[1].title, "第2章 结束")); close_book(&book);
     f = fopen(path, "r+b"); assert(f);
-    assert(fread(&header, sizeof(header), 1, f) == 1 && header.version == 4);
+    assert(fread(&header, sizeof(header), 1, f) == 1 && header.version == 5);
     assert(!fseek(f, (long)sizeof(header) + 20, SEEK_SET));
     book_entry_t entry = {.title="cached heading"};
     assert(fwrite(&entry, sizeof(entry), 1, f) == 1); assert(!fclose(f));
@@ -133,6 +153,24 @@ int main(int argc, char **argv) {
     assert(book_txt_open(&book, source) == ESP_OK && book.nav_count == 2);
     assert(!strcmp(book.nav[1].title, "第2章 结束") && book.nav[1].text_offset > book.nav[0].text_offset);
     close_book(&book);
+    // 升级 v4 后带标点的编号题头重建目录，不改分段，不把报更或普通段落当成章节。
+    // Rebuild v4 for punctuated chapter titles, without moving segments or admitting update notices/prose.
+    f = fopen(source, "wb"); assert(f);
+    const char *novel = "说明\r\n第一章 罗哥，你好\r\n　　第一章 罗哥，你好\r\n正文\n第一章到～～\n"
+                        "第二篇 春天 第七章 买不买？\n正文\n9.第8章 放人！\n第九集团军，很强。";
+    assert(fputs(novel, f) >= 0 && !fclose(f));
+    assert(book_txt_open(&book, source) == ESP_OK && book.count == 2 && book.nav_count == 3);
+    assert(book.entries[1].offset == (size_t)(strstr(novel, "第二篇") - novel));
+    assert(book.nav[0].text_offset == strlen("说明\r\n") && !strcmp(book.nav[0].title, "第一章 罗哥，你好"));
+    assert(book.nav[1].part == 1 && book.nav[1].text_offset == 0 && !strcmp(book.nav[2].title, "第8章 放人！"));
+    close_book(&book);
+    f = fopen(path, "r+b"); assert(f && fread(&header, sizeof(header), 1, f) == 1);
+    header.version = 4; rewind(f);
+    assert(fwrite(&header, sizeof(header), 1, f) == 1 && !fseek(f, 20 + sizeof(uint32_t), SEEK_CUR));
+    assert(fputs("stale", f) >= 0 && !fclose(f));
+    assert(book_txt_open(&book, source) == ESP_OK && book.nav_count == 3 && !strcmp(book.entries[0].title, "第一章 罗哥，你好"));
+    close_book(&book);
+    verify_encoded(argv[1], "utf8-prose", BOOK_TXT_UTF8, 3);
     verify_encoded(argv[1], "utf-16-le-bom", BOOK_TXT_UTF16LE, 2);
     verify_encoded(argv[1], "utf-16-be-bom", BOOK_TXT_UTF16BE, 2);
     verify_encoded(argv[1], "utf-16-le-no-bom", BOOK_TXT_UTF16LE, 0);
@@ -149,7 +187,7 @@ int main(int argc, char **argv) {
     assert(book_txt_decode(BOOK_TXT_GB18030, (const unsigned char*)"\x81\x30 A", 4, &unit) == 1 && unit.cp == 0xfffd);
     assert(book_txt_decode(BOOK_TXT_BIG5, (const unsigned char*)"\x81\x40", 2, &unit) == 1 && unit.cp == 0xfffd);
     assert(book_txt_decode(BOOK_TXT_BIG5, (const unsigned char*)"\x88\x62", 2, &unit) == 2 && unit.cp == 0xca && unit.extra == 0x304);
-    puts("TXT cache: v2 rebuild, v4 logical TOC hit, UTF-8 truncation, UTF-16/GB18030/Big5 and precise nested navigation passed");
+    puts("TXT cache: v2 rebuild, v5 logical TOC hit, UTF-8 truncation, UTF-16/GB18030/Big5 and precise nested navigation passed");
     return 0;
 }
 '''
@@ -173,6 +211,12 @@ def main():
         (folder / "odd-surrogates.utf8").write_bytes("�A��".encode())
         (folder / "empty-bom.txt").write_bytes(b"\xfe\xff")
         (folder / "empty-bom.utf8").write_bytes(b"")
+        # 探测块末端跨四字节标量，硬分段跨三字节标量。/ Split four bytes at the probe and three at the segment limit.
+        data = "文".encode().ljust(65534, b"x") + "🙂".encode()
+        data = data.ljust(96 * 1024 - 5 - 3, b"z") + "界正".encode() + b"\0" + "文".encode() + b"\xff"
+        data += "\r\n序章 开始\r\n正文。\r尾声 结束".encode()
+        (folder / "utf8-prose.txt").write_bytes(b"\xef\xbb\xbf" + data)
+        (folder / "utf8-prose.utf8").write_bytes(data.decode("utf8", "replace").replace("\0", "�").encode())
         gb_intro = "第一卷 开始\r\n第一章 正文\r\n𠀀与🙂\r\n"
         encoding_fixtures = {
             "gb18030": ("gb18030", gb_intro + "中" * ((65535 - len(gb_intro.encode("gb18030"))) // 2) + "𠀀\r\n第二章 结束。"),
@@ -191,7 +235,9 @@ def main():
         subprocess.run(flags + ["-Dbook_index_cache_prepare=unused_cache_prepare",
                                "-Dmkdir=cache_test_mkdir", "-c",
                                "main/book/book_index_cache.c", "-o", str(obj)], cwd=ROOT, check=True)
-        subprocess.run(flags + [str(source), "main/book/book_txt.c", "main/book/book_txt_codec.c","main/reader_engine/re_utf8_scalar.c",
+        txt = folder / "txt.o"
+        subprocess.run(flags + ["-Dfread=txt_test_read", "-c", "main/book/book_txt.c", "-o", str(txt)], cwd=ROOT, check=True)
+        subprocess.run(flags + [str(source), str(txt), "main/book/book_txt_codec.c","main/reader_engine/re_utf8_scalar.c",
                                "main/book/gbk.c",
                                str(obj), "-o", str(binary)], cwd=ROOT, check=True)
         subprocess.run([str(binary), str(folder)], cwd=ROOT, check=True)

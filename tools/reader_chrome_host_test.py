@@ -641,6 +641,7 @@ bool ttf_get_antialias(void);
 void ttf_set_antialias(bool on);
 void ttf_set_stroke_adjust_fine_scoped(int value);
 bool ttf_warm_bounds_px(int px,const uint32_t *cps,size_t count);
+static inline bool ttf_warm_bounds_leaf_px(int px,const char *s,size_t n){(void)px;(void)s;(void)n;return false;}
 static inline bool ttf_horizontal_ink_px(int px,uint32_t cp,int edges[2]){(void)px;(void)cp;(void)edges;return false;}
 void ttf_measure_line_px(int px,const char *text,int *above,int *below);
 """)

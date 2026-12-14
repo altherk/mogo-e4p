@@ -409,7 +409,71 @@ static void plain_toc_end(void *ctx,reader_chapter_result_t result,const reader_
 
 static void plain_toc_rollback(void *ctx) { ++((plain_toc_check_t *)ctx)->rollbacks; }
 
+// 两种行尾、跨叶缩进和相邻重复题头应绘出同一正文，原字节仍可定位。
+// Mixed line endings, cross-leaf indentation and repeated headings must yield the same ink with original anchors.
+static void product_txt_uniform(void) {
+    const EpdRect rect={56,64,572,1060};
+    const char clean[]="第1章 来信\n山河入梦。\n南山  来信。";
+    char padded[2600];
+    snprintf(padded,sizeof(padded),"------------\r\n\r\n 第1章 来信 \r\n　　第1章 来信\r\n\r\n%2100s\t山河入梦。\r\n　\r\n　　南山  来信。\r\n\r\n","");
+    const size_t body=strstr(padded,"山河")-padded,duplicate=strstr(padded,"　　第1章")-padded+6;
+    book_txt_nav_t row={.title="第1章 来信"};
+    book_entry_t entry={.title="Part 1"};
+    book_txt_t txt={.count=1,.entries=&entry,.nav_count=1,.nav=&row};
+    const re_doc_t doc={.format=RE_DOC_TXT,.state=&txt};
+    book_layout_enable_selection(true);
+    book_layout_set_first_line_indent(2);
+    for (int vertical=0;vertical<2;++vertical) {
+        book_layout_set_vertical(vertical!=0);
+        row.text_offset=(uint32_t)(strstr(padded," 第1章")-padded);
+        book_layout_set_book_styles(true);
+        assert(book_layout_build_plain_doc(&doc,0,padded,strlen(padded),rect,36,body,false,NULL));
+        re_xpointer_t old,hidden,normalized;
+        assert(book_layout_native_position(body,0,&old) && book_layout_native_position(duplicate,0,&hidden));
+        book_layout_set_book_styles(false);
+        for (int pass=0;pass<2;++pass) {
+            const char *s=pass?padded:clean;
+            row.text_offset=pass?(uint32_t)(strstr(padded," 第1章")-padded):0;
+            assert(book_layout_build_plain_doc(&doc,0,s,strlen(s),rect,36,0,false,NULL));
+            assert(book_layout_page_count()==1 && book_layout_page_start_offset(0)==0);
+            memset(frames[pass],0xff,FRAME);
+            book_layout_draw_page(frames[pass],0,rect,36);
+            size_t n=0;
+            const book_layout_glyph_t *glyph=book_layout_glyphs(0,&n);
+            bool found=false;
+            for (size_t j=0;j<n;++j) {
+                if (glyph[j].start==(size_t)(strstr(s,"山河")-s)) found=true;
+                assert(!pass || glyph[j].start!=duplicate);
+            }
+            assert(found);
+        }
+        size_t at;
+        assert(!memcmp(frames[0],frames[1],FRAME));
+        assert(book_layout_native_resolve(&old,0,&at) && at==body);
+        assert(book_layout_native_resolve(&hidden,0,&at) && at==duplicate);
+        assert(book_layout_native_position(body,0,&normalized));
+        book_layout_set_book_styles(true);
+        assert(book_layout_build_plain_doc(&doc,0,padded,strlen(padded),rect,36,0,false,NULL));
+        assert(book_layout_page_count()>1 && book_layout_native_resolve(&normalized,0,&at) && at==body);
+    }
+    // 即使保留原文样式，段尾也不能只为 CRLF 再排一页。/ Neither mode should paginate a CRLF-only tail.
+    char tail[512]="正文";
+    for (int i=0;i<100;++i) strcat(tail,"\r\n \t");
+    txt.nav_count=0;
+    for (int original=0;original<2;++original) {
+        book_layout_set_book_styles(original!=0);
+        for (int vertical=0;vertical<2;++vertical) {
+            book_layout_set_vertical(vertical!=0);
+            assert(book_layout_build_plain_doc(&doc,0,tail,strlen(tail),rect,36,0,true,NULL));
+            assert(book_layout_page_count()==1 && book_layout_page_start_offset(0)==0);
+        }
+    }
+    book_layout_set_vertical(false);
+    book_layout_free();assert(!psram);
+}
+
 static void product_txt_toc(const char *path) {
+    product_txt_uniform();
     reader_session_t session={0};
     assert(reader_session_open(&session,path)==ESP_OK && book_kind()==BOOK_KIND_TXT &&
         book_chapter_count()==1 && book_navigation_count()==2 && book_navigation_chapter(1)==0);

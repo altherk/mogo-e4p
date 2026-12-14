@@ -552,7 +552,8 @@ reader_load_result_t reader_controller_load_chapter(reader_session_t *session,co
 #if defined(ESP_PLATFORM) || defined(READER_NATIVE_TEXT_HOST)
     if (plain) {
         size_t page;
-        if (book_layout_build_plain(candidate.content.utf8,candidate.content.len,ops->rect,ops->px,candidate.landing,candidate.last_page,&page)) {
+        if (reader_session_build_plain(doc,r->chapter,&candidate.content,ops->rect,ops->px,
+                                       candidate.landing,candidate.last_page,&page)) {
             reader_session_finish_flat_layout(session);
             session->layout_owned=true;
             reader_session_adopt_chapter(session,&candidate.content);
@@ -590,7 +591,8 @@ bool reader_controller_reflow_at(reader_session_t *session,EpdRect body,int px,s
     if (session->sliced) return reader_session_reflow_slice(session,body,px,offset,page);
     if (plain_document(reader_session_document(session))) {
         const html_text_t *text=reader_session_content(session);
-        return book_layout_build_plain(text->utf8,text->len,body,px,offset,false,page);
+        return reader_session_build_plain(reader_session_document(session),session->position.chapter,
+                                          text,body,px,offset,false,page);
     }
 #endif
     return reader_session_build_layout(session,reader_session_content(session),body,px) &&

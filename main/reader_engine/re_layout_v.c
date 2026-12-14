@@ -28,7 +28,7 @@ typedef struct {
     uint32_t page_no;
     uint16_t fragment, n;
     int right, count, indent, gap, pending, align;
-    bool space, plain, projected, first_column, plain_cr;
+    bool space, plain, projected, first_column, plain_cr, plain_in_line;
     esp_err_t err;
 } vertical_t;
 static int max(int a,int b){return a>b?a:b;}
@@ -177,9 +177,11 @@ static void body_text(vertical_t *l,uint32_t id,uint32_t link){
     uint32_t len=node(l,id)->text_len;
     int px=font(l,id),ws=vprop(l,id,RE_CSS_WHITE_SPACE);
     bool preserve=ws==RE_CSS_WS_PRE || ws==RE_CSS_WS_PRE_WRAP;
+    const bool uniform=l->plain && l->geo->uniform_plain && !node(l,id)->parent;
     for(uint32_t at=0;at<len&&l->err==ESP_OK;){
         uint32_t cp;unsigned bytes=re_utf8_read_nonzero(text+at,len-at,&cp);
         if(!bytes){fail(l,ESP_ERR_INVALID_RESPONSE);return;}
+        if(uniform && re_plain_skip(cp,&l->plain_in_line)){at+=bytes;continue;}
         if(l->plain && l->plain_cr && cp=='\n') { l->plain_cr=false; at+=bytes; continue; }
         l->plain_cr=l->plain && cp=='\r';
         bool blank=space(cp);
@@ -187,7 +189,7 @@ static void body_text(vertical_t *l,uint32_t id,uint32_t link){
             if(!l->plain && cp=='\r'&&at+bytes<len&&text[at+bytes]=='\n')++bytes;
             // TXT 空列也保留换行的原文位置，CRLF 跨节点仍只换一列。
             // An empty TXT column still anchors to its newline; CRLF across nodes advances only once.
-            if(l->plain && !l->n) add(l,(cell_t){.node=id,.at=at,.cp=cp,.px=(uint16_t)px,.bytes=(uint8_t)bytes,.flags=RE_PAINT_TAB});
+            if(l->plain && !uniform && !l->n) add(l,(cell_t){.node=id,.at=at,.cp=cp,.px=(uint16_t)px,.bytes=(uint8_t)bytes,.flags=RE_PAINT_TAB});
             flush(l);
             if(l->plain) {
                 l->first_column=true;
@@ -286,6 +288,8 @@ static void walk(vertical_t *l,uint32_t id,uint32_t link,unsigned depth){
     }
     const bool heading=id==re_css_heading(l->styles) && l->geo->width-l->geo->left-l->geo->right>=48 &&
         l->geo->height-l->geo->top-l->geo->bottom>=36;
+    const bool plain_title=l->geo->uniform_plain && n->tag==RE_TAG_H3;
+    if(plain_title)l->indent=0;
     if(heading){l->heading=id;l->align=vprop(l,id,RE_CSS_TEXT_ALIGN);}
     for(uint32_t c=n->first_child;c&&l->err==ESP_OK;c=node(l,c)->next_sibling)walk(l,c,link,depth+1);
     if(block)flush(l);
@@ -293,6 +297,7 @@ static void walk(vertical_t *l,uint32_t id,uint32_t link,unsigned depth){
         if(l->heading_box)l->right-=HEADING_SIDE;
         l->heading_box=NULL;l->heading=0;l->align=old_align;
     }
+    if(plain_title){l->indent=old_indent;l->first_column=true;l->pending=l->gap;}
     if(projected){
         l->indent=old_indent;l->align=old_align;l->projected=old_projected;
         l->first_column=false;l->pending=0;

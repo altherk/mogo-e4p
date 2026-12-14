@@ -327,6 +327,28 @@ int main(int argc, char **argv) {
         check_all_memory_accounted();
     }
     assert(ttf_font_open_stream(large_ttf) == ESP_OK);
+    // 无终止符的整叶按字形号单向读卡，逐字复查必须命中且每个真实字框一致。
+    // A non-terminated leaf reads in glyph order. Scalar replay must hit and preserve every measured bound.
+    char leaf[3*N];
+    for(int i=0;i<N;++i)memcpy(leaf+3*i,chars[i],3);
+    size_t leaf_calls=s_read_calls, leaf_bytes=s_read_bytes;
+    last_header=0;backwards=0;trace_headers=true;
+    assert(!ttf_warm_bounds_leaf_px(78,leaf,2049));
+    assert(ttf_warm_bounds_leaf_px(78,leaf,sizeof(leaf)));
+    assert(ttf_warm_bounds_leaf_px(78,leaf,sizeof(leaf)));
+    for(int i=0;i<N;++i){
+        int a,b;ttf_measure_line_px(78,chars[i],&a,&b);
+        assert(a==top[i] && b==bottom[i]);
+    }
+    trace_headers=false;
+    printf("stream bounds leaf backward=%zu reads=%zu bytes=%zu\n",backwards,s_read_calls-leaf_calls,s_read_bytes-leaf_bytes);
+    assert(!backwards && s_read_calls==leaf_calls+N && s_read_bytes==leaf_bytes+10*N);
+    assert(ttf_font_open_stream(large_ttf)==ESP_OK);
+    fail_header=true;
+    assert(!ttf_warm_bounds_leaf_px(78,leaf,sizeof(leaf)) && ttf_font_needs_reload());
+    fail_header=false;
+    assert(ttf_font_retry_source() && !ttf_font_needs_reload());
+    assert(ttf_font_open_stream(large_ttf)==ESP_OK);
     uint32_t repeated[] = {codepoints[2], codepoints[1], codepoints[2], codepoints[1]};
     size_t calls_before = s_read_calls;
     assert(ttf_warm_bounds_px(78, repeated, 4) && s_read_calls == calls_before + 2);
@@ -347,6 +369,7 @@ int main(int argc, char **argv) {
         reject_boxes = pass == DENIED;
         if (low_memory || reject_boxes || pass < LARGE_FALLBACK) {
             size_t before = s_read_calls;
+            assert(!ttf_warm_bounds_leaf_px(78, leaf, sizeof(leaf)) && s_read_calls == before);
             assert(!ttf_warm_bounds_px(78, codepoints, BATCH) && s_read_calls == before);
         }
         size_t calls = s_read_calls, bytes = s_read_bytes;

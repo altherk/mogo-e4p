@@ -266,6 +266,9 @@ int ttf_vertical_rotated_ink_width_px(int pixel_height, const char *text);
 /// 同步预读当前大字库中一批缺失字框；不适用或读错返回 false，调用方仍须按原顺序量字。
 /// Warm missing bounds for one batch in the active large face. False disables hints; always measure in source order.
 bool ttf_warm_bounds_px(int pixel_height, const uint32_t *codepoints, size_t count);
+/// 同步预读至多 2 KiB 的 UTF-8 文本叶；不要求末尾 NUL，失败可回退到小批次。
+/// Synchronously warm a UTF-8 leaf of at most 2 KiB without requiring a terminator. Fall back to small batches on failure.
+bool ttf_warm_bounds_leaf_px(int pixel_height, const char *text, size_t bytes);
 void ttf_measure_line(int size, const char* text, int* above, int* below);
 /// 相对落笔点的墨迹半开区间，复用纵向度量的字框与描边。/ Pen-relative half-open ink bounds using the same box and stroke as vertical metrics.
 bool ttf_horizontal_ink_px(int pixel_height, uint32_t cp, int edges[2]);

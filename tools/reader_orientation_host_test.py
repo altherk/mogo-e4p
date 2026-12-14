@@ -204,10 +204,11 @@ bool reader_native_horizontal_ink(void *ctx,const re_style_t *style,uint32_t cp,
 }
 uint16_t reader_native_vertical_advance(void *ctx,const re_style_t *style,uint32_t cp){return reader_native_glyph(ctx,style,cp).advance;}
 uint16_t reader_native_vertical_ink(void *ctx,const re_style_t *style,uint32_t cp){return reader_native_glyph(ctx,style,cp).advance;}
-static bool orientation_attempt_plain(const char *text,size_t len,EpdRect rect,int px,size_t offset,bool last,size_t *page){
+static bool orientation_attempt_plain(const re_doc_t *doc,size_t part,const html_text_t *text,EpdRect rect,int px,size_t offset,bool last,size_t *page){
+ assert(doc && doc->format==RE_DOC_TXT);(void)part;
  bool fail=build_attempt<2&&(fail_mask&(1u<<build_attempt));++build_attempt;
  if(fail)rect.height=1;
- return book_layout_build_plain(text,len,rect,px,offset,last,page);
+ return book_layout_build_plain(text->utf8,text->len,rect,px,offset,last,page);
 }
 static const re_doc_t *book_active_doc(void){static const re_doc_t txt={.format=RE_DOC_TXT};return &txt;}
 #define reader_session_document(session) (assert(reader_session_has_source(session)),book_active_doc())
@@ -242,11 +243,11 @@ for name in ("plain_document", "reader_controller_progress_frame", "reader_contr
     if name == "reader_controller_reflow_at":
         layout += ("#define reader_session_build_layout orientation_no_flat\n"
                    "#define reader_session_reflow_slice orientation_no_slice\n"
-                   "#define book_layout_build_plain orientation_attempt_plain\n")
+                   "#define reader_session_build_plain orientation_attempt_plain\n")
     layout += function(name, ROOT / "main/apps/reader_controller.c") + "\n"
     if name == "reader_controller_reflow_at":
         layout += ("#undef reader_session_build_layout\n#undef reader_session_reflow_slice\n"
-                   "#undef book_layout_build_plain\n")
+                   "#undef reader_session_build_plain\n")
 layout += re.search(r'^static const char s_landscape_turn_notice\[\] = .+;$', BOOK.read_text(), re.M).group(0) + "\n"
 for name in ("reader_night_active", "reader_night_portrait", "reader_night_switch_visible",
              "reader_background_path", "reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect",

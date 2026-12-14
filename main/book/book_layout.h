@@ -50,6 +50,10 @@ void book_layout_discard_neighbor(void);
 
 /// 借用已解码整章，先完成目标页再提交；失败不改活动页。/ Borrow the decoded chapter and prepare its destination before commit; failure preserves the active page.
 bool book_layout_build_plain(const char *text,size_t len,EpdRect rect,int px,size_t offset,bool last,size_t *page);
+/// TXT 按分段借用目录构建题头，PalmDOC 保持原纯文本路径；不修改借用正文。
+/// Borrow TXT navigation for headings by segment; keep PalmDOC literal and the borrowed text unchanged.
+bool book_layout_build_plain_doc(const struct re_doc *doc,size_t part,const char *text,size_t len,
+                                 EpdRect rect,int px,size_t offset,bool last,size_t *page);
 
 #if defined(READER_NATIVE_TEXT_HOST)
 /// 统一构建和验证一个原生切片；失败保留活动布局，成功时 out 持有局部正文。

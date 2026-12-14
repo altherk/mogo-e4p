@@ -15,7 +15,7 @@ typedef struct pending_progress {
     char path[BOOK_STORE_PATH_MAX];
     book_progress_t value;
     uint32_t persisted_revision;
-    bool dirty, progress_saved, staged;
+    bool dirty, progress_saved, staged, check_reopen;
     book_progress_watch_t* watch;
     struct pending_progress* next;
 } pending_progress_t;
@@ -100,7 +100,10 @@ static bool pending_flush(pending_progress_t* p) {
 #if CONFIG_READER_PERF && !CONFIG_READER_MEMORY
         READER_PERF_SCOPE(READER_PERF_SAVE_RECORD);
 #endif
-        if (book_progress_save(p->path, &p->value) != ESP_OK) return false;
+        const bool reopen = p->check_reopen && !strcmp(p->path, s_latest_path);
+        p->check_reopen = false;
+        esp_err_t err = reopen ? book_progress_save_reopen(p->path, &p->value) : book_progress_save(p->path, &p->value);
+        if (err != ESP_OK) return false;
         p->progress_saved = true;
     }
     if (!strcmp(p->path, s_latest_path)) {
@@ -152,6 +155,9 @@ bool reader_progress_write(const char *path, const book_progress_t *position, bo
         pending->value.byte_off != p.byte_off || pending->value.px != p.px || pending->value.pct != p.pct ||
         pending->value.has_position != p.has_position ||
         (p.has_position && memcmp(&pending->value.position,&p.position,sizeof(p.position)))) {
+        // 只有全新队列项的首次暂存（TXT 首帧）可核对持久化副本；换页、跳章和失败重试照常写。
+        // Only a fresh entry staged before its first save (TXT opening) may match disk. Changes and retries write normally.
+        pending->check_reopen = stage && !pending->dirty && !pending->progress_saved && !strcmp(path, s_latest_path);
         pending->value = p;
         pending->progress_saved = false;
         pending->dirty = true;

@@ -101,7 +101,7 @@ static const re_page_t *native_page(size_t page) {
     const native_part_t *part=native_part(page,false);
     return page<=UINT32_MAX?re_chapter_page(&part->chapter,(uint32_t)(page-part->first)):NULL;
 }
-static bool s_native_hybrid, s_native_flow_text;
+static bool s_native_hybrid, s_native_flow_text, s_native_txt;
 static uint8_t s_native_heading,s_native_heading_px;
 static const char *s_native_strings;
 static size_t s_native_strings_len;
@@ -429,7 +429,7 @@ static void book_layout_free_active(void) {
     }
     free(s_history_view.bytes); s_history_view=(slice_history_view_t){0};
     s_native_parts=0; s_native_remote_count=0; s_slice_legacy=(re_position_map_t){0}; s_slice_identity=false;
-    s_native_assets=NULL; s_native_asset_count=0; s_native_doc=NULL; s_native_hybrid=false; s_native_flow_text=false;
+    s_native_assets=NULL; s_native_asset_count=0; s_native_doc=NULL; s_native_hybrid=false; s_native_flow_text=false; s_native_txt=false;
     s_native_strings=NULL; s_native_strings_len=0;
     for (unsigned i = 0; i < 2; ++i) { free(s_glyph_maps[i].glyphs); s_glyph_maps[i] = (glyph_map_t){0}; }
     s_glyph_out = NULL;
@@ -658,7 +658,11 @@ static size_t visible_start(size_t off, size_t limit) {
 }
 
 /* ---- 原生文本与标记投影 / Native text and markup projection ---- */
-typedef struct { const char *bytes; size_t length; } native_text_t;
+typedef struct {
+    const char *bytes;
+    size_t length, visible, part;
+    const book_txt_t *txt;
+} native_text_t;
 static esp_err_t native_flow_leaves(re_dom_t *dom,uint32_t parent,const char *text,size_t off,size_t limit,bool mark) {
     // 保留确切字节；2 KiB 文本叶不会从 UTF-8 字符中间切开。/ Preserve exact bytes in 2 KiB leaves without splitting a scalar.
     while (off<limit) {
@@ -672,10 +676,84 @@ static esp_err_t native_flow_leaves(re_dom_t *dom,uint32_t parent,const char *te
     }
     return ESP_OK;
 }
+// 只在显示层收起段尾空白和章前横线；原文仍以不可见文本叶参与所有字节定位。
+// Collapse trailing blanks and chapter rules for display only. Hidden spans still own their logical bytes.
+static size_t txt_trim_end(const char *s,size_t end,bool breaks) {
+    while (end) {
+        char c=s[end-1];
+        if (c==' ' || c=='\t' || (breaks && (c=='\n' || c=='\r'))) --end;
+        else if (end>=3 && (!memcmp(s+end-3,"　",3) || !memcmp(s+end-3,"\xef\xbb\xbf",3))) end-=3;
+        else if (end>=2 && !memcmp(s+end-2,"\xc2\xa0",2)) end-=2;
+        else break;
+    }
+    return end;
+}
+static size_t txt_rule_start(const char *s,size_t begin,size_t end) {
+    size_t stop=txt_trim_end(s,end,true),at=stop;
+    while (at>begin && s[at-1]=='-') --at;
+    return stop-at>=6 && (at==begin || s[at-1]=='\n' || s[at-1]=='\r') ? at : end;
+}
+static size_t txt_line_start(const char *s,size_t at,size_t end) {
+    while (at<end) {
+        if (s[at]==' ' || s[at]=='\t' || s[at]=='\n' || s[at]=='\r') ++at;
+        else if (end-at>=3 && (!memcmp(s+at,"　",3) || !memcmp(s+at,"\xef\xbb\xbf",3))) at+=3;
+        else if (end-at>=2 && !memcmp(s+at,"\xc2\xa0",2)) at+=2;
+        else break;
+    }
+    return at;
+}
+static size_t txt_line_end(const char *s,size_t at,size_t end) {
+    while (at<end && s[at]!='\r' && s[at]!='\n') ++at;
+    return txt_trim_end(s,at,false);
+}
+
+// 仅给已验证的目录行建标题块。普通段落仍按 2 KiB 共用叶，不按换行数分配 DOM。
+// Only indexed heading lines get blocks; ordinary paragraphs share 2 KiB leaves regardless of line count.
 static esp_err_t native_plain_populate(void *ctx,re_dom_t *dom) {
     const native_text_t *text=ctx;
-    esp_err_t err=re_dom_bind_text(dom,text->bytes,text->length);
-    return err==ESP_OK?native_flow_leaves(dom,0,text->bytes,0,text->length,false):err;
+    const char *s=text->bytes;
+    const size_t limit=text->visible;
+    esp_err_t err=re_dom_bind_text(dom,s,text->length);
+    size_t off=0;
+    const book_txt_t *txt=text->txt;
+    if (txt && text->part<txt->count) {
+        size_t lo=0,hi=txt->nav_count;
+        while (lo<hi) {
+            size_t mid=lo+(hi-lo)/2;
+            if (txt->nav[mid].part<text->part) lo=mid+1;
+            else hi=mid;
+        }
+        // 无独立目录时，只有真实章名才能作题头，不把 Part 占位当作正文首行。
+        // Without a separate TOC, only real chapter names qualify, never synthetic Part labels.
+        bool legacy=!txt->nav_count && strncmp(txt->entries[text->part].title,"Part ",5);
+        // 密集目录不为每一行建块，退回相同的段落整理，避免极短章节耗尽页树预算。
+        // Keep whitespace normalization but skip heading blocks for abnormally dense TOCs.
+        const size_t max_headings=128;
+        size_t row=lo;
+        if (lo+max_headings<txt->nav_count && txt->nav[lo+max_headings].part==text->part) row=txt->nav_count;
+        while (err==ESP_OK && (legacy || (row<txt->nav_count && txt->nav[row].part==text->part))) {
+            size_t at=legacy?0:txt->nav[row].text_offset;
+            legacy=false;
+            ++row;
+            if (at<off || at>=limit || (at && s[at-1]!='\r' && s[at-1]!='\n')) continue;
+            size_t begin=txt_line_start(s,at,limit),end=txt_line_end(s,begin,limit);
+            if (begin>=end || end-begin>256) continue;
+            size_t rule=txt_rule_start(s,off,at);
+            err=native_flow_leaves(dom,0,s,off,rule,false);
+            if (err==ESP_OK) err=native_flow_leaves(dom,0,s,rule,begin,true);
+            uint32_t heading;
+            if (err==ESP_OK) err=re_dom_add_element(dom,0,RE_TAG_H3,NULL,0,0,(uint32_t)at,&heading);
+            if (err==ESP_OK) err=native_flow_leaves(dom,heading,s,begin,end,false);
+            // 只折叠相邻、去两端空白后逐字相同的题头，不按章号删去不同的文字。
+            // Fold only adjacent identical headings after trimming, never different text with the same number.
+            size_t next=txt_line_start(s,end,limit);
+            size_t after=txt_line_end(s,next,limit);
+            off=after>=next && after-next==end-begin && !memcmp(s+begin,s+next,end-begin)?after:end;
+            if (err==ESP_OK) err=native_flow_leaves(dom,0,s,end,off,true);
+        }
+    }
+    if (err==ESP_OK) err=native_flow_leaves(dom,0,s,off,limit,false);
+    return err==ESP_OK?native_flow_leaves(dom,0,s,limit,text->length,true):err;
 }
 typedef struct { uint16_t width,height; } compat_probe_t;
 #define COMPAT_PROBE_MISSING UINT16_MAX
@@ -928,14 +1006,19 @@ static bool prepare_bounded_page(uint32_t page,bool compat_breaks) {
 }
 // 投影 DOM 的文字逻辑偏移和图槽源偏移就是旧字节坐标，不保留第二份页首表。
 // Projected DOM text origins and art source offsets are already legacy byte coordinates; keep no second page table.
-static uint32_t native_text_page_offset(const re_chapter_t *chapter,uint32_t page) {
+static uint32_t native_text_page_offset(const re_chapter_t *chapter,uint32_t page,bool uniform) {
     uint32_t within;
     const uint32_t node=re_chapter_page_origin(chapter,page,&within);
     if (!node) return RE_DOM_NO_OFFSET;
     const re_dom_t *dom=re_chapter_dom(chapter);
     const uint32_t at=re_dom_text_offset(dom,node);
-    if (at!=RE_DOM_NO_OFFSET) return at+within;
     const re_node_t *entry=re_dom_node(dom,node);
+    if (at!=RE_DOM_NO_OFFSET) {
+        // 题头的目录落点在原始行首，而非去掉缩进后的首字。/ A TOC entry points at the raw line, not its first ink.
+        if (uniform && !page) return 0;
+        if (uniform && !within && entry && entry->parent) return re_dom_source(dom,entry->parent);
+        return at+within;
+    }
     return entry && (entry->flags&RE_NODE_PROJECTED_IMAGE)?re_dom_source(dom,node):RE_DOM_NO_OFFSET;
 }
 // 在同一个原生索引内提交已证明的旧字节序列，不需要第二张页首表。
@@ -1000,7 +1083,7 @@ static bool build_native_text(const char *text,size_t len,EpdRect rect,int px,in
     const bool styled=projected!=NULL;
     if (!len || rect.width > (int)RE_PAINT_EDGE_MAX ||
         rect.height > (int)RE_PAINT_EDGE_MAX || px > BOOK_READER_PX_MAX || memchr(text, 0, len)) return false;
-    native_text_t source = {text, len};
+    native_text_t source = {.bytes=text,.length=len,.visible=len};
     ttf_draw_set_runs(NULL,0);
     s_native_fonts = (reader_native_fonts_t){.tracking=(int8_t)s_tracking_px,.stroke=(int8_t)ttf_get_stroke_adjust_fine(),
                                              .antialias=ttf_get_antialias()};
@@ -1047,7 +1130,7 @@ static bool build_native_text(const char *text,size_t len,EpdRect rect,int px,in
     if (sentinels!=style.missing_images || s_image_count+sentinels!=style.images) goto legacy;
     uint32_t previous=RE_DOM_NO_OFFSET;
     for (uint32_t i=0;i<pages;++i)
-        if (!seal_page_byte(&s_native[0].chapter,i,native_text_page_offset(&s_native[0].chapter,i),len,&previous)) goto legacy;
+        if (!seal_page_byte(&s_native[0].chapter,i,native_text_page_offset(&s_native[0].chapter,i,false),len,&previous)) goto legacy;
     if (styled) s_native_fonts=style.fonts;
     if (by_index && !prepare_bounded_page(0,!styled && compat_breaks)) goto legacy;
     prime_text_bank(len,s_range_count,options.index_on_pressure && !options.geometry.bounded_recovery);
@@ -1074,6 +1157,10 @@ static __attribute__((noinline)) void publish_native_chapter(const re_chapter_t 
 }
 
 bool book_layout_build_plain(const char *text,size_t len,EpdRect rect,int px,size_t offset,bool last,size_t *page) {
+    return book_layout_build_plain_doc(NULL,0,text,len,rect,px,offset,last,page);
+}
+bool book_layout_build_plain_doc(const re_doc_t *doc,size_t part,const char *text,size_t len,
+                                 EpdRect rect,int px,size_t offset,bool last,size_t *page) {
     if ((!text && len) || len>UINT32_MAX || px<=0 || px>BOOK_READER_PX_MAX || !valid_layout_rect(rect) ||
         rect.width>(int)RE_PAINT_EDGE_MAX || rect.height>(int)RE_PAINT_EDGE_MAX) return false;
     const int previous_slot=ttf_font_selected();
@@ -1086,16 +1173,27 @@ bool book_layout_build_plain(const char *text,size_t len,EpdRect rect,int px,siz
         .antialias=ttf_get_antialias()},.px=px,.pitch=pitch,.em=line_em_for(px),
         .indent=(int)s_first_line_indent_em*ttf_text_width_px(px,"　")+s_first_line_indent_adjust_px};
     if (pitch>rect.height) goto reject;
-    if (len) {
-        native_text_t source={text,len};
+    const book_txt_t *txt=doc && doc->format==RE_DOC_TXT?doc->state:NULL;
+    if (txt && (part>=txt->count || !txt->entries || (txt->nav_count && !txt->nav))) goto reject;
+    const bool uniform=txt && !s_book_styles;
+    size_t visible=txt?txt_trim_end(text,len,true):len;
+    if (uniform && part+1<txt->count && strncmp(txt->entries[part+1].title,"Part ",5)) {
+        size_t rule=txt_rule_start(text,0,visible);
+        if (rule && rule<visible) visible=txt_trim_end(text,rule,true);
+    }
+    if (visible) {
+        native_text_t source={.bytes=text,.length=len,.visible=visible,.part=part,.txt=uniform?txt:NULL};
         re_chapter_options_t options;
         native_text_options(&options,&style,rect,false);
+        options.geometry.uniform_plain=uniform;
+        style.fonts.txt_bounds=txt!=NULL;
+        if (uniform) options.style.heading_theme=s_native_heading;
         if (build_text_chapter(&next,&options,&style,&source,true)!=ESP_OK) goto reject;
         if (re_dom_text_bytes(re_chapter_dom(&next))!=len) goto reject;
         pages=re_chapter_page_count(&next);
         uint32_t previous=RE_DOM_NO_OFFSET;
         for (uint32_t i=0;i<pages;++i) {
-            const uint32_t byte=native_text_page_offset(&next,i);
+            const uint32_t byte=native_text_page_offset(&next,i,uniform);
             if (!seal_page_byte(&next,i,byte,len,&previous)) goto reject;
             if (last || byte<=offset) selected=i;
         }
@@ -1106,6 +1204,7 @@ bool book_layout_build_plain(const char *text,size_t len,EpdRect rect,int px,siz
     // Release the active page only after native admission; empty chapters keep the existing static page at byte zero.
     if (!pages) re_chapter_reset(&next);
     publish_native_chapter(&next,&view,&style.fonts,text,len,rect,px,pages,selected);
+    s_native_txt=txt!=NULL;
     if (!pages) { s_empty_offset=0; s_pages=&s_empty_offset; s_count=1; }
     if (page) *page=selected;
     return true;
@@ -3451,6 +3550,13 @@ static const native_part_t *bind_position(re_xpointer_t *p,const re_xpointer_t *
     }
     if (saved->flags&RE_XP_HYBRID_KF8) return NULL;
     *p=*saved;
+    // TXT 原文恒等；统一排版的题头会改变叶路径，优先用同段原 UTF-8 字节重绑。
+    // TXT bytes are invariant. Heading nodes can change paths, so rebind within the same fragment by UTF-8 byte.
+    if (s_native_txt && !saved->flags && saved->text_off_hint!=RE_XP_NO_HINT) {
+        if (!re_xpointer_valid(saved) || saved->text_off_hint>s_len ||
+            !re_xpointer_from_text(re_chapter_dom(&s_native[0].chapter),fragment,saved->text_off_hint,p) ||
+            p->text_off_hint!=saved->text_off_hint) return NULL;
+    }
     return &s_native[0];
 }
 static bool identify_position(re_xpointer_t *p) {

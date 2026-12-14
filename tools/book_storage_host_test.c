@@ -156,6 +156,16 @@ int main(void){
         uint32_t rev_before = book_progress_revision();
         assert(book_progress_set_last_path(flash)==ESP_OK);
         assert(commits==commits_before && book_progress_revision()==rev_before);
+        // v2 原位复开无需写入；改变任一书位字段时必须走正常写入和故障处理。
+        // Reopen an identical v2 record without writing. Changes to any field must take the normal failure path.
+        seq_failure=ESP_FAIL;
+        assert(!book_progress_save_reopen(flash,&p));
+        assert(commits==commits_before && book_progress_revision()==rev_before);
+        book_progress_t changes[5]={p,p,p,p,p};
+        ++changes[0].file_size; ++changes[1].chapter; ++changes[2].byte_off; ++changes[3].px; ++changes[4].pct;
+        for (unsigned i=0;i<5;++i) assert(book_progress_save_reopen(flash,&changes[i])==ESP_FAIL);
+        assert(book_progress_load(flash,p.file_size,&q) && q.last_open_s==sequence && q.byte_off==p.byte_off);
+        seq_failure=0;
     }
     assert(book_progress_forget(sd)==ESP_OK);assert(!book_progress_load(sd,p.file_size,&q));
     assert(book_progress_load(flash,p.file_size,&q)&&!strcmp(last,flash));
@@ -294,6 +304,22 @@ int main(void){
     structural.position.fragment++;
     structural.position.text_off_hint=17299;
     assert(book_progress_save(sd,&structural)==ESP_OK&&book_progress_load(sd,p.file_size,&q)&&q.byte_off==p.byte_off);
+    // 复开须同时核对路径、序号及完整位置；命中不写桶、不占序号，跨书及结构变化仍照常发布。
+    // Reopen matches path, sequence and full position. An exact hit skips publication; switching books or anchors must publish.
+    assert(!book_progress_set_last_path(sd));
+    unsigned saved_sequence=sequence, saved_revision=book_progress_revision();
+    int saved_commits=commits; unsigned saved_renames=renames;
+    assert(!book_progress_save_reopen(sd,&structural));
+    assert(sequence==saved_sequence && book_progress_revision()==saved_revision && commits==saved_commits && renames==saved_renames);
+    assert(!book_progress_set_last_path(flash) && !book_progress_save_reopen(sd,&structural) && sequence==++saved_sequence);
+    assert(!book_progress_set_last_path(sd) && !book_progress_save(flash,&p) && sequence==++saved_sequence);
+    assert(!book_progress_save_reopen(sd,&structural) && sequence==++saved_sequence);
+    book_progress_t shifted=structural; shifted.position.text_off_hint++;
+    assert(!book_progress_save_reopen(sd,&shifted) && sequence==++saved_sequence);
+    seq_failure=ESP_FAIL;
+    assert(book_progress_save_reopen(sd,&structural)==ESP_FAIL && sequence==saved_sequence);
+    seq_failure=0;
+    assert(!book_progress_save_reopen(sd,&structural) && sequence==++saved_sequence);
     const char *longer="/sdcard/books/目录/renamed-with-a-longer-owner.epub";
     assert(!book_progress_move_path(sd,longer)&&!book_progress_sync_read(longer,p.file_size,&q));
     assert(q.has_position&&q.byte_off==p.byte_off&&!memcmp(&q.position,&structural.position,sizeof(q.position)));

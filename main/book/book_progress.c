@@ -355,7 +355,18 @@ esp_err_t book_progress_move_path(const char* old, const char* next) {
     if (e == ESP_ERR_NVS_NOT_FOUND) e = ESP_OK;
     return e == ESP_OK ? book_progress_forget(old) : e;
 }
-static esp_err_t save_guarded(const char* path, const book_progress_t* progress, bool reading) {
+typedef enum { SAVE_READING, SAVE_REOPEN, SAVE_IMPORT } save_mode_t;
+
+// 只复用已经是最近一本的完整 FAT 记录；不信任调用方的序号，也不将旧键回退当作已迁移。
+// Reuse only the newest complete FAT record. Never trust the caller's sequence or treat a legacy fallback as migrated.
+static bool matches_latest(nvs_handle_t h, const char *path, const uint8_t *expected, size_t row) {
+    uint8_t raw[RECORD_CAP];
+    size_t len = PATH_CAP;
+    if (nvs_get_str(h, "last", (char *)raw, &len) != ESP_OK || strcmp((char *)raw, path)) return false;
+    return progress_store_get(path, raw, &len) == ESP_OK && len == row && !memcmp(raw, expected, row);
+}
+
+static esp_err_t save_guarded(const char* path, const book_progress_t* progress, save_mode_t mode) {
     if (!path_valid(path) || progress == NULL || progress->px < BOOK_READER_PX_MIN ||
         progress->px > BOOK_READER_PX_MAX || progress->pct > 100)
         return ESP_ERR_INVALID_ARG;
@@ -385,7 +396,7 @@ static esp_err_t save_guarded(const char* path, const book_progress_t* progress,
     bool had;
     err = owners(h, key, path, &had);
     uint32_t sequence = 0;
-    if (!reading && err == ESP_OK) {
+    if (mode == SAVE_IMPORT && err == ESP_OK) {
         uint8_t raw[RECORD_CAP]; size_t len;
         err = read_owned(h, path, raw, &len);
         if (err == ESP_ERR_NOT_FOUND) err = ESP_OK;
@@ -407,6 +418,13 @@ static esp_err_t save_guarded(const char* path, const book_progress_t* progress,
         err = nvs_get_u32(h, "seq", &sequence);
         if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
         if (err == ESP_OK && sequence == UINT32_MAX) err = ESP_ERR_INVALID_STATE;
+        if (err == ESP_OK && mode == SAVE_REOPEN && sequence && !had) {
+            put32(data + 16, sequence);
+            if (matches_latest(h, path, data, row)) {
+                nvs_close(h);
+                return ESP_OK;
+            }
+        }
         if (err == ESP_OK) err = nvs_set_u32(h, "seq", ++sequence);
         if (err == ESP_OK) err = nvs_commit(h);
     }
@@ -417,17 +435,24 @@ static esp_err_t save_guarded(const char* path, const book_progress_t* progress,
     book_progress_notify_changed();
     return warn_error(err);
 }
-esp_err_t book_progress_save(const char* path, const book_progress_t* progress) {
+static esp_err_t save_local(const char* path, const book_progress_t* progress, save_mode_t mode) {
     if (book_file_path_is_highlight_export(path)) return ESP_OK;
     if (!epd_flash_begin()) return ESP_ERR_INVALID_STATE;
-    esp_err_t e=save_guarded(path, progress, true);
+    esp_err_t e=save_guarded(path, progress, mode);
     epd_flash_end(); return e;
 }
 
+esp_err_t book_progress_save(const char* path, const book_progress_t* progress) {
+    return save_local(path, progress, SAVE_READING);
+}
+
+esp_err_t book_progress_save_reopen(const char* path, const book_progress_t* progress) {
+    return save_local(path, progress, SAVE_REOPEN);
+}
 
 esp_err_t book_progress_import(const char *path,const book_progress_t *p) {
     if (!epd_flash_begin()) return ESP_ERR_INVALID_STATE;
-    esp_err_t e=save_guarded(path,p,false); epd_flash_end(); return e;
+    esp_err_t e=save_guarded(path,p,SAVE_IMPORT); epd_flash_end(); return e;
 }
 
 static esp_err_t clear_guarded(const char* path) {
