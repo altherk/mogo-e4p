@@ -6,9 +6,9 @@
  * English: Built-in Home component library, weather city picker and two-tier multi-pack header theme pages using the shared keyboard, never external providers directly.
  *
  * 冻结：render() 必须纯绘制，绝不在绘制中访问 TF 卡、网络或动态分配；主题目录/包视图快照仅在 enter/gesture/tick/back 中刷新。
- * 正文字号跟随系统字号并上限钳位至 130%，内容超屏时在固定页眉与双胶囊底栏之间平滑纵向滚动；主题联网期间启用 bulk I/O 扫描余量，离页或完成后恢复。
+ * 用户2026-12-14修订：首页组件主页、主题背景总览与主题系列详情均采用左右滑动翻页（取消上下滚动）：主页分为「区域布局」「外观与样式」双标签页并循环切换，主题列表与画廊/24节气固定顶部预览或控制卡、下半区左右翻页；正文字号跟随系统字号并上限钳位至 130%；主题联网期间启用 bulk I/O 扫描余量，离页或完成后恢复。
  * Frozen: render() must stay pure painting with zero TF, network or heap allocation; theme catalog/pack snapshots refresh only in enter/gesture/tick/back.
- * Typography follows system font scale clamped to 130%, overflowing smoothly inside the fixed header/footer scroll viewport; theme network jobs enable bulk-IO scan margin and restore it on exit or completion.
+ * User revision 2026-12-14: Home Components, Theme Overview and Theme Pack Detail all use horizontal pagination instead of vertical scrolling: Home splits into cyclic Layout/Appearance tabs, while Theme Overview and Pack Detail keep fixed preview/control headers with horizontally paged grids/lists; typography follows system font scale clamped to 130%; theme network jobs enable bulk-IO scan margin and restore it on exit or completion.
  */
 #include "../ui/ui_locale.h"
 #include "app.h"
@@ -50,24 +50,37 @@ typedef enum {
     COMP_PAGE_THEME_PACK,     ///< 主题系列详情（节气 4×6 或通用画廊） / Theme pack detail (4x6 solar or gallery)
 } comp_page_t;
 
+typedef enum {
+    COMP_HOME_TAB_LAYOUT = 0,     ///< 区域布局 / Region layout
+    COMP_HOME_TAB_APPEARANCE = 1, ///< 外观与样式 / Appearance & styles
+    COMP_HOME_TAB_COUNT = 2,
+} comp_home_tab_t;
+
 enum {
-    COMP_VIEW_TOP = 160,
+    COMP_VIEW_TOP = 152,
     COMP_VIEW_BOTTOM = UI_NAV_TOP,
-    COMP_VIEW_HEIGHT = COMP_VIEW_BOTTOM - COMP_VIEW_TOP,
-    COMP_SCROLL_STEP = 400,
-    COMP_DRAG_MIN_PX = 48,
+    COMP_SEG_X = 36,
+    COMP_SEG_Y = 152,
+    COMP_SEG_W = 612,
+    COMP_SEG_H = 60,
+    COMP_DOT_Y = 1084,
+    COMP_THEME_LIST_PER_PAGE = 3,
+    COMP_THEME_SOLAR_PER_PAGE = 12,
+    COMP_THEME_GALLERY_PER_PAGE = 6,
     COMP_FONT_SCALE_MIN = 100,
     COMP_FONT_SCALE_MAX = 130,
 };
 
 static comp_page_t s_page;
+static comp_home_tab_t s_home_tab;
+static unsigned s_theme_list_page;
+static unsigned s_theme_pack_page;
 static bool s_requested_city;
 static unsigned s_requested_slot;
 static unsigned s_editing_slot;
 static bool s_theme_clear_confirm;
 static theme_bg_mode_t s_theme_last_on_mode;
 static char s_theme_pack_code[THEME_BG_CODE_MAX];
-static int s_scroll;
 static bool s_bulk_io_active;
 typedef enum {
     THEME_PENDING_NONE = 0,
@@ -157,15 +170,6 @@ static void fitted(uint8_t *fb, int x, int y, int px, const char *value, int wid
     fitted_align(fb, x, y, px, value, width, EPD_DRAW_ALIGN_LEFT, false);
 }
 
-static EpdRect shift_rect(EpdRect r, int dy) {
-    r.y -= dy;
-    return r;
-}
-
-static bool rect_visible(EpdRect r) {
-    return r.y + r.height > COMP_VIEW_TOP && r.y < COMP_VIEW_BOTTOM;
-}
-
 static void draw_stroke_rect(uint8_t *fb, EpdRect rect, int radius, int thickness, uint8_t color) {
     for (int i = 0; i < thickness; ++i) {
         EpdRect r = ui_inset_rect(rect, i);
@@ -210,18 +214,65 @@ static void draw_pill_tag(uint8_t *fb, int x, int cy, int h, int px, const char 
     if (out_w) *out_w = w;
 }
 
-static void draw_scrollbar(uint8_t *fb, int scroll, int max_scroll) {
-    if (max_scroll <= 0) return;
-    const int track_x = 668;
-    const int track_y = COMP_VIEW_TOP + 10;
-    const int track_h = COMP_VIEW_HEIGHT - 20;
-    const int total_h = COMP_VIEW_HEIGHT + max_scroll;
-    int thumb_h = (track_h * COMP_VIEW_HEIGHT) / total_h;
-    if (thumb_h < 56) thumb_h = 56;
-    if (thumb_h > track_h) thumb_h = track_h;
-    int thumb_y = track_y + ((track_h - thumb_h) * scroll) / max_scroll;
-    ui_fill_round_rect_raw(fb, (EpdRect){track_x, track_y, 6, track_h}, 3, 0xe0);
-    ui_fill_round_rect_raw(fb, (EpdRect){track_x, thumb_y, 6, thumb_h}, 3, 0x60);
+static EpdRect pager_prev_rect(void) { return (EpdRect){36, 1044, 112, 56}; }
+static EpdRect pager_next_rect(void) { return (EpdRect){536, 1044, 112, 56}; }
+
+static void draw_home_segmented_bar(uint8_t *fb, comp_home_tab_t active_tab) {
+    static const char *const k_tabs[COMP_HOME_TAB_COUNT] = {"区域布局", "外观与样式"};
+    const EpdRect track = {COMP_SEG_X, COMP_SEG_Y, COMP_SEG_W, COMP_SEG_H};
+    ui_fill_round_rect_raw(fb, track, 20, 0xCC);
+    ui_draw_round_rect_raw(fb, track, 20, 0x90);
+    int px = comp_px_cap(23, 29);
+    for (int i = 0; i < COMP_HOME_TAB_COUNT; ++i) {
+        int fit = ui_text_fit_px(px, 276, 42, k_tabs[i]);
+        if (fit > 0 && fit < px) px = fit;
+    }
+    for (int i = 0; i < COMP_HOME_TAB_COUNT; ++i) {
+        const EpdRect seg = {COMP_SEG_X + 5 + i * 302, COMP_SEG_Y + 5, 300, COMP_SEG_H - 10};
+        const bool active = (int)active_tab == i;
+        if (active) {
+            ui_fill_round_rect_raw(fb, seg, 15, UI_GRAY_WHITE);
+            ui_draw_round_rect_raw(fb, seg, 15, 0x20);
+            ui_draw_round_rect_raw(fb, ui_inset_rect(seg, 1), 14, 0x40);
+            ui_text_title_bold_vc(fb, seg.x + seg.width / 2, seg.y + seg.height / 2, px, k_tabs[i],
+                                  NULL, EPD_DRAW_ALIGN_CENTER);
+        } else {
+            ui_text_title_ink_vc(fb, seg.x + seg.width / 2, seg.y + seg.height / 2, px, k_tabs[i],
+                                 NULL, EPD_DRAW_ALIGN_CENTER, 0, 0x0C);
+        }
+    }
+}
+
+static void draw_home_page_dots(uint8_t *fb, comp_home_tab_t active_tab) {
+    const int active_w = 34, dot_w = 10, gap = 12, h = 10;
+    const int total_w = active_w + (COMP_HOME_TAB_COUNT - 1) * dot_w + (COMP_HOME_TAB_COUNT - 1) * gap;
+    int x = (684 - total_w) / 2;
+    for (int i = 0; i < COMP_HOME_TAB_COUNT; ++i) {
+        const int w = (int)active_tab == i ? active_w : dot_w;
+        ui_fill_round_rect_raw(fb, (EpdRect){x, COMP_DOT_Y, w, h}, h / 2,
+                               (int)active_tab == i ? UI_GRAY_BLACK : 0xB0);
+        x += w + gap;
+    }
+}
+
+static void draw_pager_bar(uint8_t *fb, unsigned page, unsigned total_pages, const char *prefix) {
+    if (total_pages <= 1u) return;
+    EpdRect prev = pager_prev_rect();
+    EpdRect next = pager_next_rect();
+    bool has_prev = page > 0u;
+    bool has_next = page + 1u < total_pages;
+    int cy = prev.y + prev.height / 2;
+    draw_stroke_rect(fb, prev, 14, has_prev ? 2 : 1, has_prev ? 0x40 : 0xc0);
+    ui_draw_icon(fb, prev.x + prev.width / 2, cy, 24, UI_ICON_CHEVRON_LEFT, has_prev ? UI_GRAY_BLACK : 0xb0);
+    draw_stroke_rect(fb, next, 14, has_next ? 2 : 1, has_next ? 0x40 : 0xc0);
+    ui_draw_icon(fb, next.x + next.width / 2, cy, 24, UI_ICON_CHEVRON_RIGHT, has_next ? UI_GRAY_BLACK : 0xb0);
+    char label[64];
+    if (prefix && prefix[0]) {
+        snprintf(label, sizeof(label), "%s · %u / %u", ui_tr(prefix), page + 1u, total_pages);
+    } else {
+        snprintf(label, sizeof(label), "%u / %u", page + 1u, total_pages);
+    }
+    fitted_align(fb, 342, cy, comp_px_cap(21, 27), label, 360, EPD_DRAW_ALIGN_CENTER, false);
 }
 
 static void draw_landscape_icon(uint8_t *fb, int cx, int cy) {
@@ -321,107 +372,76 @@ static void system_nav(uint8_t *fb) {
     ui_text_fixed_vc(fb, h_start + icon_px + 10, cy, nav_px, home_label, EPD_DRAW_ALIGN_LEFT, false);
 }
 
-/* ---- 动态文档坐标（绘制与命中共用） / Dynamic Document Coordinates ---- */
+/* ---- 固定分页坐标（绘制与命中共用，适配 100%-130% 字号） / Paginated Layout Coordinates ---- */
 
-static int home_slot_card_h(void) { return comp_scaled(96); }
-static int home_swap_h(void) { return comp_scaled(50); }
-static int home_hero_h(void) { return 20 + home_slot_card_h() * 2 + 14 + 14 + home_swap_h() + 20; }
+static EpdRect home_seg_tab_rect(unsigned index) {
+    return (EpdRect){COMP_SEG_X + 5 + (int)index * 302, COMP_SEG_Y + 5, 300, COMP_SEG_H - 10};
+}
 
-static EpdRect home_hero_rect(void) { return (EpdRect){36, 168, 612, home_hero_h()}; }
+static EpdRect home_hero_rect(void) { return (EpdRect){36, 226, 612, 292}; }
 
 static EpdRect mini_slot_rect(unsigned slot) {
     EpdRect hero = home_hero_rect();
-    int phone_y = hero.y + 20;
-    int phone_h = hero.height - 40;
-    int top_y = phone_y + 38;
-    int avail = phone_h - 38 - 28;
-    int slot_h = (avail - 10) / 2;
-    if (slot_h < 68) slot_h = 68;
+    int phone_y = hero.y + 16;
+    int phone_h = hero.height - 32;
+    int top_y = phone_y + 34;
+    int avail = phone_h - 34 - 24;
+    int slot_h = (avail - 8) / 2;
     return slot == APP_HOME_SLOT_TOP
         ? (EpdRect){66, top_y, 168, slot_h}
-        : (EpdRect){66, top_y + slot_h + 10, 168, slot_h};
+        : (EpdRect){66, top_y + slot_h + 8, 168, slot_h};
 }
 
 static EpdRect slot_card_rect(unsigned slot) {
     EpdRect hero = home_hero_rect();
-    int h = home_slot_card_h();
     return slot == APP_HOME_SLOT_TOP
-        ? (EpdRect){262, hero.y + 20, 366, h}
-        : (EpdRect){262, hero.y + 20 + h + 14, 366, h};
+        ? (EpdRect){262, hero.y + 16, 366, 94}
+        : (EpdRect){262, hero.y + 16 + 94 + 12, 366, 94};
 }
 
 static EpdRect swap_slots_button(void) {
     EpdRect bot = slot_card_rect(APP_HOME_SLOT_BOTTOM);
-    return (EpdRect){262, bot.y + bot.height + 14, 366, home_swap_h()};
+    return (EpdRect){262, bot.y + bot.height + 12, 366, 48};
 }
 
-static int home_sec2_title_y(void) {
-    EpdRect hero = home_hero_rect();
-    return hero.y + hero.height + 24 + comp_px(24) / 2;
-}
-
-static int home_widget_grid_top(void) {
-    return home_sec2_title_y() + comp_px(24) / 2 + 16;
-}
-
-static int home_widget_card_h(void) { return comp_scaled(102); }
-static int home_empty_card_h(void) { return comp_scaled(70); }
+static int home_sec2_title_y(void) { return 548; }
+static int home_widget_grid_top(void) { return 574; }
 
 static EpdRect widget_card_rect(unsigned choice_index) {
     int top = home_widget_grid_top();
-    int h = home_widget_card_h();
-    if (choice_index >= 4u) return (EpdRect){36, top + (h + 14) * 2, 612, home_empty_card_h()};
+    const int h = 104;
+    if (choice_index >= 4u) return (EpdRect){36, top + (h + 14) * 2, 612, 72};
     return (EpdRect){36 + (int)(choice_index % 2u) * 314, top + (int)(choice_index / 2u) * (h + 14), 298, h};
 }
 
-static int home_sec3_title_y(void) {
-    EpdRect empty = widget_card_rect(4u);
-    return empty.y + empty.height + 24 + comp_px(24) / 2;
-}
-
-static int home_group_top(void) {
-    return home_sec3_title_y() + comp_px(24) / 2 + 16;
-}
-
-static int home_group_row_h(void) { return comp_scaled(92); }
+static int home_sec3_title_y(void) { return 244; }
+static int home_group_top(void) { return 272; }
+static int home_group_row_h(void) { return 108; }
 static EpdRect theme_bg_row(void) { return (EpdRect){36, home_group_top(), 612, home_group_row_h()}; }
 static EpdRect weather_settings_row(void) { return (EpdRect){36, home_group_top() + home_group_row_h(), 612, home_group_row_h()}; }
 static EpdRect streak_toggle_row(void) { return (EpdRect){36, home_group_top() + home_group_row_h() * 2, 612, home_group_row_h()}; }
 static EpdRect stats_style_row(void) { return (EpdRect){36, home_group_top() + home_group_row_h() * 3, 612, home_group_row_h()}; }
+static EpdRect reading_style_row(void) { return (EpdRect){36, home_group_top() + home_group_row_h() * 4, 612, home_group_row_h()}; }
 
-static int home_content_bottom(void) {
-    EpdRect last = stats_style_row();
-    return last.y + last.height + (s_notice[0] ? comp_px(20) + 32 : 28);
-}
-
-// 主题背景总览文档坐标 / Theme Overview document coordinates.
+// 主题背景总览分页坐标 / Theme Overview paginated coordinates.
 static EpdRect theme_master_toggle_rect(void) { return (EpdRect){440, 82, 208, 60}; }
-
-static int theme_hero_h(void) {
-    return 14 + 172 + comp_scaled(96);
-}
-
-static EpdRect theme_hero_rect(void) { return (EpdRect){36, 168, 612, theme_hero_h()}; }
+static EpdRect theme_hero_rect(void) { return (EpdRect){36, 162, 612, 266}; }
 
 static EpdRect theme_hero_manage_button(void) {
     EpdRect hero = theme_hero_rect();
     int bw = comp_scaled(126);
     if (bw > 152) bw = 152;
-    int bh = comp_scaled(48);
-    int meta_top = hero.y + 14 + 172;
-    int meta_h = hero.height - (14 + 172);
+    int bh = 48;
+    int meta_top = hero.y + 14 + 164;
+    int meta_h = hero.height - (14 + 164);
     return (EpdRect){hero.x + hero.width - 18 - bw, meta_top + (meta_h - bh) / 2, bw, bh};
 }
 
-static int theme_list_sec_cy(void) {
-    EpdRect hero = theme_hero_rect();
-    return hero.y + hero.height + 26 + comp_px(24) / 2;
-}
+static int theme_list_sec_cy(void) { return 456; }
 
 static EpdRect theme_sync_catalog_button(void) {
     int cy = theme_list_sec_cy();
-    int h = comp_px(21) + 22;
-    return (EpdRect){448, cy - h / 2, 200, h};
+    return (EpdRect){448, cy - 24, 200, 48};
 }
 
 static const char *theme_list_notice_text(void) {
@@ -430,51 +450,38 @@ static const char *theme_list_notice_text(void) {
     return "";
 }
 
-static int theme_list_cards_top(void) {
-    int base = theme_list_sec_cy() + comp_px(24) / 2 + 18;
-    if (theme_list_notice_text()[0]) base += comp_px(19) + 18;
-    return base;
+static EpdRect theme_pack_card_rect(unsigned slot_on_page) {
+    return (EpdRect){36, 514 + (int)slot_on_page * 172, 612, 158};
 }
 
-static int theme_pack_card_h(void) { return comp_scaled(168); }
-
-static EpdRect theme_pack_card_rect(unsigned index) {
-    int top = theme_list_cards_top();
-    int h = theme_pack_card_h();
-    return (EpdRect){36, top + (int)index * (h + 16), 612, h};
+static unsigned theme_list_page_count(void) {
+    return s_cat_view.count ? (s_cat_view.count + COMP_THEME_LIST_PER_PAGE - 1u) / COMP_THEME_LIST_PER_PAGE : 1u;
 }
 
-static int theme_list_content_bottom(void) {
-    int top = theme_list_cards_top();
-    int h = theme_pack_card_h();
-    int after = top + (int)s_cat_view.count * (h + 16);
-    return after + comp_px(18) + 42;
-}
-
-// 主题系列详情文档坐标 / Theme Pack Detail document coordinates.
+// 主题系列详情分页坐标 / Theme Pack Detail paginated coordinates.
 static bool theme_pack_is_solar_grid(void) {
     return strcmp(s_pack_view.code, THEME_BG_DEFAULT_PACK) == 0 &&
            s_pack_view.item_count == THEME_BG_TERM_COUNT;
 }
 
-static EpdRect theme_pack_back_rect(void) { return (EpdRect){20, 78, 430, 68}; }
-
-static int theme_pack_ctrl_h(void) {
-    return 16 + comp_scaled(56) + 14 + comp_scaled(58) + 16 + comp_px(19) + 20;
+static unsigned theme_pack_page_count(void) {
+    if (theme_pack_is_solar_grid()) return 2u;
+    return s_pack_view.item_count
+        ? (s_pack_view.item_count + COMP_THEME_GALLERY_PER_PAGE - 1u) / COMP_THEME_GALLERY_PER_PAGE
+        : 1u;
 }
 
-static EpdRect theme_pack_ctrl_rect(void) { return (EpdRect){36, 166, 612, theme_pack_ctrl_h()}; }
+static EpdRect theme_pack_back_rect(void) { return (EpdRect){20, 78, 430, 68}; }
+static EpdRect theme_pack_ctrl_rect(void) { return (EpdRect){36, 160, 612, 198}; }
 
 static EpdRect theme_pack_mode_tab(unsigned index) {
     EpdRect ctrl = theme_pack_ctrl_rect();
-    int seg_h = comp_scaled(56);
-    return (EpdRect){58 + (int)index * 284, ctrl.y + 20, 284, seg_h - 8};
+    return (EpdRect){58 + (int)index * 284, ctrl.y + 18, 284, 44};
 }
 
 static EpdRect theme_pack_sync_button(void) {
     EpdRect ctrl = theme_pack_ctrl_rect();
-    int y = ctrl.y + 16 + comp_scaled(56) + 14;
-    return (EpdRect){54, y, 400, comp_scaled(58)};
+    return (EpdRect){54, ctrl.y + 80, 400, 54};
 }
 
 static EpdRect theme_pack_clear_button(void) {
@@ -482,52 +489,23 @@ static EpdRect theme_pack_clear_button(void) {
     return (EpdRect){468, sync.y, 162, sync.height};
 }
 
-static int theme_pack_grid_top(void) {
-    EpdRect ctrl = theme_pack_ctrl_rect();
-    return ctrl.y + ctrl.height + 18;
-}
+static int theme_pack_grid_top(void) { return 374; }
 
-static int theme_term_cell_h(void) { return comp_scaled(114); }
-
-static EpdRect theme_bg_term_cell(unsigned index) {
+static EpdRect theme_bg_term_cell(unsigned local_index) {
     int top = theme_pack_grid_top();
-    int h = theme_term_cell_h();
-    return (EpdRect){36 + (int)(index % 4u) * 156, top + (int)(index / 4u) * (h + 12), 144, h};
+    return (EpdRect){36 + (int)(local_index % 4u) * 156, top + (int)(local_index / 4u) * 180, 144, 166};
 }
 
-static int theme_gallery_cell_h(void) { return comp_scaled(156); }
-
-static EpdRect theme_pack_gallery_cell(unsigned index) {
+static EpdRect theme_pack_gallery_cell(unsigned local_index) {
     int top = theme_pack_grid_top();
-    int h = theme_gallery_cell_h();
-    return (EpdRect){36 + (int)(index % 2u) * 314, top + (int)(index / 2u) * (h + 14), 298, h};
+    return (EpdRect){36 + (int)(local_index % 2u) * 314, top + (int)(local_index / 2u) * 192, 298, 178};
 }
 
-static int theme_pack_content_bottom(void) {
-    if (theme_pack_is_solar_grid()) {
-        EpdRect last = theme_bg_term_cell(THEME_BG_TERM_COUNT - 1u);
-        return last.y + last.height + comp_px(18) + 42;
-    }
-    if (s_pack_view.item_count == 0) {
-        return theme_pack_grid_top() + 240 + 24;
-    }
-    EpdRect last = theme_pack_gallery_cell(s_pack_view.item_count - 1u);
-    return last.y + last.height + 32;
-}
-
-static int current_max_scroll(void) {
-    int bottom = COMP_VIEW_BOTTOM;
-    if (s_page == COMP_PAGE_HOME) bottom = home_content_bottom();
-    else if (s_page == COMP_PAGE_THEME_LIST) bottom = theme_list_content_bottom();
-    else if (s_page == COMP_PAGE_THEME_PACK) bottom = theme_pack_content_bottom();
-    int max_s = bottom - COMP_VIEW_BOTTOM;
-    return max_s > 0 ? max_s : 0;
-}
-
-static void clamp_scroll(void) {
-    int max_s = current_max_scroll();
-    if (s_scroll < 0) s_scroll = 0;
-    if (s_scroll > max_s) s_scroll = max_s;
+static void clamp_pages(void) {
+    unsigned list_pages = theme_list_page_count();
+    if (s_theme_list_page >= list_pages) s_theme_list_page = list_pages - 1u;
+    unsigned pack_pages = theme_pack_page_count();
+    if (s_theme_pack_page >= pack_pages) s_theme_pack_page = pack_pages - 1u;
 }
 
 static EpdRect city_result_row(unsigned index) { return (EpdRect){36, 350 + (int)index * 84, 612, 84}; }
@@ -580,17 +558,25 @@ static void refresh_theme_views(void) {
             (void)theme_bg_get_pack_view(s_theme_pack_code, &s_pack_view);
         }
     }
-    clamp_scroll();
+    clamp_pages();
 }
 
 static void open_theme_pack(const char *pack_code) {
     snprintf(s_theme_pack_code, sizeof(s_theme_pack_code), "%s",
              (pack_code && pack_code[0]) ? pack_code : theme_bg_active_pack_code());
-    s_scroll = 0;
+    s_theme_pack_page = 0;
     s_theme_clear_confirm = false;
     s_notice[0] = 0;
     s_page = COMP_PAGE_THEME_PACK;
     refresh_theme_views();
+    if (s_pack_view.active_index >= 0) {
+        if (theme_pack_is_solar_grid()) {
+            s_theme_pack_page = (unsigned)s_pack_view.active_index / COMP_THEME_SOLAR_PER_PAGE;
+        } else {
+            s_theme_pack_page = (unsigned)s_pack_view.active_index / COMP_THEME_GALLERY_PER_PAGE;
+        }
+        clamp_pages();
+    }
 }
 
 static const char *theme_pack_pick_fixed_key(void) {
@@ -642,7 +628,6 @@ static void theme_bg_summary_text(char *out, size_t cap) {
 
 static void city_begin(void) {
     s_page = COMP_PAGE_CITY;
-    s_scroll = 0;
     s_notice[0] = 0;
     s_query[0] = 0;
     app_weather_clear_search();
@@ -687,7 +672,9 @@ static void enter(app_ctx_t *ctx) {
     s_theme_last_on_mode = theme_bg_mode() == THEME_BG_MODE_FIXED ? THEME_BG_MODE_FIXED : THEME_BG_MODE_AUTO;
     s_theme_clear_confirm = false;
     s_pending_job = THEME_PENDING_NONE;
-    s_scroll = 0;
+    s_home_tab = COMP_HOME_TAB_LAYOUT;
+    s_theme_list_page = 0;
+    s_theme_pack_page = 0;
     s_theme_pack_code[0] = 0;
     s_page = COMP_PAGE_HOME;
     theme_bg_refresh_local();
@@ -719,127 +706,118 @@ static void leave(app_ctx_t *ctx) {
     ui_header_bg_sync();
 }
 
-/* ---- 视图 1：首页组件（可纵向滚动） / View 1: Home Components (Scrollable) ---- */
+/* ---- 视图 1：首页组件（双标签页左右切换） / View 1: Home Components (2 Horizontal Tabs) ---- */
 
 static void render_home_header(uint8_t *fb) {
-    ui_fill_rect_fast((EpdRect){0, 0, 684, COMP_VIEW_TOP - 2}, UI_GRAY_WHITE, fb);
     ui_nav_status(fb);
     ui_text(fb, 36, 86, 48, "首页组件", EPD_DRAW_ALIGN_LEFT, false);
     fitted_align(fb, 648, 114, comp_px_cap(19, 26), "首页版式与外观", 240, EPD_DRAW_ALIGN_RIGHT, false);
-    if (s_scroll > 0) ui_fill_rect_fast((EpdRect){36, COMP_VIEW_TOP - 2, 612, 1}, 0xd0, fb);
+    draw_home_segmented_bar(fb, s_home_tab);
 }
 
-static void render_home_components(uint8_t *fb, const app_weather_view_t *v) {
-    clamp_scroll();
-    int dy = s_scroll;
-
+static void render_home_layout_tab(uint8_t *fb) {
     // 卡片 1：可点击首页缩微预览 + 上下槽位切换器 / Card 1: interactive mini Home wireframe & slot switcher.
-    EpdRect hero = shift_rect(home_hero_rect(), dy);
-    if (rect_visible(hero)) {
-        draw_stroke_rect(fb, hero, 22, 2, 0x80);
+    EpdRect hero = home_hero_rect();
+    draw_stroke_rect(fb, hero, 22, 2, 0x80);
 
-        EpdRect phone = {58, hero.y + 20, 184, hero.height - 40};
-        draw_stroke_rect(fb, phone, 16, 2, 0x70);
-        for (int i = 0; i < 4; ++i) {
-            int bh = 8 + (i % 3) * 4;
-            ui_fill_rect_fast((EpdRect){70 + i * 7, phone.y + 30 - bh, 5, bh}, (i == 3) ? UI_GRAY_BLACK : 0x70, fb);
-        }
-        epd_draw_circle(224, phone.y + 20, 8, 0x70, fb);
-
-        int mini_tag_px = comp_px_cap(14, 19);
-        int mini_name_px = comp_px_cap(19, 25);
-        for (unsigned slot = 0; slot < APP_HOME_SLOT_COUNT; ++slot) {
-            EpdRect m = shift_rect(mini_slot_rect(slot), dy);
-            bool editing = s_editing_slot == slot;
-            if (editing) draw_stroke_rect(fb, m, 12, 3, UI_GRAY_BLACK);
-            else draw_stroke_rect(fb, m, 12, 1, 0x90);
-            int bh = mini_tag_px + 8;
-            EpdRect badge = {m.x + 8, m.y + 8, bh + 8, bh};
-            ui_fill_round_rect_raw(fb, badge, 6, editing ? UI_GRAY_BLACK : 0xe0);
-            ui_text_fixed_vc(fb, badge.x + badge.width / 2, badge.y + badge.height / 2, mini_tag_px,
-                             slot == APP_HOME_SLOT_TOP ? "上" : "下", EPD_DRAW_ALIGN_CENTER, editing);
-            fitted_align(fb, m.x + m.width / 2, m.y + m.height / 2 + 8, mini_name_px,
-                         widget_name(app_home_component_at(slot)), m.width - 14, EPD_DRAW_ALIGN_CENTER, false);
-            if (editing) {
-                ui_fill_rect_fast((EpdRect){m.x + 12, m.y + m.height - 13, 18, 5}, 0x50, fb);
-                ui_fill_rect_fast((EpdRect){m.x + 36, m.y + m.height - 11, m.width - 48, 2}, 0x70, fb);
-            }
-        }
-        ui_fill_rect_fast((EpdRect){66, phone.y + phone.height - 22, 168, 1}, 0xb0, fb);
-        for (int i = 0; i < 4; ++i) {
-            epd_fill_circle(84 + i * 44, phone.y + phone.height - 11, 4, (i == 0) ? UI_GRAY_BLACK : 0x90, fb);
-        }
-
-        int slot_lbl_px = comp_px_cap(20, 28);
-        int slot_val_px = comp_px_cap(26, 35);
-        int pill_px = comp_px_cap(16, 22);
-        int switch_px = comp_px_cap(18, 24);
-        for (unsigned slot = 0; slot < APP_HOME_SLOT_COUNT; ++slot) {
-            EpdRect card = shift_rect(slot_card_rect(slot), dy);
-            bool editing = s_editing_slot == slot;
-            app_home_widget_t cur = app_home_component_at(slot);
-            if (editing) draw_stroke_rect(fb, card, 16, 3, UI_GRAY_BLACK);
-            else draw_stroke_rect(fb, card, 16, 2, 0x90);
-            int top_cy = card.y + (card.height * 29) / 100;
-            int bot_cy = card.y + (card.height * 70) / 100;
-            text(fb, card.x + 18, top_cy, slot_lbl_px, slot == APP_HOME_SLOT_TOP ? "上方区域" : "下方区域",
-                 EPD_DRAW_ALIGN_LEFT);
-            if (editing) {
-                int ph = pill_px + 10;
-                int pw = measure_pill_w(pill_px, "编辑中", 64);
-                draw_pill_tag(fb, card.x + card.width - 14 - pw, top_cy, ph, pill_px, "编辑中", true, NULL);
-            } else {
-                text(fb, card.x + card.width - 16, top_cy, switch_px, "点击切换", EPD_DRAW_ALIGN_RIGHT);
-            }
-            ui_draw_icon(fb, card.x + 32, bot_cy, 26, widget_icon(cur), UI_GRAY_BLACK);
-            fitted(fb, card.x + 56, bot_cy, slot_val_px, widget_name(cur), card.width - 72);
-        }
-
-        EpdRect swap_btn = shift_rect(swap_slots_button(), dy);
-        ui_fill_round_rect_raw(fb, swap_btn, 14, 0xe0);
-        draw_stroke_rect(fb, swap_btn, 14, 1, 0x90);
-        int swap_px = comp_px_cap(21, 28);
-        const char *swap_label = ui_tr("上下区域互换");
-        int sw = ui_text_fixed_width_px(swap_px, swap_label);
-        int s_start = swap_btn.x + (swap_btn.width - (20 + 8 + sw)) / 2;
-        int s_cy = swap_btn.y + swap_btn.height / 2;
-        ui_draw_icon(fb, s_start + 10, s_cy, 20, UI_ICON_ROTATE_CW, UI_GRAY_BLACK);
-        ui_text_fixed_vc(fb, s_start + 28, s_cy, swap_px, swap_label, EPD_DRAW_ALIGN_LEFT, false);
+    EpdRect phone = {58, hero.y + 16, 184, hero.height - 32};
+    draw_stroke_rect(fb, phone, 16, 2, 0x70);
+    for (int i = 0; i < 4; ++i) {
+        int bh = 8 + (i % 3) * 4;
+        ui_fill_rect_fast((EpdRect){70 + i * 7, phone.y + 26 - bh, 5, bh}, (i == 3) ? UI_GRAY_BLACK : 0x70, fb);
     }
+    epd_draw_circle(224, phone.y + 17, 7, 0x70, fb);
+
+    int mini_tag_px = comp_px_cap(14, 18);
+    int mini_name_px = comp_px_cap(19, 24);
+    for (unsigned slot = 0; slot < APP_HOME_SLOT_COUNT; ++slot) {
+        EpdRect m = mini_slot_rect(slot);
+        bool editing = s_editing_slot == slot;
+        if (editing) draw_stroke_rect(fb, m, 12, 3, UI_GRAY_BLACK);
+        else draw_stroke_rect(fb, m, 12, 1, 0x90);
+        int bh = mini_tag_px + 6;
+        EpdRect badge = {m.x + 8, m.y + 7, bh + 8, bh};
+        ui_fill_round_rect_raw(fb, badge, 6, editing ? UI_GRAY_BLACK : 0xe0);
+        ui_text_fixed_vc(fb, badge.x + badge.width / 2, badge.y + badge.height / 2, mini_tag_px,
+                         slot == APP_HOME_SLOT_TOP ? "上" : "下", EPD_DRAW_ALIGN_CENTER, editing);
+        fitted_align(fb, m.x + m.width / 2, m.y + m.height / 2 + 8, mini_name_px,
+                     widget_name(app_home_component_at(slot)), m.width - 14, EPD_DRAW_ALIGN_CENTER, false);
+        if (editing) {
+            ui_fill_rect_fast((EpdRect){m.x + 12, m.y + m.height - 12, 18, 4}, 0x50, fb);
+            ui_fill_rect_fast((EpdRect){m.x + 36, m.y + m.height - 10, m.width - 48, 2}, 0x70, fb);
+        }
+    }
+    ui_fill_rect_fast((EpdRect){66, phone.y + phone.height - 20, 168, 1}, 0xb0, fb);
+    for (int i = 0; i < 4; ++i) {
+        epd_fill_circle(84 + i * 44, phone.y + phone.height - 10, 4, (i == 0) ? UI_GRAY_BLACK : 0x90, fb);
+    }
+
+    int slot_lbl_px = comp_px_cap(19, 24);
+    int slot_val_px = comp_px_cap(25, 31);
+    int pill_px = comp_px_cap(15, 20);
+    int switch_px = comp_px_cap(17, 22);
+    for (unsigned slot = 0; slot < APP_HOME_SLOT_COUNT; ++slot) {
+        EpdRect card = slot_card_rect(slot);
+        bool editing = s_editing_slot == slot;
+        app_home_widget_t cur = app_home_component_at(slot);
+        if (editing) draw_stroke_rect(fb, card, 16, 3, UI_GRAY_BLACK);
+        else draw_stroke_rect(fb, card, 16, 2, 0x90);
+        int top_cy = card.y + (card.height * 29) / 100;
+        int bot_cy = card.y + (card.height * 70) / 100;
+        text(fb, card.x + 18, top_cy, slot_lbl_px, slot == APP_HOME_SLOT_TOP ? "上方区域" : "下方区域",
+             EPD_DRAW_ALIGN_LEFT);
+        if (editing) {
+            int ph = pill_px + 10;
+            int pw = measure_pill_w(pill_px, "编辑中", 64);
+            draw_pill_tag(fb, card.x + card.width - 14 - pw, top_cy, ph, pill_px, "编辑中", true, NULL);
+        } else {
+            text(fb, card.x + card.width - 16, top_cy, switch_px, "点击切换", EPD_DRAW_ALIGN_RIGHT);
+        }
+        ui_draw_icon(fb, card.x + 32, bot_cy, 26, widget_icon(cur), UI_GRAY_BLACK);
+        fitted(fb, card.x + 56, bot_cy, slot_val_px, widget_name(cur), card.width - 72);
+    }
+
+    EpdRect swap_btn = swap_slots_button();
+    ui_fill_round_rect_raw(fb, swap_btn, 14, 0xe0);
+    draw_stroke_rect(fb, swap_btn, 14, 1, 0x90);
+    int swap_px = comp_px_cap(20, 25);
+    const char *swap_label = ui_tr("上下区域互换");
+    int sw = ui_text_fixed_width_px(swap_px, swap_label);
+    int s_start = swap_btn.x + (swap_btn.width - (20 + 8 + sw)) / 2;
+    int s_cy = swap_btn.y + swap_btn.height / 2;
+    ui_draw_icon(fb, s_start + 10, s_cy, 20, UI_ICON_ROTATE_CW, UI_GRAY_BLACK);
+    ui_text_fixed_vc(fb, s_start + 28, s_cy, swap_px, swap_label, EPD_DRAW_ALIGN_LEFT, false);
 
     // 区块 2：2×2 组件卡片选择器 + 留白横条 / Section 2: 2x2 widget cards + full-width empty option.
-    int sec2_y = home_sec2_title_y() - dy;
-    int sec_px = comp_px_cap(24, 32);
-    if (sec2_y + sec_px > COMP_VIEW_TOP && sec2_y - sec_px < COMP_VIEW_BOTTOM) {
-        fitted(fb, 36, sec2_y, sec_px,
-               s_editing_slot == APP_HOME_SLOT_TOP ? "为「上方区域」选择组件" : "为「下方区域」选择组件", 412);
-        fitted_align(fb, 648, sec2_y, comp_px_cap(18, 24), "单选 · 即时生效", 192, EPD_DRAW_ALIGN_RIGHT, false);
-    }
+    int sec2_y = home_sec2_title_y();
+    int sec_px = comp_px_cap(23, 28);
+    fitted(fb, 36, sec2_y, sec_px,
+           s_editing_slot == APP_HOME_SLOT_TOP ? "为「上方区域」选择组件" : "为「下方区域」选择组件", 412);
+    fitted_align(fb, 648, sec2_y, comp_px_cap(18, 23), "单选 · 即时生效", 192, EPD_DRAW_ALIGN_RIGHT, false);
 
     unsigned other_slot = s_editing_slot == APP_HOME_SLOT_TOP ? APP_HOME_SLOT_BOTTOM : APP_HOME_SLOT_TOP;
     app_home_widget_t active_w = app_home_component_at(s_editing_slot);
     app_home_widget_t other_w = app_home_component_at(other_slot);
-    int w_title_px = comp_px_cap(23, 30);
-    int w_sub_px = comp_px_cap(17, 22);
+    int w_title_px = comp_px_cap(22, 27);
+    int w_sub_px = comp_px_cap(16, 20);
     int w_pill_px = comp_px_cap(14, 18);
 
     for (unsigned i = 0; i < 4u; ++i) {
         app_home_widget_t w = s_choices[i];
-        EpdRect card = shift_rect(widget_card_rect(i), dy);
-        if (!rect_visible(card)) continue;
+        EpdRect card = widget_card_rect(i);
         bool selected = (active_w == w);
         bool used_other = (!selected && other_w == w);
         if (selected) draw_stroke_rect(fb, card, 18, 3, UI_GRAY_BLACK);
         else draw_stroke_rect(fb, card, 18, 2, 0x80);
 
         EpdRect well = {card.x + 14, card.y + (card.height - 50) / 2, 50, 50};
-        ui_fill_round_rect_raw(fb, well, 12, 0xe0);
+        ui_fill_round_rect_raw(fb, well, 12, 0xCC);
         ui_draw_icon(fb, well.x + well.width / 2, well.y + well.height / 2, 28, widget_icon(w), UI_GRAY_BLACK);
 
         int title_cy = card.y + (card.height * 34) / 100;
         int sub_cy = card.y + (card.height * 70) / 100;
         int title_w = selected ? 168 : used_other ? 122 : 208;
-        int actual_tpx = used_other && w_title_px > 28 ? 28 : w_title_px;
+        int actual_tpx = used_other && w_title_px > 26 ? 26 : w_title_px;
         fitted(fb, card.x + 76, title_cy, actual_tpx, widget_name(w), title_w);
         fitted(fb, card.x + 76, sub_cy, w_sub_px, widget_desc(w), 210);
 
@@ -857,235 +835,240 @@ static void render_home_components(uint8_t *fb, const app_weather_view_t *v) {
         }
     }
 
-    EpdRect empty_card = shift_rect(widget_card_rect(4u), dy);
-    if (rect_visible(empty_card)) {
-        bool empty_sel = (active_w == APP_HOME_WIDGET_EMPTY);
-        if (empty_sel) draw_stroke_rect(fb, empty_card, 16, 3, UI_GRAY_BLACK);
-        else draw_stroke_rect(fb, empty_card, 16, 2, 0x80);
-        int ecy = empty_card.y + empty_card.height / 2;
-        int e_title_px = comp_px_cap(24, 32);
-        int e_sub_px = comp_px_cap(19, 25);
-        ui_draw_icon(fb, empty_card.x + 30, ecy, 26, UI_ICON_EYE_CLOSED, UI_GRAY_BLACK);
-        const char *empty_lbl = ui_tr("留白");
-        text(fb, empty_card.x + 58, ecy, e_title_px, empty_lbl, EPD_DRAW_ALIGN_LEFT);
-        int desc_x = empty_card.x + 58 + ui_text_fixed_width_px(e_title_px, empty_lbl) + 18;
-        int desc_max = (empty_sel ? empty_card.x + empty_card.width - 54 : empty_card.x + empty_card.width - 18) - desc_x;
-        if (desc_max > 40) fitted(fb, desc_x, ecy, e_sub_px, widget_desc(APP_HOME_WIDGET_EMPTY), desc_max);
-        if (empty_sel) {
-            epd_fill_circle(empty_card.x + empty_card.width - 28, ecy, 14, UI_GRAY_BLACK, fb);
-            ui_draw_icon(fb, empty_card.x + empty_card.width - 28, ecy, 18, UI_ICON_CHECK, UI_GRAY_WHITE);
-        }
+    EpdRect empty_card = widget_card_rect(4u);
+    bool empty_sel = (active_w == APP_HOME_WIDGET_EMPTY);
+    if (empty_sel) draw_stroke_rect(fb, empty_card, 16, 3, UI_GRAY_BLACK);
+    else draw_stroke_rect(fb, empty_card, 16, 2, 0x80);
+    int ecy = empty_card.y + empty_card.height / 2;
+    int e_title_px = comp_px_cap(23, 28);
+    int e_sub_px = comp_px_cap(18, 23);
+    ui_draw_icon(fb, empty_card.x + 30, ecy, 26, UI_ICON_EYE_CLOSED, UI_GRAY_BLACK);
+    const char *empty_lbl = ui_tr("留白");
+    text(fb, empty_card.x + 58, ecy, e_title_px, empty_lbl, EPD_DRAW_ALIGN_LEFT);
+    int desc_x = empty_card.x + 58 + ui_text_fixed_width_px(e_title_px, empty_lbl) + 18;
+    int desc_max = (empty_sel ? empty_card.x + empty_card.width - 54 : empty_card.x + empty_card.width - 18) - desc_x;
+    if (desc_max > 40) fitted(fb, desc_x, ecy, e_sub_px, widget_desc(APP_HOME_WIDGET_EMPTY), desc_max);
+    if (empty_sel) {
+        epd_fill_circle(empty_card.x + empty_card.width - 28, ecy, 14, UI_GRAY_BLACK, fb);
+        ui_draw_icon(fb, empty_card.x + empty_card.width - 28, ecy, 18, UI_ICON_CHECK, UI_GRAY_WHITE);
     }
 
-    // 区块 3：设置页同源圆角分组卡 / Section 3: Settings-style grouped rounded card.
-    int sec3_y = home_sec3_title_y() - dy;
-    if (sec3_y + sec_px > COMP_VIEW_TOP && sec3_y - sec_px < COMP_VIEW_BOTTOM) {
-        text(fb, 36, sec3_y, sec_px, "外观与偏好", EPD_DRAW_ALIGN_LEFT);
+    if (s_notice[0]) {
+        fitted_align(fb, 342, 916, comp_px_cap(19, 24), s_notice, 612, EPD_DRAW_ALIGN_CENTER, false);
     }
+}
+
+static void render_home_appearance_tab(uint8_t *fb, const app_weather_view_t *v) {
+    int sec_px = comp_px_cap(23, 28);
+    text(fb, 36, home_sec3_title_y(), sec_px, "外观与偏好", EPD_DRAW_ALIGN_LEFT);
 
     int row_h = home_group_row_h();
-    EpdRect group = {36, home_group_top() - dy, 612, row_h * 4};
-    if (rect_visible(group)) {
-        draw_stroke_rect(fb, group, 22, 2, 0x70);
-        int row_lbl_px = comp_px_cap(26, 34);
-        int row_val_px = comp_px_cap(20, 27);
+    EpdRect group = {36, home_group_top(), 612, row_h * 5};
+    draw_stroke_rect(fb, group, 22, 2, 0x70);
+    int row_lbl_px = comp_px_cap(25, 31);
+    int row_val_px = comp_px_cap(20, 26);
 
-        EpdRect r0 = shift_rect(theme_bg_row(), dy);
-        if (rect_visible(r0)) {
-            int cy = r0.y + r0.height / 2;
-            draw_landscape_icon(fb, 70, cy);
-            text(fb, 106, cy, row_lbl_px, "主题背景", EPD_DRAW_ALIGN_LEFT);
-            char bg_summary[96];
-            theme_bg_summary_text(bg_summary, sizeof(bg_summary));
-            fitted_align(fb, 600, cy, row_val_px, bg_summary, 286, EPD_DRAW_ALIGN_RIGHT, false);
-            ui_draw_icon(fb, 624, cy, 26, UI_ICON_CHEVRON_RIGHT, UI_GRAY_BLACK);
-        }
-        if (r0.y + r0.height > COMP_VIEW_TOP && r0.y + r0.height < COMP_VIEW_BOTTOM) {
-            ui_fill_rect_fast((EpdRect){96, r0.y + r0.height, 530, 1}, 0xd0, fb);
-        }
+    EpdRect r0 = theme_bg_row();
+    int cy = r0.y + r0.height / 2;
+    draw_landscape_icon(fb, 70, cy);
+    text(fb, 106, cy, row_lbl_px, "主题背景", EPD_DRAW_ALIGN_LEFT);
+    char bg_summary[96];
+    theme_bg_summary_text(bg_summary, sizeof(bg_summary));
+    fitted_align(fb, 600, cy, row_val_px, bg_summary, 286, EPD_DRAW_ALIGN_RIGHT, false);
+    ui_draw_icon(fb, 624, cy, 26, UI_ICON_CHEVRON_RIGHT, UI_GRAY_BLACK);
+    ui_fill_rect_fast((EpdRect){96, r0.y + r0.height, 530, 1}, 0xd0, fb);
 
-        EpdRect r1 = shift_rect(weather_settings_row(), dy);
-        if (rect_visible(r1)) {
-            int cy = r1.y + r1.height / 2;
-            ui_draw_icon(fb, 70, cy, 28, UI_ICON_SUN, UI_GRAY_BLACK);
-            text(fb, 106, cy, row_lbl_px, "天气设置", EPD_DRAW_ALIGN_LEFT);
-            char weather_summary[160];
-            if (v->has_city && v->city.name[0]) {
-                if (v->auto_refresh) snprintf(weather_summary, sizeof(weather_summary), "%s · %s", v->city.name, ui_tr("每6小时"));
-                else snprintf(weather_summary, sizeof(weather_summary), "%s", v->city.name);
-            } else {
-                snprintf(weather_summary, sizeof(weather_summary), "%s", ui_tr("未设置"));
-            }
-            fitted_align(fb, 600, cy, row_val_px, weather_summary, 286, EPD_DRAW_ALIGN_RIGHT, false);
-            ui_draw_icon(fb, 624, cy, 26, UI_ICON_CHEVRON_RIGHT, UI_GRAY_BLACK);
-        }
-        if (r1.y + r1.height > COMP_VIEW_TOP && r1.y + r1.height < COMP_VIEW_BOTTOM) {
-            ui_fill_rect_fast((EpdRect){96, r1.y + r1.height, 530, 1}, 0xd0, fb);
-        }
+    EpdRect r1 = weather_settings_row();
+    cy = r1.y + r1.height / 2;
+    ui_draw_icon(fb, 70, cy, 28, UI_ICON_SUN, UI_GRAY_BLACK);
+    text(fb, 106, cy, row_lbl_px, "天气设置", EPD_DRAW_ALIGN_LEFT);
+    char weather_summary[160];
+    if (v->has_city && v->city.name[0]) {
+        if (v->auto_refresh) snprintf(weather_summary, sizeof(weather_summary), "%s · %s", v->city.name, ui_tr("每6小时"));
+        else snprintf(weather_summary, sizeof(weather_summary), "%s", v->city.name);
+    } else {
+        snprintf(weather_summary, sizeof(weather_summary), "%s", ui_tr("未设置"));
+    }
+    fitted_align(fb, 600, cy, row_val_px, weather_summary, 286, EPD_DRAW_ALIGN_RIGHT, false);
+    ui_draw_icon(fb, 624, cy, 26, UI_ICON_CHEVRON_RIGHT, UI_GRAY_BLACK);
+    ui_fill_rect_fast((EpdRect){96, r1.y + r1.height, 530, 1}, 0xd0, fb);
 
-        EpdRect r2 = shift_rect(streak_toggle_row(), dy);
-        if (rect_visible(r2)) {
-            int cy = r2.y + r2.height / 2;
-            ui_draw_icon(fb, 70, cy, 28, UI_ICON_CHART_COLUMN, UI_GRAY_BLACK);
-            text(fb, 106, cy, row_lbl_px, "显示连续阅读", EPD_DRAW_ALIGN_LEFT);
-            draw_toggle_pill(fb, (EpdRect){554, cy - 21, 78, 42}, app_home_streak_visible());
-        }
-        if (r2.y + r2.height > COMP_VIEW_TOP && r2.y + r2.height < COMP_VIEW_BOTTOM) {
-            ui_fill_rect_fast((EpdRect){96, r2.y + r2.height, 530, 1}, 0xd0, fb);
-        }
+    EpdRect r2 = streak_toggle_row();
+    cy = r2.y + r2.height / 2;
+    ui_draw_icon(fb, 70, cy, 28, UI_ICON_CHART_COLUMN, UI_GRAY_BLACK);
+    text(fb, 106, cy, row_lbl_px, "显示连续阅读", EPD_DRAW_ALIGN_LEFT);
+    draw_toggle_pill(fb, (EpdRect){554, cy - 21, 78, 42}, app_home_streak_visible());
+    ui_fill_rect_fast((EpdRect){96, r2.y + r2.height, 530, 1}, 0xd0, fb);
 
-        EpdRect r3 = shift_rect(stats_style_row(), dy);
-        if (rect_visible(r3)) {
-            int cy = r3.y + r3.height / 2;
-            ui_draw_icon(fb, 70, cy, 28, UI_ICON_BOOK_OPEN, UI_GRAY_BLACK);
-            text(fb, 106, cy, row_lbl_px, "阅读统计样式", EPD_DRAW_ALIGN_LEFT);
-            EpdRect seg_box = {372, cy - 23, 258, 46};
-            ui_fill_round_rect_raw(fb, seg_box, 23, 0xEE);
-            ui_draw_round_rect_raw(fb, seg_box, 23, 0x99);
-            static const char *const k_styles[3] = {"热力", "柱状", "趋势"};
-            uint8_t cur_style = app_home_stats_style();
-            int seg_px = comp_px_cap(19, 24);
-            for (unsigned s = 0; s < 3u; ++s) {
-                EpdRect pill = {seg_box.x + 3 + (int)s * 84, seg_box.y + 3, 84, 40};
-                if (cur_style == s) ui_fill_round_rect_raw(fb, pill, 20, UI_GRAY_BLACK);
-                ui_text_fixed_vc(fb, pill.x + pill.width / 2, cy, seg_px, k_styles[s],
-                                 EPD_DRAW_ALIGN_CENTER, cur_style == s);
-            }
+    EpdRect r3 = stats_style_row();
+    cy = r3.y + r3.height / 2;
+    ui_draw_icon(fb, 70, cy, 28, UI_ICON_CHART_COLUMN, UI_GRAY_BLACK);
+    text(fb, 106, cy, row_lbl_px, "阅读统计样式", EPD_DRAW_ALIGN_LEFT);
+    EpdRect stats_box = {372, cy - 23, 258, 46};
+    ui_fill_round_rect_raw(fb, stats_box, 23, 0xCC);
+    ui_draw_round_rect_raw(fb, stats_box, 23, 0x90);
+    static const char *const k_styles[3] = {"热力", "柱状", "趋势"};
+    uint8_t cur_style = app_home_stats_style();
+    int seg_px = comp_px_cap(19, 24);
+    for (unsigned s = 0; s < 3u; ++s) {
+        EpdRect pill = {stats_box.x + 3 + (int)s * 84, stats_box.y + 3, 84, 40};
+        if (cur_style == s) {
+            ui_fill_round_rect_raw(fb, pill, 20, UI_GRAY_BLACK);
+            ui_text_title_ink_vc(fb, pill.x + pill.width / 2, cy, seg_px, k_styles[s],
+                                 NULL, EPD_DRAW_ALIGN_CENTER, 15, 0);
+        } else {
+            ui_text_title_ink_vc(fb, pill.x + pill.width / 2, cy, seg_px, k_styles[s],
+                                 NULL, EPD_DRAW_ALIGN_CENTER, 0, 0x0C);
+        }
+    }
+    ui_fill_rect_fast((EpdRect){96, r3.y + r3.height, 530, 1}, 0xd0, fb);
+
+    EpdRect r4 = reading_style_row();
+    cy = r4.y + r4.height / 2;
+    ui_draw_icon(fb, 70, cy, 28, UI_ICON_BOOK_OPEN, UI_GRAY_BLACK);
+    text(fb, 106, cy, row_lbl_px, "最近阅读样式", EPD_DRAW_ALIGN_LEFT);
+    EpdRect read_box = {372, cy - 23, 258, 46};
+    ui_fill_round_rect_raw(fb, read_box, 23, 0xCC);
+    ui_draw_round_rect_raw(fb, read_box, 23, 0x90);
+    static const char *const k_reading_styles[APP_HOME_READING_STYLE_COUNT] = {"书刊", "画廊", "叠层"};
+    uint8_t cur_rstyle = app_home_reading_style();
+    for (unsigned s = 0; s < APP_HOME_READING_STYLE_COUNT; ++s) {
+        EpdRect pill = {read_box.x + 3 + (int)s * 84, read_box.y + 3, 84, 40};
+        if (cur_rstyle == s) {
+            ui_fill_round_rect_raw(fb, pill, 20, UI_GRAY_BLACK);
+            ui_text_title_ink_vc(fb, pill.x + pill.width / 2, cy, seg_px, k_reading_styles[s],
+                                 NULL, EPD_DRAW_ALIGN_CENTER, 15, 0);
+        } else {
+            ui_text_title_ink_vc(fb, pill.x + pill.width / 2, cy, seg_px, k_reading_styles[s],
+                                 NULL, EPD_DRAW_ALIGN_CENTER, 0, 0x0C);
         }
     }
 
     if (s_notice[0]) {
-        int ny = stats_style_row().y + stats_style_row().height + 20 - dy;
-        if (ny + 20 > COMP_VIEW_TOP && ny - 20 < COMP_VIEW_BOTTOM) {
-            fitted(fb, 36, ny, comp_px_cap(19, 25), s_notice, 612);
-        }
+        fitted_align(fb, 342, 858, comp_px_cap(19, 24), s_notice, 612, EPD_DRAW_ALIGN_CENTER, false);
     }
-
-    render_home_header(fb);
-    draw_scrollbar(fb, s_scroll, current_max_scroll());
 }
 
-/* ---- 视图 2A：主题背景总览（可纵向滚动） / View 2A: Theme Overview (Scrollable) ---- */
+static void render_home_components(uint8_t *fb, const app_weather_view_t *v) {
+    render_home_header(fb);
+    if (s_home_tab == COMP_HOME_TAB_LAYOUT) render_home_layout_tab(fb);
+    else render_home_appearance_tab(fb, v);
+    draw_home_page_dots(fb, s_home_tab);
+}
+
+/* ---- 视图 2A：主题背景总览（顶部固定预览 + 下半区左右翻页） / View 2A: Theme Overview (Paginated) ---- */
 
 static void render_theme_list_header(uint8_t *fb) {
     bool enabled = (theme_bg_mode() != THEME_BG_MODE_OFF);
-    ui_fill_rect_fast((EpdRect){0, 0, 684, COMP_VIEW_TOP - 2}, UI_GRAY_WHITE, fb);
     ui_nav_status(fb);
     ui_text(fb, 36, 86, 48, "主题背景", EPD_DRAW_ALIGN_LEFT, false);
     text(fb, 550, 114, comp_px_cap(21, 28), enabled ? "已开启" : "已关闭", EPD_DRAW_ALIGN_RIGHT);
     draw_toggle_pill(fb, (EpdRect){564, 93, 80, 42}, enabled);
-    if (s_scroll > 0) ui_fill_rect_fast((EpdRect){36, COMP_VIEW_TOP - 2, 612, 1}, 0xd0, fb);
 }
 
 static void render_theme_list(uint8_t *fb) {
-    clamp_scroll();
-    int dy = s_scroll;
+    clamp_pages();
+    render_theme_list_header(fb);
     theme_bg_mode_t mode = theme_bg_mode();
     bool enabled = (mode != THEME_BG_MODE_OFF);
 
     // 实时预览主卡 / Hero live preview card.
-    EpdRect hero = shift_rect(theme_hero_rect(), dy);
-    if (rect_visible(hero)) {
-        draw_stroke_rect(fb, hero, 22, 2, 0x70);
-        EpdRect preview = {hero.x + 14, hero.y + 14, 584, 172};
-        bool has_live = enabled && s_active_detail.active && rect_visible(preview) &&
-                        ui_header_bg_draw_preview(fb, preview, 14, 68);
-        if (has_live) {
-            draw_stroke_rect(fb, preview, 14, 1, 0x90);
-            int brand_px = comp_px_cap(16, 20);
-            int brand_h = brand_px + 10;
-            EpdRect brand_pill = {294, preview.y + 10, 96, brand_h};
-            ui_fill_round_rect_raw(fb, brand_pill, brand_h / 2, UI_GRAY_WHITE);
-            ui_text_fixed_vc(fb, brand_pill.x + brand_pill.width / 2, brand_pill.y + brand_pill.height / 2,
-                             brand_px, "mogo", EPD_DRAW_ALIGN_CENTER, false);
-            int act_px = comp_px_cap(16, 21);
-            draw_pill_tag(fb, preview.x + 12, preview.y + preview.height - 22, act_px + 10, act_px, "当前生效", true, NULL);
-        } else if (rect_visible(preview)) {
-            ui_fill_round_rect_raw(fb, preview, 14, 0xe0);
-            draw_stroke_rect(fb, preview, 14, 1, 0xa0);
-            ui_text_fixed_vc(fb, 342, preview.y + 66, comp_px_cap(25, 33),
-                             enabled ? "尚未下载主题画面" : "主题背景已关闭", EPD_DRAW_ALIGN_CENTER, false);
-            fitted_align(fb, 342, preview.y + 114, comp_px_cap(19, 25),
-                         enabled ? "点下方系列进入并在线下载背景图" : "打开右上角开关即可恢复顶部背景",
-                         548, EPD_DRAW_ALIGN_CENTER, false);
-        }
-
-        const theme_bg_pack_summary_t *active_pack = find_active_catalog_pack();
-        char hero_title[128];
-        char hero_sub[128];
-        if (!enabled) {
-            snprintf(hero_title, sizeof(hero_title), "%s", ui_tr("当前未启用顶部背景"));
-            snprintf(hero_sub, sizeof(hero_sub), "%s", ui_tr("首页与书架顶部将保持纯白"));
-        } else {
-            if (s_active_detail.active && s_active_detail.pack_name[0] && s_active_detail.item_name[0]) {
-                snprintf(hero_title, sizeof(hero_title), "%s · %s",
-                         ui_tr(s_active_detail.pack_name), ui_tr(s_active_detail.item_name));
-            } else if (active_pack && active_pack->name[0]) {
-                snprintf(hero_title, sizeof(hero_title), "%s", ui_tr(active_pack->name));
-            } else {
-                snprintf(hero_title, sizeof(hero_title), "%s", ui_tr("二十四节气"));
-            }
-            const char *mode_desc = mode == THEME_BG_MODE_FIXED ? ui_tr("固定单张显示")
-                : (active_pack && active_pack->rotation == THEME_BG_ROTATION_DAILY)
-                    ? ui_tr("每日自动轮换") : ui_tr("节气自动轮转");
-            unsigned inst = active_pack ? active_pack->installed_count : s_active_detail.installed_count;
-            unsigned tot = active_pack ? active_pack->total_count : s_active_detail.total_count;
-            snprintf(hero_sub, sizeof(hero_sub), ui_tr("%s · 已装 %u / %u 张"), mode_desc, inst, tot);
-        }
-
-        EpdRect manage_btn = shift_rect(theme_hero_manage_button(), dy);
-        int meta_top = hero.y + 14 + 172;
-        int meta_h = hero.height - (14 + 172);
-        int text_w = manage_btn.x - (hero.x + 18) - 14;
-        fitted(fb, hero.x + 18, meta_top + (meta_h * 33) / 100, comp_px_cap(25, 33), hero_title, text_w);
-        fitted(fb, hero.x + 18, meta_top + (meta_h * 72) / 100, comp_px_cap(19, 25), hero_sub, text_w);
-
-        draw_stroke_rect(fb, manage_btn, 14, 2, 0x30);
-        int mcy = manage_btn.y + manage_btn.height / 2;
-        ui_text_fixed_vc(fb, manage_btn.x + manage_btn.width / 2 - 10, mcy, comp_px_cap(21, 27),
-                         "管理", EPD_DRAW_ALIGN_CENTER, false);
-        ui_draw_icon(fb, manage_btn.x + manage_btn.width - 22, mcy, 20, UI_ICON_CHEVRON_RIGHT, UI_GRAY_BLACK);
+    EpdRect hero = theme_hero_rect();
+    draw_stroke_rect(fb, hero, 22, 2, 0x70);
+    EpdRect preview = {hero.x + 14, hero.y + 14, 584, 164};
+    bool has_live = enabled && s_active_detail.active &&
+                    ui_header_bg_draw_preview(fb, preview, 14, 68);
+    if (has_live) {
+        draw_stroke_rect(fb, preview, 14, 1, 0x90);
+        int brand_px = comp_px_cap(16, 20);
+        int brand_h = brand_px + 10;
+        EpdRect brand_pill = {294, preview.y + 10, 96, brand_h};
+        ui_fill_round_rect_raw(fb, brand_pill, brand_h / 2, UI_GRAY_WHITE);
+        ui_text_fixed_vc(fb, brand_pill.x + brand_pill.width / 2, brand_pill.y + brand_pill.height / 2,
+                         brand_px, "mogo", EPD_DRAW_ALIGN_CENTER, false);
+        int act_px = comp_px_cap(16, 21);
+        draw_pill_tag(fb, preview.x + 12, preview.y + preview.height - 22, act_px + 10, act_px, "当前生效", true, NULL);
+    } else {
+        ui_fill_round_rect_raw(fb, preview, 14, 0xe0);
+        draw_stroke_rect(fb, preview, 14, 1, 0xa0);
+        ui_text_fixed_vc(fb, 342, preview.y + 62, comp_px_cap(24, 31),
+                         enabled ? "尚未下载主题画面" : "主题背景已关闭", EPD_DRAW_ALIGN_CENTER, false);
+        fitted_align(fb, 342, preview.y + 108, comp_px_cap(18, 24),
+                     enabled ? "点下方系列进入并在线下载背景图" : "打开右上角开关即可恢复顶部背景",
+                     548, EPD_DRAW_ALIGN_CENTER, false);
     }
+
+    const theme_bg_pack_summary_t *active_pack = find_active_catalog_pack();
+    char hero_title[128];
+    char hero_sub[128];
+    if (!enabled) {
+        snprintf(hero_title, sizeof(hero_title), "%s", ui_tr("当前未启用顶部背景"));
+        snprintf(hero_sub, sizeof(hero_sub), "%s", ui_tr("首页与书架顶部将保持纯白"));
+    } else {
+        if (s_active_detail.active && s_active_detail.pack_name[0] && s_active_detail.item_name[0]) {
+            snprintf(hero_title, sizeof(hero_title), "%s · %s",
+                     ui_tr(s_active_detail.pack_name), ui_tr(s_active_detail.item_name));
+        } else if (active_pack && active_pack->name[0]) {
+            snprintf(hero_title, sizeof(hero_title), "%s", ui_tr(active_pack->name));
+        } else {
+            snprintf(hero_title, sizeof(hero_title), "%s", ui_tr("二十四节气"));
+        }
+        const char *mode_desc = mode == THEME_BG_MODE_FIXED ? ui_tr("固定单张显示")
+            : (active_pack && active_pack->rotation == THEME_BG_ROTATION_DAILY)
+                ? ui_tr("每日自动轮换") : ui_tr("节气自动轮转");
+        unsigned inst = active_pack ? active_pack->installed_count : s_active_detail.installed_count;
+        unsigned tot = active_pack ? active_pack->total_count : s_active_detail.total_count;
+        snprintf(hero_sub, sizeof(hero_sub), ui_tr("%s · 已装 %u / %u 张"), mode_desc, inst, tot);
+    }
+
+    EpdRect manage_btn = theme_hero_manage_button();
+    int meta_top = hero.y + 14 + 164;
+    int meta_h = hero.height - (14 + 164);
+    int text_w = manage_btn.x - (hero.x + 18) - 14;
+    fitted(fb, hero.x + 18, meta_top + (meta_h * 33) / 100, comp_px_cap(24, 30), hero_title, text_w);
+    fitted(fb, hero.x + 18, meta_top + (meta_h * 73) / 100, comp_px_cap(18, 23), hero_sub, text_w);
+
+    draw_stroke_rect(fb, manage_btn, 14, 2, 0x30);
+    int mcy = manage_btn.y + manage_btn.height / 2;
+    ui_text_fixed_vc(fb, manage_btn.x + manage_btn.width / 2 - 10, mcy, comp_px_cap(21, 26),
+                     "管理", EPD_DRAW_ALIGN_CENTER, false);
+    ui_draw_icon(fb, manage_btn.x + manage_btn.width - 22, mcy, 20, UI_ICON_CHEVRON_RIGHT, UI_GRAY_BLACK);
 
     // 主题系列栏与同步目录按钮 / Theme packs header and catalog sync action.
-    int sec_cy = theme_list_sec_cy() - dy;
-    int sec_px = comp_px_cap(24, 32);
-    if (sec_cy + sec_px > COMP_VIEW_TOP && sec_cy - sec_px < COMP_VIEW_BOTTOM) {
-        text(fb, 36, sec_cy, sec_px, "主题系列", EPD_DRAW_ALIGN_LEFT);
-        EpdRect sync_cat = shift_rect(theme_sync_catalog_button(), dy);
-        bool cat_busy = (s_theme_status.busy && !s_theme_status.busy_pack[0]) ||
-                        s_pending_job == THEME_PENDING_CATALOG;
-        const char *cat_lbl = ui_tr(cat_busy ? "同步中…" : "同步目录");
-        int cat_px = comp_px_cap(21, 28);
-        int cw = ui_text_fixed_width_px(cat_px, cat_lbl);
-        ui_draw_icon(fb, sync_cat.x + sync_cat.width - cw - 18, sec_cy, 22, UI_ICON_REFRESH_CW, UI_GRAY_BLACK);
-        ui_text_fixed_vc(fb, sync_cat.x + sync_cat.width, sec_cy, cat_px, cat_lbl, EPD_DRAW_ALIGN_RIGHT, false);
-    }
+    int sec_cy = theme_list_sec_cy();
+    text(fb, 36, sec_cy, comp_px_cap(23, 29), "主题系列", EPD_DRAW_ALIGN_LEFT);
+    EpdRect sync_cat = theme_sync_catalog_button();
+    bool cat_busy = (s_theme_status.busy && !s_theme_status.busy_pack[0]) ||
+                    s_pending_job == THEME_PENDING_CATALOG;
+    const char *cat_lbl = ui_tr(cat_busy ? "同步中…" : "同步目录");
+    int cat_px = comp_px_cap(20, 26);
+    int cw = ui_text_fixed_width_px(cat_px, cat_lbl);
+    ui_draw_icon(fb, sync_cat.x + sync_cat.width - cw - 18, sec_cy, 22, UI_ICON_REFRESH_CW, UI_GRAY_BLACK);
+    ui_text_fixed_vc(fb, sync_cat.x + sync_cat.width, sec_cy, cat_px, cat_lbl, EPD_DRAW_ALIGN_RIGHT, false);
 
-    // 同步状态条紧贴系列标题下方，操作即见反馈 / Sync status strip directly below section heading.
+    // 同步状态条固定在系列标题下方 / Fixed sync status line below section heading.
     const char *list_notice = theme_list_notice_text();
     if (list_notice[0]) {
-        int ny = theme_list_sec_cy() + comp_px(24) / 2 + 12 + comp_px(19) / 2 - dy;
-        if (ny + 20 > COMP_VIEW_TOP && ny - 20 < COMP_VIEW_BOTTOM) {
-            epd_fill_circle(44, ny, 4, theme_job_active() ? UI_GRAY_BLACK : 0x70, fb);
-            fitted(fb, 58, ny, comp_px_cap(19, 25), list_notice, 590);
-        }
+        epd_fill_circle(44, 490, 4, theme_job_active() ? UI_GRAY_BLACK : 0x70, fb);
+        fitted(fb, 58, 490, comp_px_cap(18, 23), list_notice, 590);
     }
 
-    // 全部主题系列卡片纵向平滑展开 / All theme pack cards stacked smoothly vertically.
-    int p_title_px = comp_px_cap(26, 34);
-    int p_pill_px = comp_px_cap(15, 20);
-    int p_desc_px = comp_px_cap(19, 25);
-    int p_meta_px = comp_px_cap(19, 25);
-    for (unsigned idx = 0; idx < s_cat_view.count; ++idx) {
+    // 当前页主题系列卡片（每页最多 3 张） / Current page of theme pack cards (up to 3 per page).
+    int p_title_px = comp_px_cap(25, 31);
+    int p_pill_px = comp_px_cap(15, 19);
+    int p_desc_px = comp_px_cap(18, 23);
+    int p_meta_px = comp_px_cap(18, 23);
+    unsigned start = s_theme_list_page * COMP_THEME_LIST_PER_PAGE;
+    unsigned end = start + COMP_THEME_LIST_PER_PAGE;
+    if (end > s_cat_view.count) end = s_cat_view.count;
+    for (unsigned idx = start; idx < end; ++idx) {
         const theme_bg_pack_summary_t *p = &s_cat_view.packs[idx];
-        EpdRect card = shift_rect(theme_pack_card_rect(idx), dy);
-        if (!rect_visible(card)) continue;
+        EpdRect card = theme_pack_card_rect(idx - start);
         bool is_active = enabled && p->active;
         if (is_active) draw_stroke_rect(fb, card, 20, 3, UI_GRAY_BLACK);
         else draw_stroke_rect(fb, card, 20, 2, 0x80);
 
-        EpdRect thumb = {card.x + 16, card.y + 18, 124, card.height - 36};
+        EpdRect thumb = {card.x + 16, card.y + 16, 124, card.height - 32};
         if (is_active && enabled && s_active_detail.active &&
             ui_header_bg_draw_preview(fb, thumb, 12, 24)) {
             draw_stroke_rect(fb, thumb, 12, 1, 0x80);
@@ -1145,21 +1128,19 @@ static void render_theme_list(uint8_t *fb) {
         ui_draw_icon(fb, card.x + card.width - 26, card.y + card.height / 2, 26, UI_ICON_CHEVRON_RIGHT, UI_GRAY_BLACK);
     }
 
-    int hint_y = theme_list_cards_top() + (int)s_cat_view.count * (theme_pack_card_h() + 16) + 18 - dy;
-    if (hint_y + 20 > COMP_VIEW_TOP && hint_y - 20 < COMP_VIEW_BOTTOM) {
-        fitted_align(fb, 342, hint_y, comp_px_cap(18, 24),
+    unsigned total_pages = theme_list_page_count();
+    if (total_pages > 1u) {
+        draw_pager_bar(fb, s_theme_list_page, total_pages, NULL);
+    } else {
+        fitted_align(fb, 342, 1072, comp_px_cap(18, 23),
                      "未来新主题可由平台下发，点「同步目录」即可发现与安装",
                      612, EPD_DRAW_ALIGN_CENTER, false);
     }
-
-    render_theme_list_header(fb);
-    draw_scrollbar(fb, s_scroll, current_max_scroll());
 }
 
-/* ---- 视图 2B：主题系列详情页（可纵向滚动） / View 2B: Theme Pack Detail (Scrollable) ---- */
+/* ---- 视图 2B：主题系列详情页（顶部固定控制 + 下半区左右翻页） / View 2B: Theme Pack Detail (Paginated) ---- */
 
 static void render_theme_pack_header(uint8_t *fb) {
-    ui_fill_rect_fast((EpdRect){0, 0, 684, COMP_VIEW_TOP - 2}, UI_GRAY_WHITE, fb);
     ui_nav_status(fb);
     ui_draw_icon(fb, 48, 114, 32, UI_ICON_CHEVRON_LEFT, UI_GRAY_BLACK);
     const char *title = s_pack_view.name[0] ? s_pack_view.name : s_theme_pack_code;
@@ -1176,105 +1157,104 @@ static void render_theme_pack_header(uint8_t *fb) {
     ui_text_fixed_vc(fb, count_pill.x + count_pill.width / 2, 114, cnt_px, count_lbl, EPD_DRAW_ALIGN_CENTER, false);
 
     fitted(fb, 74, 114, 42, title, count_pill.x - 86);
-    if (s_scroll > 0) ui_fill_rect_fast((EpdRect){36, COMP_VIEW_TOP - 2, 612, 1}, 0xd0, fb);
 }
 
 static void render_theme_pack(uint8_t *fb) {
-    clamp_scroll();
-    int dy = s_scroll;
+    clamp_pages();
+    render_theme_pack_header(fb);
     theme_bg_mode_t mode = theme_bg_mode();
     bool is_solar = theme_pack_is_solar_grid();
 
-    // 统一控制卡 / Unified control card.
-    EpdRect ctrl = shift_rect(theme_pack_ctrl_rect(), dy);
-    if (rect_visible(ctrl)) {
-        draw_stroke_rect(fb, ctrl, 22, 2, 0x70);
+    // 统一控制卡 / Unified fixed control card.
+    EpdRect ctrl = theme_pack_ctrl_rect();
+    draw_stroke_rect(fb, ctrl, 22, 2, 0x70);
 
-        int seg_h = comp_scaled(56);
-        EpdRect seg_bg = {54, ctrl.y + 16, 576, seg_h};
-        ui_fill_round_rect_raw(fb, seg_bg, 15, 0xe0);
-        const char *auto_lbl = s_pack_view.rotation == THEME_BG_ROTATION_SOLAR_TERM ? "节气自动轮转" : "每日自动轮换";
-        const char *tab_labels[2] = {auto_lbl, "固定单张显示"};
-        int tab_px = comp_px_cap(22, 29);
-        for (unsigned i = 0; i < 2u; ++i) {
-            EpdRect tab = shift_rect(theme_pack_mode_tab(i), dy);
-            bool active = s_pack_view.active_pack &&
-                          ((i == 0u && mode == THEME_BG_MODE_AUTO) || (i == 1u && mode == THEME_BG_MODE_FIXED));
-            if (active) ui_fill_round_rect_raw(fb, tab, 12, UI_GRAY_BLACK);
-            fitted_align(fb, tab.x + tab.width / 2, tab.y + tab.height / 2, tab_px,
-                         tab_labels[i], tab.width - 16, EPD_DRAW_ALIGN_CENTER, active);
-        }
-
-        EpdRect sync_btn = shift_rect(theme_pack_sync_button(), dy);
-        bool busy = theme_job_active();
-        unsigned missing = s_pack_view.total_count > s_pack_view.installed_count
-            ? (unsigned)(s_pack_view.total_count - s_pack_view.installed_count) : 0u;
-        bool need_download = !busy && (s_pack_view.installed_count == 0 || missing > 0u);
-        if (need_download) ui_fill_round_rect_raw(fb, sync_btn, 14, UI_GRAY_BLACK);
-        else draw_stroke_rect(fb, sync_btn, 14, 2, UI_GRAY_BLACK);
-
-        char sync_lbl[64];
-        if (busy) snprintf(sync_lbl, sizeof(sync_lbl), "%s", ui_tr("取消下载"));
-        else if (s_pack_view.installed_count == 0) snprintf(sync_lbl, sizeof(sync_lbl), "%s", ui_tr("在线下载全部背景"));
-        else if (missing > 0u) snprintf(sync_lbl, sizeof(sync_lbl), ui_tr("下载剩余 %u 张背景"), missing);
-        else snprintf(sync_lbl, sizeof(sync_lbl), "%s", ui_tr("检查并更新全部背景"));
-
-        int sync_px = comp_px_cap(21, 28);
-        int sy_cy = sync_btn.y + sync_btn.height / 2;
-        if (!busy) {
-            int sw = ui_text_fixed_width_px(sync_px, sync_lbl);
-            int max_sw = sync_btn.width - 48;
-            if (sw > max_sw) sw = max_sw;
-            int start_x = sync_btn.x + (sync_btn.width - (22 + 8 + sw)) / 2;
-            ui_draw_icon(fb, start_x + 11, sy_cy, 22, need_download ? UI_ICON_DOWNLOAD : UI_ICON_REFRESH_CW,
-                         need_download ? UI_GRAY_WHITE : UI_GRAY_BLACK);
-            fitted_align(fb, start_x + 30, sy_cy, sync_px, sync_lbl, max_sw, EPD_DRAW_ALIGN_LEFT, need_download);
-        } else {
-            ui_text_fixed_vc(fb, sync_btn.x + sync_btn.width / 2, sy_cy, sync_px, sync_lbl,
-                             EPD_DRAW_ALIGN_CENTER, false);
-        }
-
-        EpdRect clr_btn = shift_rect(theme_pack_clear_button(), dy);
-        bool clr_enabled = !busy && s_pack_view.installed_count > 0;
-        draw_stroke_rect(fb, clr_btn, 14, clr_enabled ? 2 : 1, clr_enabled ? 0x50 : 0xb0);
-        ui_text_fixed_ink_vc(fb, clr_btn.x + clr_btn.width / 2, clr_btn.y + clr_btn.height / 2,
-                             comp_px_cap(20, 27), s_theme_clear_confirm ? "再点确认" : "清空缓存",
-                             EPD_DRAW_ALIGN_CENTER, clr_enabled ? UI_GRAY_BLACK : 0x90);
-
-        char status_line[128] = "";
-        if (s_notice[0]) snprintf(status_line, sizeof(status_line), "%s", s_notice);
-        else if (s_theme_status.notice[0]) snprintf(status_line, sizeof(status_line), "%s", s_theme_status.notice);
-        else if (!s_pack_view.active_pack || mode == THEME_BG_MODE_OFF)
-            snprintf(status_line, sizeof(status_line), "%s", ui_tr("未启用此系列 · 点上方模式或任意已下载画面立即启用"));
-        else if (!s_pack_view.installed_count)
-            snprintf(status_line, sizeof(status_line), "%s", ui_tr("尚未下载背景图 · 点上方按钮在线下载"));
-        else if (mode == THEME_BG_MODE_FIXED && s_pack_view.active_index >= 0 &&
-                 (unsigned)s_pack_view.active_index < s_pack_view.item_count) {
-            snprintf(status_line, sizeof(status_line), ui_tr("当前固定显示：%s（不参与自动轮换）"),
-                     ui_tr(s_pack_view.items[s_pack_view.active_index].name));
-        } else if (s_pack_view.active_index >= 0 && (unsigned)s_pack_view.active_index < s_pack_view.item_count) {
-            snprintf(status_line, sizeof(status_line), ui_tr("当前自动轮换：%s · 点击任意画面即可固定"),
-                     ui_tr(s_pack_view.items[s_pack_view.active_index].name));
-        } else {
-            snprintf(status_line, sizeof(status_line), "%s", ui_tr("请先校准时间或点选下方画面固定显示"));
-        }
-        int st_cy = sync_btn.y + sync_btn.height + 16 + comp_px(19) / 2;
-        epd_fill_circle(64, st_cy, 4, (s_pack_view.active_pack || busy) ? UI_GRAY_BLACK : 0x90, fb);
-        fitted(fb, 78, st_cy, comp_px_cap(19, 25), status_line, 552);
+    EpdRect seg_bg = {54, ctrl.y + 14, 576, 52};
+    ui_fill_round_rect_raw(fb, seg_bg, 15, 0xe0);
+    const char *auto_lbl = s_pack_view.rotation == THEME_BG_ROTATION_SOLAR_TERM ? "节气自动轮转" : "每日自动轮换";
+    const char *tab_labels[2] = {auto_lbl, "固定单张显示"};
+    int tab_px = comp_px_cap(21, 26);
+    for (unsigned i = 0; i < 2u; ++i) {
+        EpdRect tab = theme_pack_mode_tab(i);
+        bool active = s_pack_view.active_pack &&
+                      ((i == 0u && mode == THEME_BG_MODE_AUTO) || (i == 1u && mode == THEME_BG_MODE_FIXED));
+        if (active) ui_fill_round_rect_raw(fb, tab, 12, UI_GRAY_BLACK);
+        fitted_align(fb, tab.x + tab.width / 2, tab.y + tab.height / 2, tab_px,
+                     tab_labels[i], tab.width - 16, EPD_DRAW_ALIGN_CENTER, active);
     }
 
-    // 自适应画廊区：节气 4×6 滚动全览 vs 通用 2 列滚动画廊 / Adaptive scrollable grid: 4x6 solar vs 2-col custom gallery.
+    EpdRect sync_btn = theme_pack_sync_button();
+    bool busy = theme_job_active();
+    unsigned missing = s_pack_view.total_count > s_pack_view.installed_count
+        ? (unsigned)(s_pack_view.total_count - s_pack_view.installed_count) : 0u;
+    bool need_download = !busy && (s_pack_view.installed_count == 0 || missing > 0u);
+    if (need_download) ui_fill_round_rect_raw(fb, sync_btn, 14, UI_GRAY_BLACK);
+    else draw_stroke_rect(fb, sync_btn, 14, 2, UI_GRAY_BLACK);
+
+    char sync_lbl[64];
+    if (busy) snprintf(sync_lbl, sizeof(sync_lbl), "%s", ui_tr("取消下载"));
+    else if (s_pack_view.installed_count == 0) snprintf(sync_lbl, sizeof(sync_lbl), "%s", ui_tr("在线下载全部背景"));
+    else if (missing > 0u) snprintf(sync_lbl, sizeof(sync_lbl), ui_tr("下载剩余 %u 张背景"), missing);
+    else snprintf(sync_lbl, sizeof(sync_lbl), "%s", ui_tr("检查并更新全部背景"));
+
+    int sync_px = comp_px_cap(20, 26);
+    int sy_cy = sync_btn.y + sync_btn.height / 2;
+    if (!busy) {
+        int sw = ui_text_fixed_width_px(sync_px, sync_lbl);
+        int max_sw = sync_btn.width - 48;
+        if (sw > max_sw) sw = max_sw;
+        int start_x = sync_btn.x + (sync_btn.width - (22 + 8 + sw)) / 2;
+        ui_draw_icon(fb, start_x + 11, sy_cy, 22, need_download ? UI_ICON_DOWNLOAD : UI_ICON_REFRESH_CW,
+                     need_download ? UI_GRAY_WHITE : UI_GRAY_BLACK);
+        fitted_align(fb, start_x + 30, sy_cy, sync_px, sync_lbl, max_sw, EPD_DRAW_ALIGN_LEFT, need_download);
+    } else {
+        ui_text_fixed_vc(fb, sync_btn.x + sync_btn.width / 2, sy_cy, sync_px, sync_lbl,
+                         EPD_DRAW_ALIGN_CENTER, false);
+    }
+
+    EpdRect clr_btn = theme_pack_clear_button();
+    bool clr_enabled = !busy && s_pack_view.installed_count > 0;
+    draw_stroke_rect(fb, clr_btn, 14, clr_enabled ? 2 : 1, clr_enabled ? 0x50 : 0xb0);
+    ui_text_fixed_ink_vc(fb, clr_btn.x + clr_btn.width / 2, clr_btn.y + clr_btn.height / 2,
+                         comp_px_cap(19, 25), s_theme_clear_confirm ? "再点确认" : "清空缓存",
+                         EPD_DRAW_ALIGN_CENTER, clr_enabled ? UI_GRAY_BLACK : 0x90);
+
+    char status_line[128] = "";
+    if (s_notice[0]) snprintf(status_line, sizeof(status_line), "%s", s_notice);
+    else if (s_theme_status.notice[0]) snprintf(status_line, sizeof(status_line), "%s", s_theme_status.notice);
+    else if (!s_pack_view.active_pack || mode == THEME_BG_MODE_OFF)
+        snprintf(status_line, sizeof(status_line), "%s", ui_tr("未启用此系列 · 点上方模式或任意已下载画面立即启用"));
+    else if (!s_pack_view.installed_count)
+        snprintf(status_line, sizeof(status_line), "%s", ui_tr("尚未下载背景图 · 点上方按钮在线下载"));
+    else if (mode == THEME_BG_MODE_FIXED && s_pack_view.active_index >= 0 &&
+             (unsigned)s_pack_view.active_index < s_pack_view.item_count) {
+        snprintf(status_line, sizeof(status_line), ui_tr("当前固定显示：%s（不参与自动轮换）"),
+                 ui_tr(s_pack_view.items[s_pack_view.active_index].name));
+    } else if (s_pack_view.active_index >= 0 && (unsigned)s_pack_view.active_index < s_pack_view.item_count) {
+        snprintf(status_line, sizeof(status_line), ui_tr("当前自动轮换：%s · 点击任意画面即可固定"),
+                 ui_tr(s_pack_view.items[s_pack_view.active_index].name));
+    } else {
+        snprintf(status_line, sizeof(status_line), "%s", ui_tr("请先校准时间或点选下方画面固定显示"));
+    }
+    int st_cy = ctrl.y + 168;
+    epd_fill_circle(64, st_cy, 4, (s_pack_view.active_pack || busy) ? UI_GRAY_BLACK : 0x90, fb);
+    fitted(fb, 78, st_cy, comp_px_cap(18, 23), status_line, 552);
+
+    // 自适应分页画廊区：节气 4×3（春夏 12 / 秋冬 12）vs 通用 2×3（每页 6 张）
+    // Adaptive paginated grid: 4x3 solar (Spring-Summer 12 / Autumn-Winter 12) vs 2x3 custom gallery (6/page).
     if (is_solar) {
         static const char *const seasons[4] = {"春", "夏", "秋", "冬"};
-        int s_px = comp_px_cap(16, 22);
-        int p_px = comp_px_cap(14, 19);
-        int name_px = comp_px_cap(27, 36);
-        int sub_px = comp_px_cap(16, 22);
+        int s_px = comp_px_cap(16, 21);
+        int p_px = comp_px_cap(14, 18);
+        int name_px = comp_px_cap(27, 34);
+        int sub_px = comp_px_cap(16, 21);
+        unsigned start = s_theme_pack_page * COMP_THEME_SOLAR_PER_PAGE;
+        unsigned end = start + COMP_THEME_SOLAR_PER_PAGE;
+        if (end > THEME_BG_TERM_COUNT) end = THEME_BG_TERM_COUNT;
 
-        for (unsigned i = 0; i < THEME_BG_TERM_COUNT; ++i) {
+        for (unsigned i = start; i < end; ++i) {
             const theme_bg_item_view_t *item = &s_pack_view.items[i];
-            EpdRect cell = shift_rect(theme_bg_term_cell(i), dy);
-            if (!rect_visible(cell)) continue;
+            EpdRect cell = theme_bg_term_cell(i - start);
             bool installed = item->installed;
             bool downloading = s_theme_status.busy &&
                 (s_theme_status.current_term == (int8_t)i ||
@@ -1308,33 +1288,30 @@ static void render_theme_pack(uint8_t *fb) {
             fitted_align(fb, cell.x + cell.width / 2, cell.y + (cell.height * 82) / 100,
                          sub_px, sub, cell.width - 12, EPD_DRAW_ALIGN_CENTER, false);
         }
-        EpdRect last = theme_bg_term_cell(THEME_BG_TERM_COUNT - 1u);
-        int hint_y = last.y + last.height + 22 - dy;
-        if (hint_y + 20 > COMP_VIEW_TOP && hint_y - 20 < COMP_VIEW_BOTTOM) {
-            fitted_align(fb, 342, hint_y, comp_px_cap(18, 24),
-                         "已下载节气点按即固定展示，未下载节气点按可单独下载",
-                         612, EPD_DRAW_ALIGN_CENTER, false);
-        }
+        fitted_align(fb, 342, 956, comp_px_cap(18, 23),
+                     "已下载节气点按即固定展示，未下载节气点按可单独下载",
+                     612, EPD_DRAW_ALIGN_CENTER, false);
+        draw_pager_bar(fb, s_theme_pack_page, 2u, s_theme_pack_page == 0u ? "春夏节气" : "秋冬节气");
     } else if (s_pack_view.item_count == 0) {
-        EpdRect empty = {36, theme_pack_grid_top() + 20 - dy, 612, 232};
-        if (rect_visible(empty)) {
-            ui_fill_round_rect_raw(fb, empty, 20, 0xe0);
-            draw_stroke_rect(fb, empty, 20, 1, 0xa0);
-            ui_draw_icon(fb, 342, empty.y + 72, 36, UI_ICON_DOWNLOAD, UI_GRAY_BLACK);
-            ui_text_fixed_vc(fb, 342, empty.y + 132, comp_px_cap(25, 32), "尚未同步此系列清单",
-                             EPD_DRAW_ALIGN_CENTER, false);
-            fitted_align(fb, 342, empty.y + 176, comp_px_cap(19, 25),
-                         "点击上方「在线下载全部背景」即可获取并安装画面",
-                         564, EPD_DRAW_ALIGN_CENTER, false);
-        }
+        EpdRect empty = {36, theme_pack_grid_top() + 40, 612, 232};
+        ui_fill_round_rect_raw(fb, empty, 20, 0xe0);
+        draw_stroke_rect(fb, empty, 20, 1, 0xa0);
+        ui_draw_icon(fb, 342, empty.y + 72, 36, UI_ICON_DOWNLOAD, UI_GRAY_BLACK);
+        ui_text_fixed_vc(fb, 342, empty.y + 132, comp_px_cap(25, 32), "尚未同步此系列清单",
+                         EPD_DRAW_ALIGN_CENTER, false);
+        fitted_align(fb, 342, empty.y + 176, comp_px_cap(19, 25),
+                     "点击上方「在线下载全部背景」即可获取并安装画面",
+                     564, EPD_DRAW_ALIGN_CENTER, false);
     } else {
-        int g_title_px = comp_px_cap(23, 30);
-        int g_sub_px = comp_px_cap(17, 22);
-        int g_pill_px = comp_px_cap(15, 20);
-        for (unsigned idx = 0; idx < s_pack_view.item_count; ++idx) {
+        int g_title_px = comp_px_cap(22, 28);
+        int g_sub_px = comp_px_cap(16, 21);
+        int g_pill_px = comp_px_cap(14, 19);
+        unsigned start = s_theme_pack_page * COMP_THEME_GALLERY_PER_PAGE;
+        unsigned end = start + COMP_THEME_GALLERY_PER_PAGE;
+        if (end > s_pack_view.item_count) end = s_pack_view.item_count;
+        for (unsigned idx = start; idx < end; ++idx) {
             const theme_bg_item_view_t *item = &s_pack_view.items[idx];
-            EpdRect cell = shift_rect(theme_pack_gallery_cell(idx), dy);
-            if (!rect_visible(cell)) continue;
+            EpdRect cell = theme_pack_gallery_cell(idx - start);
             bool installed = item->installed;
             bool downloading = s_theme_status.busy && s_theme_status.current_key[0] &&
                                strcmp(s_theme_status.current_key, item->key) == 0 &&
@@ -1367,10 +1344,8 @@ static void render_theme_pack(uint8_t *fb) {
                 text(fb, cell.x + cell.width - 14, bot_cy, g_sub_px, st_lbl, EPD_DRAW_ALIGN_RIGHT);
             }
         }
+        draw_pager_bar(fb, s_theme_pack_page, theme_pack_page_count(), NULL);
     }
-
-    render_theme_pack_header(fb);
-    draw_scrollbar(fb, s_scroll, current_max_scroll());
 }
 
 static EpdRect weather_preview_rect(void) { return (EpdRect){0, 168, 684, 472}; }
@@ -1529,7 +1504,33 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     system_nav(fb);
 }
 
-/* ---- 键盘、滚动与返回流转 / Keyboard, Scroll & Back Navigation ---- */
+/* ---- 键盘、分页与返回流转 / Keyboard, Horizontal Paging & Back Navigation ---- */
+
+static app_redraw_t comp_step_page(int delta) {
+    if (!delta) return APP_REDRAW_NONE;
+    int step = delta > 0 ? 1 : -1;
+    if (s_page == COMP_PAGE_HOME) {
+        s_home_tab = (comp_home_tab_t)(((int)s_home_tab + step + COMP_HOME_TAB_COUNT) % COMP_HOME_TAB_COUNT);
+        s_notice[0] = 0;
+        return APP_REDRAW_PAGE;
+    }
+    if (s_page == COMP_PAGE_THEME_LIST) {
+        unsigned pages = theme_list_page_count();
+        int next = (int)s_theme_list_page + step;
+        if (next < 0 || next >= (int)pages) return APP_REDRAW_NONE;
+        s_theme_list_page = (unsigned)next;
+        return APP_REDRAW_PAGE;
+    }
+    if (s_page == COMP_PAGE_THEME_PACK) {
+        unsigned pages = theme_pack_page_count();
+        int next = (int)s_theme_pack_page + step;
+        if (next < 0 || next >= (int)pages) return APP_REDRAW_NONE;
+        s_theme_clear_confirm = false;
+        s_theme_pack_page = (unsigned)next;
+        return APP_REDRAW_PAGE;
+    }
+    return APP_REDRAW_NONE;
+}
 
 static app_redraw_t keyboard_paint(app_ctx_t *ctx, bool force) {
     ui_keyboard_update_t dirty = ui_keyboard_update(ctx->fb, 560, (EpdRect){36, 270, 480, 68}, 28, false, NULL, force);
@@ -1574,11 +1575,9 @@ static void back(app_ctx_t *ctx) {
         app_weather_clear_search();
         s_keyboard_visible = s_keyboard_bound = false;
         s_page = COMP_PAGE_WEATHER;
-        s_scroll = 0;
         s_notice[0] = 0;
     } else if (s_page == COMP_PAGE_WEATHER) {
         s_page = COMP_PAGE_HOME;
-        s_scroll = 0;
         s_notice[0] = 0;
     } else if (s_page == COMP_PAGE_THEME_PACK) {
         s_pending_job = THEME_PENDING_NONE;
@@ -1586,7 +1585,6 @@ static void back(app_ctx_t *ctx) {
         sync_bulk_io(false);
         s_theme_clear_confirm = false;
         s_notice[0] = 0;
-        s_scroll = 0;
         s_page = COMP_PAGE_THEME_LIST;
         ui_header_bg_sync();
         refresh_theme_views();
@@ -1596,7 +1594,6 @@ static void back(app_ctx_t *ctx) {
         sync_bulk_io(false);
         s_theme_clear_confirm = false;
         s_notice[0] = 0;
-        s_scroll = 0;
         s_page = COMP_PAGE_HOME;
         ui_header_bg_sync();
         refresh_theme_views();
@@ -1618,36 +1615,13 @@ static app_redraw_t nav_bar_gesture(app_ctx_t *ctx, int x, int y) {
     return APP_REDRAW_NONE;
 }
 
-static bool handle_scroll_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
-    int max_s = current_max_scroll();
-    if (max_s <= 0) return false;
-    int delta = 0;
-    if (ev->type == UI_GESTURE_SWIPE_U) {
-        int dy = (int)ev->y0 - (int)ev->y;
-        delta = dy > COMP_SCROLL_STEP ? dy : COMP_SCROLL_STEP;
-    } else if (ev->type == UI_GESTURE_SWIPE_D) {
-        int dy = (int)ev->y - (int)ev->y0;
-        delta = -(dy > COMP_SCROLL_STEP ? dy : COMP_SCROLL_STEP);
-    } else if (ev->type == UI_GESTURE_CANCEL &&
-               ctx->released && !ctx->consumed && ctx->touch && !ctx->touch->touched &&
-               ev->y0 >= COMP_VIEW_TOP && ev->y0 < UI_NAV_TOP) {
-        int dy = (int)ev->y - (int)ev->y0;
-        int dx = (int)ev->x - (int)ev->x0;
-        if (abs(dy) >= COMP_DRAG_MIN_PX && abs(dy) > abs(dx)) delta = -dy;
-    }
-    if (!delta) return false;
-    int next = s_scroll + delta;
-    if (next < 0) next = 0;
-    if (next > max_s) next = max_s;
-    if (next == s_scroll) return false;
-    s_scroll = next;
-    return true;
-}
-
 /* ---- 手势分发：主题总览与系列详情 / Gestures: Theme Overview & Pack Detail ---- */
 
 static app_redraw_t gesture_theme_list(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
-    if (handle_scroll_gesture(ctx, ev)) return APP_REDRAW_PAGE;
+    if ((ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R) &&
+        ev->y0 >= COMP_VIEW_TOP && ev->y0 < UI_NAV_TOP) {
+        return comp_step_page(ev->type == UI_GESTURE_SWIPE_L ? 1 : -1);
+    }
     if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
     int x = ev->x0, y = ev->y0;
     if (y >= UI_NAV_TOP) return nav_bar_gesture(ctx, x, y);
@@ -1674,13 +1648,17 @@ static app_redraw_t gesture_theme_list(app_ctx_t *ctx, const ui_gesture_event_t 
         return APP_REDRAW_NONE;
     }
 
-    int cy = y + s_scroll;
-    if (ui_rect_hit(theme_hero_manage_button(), x, cy)) {
+    if (theme_list_page_count() > 1u) {
+        if (ui_rect_hit(pager_prev_rect(), x, y)) return comp_step_page(-1);
+        if (ui_rect_hit(pager_next_rect(), x, y)) return comp_step_page(1);
+    }
+
+    if (ui_rect_hit(theme_hero_manage_button(), x, y)) {
         open_theme_pack(theme_bg_active_pack_code());
         return APP_REDRAW_PAGE;
     }
 
-    if (ui_rect_hit(theme_sync_catalog_button(), x, cy)) {
+    if (ui_rect_hit(theme_sync_catalog_button(), x, y)) {
         if (theme_job_active()) {
             s_pending_job = THEME_PENDING_NONE;
             s_notice[0] = 0;
@@ -1695,8 +1673,11 @@ static app_redraw_t gesture_theme_list(app_ctx_t *ctx, const ui_gesture_event_t 
         return APP_REDRAW_PAGE;
     }
 
-    for (unsigned idx = 0; idx < s_cat_view.count; ++idx) {
-        if (ui_rect_hit(theme_pack_card_rect(idx), x, cy)) {
+    unsigned start = s_theme_list_page * COMP_THEME_LIST_PER_PAGE;
+    unsigned end = start + COMP_THEME_LIST_PER_PAGE;
+    if (end > s_cat_view.count) end = s_cat_view.count;
+    for (unsigned idx = start; idx < end; ++idx) {
+        if (ui_rect_hit(theme_pack_card_rect(idx - start), x, y)) {
             open_theme_pack(s_cat_view.packs[idx].code);
             return APP_REDRAW_PAGE;
         }
@@ -1705,7 +1686,10 @@ static app_redraw_t gesture_theme_list(app_ctx_t *ctx, const ui_gesture_event_t 
 }
 
 static app_redraw_t gesture_theme_pack(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
-    if (handle_scroll_gesture(ctx, ev)) return APP_REDRAW_PAGE;
+    if ((ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R) &&
+        ev->y0 >= COMP_VIEW_TOP && ev->y0 < UI_NAV_TOP) {
+        return comp_step_page(ev->type == UI_GESTURE_SWIPE_L ? 1 : -1);
+    }
     if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
     int x = ev->x0, y = ev->y0;
     if (y >= UI_NAV_TOP) return nav_bar_gesture(ctx, x, y);
@@ -1718,9 +1702,13 @@ static app_redraw_t gesture_theme_pack(app_ctx_t *ctx, const ui_gesture_event_t 
         return APP_REDRAW_NONE;
     }
 
-    int cy = y + s_scroll;
+    if (theme_pack_page_count() > 1u) {
+        if (ui_rect_hit(pager_prev_rect(), x, y)) return comp_step_page(-1);
+        if (ui_rect_hit(pager_next_rect(), x, y)) return comp_step_page(1);
+    }
+
     for (unsigned i = 0; i < 2u; ++i) {
-        if (!ui_rect_hit(theme_pack_mode_tab(i), x, cy)) continue;
+        if (!ui_rect_hit(theme_pack_mode_tab(i), x, y)) continue;
         s_theme_clear_confirm = false;
         theme_bg_mode_t target = (i == 0u) ? THEME_BG_MODE_AUTO : THEME_BG_MODE_FIXED;
         const char *key = (target == THEME_BG_MODE_FIXED) ? theme_pack_pick_fixed_key() : theme_bg_active_fixed_key();
@@ -1734,7 +1722,7 @@ static app_redraw_t gesture_theme_pack(app_ctx_t *ctx, const ui_gesture_event_t 
         return APP_REDRAW_PAGE;
     }
 
-    if (ui_rect_hit(theme_pack_sync_button(), x, cy)) {
+    if (ui_rect_hit(theme_pack_sync_button(), x, y)) {
         s_theme_clear_confirm = false;
         if (theme_job_active()) {
             s_pending_job = THEME_PENDING_NONE;
@@ -1749,7 +1737,7 @@ static app_redraw_t gesture_theme_pack(app_ctx_t *ctx, const ui_gesture_event_t 
         return APP_REDRAW_PAGE;
     }
 
-    if (ui_rect_hit(theme_pack_clear_button(), x, cy)) {
+    if (ui_rect_hit(theme_pack_clear_button(), x, y)) {
         if (theme_job_active() || !s_pack_view.installed_count) return APP_REDRAW_NONE;
         if (!s_theme_clear_confirm) {
             s_theme_clear_confirm = true;
@@ -1765,8 +1753,11 @@ static app_redraw_t gesture_theme_pack(app_ctx_t *ctx, const ui_gesture_event_t 
     }
 
     if (theme_pack_is_solar_grid()) {
-        for (unsigned i = 0; i < THEME_BG_TERM_COUNT; ++i) {
-            if (!ui_rect_hit(theme_bg_term_cell(i), x, cy)) continue;
+        unsigned start = s_theme_pack_page * COMP_THEME_SOLAR_PER_PAGE;
+        unsigned end = start + COMP_THEME_SOLAR_PER_PAGE;
+        if (end > THEME_BG_TERM_COUNT) end = THEME_BG_TERM_COUNT;
+        for (unsigned i = start; i < end; ++i) {
+            if (!ui_rect_hit(theme_bg_term_cell(i - start), x, y)) continue;
             s_theme_clear_confirm = false;
             if (theme_job_active()) {
                 snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("下载中，请稍候或先取消"));
@@ -1790,8 +1781,11 @@ static app_redraw_t gesture_theme_pack(app_ctx_t *ctx, const ui_gesture_event_t 
             return APP_REDRAW_PAGE;
         }
     } else if (s_pack_view.item_count > 0) {
-        for (unsigned idx = 0; idx < s_pack_view.item_count; ++idx) {
-            if (!ui_rect_hit(theme_pack_gallery_cell(idx), x, cy)) continue;
+        unsigned start = s_theme_pack_page * COMP_THEME_GALLERY_PER_PAGE;
+        unsigned end = start + COMP_THEME_GALLERY_PER_PAGE;
+        if (end > s_pack_view.item_count) end = s_pack_view.item_count;
+        for (unsigned idx = start; idx < end; ++idx) {
+            if (!ui_rect_hit(theme_pack_gallery_cell(idx - start), x, y)) continue;
             s_theme_clear_confirm = false;
             if (theme_job_active()) {
                 snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("下载中，请稍候或先取消"));
@@ -1911,57 +1905,70 @@ static app_redraw_t gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     if (s_page == COMP_PAGE_THEME_LIST) return gesture_theme_list(ctx, ev);
     if (s_page == COMP_PAGE_THEME_PACK) return gesture_theme_pack(ctx, ev);
 
-    if (s_page == COMP_PAGE_HOME && handle_scroll_gesture(ctx, ev)) return APP_REDRAW_PAGE;
+    if (s_page == COMP_PAGE_HOME && (ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R)) {
+        if (ev->y0 < UI_NAV_TOP) return comp_step_page(ev->type == UI_GESTURE_SWIPE_L ? 1 : -1);
+        return APP_REDRAW_NONE;
+    }
     if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
     int x = ev->x0, y = ev->y0;
     if (y >= UI_NAV_TOP) return nav_bar_gesture(ctx, x, y);
 
     if (s_page == COMP_PAGE_HOME) {
-        if (y < COMP_VIEW_TOP) return APP_REDRAW_NONE;
-        int cy = y + s_scroll;
-        for (unsigned slot = 0; slot < APP_HOME_SLOT_COUNT; ++slot) {
-            if (ui_rect_hit(mini_slot_rect(slot), x, cy) || ui_rect_hit(slot_card_rect(slot), x, cy)) {
-                if (s_editing_slot != slot) {
-                    s_editing_slot = slot;
+        for (unsigned t = 0; t < COMP_HOME_TAB_COUNT; ++t) {
+            if (ui_rect_hit(home_seg_tab_rect(t), x, y)) {
+                if (s_home_tab != (comp_home_tab_t)t) {
+                    s_home_tab = (comp_home_tab_t)t;
                     s_notice[0] = 0;
                     return APP_REDRAW_PAGE;
                 }
                 return APP_REDRAW_NONE;
             }
         }
-        if (ui_rect_hit(swap_slots_button(), x, cy)) {
-            app_home_widget_t top = app_home_component_at(APP_HOME_SLOT_TOP);
-            app_home_widget_t bottom = app_home_component_at(APP_HOME_SLOT_BOTTOM);
-            if (top == bottom) return APP_REDRAW_NONE;
-            if (!app_home_components_save_pair(bottom, top))
-                snprintf(s_notice, sizeof(s_notice), ui_tr("设置保存失败，请稍后重试"));
-            else s_notice[0] = 0;
-            return APP_REDRAW_PAGE;
-        }
-        for (unsigned i = 0; i < sizeof(s_choices) / sizeof(s_choices[0]); ++i) {
-            if (ui_rect_hit(widget_card_rect(i), x, cy)) {
-                if (!app_home_component_set(s_editing_slot, s_choices[i]))
-                    snprintf(s_notice, sizeof(s_notice), ui_tr("设置保存失败，请稍后重试"));
-                else {
-                    s_notice[0] = 0;
-                    if (!app_home_has_widget(APP_HOME_WIDGET_WEATHER)) app_weather_cancel();
+        if (s_home_tab == COMP_HOME_TAB_LAYOUT) {
+            for (unsigned slot = 0; slot < APP_HOME_SLOT_COUNT; ++slot) {
+                if (ui_rect_hit(mini_slot_rect(slot), x, y) || ui_rect_hit(slot_card_rect(slot), x, y)) {
+                    if (s_editing_slot != slot) {
+                        s_editing_slot = slot;
+                        s_notice[0] = 0;
+                        return APP_REDRAW_PAGE;
+                    }
+                    return APP_REDRAW_NONE;
                 }
+            }
+            if (ui_rect_hit(swap_slots_button(), x, y)) {
+                app_home_widget_t top = app_home_component_at(APP_HOME_SLOT_TOP);
+                app_home_widget_t bottom = app_home_component_at(APP_HOME_SLOT_BOTTOM);
+                if (top == bottom) return APP_REDRAW_NONE;
+                if (!app_home_components_save_pair(bottom, top))
+                    snprintf(s_notice, sizeof(s_notice), ui_tr("设置保存失败，请稍后重试"));
+                else s_notice[0] = 0;
                 return APP_REDRAW_PAGE;
             }
+            for (unsigned i = 0; i < sizeof(s_choices) / sizeof(s_choices[0]); ++i) {
+                if (ui_rect_hit(widget_card_rect(i), x, y)) {
+                    if (!app_home_component_set(s_editing_slot, s_choices[i]))
+                        snprintf(s_notice, sizeof(s_notice), ui_tr("设置保存失败，请稍后重试"));
+                    else {
+                        s_notice[0] = 0;
+                        if (!app_home_has_widget(APP_HOME_WIDGET_WEATHER)) app_weather_cancel();
+                    }
+                    return APP_REDRAW_PAGE;
+                }
+            }
+            return APP_REDRAW_NONE;
         }
-        if (ui_rect_hit(theme_bg_row(), x, cy)) {
+        if (ui_rect_hit(theme_bg_row(), x, y)) {
             theme_bg_refresh_local();
             ui_header_bg_sync();
             s_theme_clear_confirm = false;
             s_notice[0] = 0;
-            s_scroll = 0;
+            s_theme_list_page = 0;
             s_page = COMP_PAGE_THEME_LIST;
             refresh_theme_views();
             return APP_REDRAW_PAGE;
         }
-        if (ui_rect_hit(weather_settings_row(), x, cy)) {
+        if (ui_rect_hit(weather_settings_row(), x, y)) {
             s_page = COMP_PAGE_WEATHER;
-            s_scroll = 0;
             s_notice[0] = 0;
             s_weather_bg_clear_confirm = false;
             weather_bg_refresh_local();
@@ -1969,19 +1976,30 @@ static app_redraw_t gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             refresh_weather_bg_status();
             return APP_REDRAW_PAGE;
         }
-        if (ui_rect_hit(streak_toggle_row(), x, cy)) {
+        if (ui_rect_hit(streak_toggle_row(), x, y)) {
             if (!app_home_set_streak_visible(!app_home_streak_visible()))
                 snprintf(s_notice, sizeof(s_notice), ui_tr("设置保存失败，请稍后重试"));
             else s_notice[0] = 0;
             return APP_REDRAW_PAGE;
         }
-        if (ui_rect_hit(stats_style_row(), x, cy)) {
+        if (ui_rect_hit(stats_style_row(), x, y)) {
             uint8_t target = (uint8_t)((app_home_stats_style() + 1u) % 3u);
             if (x >= 372 && x < 630) {
                 int idx = (x - 372) / 86;
                 if (idx >= 0 && idx < 3) target = (uint8_t)idx;
             }
             if (!app_home_set_stats_style(target))
+                snprintf(s_notice, sizeof(s_notice), ui_tr("设置保存失败，请稍后重试"));
+            else s_notice[0] = 0;
+            return APP_REDRAW_PAGE;
+        }
+        if (ui_rect_hit(reading_style_row(), x, y)) {
+            uint8_t target = (uint8_t)((app_home_reading_style() + 1u) % APP_HOME_READING_STYLE_COUNT);
+            if (x >= 372 && x < 630) {
+                int idx = (x - 372) / 86;
+                if (idx >= 0 && idx < (int)APP_HOME_READING_STYLE_COUNT) target = (uint8_t)idx;
+            }
+            if (!app_home_set_reading_style(target))
                 snprintf(s_notice, sizeof(s_notice), ui_tr("设置保存失败，请稍后重试"));
             else s_notice[0] = 0;
             return APP_REDRAW_PAGE;
@@ -2042,7 +2060,6 @@ static app_redraw_t gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     ui_weather_action_t action = ui_weather_hit(weather_preview_rect(), x, y);
     if (action == UI_WEATHER_SETTINGS) {
         s_page = COMP_PAGE_HOME;
-        s_scroll = 0;
         s_notice[0] = 0;
         return APP_REDRAW_PAGE;
     }
@@ -2160,6 +2177,25 @@ static bool no_menu(app_ctx_t *ctx) {
     return false;
 }
 
+static app_horizontal_zone_t comp_horizontal_zone(app_ctx_t *ctx, int x, int y) {
+    (void)ctx;
+    if (s_page == COMP_PAGE_HOME) {
+        return y < UI_NAV_TOP ? APP_HORIZONTAL_TABS : APP_HORIZONTAL_DEFAULT;
+    }
+    if (s_page == COMP_PAGE_THEME_LIST || s_page == COMP_PAGE_THEME_PACK) {
+        return (y >= COMP_VIEW_TOP && y < UI_NAV_TOP) ? APP_HORIZONTAL_TABS : APP_HORIZONTAL_DEFAULT;
+    }
+    if (s_page == COMP_PAGE_CITY && s_keyboard_visible && x >= 24 && x < 660 && y >= 560 && y < 1070) {
+        return APP_HORIZONTAL_LOCAL;
+    }
+    return APP_HORIZONTAL_DEFAULT;
+}
+
+static app_redraw_t comp_step_tab(app_ctx_t *ctx, int delta) {
+    (void)ctx;
+    return comp_step_page(delta);
+}
+
 static app_back_result_t edge_back(app_ctx_t *ctx) {
     if (s_page == COMP_PAGE_CITY && keyboard_hide())
         return (app_back_result_t){APP_REDRAW_PAGE, true};
@@ -2169,6 +2205,8 @@ static app_back_result_t edge_back(app_ctx_t *ctx) {
 
 const app_desc_t app_components = {
     .edge_back = edge_back,
+    .horizontal_zone = comp_horizontal_zone,
+    .step_tab = comp_step_tab,
     .title = "首页组件",
     .detail = "上下区域、天气与多主题背景",
     .owns_keys = true,

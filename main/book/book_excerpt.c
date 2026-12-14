@@ -177,10 +177,10 @@ static void sentence(const char *s, size_t len, size_t available, bool boundary,
         bool end = terminator(cp) || (cp == '.' && (i + n == available || (uint8_t)s[i + n] <= 32));
         i += n;
         if (!end) continue;
-        if (boundary && chars >= 8 && units <= 50 && i - start < BOOK_EXCERPT_CAP) {
+        if (boundary && chars >= 8 && units <= 100 && i - start < BOOK_EXCERPT_CAP) {
             char candidate[BOOK_EXCERPT_CAP];
             memcpy(candidate, s + start, i - start); candidate[i - start] = 0;
-            unsigned score = units <= 34 ? units : 68 - units;
+            unsigned score = units <= 64 ? units : 128 - units;
             if (score >= *best && usable(candidate)) {
                 memcpy(out, candidate, i - start + 1); *best = score;
             }

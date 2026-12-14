@@ -16,8 +16,8 @@ UNIT = r'''
 #include <stdio.h>
 #include <string.h>
 #include "nvs.h"
-static uint8_t disk,pending,disk_style;
-static bool disk_present,style_present,staged_style,staged,flash_allowed=true,open_allowed=true,get_allowed=true,set_allowed=true,commit_allowed=true;
+static uint8_t disk,pending,disk_style,disk_reading_style;
+static bool disk_present,style_present,reading_style_present,staged_style,staged_reading_style,staged,flash_allowed=true,open_allowed=true,get_allowed=true,set_allowed=true,commit_allowed=true;
 static int reads,writes,commits,opens,closes,begins,ends,mode;
 bool epd_flash_begin(void){++begins;return flash_allowed;}
 void epd_flash_end(void){++ends;}
@@ -32,6 +32,10 @@ esp_err_t nvs_get_u8(nvs_handle_t handle,const char *key,uint8_t *value){
         if(!style_present||!get_allowed)return 1;
         *value=disk_style;return ESP_OK;
     }
+    if(!strcmp(key,"reading_style")){
+        if(!reading_style_present||!get_allowed)return 1;
+        *value=disk_reading_style;return ESP_OK;
+    }
     assert(!strcmp(key,"home_regions"));++reads;
     if(!disk_present||!get_allowed)return 1;
     *value=disk;return ESP_OK;
@@ -39,7 +43,8 @@ esp_err_t nvs_get_u8(nvs_handle_t handle,const char *key,uint8_t *value){
 esp_err_t nvs_set_u8(nvs_handle_t handle,const char *key,uint8_t value){
     assert(handle==42&&mode==NVS_READWRITE);
     staged_style=!strcmp(key,"stats_style");
-    if(!staged_style){assert(!strcmp(key,"home_regions"));++writes;}
+    staged_reading_style=!strcmp(key,"reading_style");
+    if(!staged_style&&!staged_reading_style){assert(!strcmp(key,"home_regions"));++writes;}
     if(!set_allowed)return 1;
     pending=value;staged=true;return ESP_OK;
 }
@@ -47,6 +52,7 @@ esp_err_t nvs_commit(nvs_handle_t handle){
     assert(handle==42&&mode==NVS_READWRITE&&staged);++commits;
     if(!commit_allowed)return 1;
     if(staged_style){disk_style=pending;style_present=true;}
+    else if(staged_reading_style){disk_reading_style=pending;reading_style_present=true;}
     else {disk=pending;disk_present=true;}
     return ESP_OK;
 }
@@ -159,7 +165,18 @@ int main(void){
     commit_allowed=false;assert(!app_home_set_stats_style(1));commit_allowed=true;
     assert(app_home_stats_style()==2&&disk_style==2);
     disk_style=3;reboot(false);assert(app_home_stats_style()==0&&disk==saved);
-    puts("PASS: home slot legacy migration, atomic unique-widget swaps, double Empty, reboot, all 256 encoded values, independent stats style and failed-commit rollback");
+    // 最近阅读样式独立保存；无效值和提交失败不得覆盖已保存的样式或槽位。
+    // Persist the recent-reading style separately; invalid values and failed commits preserve saved state.
+    assert(app_home_reading_style()==APP_HOME_READING_STYLE_EDITORIAL);
+    assert(!app_home_set_reading_style(APP_HOME_READING_STYLE_COUNT));
+    assert(app_home_set_reading_style(APP_HOME_READING_STYLE_GALLERY));reboot(false);
+    assert(app_home_reading_style()==APP_HOME_READING_STYLE_GALLERY&&disk==saved&&disk_reading_style==1);
+    assert(app_home_set_reading_style(APP_HOME_READING_STYLE_LAYERED));reboot(false);
+    assert(app_home_reading_style()==APP_HOME_READING_STYLE_LAYERED&&disk==saved&&disk_reading_style==2);
+    commit_allowed=false;assert(!app_home_set_reading_style(APP_HOME_READING_STYLE_EDITORIAL));commit_allowed=true;
+    assert(app_home_reading_style()==APP_HOME_READING_STYLE_LAYERED&&disk_reading_style==2);
+    disk_reading_style=9;reboot(false);assert(app_home_reading_style()==APP_HOME_READING_STYLE_EDITORIAL&&disk==saved);
+    puts("PASS: home slot legacy migration, atomic unique-widget swaps, double Empty, reboot, all 256 encoded values, independent stats/reading styles and failed-commit rollback");
 }
 '''
 with tempfile.TemporaryDirectory(prefix="home-components-") as directory:

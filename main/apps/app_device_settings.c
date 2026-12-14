@@ -524,11 +524,11 @@ static int settings_wireless_rows(void) {
 #define SETTINGS_ICON_PX 26
 #define SETTINGS_ICON_INK 0x10
 #define SETTINGS_IOS_CARD_RADIUS 26
-#define SETTINGS_IOS_CARD_EDGE 0xA0
-#define SETTINGS_IOS_DIVIDER_GRAY 0xC0
-#define SETTINGS_IOS_BADGE_FILL 0xE0
-#define SETTINGS_IOS_TRACK_FILL 0xE0
-#define SETTINGS_IOS_TRACK_EDGE 0xC0
+#define SETTINGS_IOS_CARD_EDGE 0x80
+#define SETTINGS_IOS_DIVIDER_GRAY 0x90
+#define SETTINGS_IOS_BADGE_FILL 0xCC
+#define SETTINGS_IOS_TRACK_FILL 0xCC
+#define SETTINGS_IOS_TRACK_EDGE 0x90
 static char s_editor[96], s_editor_notice[80];
 static ui_text_edit_t s_editor_input;
 static bool s_editor_signature;
@@ -869,7 +869,7 @@ static void ios_card(uint8_t *fb, EpdRect rect, int radius) {
     ui_fill_round_rect_raw(fb, rect, radius, UI_GRAY_WHITE);
     ui_draw_round_rect_raw(fb, rect, radius, SETTINGS_IOS_CARD_EDGE);
     if (rect.width > 2 && rect.height > 2)
-        ui_draw_round_rect_raw(fb, ui_inset_rect(rect, 1), radius > 0 ? radius - 1 : 0, 0xD0);
+        ui_draw_round_rect_raw(fb, ui_inset_rect(rect, 1), radius > 0 ? radius - 1 : 0, 0xB0);
 }
 
 static void ios_divider(uint8_t *fb, int y, int x, int width) {
@@ -889,8 +889,8 @@ static void ios_toggle_track(uint8_t *fb, EpdRect track, bool active) {
         ui_fill_round_rect_raw(fb, track, radius, UI_GRAY_BLACK);
         epd_fill_circle(track.x + track.width - radius, track.y + radius, knob_r, UI_GRAY_WHITE, fb);
     } else {
-        ui_fill_round_rect_raw(fb, track, radius, 0xD0);
-        ui_draw_round_rect_raw(fb, track, radius, 0xA0);
+        ui_fill_round_rect_raw(fb, track, radius, SETTINGS_IOS_TRACK_FILL);
+        ui_draw_round_rect_raw(fb, track, radius, SETTINGS_IOS_CARD_EDGE);
         const int cx = track.x + radius;
         epd_fill_circle(cx, track.y + radius, knob_r, UI_GRAY_WHITE, fb);
         epd_draw_circle(cx, track.y + radius, knob_r, 0x40, fb);
@@ -915,7 +915,7 @@ static void ios_pill_button(uint8_t *fb, EpdRect rect, const char *label, bool p
     } else {
         ui_draw_round_rect_raw(fb, rect, radius, SETTINGS_IOS_CARD_EDGE);
         if (rect.width > 2 && rect.height > 2)
-            ui_draw_round_rect_raw(fb, ui_inset_rect(rect, 1), radius > 0 ? radius - 1 : 0, 0xD0);
+            ui_draw_round_rect_raw(fb, ui_inset_rect(rect, 1), radius > 0 ? radius - 1 : 0, 0xB0);
         ui_text_box(fb, (EpdRect){rect.x + 14, rect.y + 6, rect.width - 28, rect.height - 12},
                     25, label, EPD_DRAW_ALIGN_CENTER, false);
     }
@@ -943,7 +943,7 @@ static void settings_draw_segmented_bar(uint8_t *fb, int active_tab) {
                                   NULL, EPD_DRAW_ALIGN_CENTER);
         } else {
             ui_text_title_ink_vc(fb, seg.x + seg.width / 2, seg.y + seg.height / 2, px, s_tab_title[i],
-                                 NULL, EPD_DRAW_ALIGN_CENTER, 5, SETTINGS_IOS_TRACK_FILL >> 4);
+                                 NULL, EPD_DRAW_ALIGN_CENTER, 0, SETTINGS_IOS_TRACK_FILL >> 4);
         }
     }
 }
@@ -2159,7 +2159,7 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
                                           NULL, EPD_DRAW_ALIGN_CENTER);
                 } else {
                     ui_text_title_ink_vc(fb, r.x + r.width / 2, r.y + r.height / 2, seg_px, durations[i],
-                                         NULL, EPD_DRAW_ALIGN_CENTER, 5, SETTINGS_IOS_TRACK_FILL >> 4);
+                                         NULL, EPD_DRAW_ALIGN_CENTER, 0, SETTINGS_IOS_TRACK_FILL >> 4);
                 }
             }
         }

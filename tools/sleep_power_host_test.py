@@ -413,8 +413,8 @@ typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {int x0,y0;} ui_gesture_event_t;
 #define SETTINGS_POWER_SLEEP 1
 #define SETTINGS_IOS_CARD_RADIUS 26
-#define SETTINGS_IOS_TRACK_FILL 0xE0
-#define SETTINGS_IOS_TRACK_EDGE 0xC0
+#define SETTINGS_IOS_TRACK_FILL 0xCC
+#define SETTINGS_IOS_TRACK_EDGE 0x90
 #define UI_GRAY_WHITE 255
 #define UI_GRAY_BLACK 0
 #define UI_ICON_CHECK 1

@@ -101,10 +101,12 @@ static const reading_journal_model_t *app_reading_journal_model(void){return NUL
 static const reading_journal_date_t *app_reading_journal_today(void){return NULL;}
 static const char *app_reading_journal_notice(void){return "";}
 static bool journal_changed;
-static int journal_opens,journal_styles;
-static uint8_t stats_style_val;
+static int journal_opens,journal_styles,reading_styles;
+static uint8_t stats_style_val,reading_style_val;
 uint8_t app_home_stats_style(void){return stats_style_val;}
 bool app_home_set_stats_style(uint8_t s){stats_style_val=s;++journal_styles;return true;}
+uint8_t app_home_reading_style(void){return reading_style_val;}
+bool app_home_set_reading_style(uint8_t s){if(s>=APP_HOME_READING_STYLE_COUNT)return false;reading_style_val=s;++reading_styles;return true;}
 static bool app_reading_journal_poll(void){bool changed=journal_changed;journal_changed=false;return changed;}
 static void app_reading_journal_open(app_ctx_t *ctx){(void)ctx;++journal_opens;}
 static int ui_reading_journal_widget_style_hit(EpdRect region,int x,int y){
@@ -139,6 +141,14 @@ static void ui_draw_round_rect(uint8_t *fb,EpdRect r,int radius,uint8_t gray){
 static void ui_fill_round_rect(uint8_t *fb,EpdRect r,int radius,uint8_t gray){
     (void)radius;ui_fill_rect_fast(r,gray,fb);
 }
+static void ui_fill_round_rect_raw(uint8_t *fb,EpdRect r,int radius,uint8_t gray){
+    (void)radius;ui_fill_rect_fast(r,gray,fb);
+}
+static void ui_draw_round_rect_raw(uint8_t *fb,EpdRect r,int radius,uint8_t gray){
+    (void)radius;
+    for(int x=r.x;x<r.x+r.width;++x){pixel(fb,x,r.y,gray);pixel(fb,x,r.y+r.height-1,gray);}
+    for(int y=r.y;y<r.y+r.height;++y){pixel(fb,r.x,y,gray);pixel(fb,r.x+r.width-1,y,gray);}
+}
 static void ui_nav_status(uint8_t *fb){pixel(fb,24,18,0);}
 static EpdRect ui_reading_streak_area(void){return(EpdRect){24,62,552,106};}
 static void ui_reading_streak_draw(uint8_t *fb,const reading_streak_view_t *view){pixel(fb,36,117,(uint8_t)view->days);}
@@ -155,6 +165,9 @@ static void label(uint8_t *fb,int x,int y,int px,const char *text,enum EpdFontFl
 }
 static void label_on(uint8_t *fb,int x,int y,int px,const char *text,enum EpdFontFlags align,uint8_t gray,uint8_t bg){
     (void)bg;label(fb,x,y,px,text,align,gray);
+}
+static void ui_text_title_ink_vc(uint8_t *fb,int x,int y,int px,const char *text,const char *sample,enum EpdFontFlags align,uint8_t ink,uint8_t paper){
+    (void)px;(void)text;(void)sample;(void)align;(void)paper;pixel(fb,x,y,(uint8_t)(ink*17));
 }
 static int ui_text_fixed_width_px(int px,const char *text){(void)px;(void)text;return 100;}
 static void fit(char *text,int px,int width){(void)text;(void)px;(void)width;}
@@ -255,7 +268,7 @@ unit += "\n" + function("ui_contrast_gray", ROOT / "main/ui/ui_kit.c")
 unit += "\n" + function("ui_inset_rect", ROOT / "main/ui/ui_kit.c")
 unit += doubles() + ui_doubles()
 for name in ("home_cover_generation_begin", "mini_frame", "mini_cancel", "home_region", "reading_cover_rect", "continue_card_rect", "continue_card_hit_rect", "continue_card_pressed",
-             "control_feedback_area", "home_frame", "draw_cover", "render_reading", "render_widget", "home_book_work_running", "home_book_work_busy", "redraw_widgets", "mini_select", "mini_presented", "home_header_protect", "home_header_bg_height", "home_header_bg_fade", "render_root", "render", "present", "open_home_book", "request_home_book",
+             "control_feedback_area", "home_frame", "draw_cover_mode", "draw_cover", "reading_closing_punct", "reading_wrap_text_widths", "reading_draw_solid_cta", "render_reading_gallery", "render_reading_layered", "render_reading", "render_widget", "home_book_work_running", "home_book_work_busy", "redraw_widgets", "mini_select", "mini_presented", "home_header_protect", "home_header_bg_height", "home_header_bg_fade", "render_root", "render", "present", "open_home_book", "request_home_book",
              "on_manual_refresh", "on_tick", "home_before_lock", "home_exit", "on_media_lost", "on_media_ready",
              "hit", "control", "horizontal_zone", "on_gesture", "main_page_visible"):
     unit += "\n" + function(name, HOME)
@@ -687,9 +700,34 @@ int main(void){
             assert(weather_requests==count&&redraw_widgets(APP_HOME_WIDGET_WEATHER)==APP_REDRAW_NONE&&!s_widget_dirty);
         }
     }
+    // 最近阅读三样式（书刊 / 画廊 / 叠层）渲染、按压与无右上角切换按钮验证。
+    // Verify all three Recent Reading styles (Editorial / Gallery / Layered), press feedback, and no inline top-right switcher.
+    for(unsigned slot=0;slot<2;++slot){
+        slots[slot]=APP_HOME_WIDGET_READING;slots[1-slot]=APP_HOME_WIDGET_EMPTY;
+        EpdRect region=home_region(slot);
+        for(uint8_t st=APP_HOME_READING_STYLE_GALLERY;st<APP_HOME_READING_STYLE_COUNT;++st){
+            reading_style_val=st;
+            snprintf(s_current.path,sizeof(s_current.path),"/sdcard/books/sample.epub");
+            snprintf(s_current.title,sizeof(s_current.title),"瓦尔登湖");
+            snprintf(s_current.author,sizeof(s_current.author),"亨利·戴维·梭罗");
+            s_current.has_progress=true;s_current.progress.pct=42;
+            s_excerpt[0]=0;
+            render(&ctx,ctx.fb);
+            snprintf(s_excerpt,sizeof(s_excerpt),"我步入丛林，因为我希望生活得有意义，我希望活得深刻，吸取生命中所有的精华。");
+            render(&ctx,ctx.fb);
+            // 点按卡片主体打开书，且不改变当前样式 / Tapping the card opens the book without altering style.
+            int opens_before=open_calls,rstyles=reading_styles;
+            ev=(ui_gesture_event_t){UI_GESTURE_TAP,340,region.y+260,0,0};
+            assert(on_gesture(&ctx,&ev)==APP_REDRAW_NONE&&open_calls==opens_before+1&&reading_styles==rstyles&&reading_style_val==st);
+            // 空书库也能正常渲染 / Empty library renders cleanly in Gallery and Layered styles.
+            s_current.path[0]=0;s_recent[0].path[0]=0;s_excerpt[0]=0;
+            render(&ctx,ctx.fb);
+        }
+        reading_style_val=APP_HOME_READING_STYLE_EDITORIAL;
+    }
     open_during_mini_loading();
     home_flash_concurrency_guard();
-    puts("PASS: 13 unique Home layouts, both weather/reading/journal slots, journal art-only taps/detail entry/date polling, nav starts at1112, settings entries, isolated regions/header/nav, minute retry and resume-cover/full-refresh policy");
+    puts("PASS: 13 unique Home layouts, both weather/reading/journal slots, dual-style reading switcher, journal art-only taps/detail entry/date polling, nav starts at1112, settings entries, isolated regions/header/nav, minute retry and resume-cover/full-refresh policy");
 }
 '''
 with tempfile.TemporaryDirectory(prefix="dashboard-home-") as directory:

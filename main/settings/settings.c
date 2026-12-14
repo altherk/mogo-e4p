@@ -2759,10 +2759,11 @@ static bool backup_home_valid(const settings_backup_home_t *v) {
 static unsigned backup_version(const settings_backup_v1_t *backup) {
     if (memcmp(backup->magic, "PICOSET", 7)) return 0;
     unsigned char c = backup->magic[7];
-    // v62 追加正文黑度与反码；v63 追加自动翻页间隔秒数与反码。
-    // V62 adds the text contrast flag and complement; V63 adds the auto-turn interval and complement.
+    // v62 追加正文黑度与反码；v63 追加自动翻页间隔秒数与反码；v64 追加最近阅读卡片样式与反码。
+    // V62 adds the text contrast flag and complement; V63 adds the auto-turn interval and complement; V64 adds the recent-reading style and complement.
     if (c == '+') return 62;
     if (c == ',') return 63;
+    if (c == '-') return 64;
     // W 追加 v32 信息栏高度；X 追加 v33 首页布局；Y 追加 v34 进度条显隐；Z 追加 v35 书内样式。
     // W appends v32 bar heights; X appends v33 Home regions; Y appends v34 progress visibility; Z appends v35 book styles.
     // a/b/c/d追加禁触、票根背景、日历子样式与九宫格；e允许时钟，f在阅读线低两位保存样式、bit2保存跟随正文，无新尾块。
@@ -2979,7 +2980,7 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     // v42：追加移动网络开关及业务路由；v43 追加页眉页脚独立显隐。
     // V42 appends cellular and business-route settings; V43 appends independent chrome visibility.
     // v50 仅备份目录显示偏好，不恢复书籍文件布局。/ V50 backs up folder preferences, never file placement.
-    memcpy(backup.magic, portable_format ? "PICOSET," : "PICOSETl", sizeof(backup.magic));
+    memcpy(backup.magic, portable_format ? "PICOSET-" : "PICOSETl", sizeof(backup.magic));
     uint8_t *f = backup.flags;
     f[BK_SLEEP] = s_sleep;
     f[BK_PICKUP] = s_pickup_wake;
@@ -3261,6 +3262,11 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     if (ok && portable_format) {
         const uint8_t auto_turn[2] = {s_reader_auto_turn_sec, (uint8_t)~s_reader_auto_turn_sec};
         ok = fwrite(auto_turn, 1, sizeof(auto_turn), file) == sizeof(auto_turn);
+    }
+    if (ok && portable_format) {
+        const uint8_t value = app_home_reading_style();
+        const uint8_t pair[2] = {value, (uint8_t)~value};
+        ok = fwrite(pair, 1, sizeof(pair), file) == sizeof(pair);
     }
     esp_err_t failure = ESP_FAIL;
     if (ok && portable_format) {
@@ -3681,6 +3687,9 @@ esp_err_t app_settings_backup_restore(void) {
     uint8_t auto_turn[2] = {APP_READER_AUTO_TURN_DEFAULT_SEC, (uint8_t)~(uint8_t)APP_READER_AUTO_TURN_DEFAULT_SEC};
     if (ok && version >= 63) ok = fread(auto_turn, 1, sizeof(auto_turn), file) == sizeof(auto_turn) &&
         reader_auto_turn_valid(auto_turn[0]) && (auto_turn[0] ^ auto_turn[1]) == 255;
+    uint8_t reading_style[2] = {0, 0xFF};
+    if (ok && version >= 64) ok = fread(reading_style, 1, sizeof(reading_style), file) == sizeof(reading_style) &&
+        (reading_style[0] ^ reading_style[1]) == 255 && reading_style[0] < APP_HOME_READING_STYLE_COUNT;
     bool needs_volume = false;
     long user_data_position = -1;
     if (ok && version >= 48) {
@@ -3879,6 +3888,7 @@ esp_err_t app_settings_backup_restore(void) {
     if (err == ESP_OK && version >= 60) err = PLAN_U8("stats_style", stats_style[0]);
     if (err == ESP_OK && version >= 62) err = PLAN_U8(NVS_KEY_BOOK_TEXT_INK, ink[0]);
     if (err == ESP_OK && version >= 63) err = PLAN_U8(NVS_KEY_AUTO_TURN, auto_turn[0]);
+    if (err == ESP_OK && version >= 64) err = PLAN_U8("reading_style", reading_style[0]);
     if (err == ESP_OK && version >= 61) err = PLAN_U8(NVS_KEY_LOCK_ART_FAST, art_fast[0]);
     if (err == ESP_OK && version >= 61) err = PLAN_U8(NVS_KEY_OFF_ART_FAST, art_fast[2]);
     if (err == ESP_OK && version >= 53) err = PLAN_U8(NVS_KEY_VOLUME_REVERSE, (reader_flags[0] & 1u) != 0);
@@ -3953,6 +3963,7 @@ esp_err_t app_settings_backup_restore(void) {
     if (version >= 60) app_home_stats_style_apply(stats_style[0]);
     if (version >= 62) s_book_text_ink = ink[0] != 0;
     if (version >= 63) s_reader_auto_turn_sec = auto_turn[0];
+    if (version >= 64) app_home_reading_style_apply(reading_style[0]);
     if (version >= 61) {
         s_lock_art_fast = art_fast[0];
         s_off_art_fast = art_fast[2];

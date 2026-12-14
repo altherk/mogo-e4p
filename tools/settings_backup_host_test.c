@@ -735,7 +735,7 @@ static void test_book_text_ink(void) {
     commit_fails=true;assert(!app_settings_set_book_text_ink(false)&&app_settings_book_text_ink());commit_fails=false;
     assert(app_settings_set_book_text_ink(false));app_settings_init();assert(!app_settings_book_text_ink());
     assert((app_settings_backup_save)()==ESP_OK && app_settings_set_book_text_ink(true));
-    FILE *file=fopen(BACKUP_FILE,"r+b");const long pos=journal_offset-3;
+    FILE *file=fopen(BACKUP_FILE,"r+b");const long pos=journal_offset-5;
     assert(file&&pos>0&&!fseek(file,pos,SEEK_SET)&&fputc(0,file)==0&&!fclose(file));
     int commits=commit_count;
     assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE && commit_count==commits && app_settings_book_text_ink());
@@ -771,7 +771,7 @@ static void test_reader_auto_turn_and_swipe(void) {
     assert((app_settings_backup_save)()==ESP_OK);
     assert(app_settings_set_reader_auto_turn_sec(30));
     assert(app_settings_set_reader_tap_config(APP_READER_TAP_HORIZONTAL,s_reader_tap_defaults));
-    FILE *file=fopen(BACKUP_FILE,"r+b");const long pos=journal_offset-1;
+    FILE *file=fopen(BACKUP_FILE,"r+b");const long pos=journal_offset-3;
     assert(file&&pos>0&&!fseek(file,pos,SEEK_SET)&&fputc(0,file)==0&&!fclose(file));
     int commits=commit_count;
     assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE && commit_count==commits &&
@@ -780,9 +780,22 @@ static void test_reader_auto_turn_and_swipe(void) {
     assert(file&&!fseek(file,pos,SEEK_SET)&&fputc((uint8_t)~15u,file)==(int)(uint8_t)~15u&&!fclose(file));
     assert(app_settings_backup_restore()==ESP_OK && app_settings_reader_auto_turn_sec()==15 &&
            durable_auto_turn==15 && app_settings_reader_tap_mode()==APP_READER_TAP_SWIPE);
+    // v64: 最近阅读卡片样式（书刊/画廊/叠层）往返与校验失败拦截 / v64: recent-reading style round-trip and corruption rejection.
+    assert(app_home_set_reading_style(APP_HOME_READING_STYLE_LAYERED));
+    assert((app_settings_backup_save)()==ESP_OK);
+    assert(app_home_set_reading_style(APP_HOME_READING_STYLE_EDITORIAL));
+    file=fopen(BACKUP_FILE,"r+b");const long rpos=journal_offset-1;
+    assert(file&&rpos>0&&!fseek(file,rpos,SEEK_SET)&&fputc(0,file)==0&&!fclose(file));
+    commits=commit_count;
+    assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE && commit_count==commits &&
+           app_home_reading_style()==APP_HOME_READING_STYLE_EDITORIAL);
+    file=fopen(BACKUP_FILE,"r+b");
+    assert(file&&!fseek(file,rpos,SEEK_SET)&&fputc((uint8_t)~2u,file)==(int)(uint8_t)~2u&&!fclose(file));
+    assert(app_settings_backup_restore()==ESP_OK && app_home_reading_style()==APP_HOME_READING_STYLE_LAYERED);
+    assert(app_home_set_reading_style(APP_HOME_READING_STYLE_EDITORIAL));
     assert(app_settings_set_reader_tap_config(APP_READER_TAP_HORIZONTAL,s_reader_tap_defaults));
     assert(app_settings_set_reader_auto_turn_sec(APP_READER_AUTO_TURN_DEFAULT_SEC));
-    puts("PASS: auto-turn interval validation, persistence, v63 backup/corruption checks and swipe-only tap mode round-trip");
+    puts("PASS: auto-turn interval validation, persistence, v63/v64 backup/corruption checks and swipe-only tap mode round-trip");
 }
 
 static void test_book_styles(void) {
@@ -2120,7 +2133,7 @@ static void test_portable_backup(void) {
     assert(app_settings_set_key_binding(APP_KEY_UP,APP_KEY_HOLD,APP_READER_KEY_NONE));
     int commits = commit_count;
     unsigned records = history_restores;
-    const long v58_end = journal_offset - 10;
+    const long v58_end = journal_offset - 12;
     const long v57_end = v58_end - 2;
     const long v56_end = v57_end - 2;
     const long v55_end = v56_end - (long)sizeof(settings_backup_quick_t);
@@ -2228,7 +2241,7 @@ static void test_portable_backup(void) {
     FILE *file;
     for (char version_magic='w'; version_magic>='u'; --version_magic) {
         const long source_end = version_magic=='w' ? journal_offset : (version_magic=='v' ? v58_end : v57_end);
-        const long target_end = source_end - (version_magic=='w' ? 10 : 2);
+        const long target_end = source_end - (version_magic=='w' ? 12 : 2);
         file = fopen(BACKUP_FILE, "r+b");
         settings_backup_v1_t legacy_header;
         uint8_t legacy_ext[7];
@@ -2315,7 +2328,7 @@ static void test_wallpaper_refresh_preferences(void) {
     assert(app_settings_wallpaper_fast(false,1)&&app_settings_wallpaper_fast(true,APP_OFF_SYSTEM));
     assert(!app_settings_wallpaper_fast(true,APP_OFF_CUSTOM)&&!app_settings_wallpaper_fast(false,4));
     assert((app_settings_backup_save)()==ESP_OK);
-    const long modes=journal_offset-8;
+    const long modes=journal_offset-10;
     assert(app_settings_set_wallpaper_fast(false,1,false)&&app_settings_set_wallpaper_fast(true,APP_OFF_SYSTEM,false));
     FILE *file=fopen(BACKUP_FILE,"r+b");
     assert(file&&modes>=0&&!fseek(file,modes+1,SEEK_SET)&&fputc(0,file)==0&&!fclose(file));
@@ -2353,7 +2366,7 @@ static void test_cover_wallpaper_backup(void) {
     assert((app_settings_backup_save)() == ESP_OK);
     FILE *file=fopen(BACKUP_FILE,"rb");settings_backup_v1_t header;
     assert(file && fread(&header,1,sizeof(header),file)==sizeof(header) && fclose(file)==0);
-    assert(!memcmp(header.magic,"PICOSET,",8) && header.flags[BK_LOCK]==APP_LOCK_STYLE_BOOK_COVER);
+    assert(!memcmp(header.magic,"PICOSET-",8) && header.flags[BK_LOCK]==APP_LOCK_STYLE_BOOK_COVER);
     app_settings_set_lock_style(APP_LOCK_STYLE_CLOCK);
     assert(app_settings_shutdown_wallpaper()->style==APP_OFF_BOOK_COVER);
     off.style=APP_OFF_SYSTEM;
@@ -2390,7 +2403,7 @@ static void test_cover_wallpaper_backup(void) {
     assert((app_settings_backup_save)() == ESP_OK);
     file=fopen(BACKUP_FILE,"rb");
     assert(file && fread(&header,1,sizeof(header),file)==sizeof(header) && fclose(file)==0);
-    assert(!memcmp(header.magic,"PICOSET,",8) && header.flags[BK_LOCK]==(APP_LOCK_STYLE_CLOCK|64));
+    assert(!memcmp(header.magic,"PICOSET-",8) && header.flags[BK_LOCK]==(APP_LOCK_STYLE_CLOCK|64));
     assert(app_home_set_stats_style(0));
     assert(app_settings_set_theme_bg_raw((2u << 5) | 0u));
     off.cover_crop=0;

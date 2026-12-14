@@ -43,3 +43,16 @@ bool app_home_components_save_pair(app_home_widget_t top, app_home_widget_t bott
 uint8_t app_home_stats_style(void);
 bool app_home_set_stats_style(uint8_t style);
 void app_home_stats_style_apply(uint8_t style);
+
+/// 首页最近阅读卡片样式（0书刊/1画廊/2叠层），独立存入 NVS read_pico/reading_style。
+/// Home recent-reading widget style (0 book spread / 1 gallery / 2 layered), persisted in NVS read_pico/reading_style.
+typedef enum {
+    APP_HOME_READING_STYLE_EDITORIAL = 0, ///< 书刊样式 / Editorial book spread
+    APP_HOME_READING_STYLE_GALLERY = 1,   ///< 画廊样式 / Cover-first gallery
+    APP_HOME_READING_STYLE_LAYERED = 2,   ///< 叠层样式 / Overlapping ink band
+    APP_HOME_READING_STYLE_COUNT = 3,
+} app_home_reading_style_t;
+
+uint8_t app_home_reading_style(void);
+bool app_home_set_reading_style(uint8_t style);
+void app_home_reading_style_apply(uint8_t style);
