@@ -18,7 +18,8 @@ def run_fixture(name):
     scope = {'__file__': str(path), '__name__': '__main__'}
     exec(compile(generate, str(path), 'exec'), scope)
     unit = scope['unit']
-    helpers = '#include "book/book_font_size.h"\n' + function('reader_line_input_for', BOOK) + '\n'
+    helpers = '#include "book/book_font_size.h"\n#include "ui/ui_locale.h"\n'
+    helpers += function('reader_line_input_for', BOOK) + '\n'
     if name == 'spacing':
         helpers += function('reader_line_position', BOOK) + '\n'
         # 核对拖动上限及中点相邻两档；完整的 11 档另由逐像素测试验证。
