@@ -57,7 +57,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then test "$commit" = "$GITHUB_SHA"; fi
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           git -c safe.directory="$PWD" fetch --no-tags --depth=1 origin "$GITHUB_SHA"
-          for tool in prepare_release_validation test_release_validation release_checks; do
+          for tool in prepare_release_validation test_release_validation release_checks ota_signer_config; do
             git -c safe.directory="$PWD" show "$GITHUB_SHA:tools/$tool.py" > "$RUNNER_TEMP/$tool.py"
           done
           python3 "$RUNNER_TEMP/prepare_release_validation.py" --check-commit --validation-commit "$RELEASE_VALIDATION_COMMIT"
@@ -68,13 +68,17 @@ jobs:
           MOGO_CLOUDZAO_INTEGRATION_ID: ${{ secrets.MOGO_CLOUDZAO_INTEGRATION_ID }}
           MOGO_THEME_MIRROR_IPV4: ${{ vars.MOGO_THEME_MIRROR_IPV4 }}
           MOGO_THEME_MIRROR_PORT: ${{ vars.MOGO_THEME_MIRROR_PORT }}
+          MOGO_OTA_SIGNER_HEX: ${{ vars.MOGO_OTA_SIGNER_HEX }}
+          MOGO_OTA_BACKUP_HEX: ${{ vars.MOGO_OTA_BACKUP_HEX }}
           MOGO_THEME_SIGNER_HEX: ${{ vars.MOGO_THEME_SIGNER_HEX }}
         run: |
           . "$IDF_PATH/export.sh"
           python3 tools/theme_mirror_config.py "$RUNNER_TEMP/theme-mirror.defaults"
-          defaults="sdkconfig.defaults;$RUNNER_TEMP/theme-mirror.defaults"
+          python3 "$RUNNER_TEMP/ota_signer_config.py" --release "$PICO_PROJECT_VER" "$RUNNER_TEMP/ota-signer.defaults"
+          defaults="sdkconfig.defaults;$RUNNER_TEMP/theme-mirror.defaults;$RUNNER_TEMP/ota-signer.defaults"
           idf.py --preview -D MOGO_PUBLIC_RELEASE=ON -D "SDKCONFIG_DEFAULTS=$defaults" set-target esp32s31
           idf.py --preview -D MOGO_PUBLIC_RELEASE=ON -D "SDKCONFIG_DEFAULTS=$defaults" build
+          python3 "$RUNNER_TEMP/ota_signer_config.py" --release "$PICO_PROJECT_VER" --verify-build build
           idf.py --preview size
           python3 - <<'PY'
           import os

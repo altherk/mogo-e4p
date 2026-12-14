@@ -7,7 +7,9 @@ from pathlib import Path
 import re
 import time
 
-from release_bundle import PARTS, describe
+import ota_signer_config as signer
+from ota_release_verify import unique, verify_channels
+from release_bundle import PARTS, describe, signed_provenance
 from release_fetch import command, require
 from release_materials import read
 from verify_flash_bundle import LAYOUT
@@ -19,7 +21,7 @@ def get(url, allow_missing=False):
     if allow_missing and code == '404':
         return None
     require(code == '200', f'Cannot verify {url}: HTTP {code}')
-    return json.loads(body)
+    return json.loads(body, object_pairs_hook=unique)
 
 
 def check_assets(remote, result, proof, release_id, draft):
@@ -36,7 +38,19 @@ def check_assets(remote, result, proof, release_id, draft):
                 and asset.get('digest') == 'sha256:'+row['sha256'], f"Check remote bytes: {asset['name']}")
 
 
-def platform(base, proof):
+def signed_build(base, proof, result):
+    version = proof['version']
+    if not signer.required(version):
+        return None
+    folder = base/'official-build'
+    app = describe(folder/'Read_Pico.bin')
+    update = dict(app, name=f'mogo-e4p-update-{version}.bin')
+    require(proof.get('signedOta') == signed_provenance(base)
+            and app == proof['buildParts']['app'] and update in result['assets'], 'Wrong signed OTA build or update')
+    return signer.check_build(folder)
+
+
+def platform(base, proof, trusted):
     version = proof['version']
     api = 'https://mogo.mantake.shop/api/v2/'
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -63,10 +77,19 @@ def platform(base, proof):
         require(item['url'].startswith('https://mogo.mantake.shop/files/firmware/')
                 and item['size'] == part['size'] and item['sha256'] == part['sha256'] == meta['sha256'][item['name']],
                 'Public file metadata mismatch')
-    return {'publicVersion': version, 'targetPublic': True, 'platformManifestsVerified': True}
+    receipt = {'publicVersion': version, 'targetPublic': True, 'platformManifestsVerified': True}
+    if signer.required(version):
+        try:
+            signed = proof['signedOta']
+            floor = dict(seq=signed['previousSeq'], issuedAt=signed['previousIssuedAt'])
+            receipt['signedOta'] = verify_channels(ota, trusted, proof['buildParts']['app'], previous=floor)
+        except Exception as exc:
+            raise SystemExit(f'Official {version} is public; dual OTA NOT verified: {exc}. '
+                             'Inspect mirror status and retry verification, not publication.') from exc
+    return receipt
 
 
-def verify(base, release_id, draft):
+def verify(base, release_id, draft, require_public=False):
     delivery = base/'delivery'
     result = read(delivery/'packaging-result.json')
     proof = read(delivery/'assets/release-provenance.json')
@@ -74,6 +97,7 @@ def verify(base, release_id, draft):
     require(re.fullmatch(r'[\w.-]+/mogo-e4p', repo) and result['version'] == proof['version']
             and result['commit'] == proof['commit'] and result['runId'] == proof['workflow']['databaseId']
             and result['assets'] == [describe(p) for p in sorted((delivery/'assets').iterdir())], 'Changed local bundle')
+    trusted = signed_build(base, proof, result)
     api = f'repos/{repo}/releases/'
     remote = json.loads(command('gh', 'api', '--hostname', 'github.com', api+str(release_id)))
     check_assets(remote, result, proof, release_id, draft)
@@ -82,14 +106,18 @@ def verify(base, release_id, draft):
     if not draft:
         public = get(f"https://api.github.com/{api}tags/{proof['tag']}?verify={time.time_ns()}")
         check_assets(public, result, proof, release_id, False)
-        receipt.update(platform(base, proof))
+        receipt.update(platform(base, proof, trusted))
     print(json.dumps(receipt, indent=2))
+    if require_public and not receipt['targetPublic']:
+        raise SystemExit('Platform approval pending: verify again after publication')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('base', type=Path)
     parser.add_argument('release_id', type=int)
-    parser.add_argument('--draft', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--draft', action='store_true')
+    mode.add_argument('--require-public', action='store_true', help='fail if platform approval is still pending')
     args = parser.parse_args()
-    verify(args.base, args.release_id, args.draft)
+    verify(args.base, args.release_id, args.draft, args.require_public)

@@ -178,7 +178,8 @@ def draft_receipt(log):
     return receipts[0]
 
 
-def collect_baseline(base, repo):
+def collect_baseline(base, repo, target):
+    import ota_signer_config as signer
     from theme_mirror_config import render
     api = 'https://mogo.mantake.shop/api/v2/'
 
@@ -199,7 +200,14 @@ def collect_baseline(base, repo):
     prior = json.loads(command('gh', 'release', 'download', 'v'+version, '-R', 'github.com/'+repo,
                                '-p', 'release-provenance.json', '-O', '-'))
     require(prior['version'] == version and prior['repository'] == repo, 'Wrong previous release')
-    for name, value in [('baseline-public-web', web), ('baseline-public-ota', ota), ('previous-release-provenance', prior)]:
+    records = [('baseline-public-web', web), ('baseline-public-ota', ota), ('previous-release-provenance', prior)]
+    if signer.required(target) and '-rc' not in target:
+        from ota_release_verify import official, verify_signature
+        require(version != target, 'Cannot use the target release as its own baseline')
+        trusted = signer.github_keys()
+        floor = verify_signature(official(signer.OFFICIAL), ota, trusted, int(time.time()), require_mirror=False)
+        records.append(('baseline-signed-ota', floor))
+    for name, value in records:
         path = base / (name+'.json')
         require(not path.exists() or json.loads(path.read_text()) == value, 'Baseline changed; inspect before continuing')
         path.write_text(json.dumps(value, indent=2)+'\n')
@@ -226,7 +234,7 @@ def main():
     base = ROOT / 'build' / f'release-{args.tag[1:]}-{args.run}'
     base.mkdir(parents=True, exist_ok=True)
     if args.baseline:
-        return collect_baseline(base, repo)
+        return collect_baseline(base, repo, args.tag[1:])
     endpoint = f'repos/{repo}/actions/runs/{args.run}'
     data = json.loads(command('gh', 'api', '--hostname', 'github.com', endpoint))
     require(data['id'] == args.run and data['path'] == '.github/workflows/ota-submit.yml'

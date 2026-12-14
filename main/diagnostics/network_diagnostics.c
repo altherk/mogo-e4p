@@ -20,6 +20,9 @@
 static void http_target(esp_http_client_handle_t client, char target[160]) {
     target[0] = 0;
     if (client) (void)esp_http_client_get_url(client, target, 160);
+    // CNB 临时凭据位于路径，不只是查询串。/ CNB carries temporary credentials in the path itself.
+    char *asset = strstr(target, "/assets/t/");
+    if (asset) *asset = 0;
     char *query = strpbrk(target, "?#");
     if (query) *query = 0;
 }

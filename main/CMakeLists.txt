@@ -110,6 +110,8 @@ idf_component_register(
         "ota/ota_online.c"
         "ota/ota_auto.c"
         "ota/ota_release.c"
+        "ota/ota_signed.c"
+        "ota/ota_receipt.c"
         "display/display.c"
         "display/display_orientation.c"
         "book/reader_orientation.c"

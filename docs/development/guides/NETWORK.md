@@ -46,7 +46,9 @@ NT26 UART TX writes the FIFO on the CPU, so queued TX frames and reassembly pref
 
 天气和 OTA 在请求前记录实际承载、默认网卡是否匹配、IP/网关、主备 DNS、时钟及片内/PSRAM 的空闲总量和最大连续块。完整响应记录实际读取字节、完成标志与已连接的服务器地址；失败日志区分连接、响应头、正文、HTTP 状态及 OTA 清单解析，并在清理 HTTP client 前保存 socket errno、TLS 错误和证书验证标志。天气数据拒收进一步区分正文格式、协议、城市匹配、时间字段、每日数据、参考时钟、过期及有效性校验，保留原有严格校验。URL 去除查询参数和 fragment，不记录响应正文；显式取消不记作网络失败。对时或单次刷新成功不能代替反复断开、重连后的 HTTPS 接口验证。
 
-联网 OTA 只从 `https://mogo.mantake.shop/api/v2/ota/devices/mogo-e4p/update.json` 读取清单，连接失败时最多尝试两次，失败或清单无效时直接提示，不再请求 GitHub 回退清单。清单继续使用 `mogo-e4p-dual-5m-v1` 和 `METALIO-EINK4P`，Wi-Fi 版与 4G 版不拆分清单、下载入口或升级路线。
+旧版和未配置签名公钥的开发构建只从 `https://mogo.mantake.shop/api/v2/ota/devices/mogo-e4p/update.json` 读取清单，连接失败时最多尝试两次，失败或清单无效时直接提示，不再请求 GitHub 回退清单。清单继续使用 `mogo-e4p-dual-5m-v1` 和 `METALIO-EINK4P`，Wi-Fi 版与 4G 版不拆分清单、下载入口或升级路线。
+
+自 1.3.4 起发布构建强制启用[官方签名 OTA](PLATFORM_OTA.md#签名线路--signed-route)，官网仍是首选；只有可重试故障才请求固定的 CNB 线路，绝不从镜像发现其他服务器或绕过停发。切换站点不切换网络承载。
 
 本地排查连接阶段失败时，可开启 `CONFIG_APP_NETWORK_CONNECT_TRACE`，保留 `esp-tls` 的实际解析地址及 TCP/TLS 连接进度；失败后 socket 已在 IDF 内部关闭时，仍能从前置日志核对目标。该开关默认关闭，仅提高 `esp-tls` 的日志等级，不开启 HTTP 请求头、响应正文或 mbedTLS 密钥调试，不修改连接策略或证书校验。诊断结束后应关闭并重新构建。
 

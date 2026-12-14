@@ -70,7 +70,9 @@ def preflight(root, version):
                    env=dict(os.environ, PICO_PROJECT_VER=version), check=True)
     runner = baseline(root)
     plan(root, runner)
-    run_checks(root, runner, dict(suites=list(SMOKE), standalone=list(EXTRA)),
+    from ota_signer_config import required
+    suites = [*SMOKE, 'ota_release_gate'] if required(version) else list(SMOKE)
+    run_checks(root, runner, dict(suites=suites, standalone=list(EXTRA)),
                root / 'build/release-preflight')
 
 

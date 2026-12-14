@@ -11,6 +11,7 @@ import sys
 import tempfile
 import zipfile
 
+import ota_signer_config as signer
 from package_flash import package
 from release_fetch import ROOT, command, require, sha
 from release_materials import read, verified_inputs
@@ -67,6 +68,12 @@ def material_tree(base, proof):
         require(digest(data) == expected, f'Changed material: {name}')
         tree[name] = ('100644', hashlib.sha1(f'blob {len(data)}\0'.encode()+data).hexdigest())
     return tree
+
+
+def signed_provenance(base):
+    floor = read(base/'baseline-signed-ota.json')
+    require(all(type(floor[k]) is int and floor[k] > 0 for k in ('seq', 'issuedAt')), 'Missing signed OTA baseline')
+    return dict(schema=2, spkiSha256=signer.PINS, previousSeq=floor['seq'], previousIssuedAt=floor['issuedAt'])
 
 
 def build(base, commit):
@@ -139,6 +146,13 @@ def build(base, commit):
                       buildParts={k:describe(f/name) for k, name in PARTS.items()},
                       verification=dict(unchangedPartitionTable=True, sameOfficialBuild=True, fullPartsMatch=True,
                                         originalAndPackagedELFRelinkMatch=True, deviceTestedThisRelease=False))
+    migration = ''
+    if signer.required(version):
+        signer.check_build(f)
+        provenance['signedOta'] = signed_provenance(base)
+        migration = (f'应用大小：{len(app)} 字节。官网优先，CNB 仅作为官方签名的备用下载线路。'
+                     '1.3.3 及更早版本首次升级仍需访问官网；官网不可达时，请使用可信的 TF 或 USB 升级方式。'
+                     '应用 BIN 不是整机包，不能从 0x0 写入。\n\n')
     out = base/'delivery'
     require(not out.exists(), 'Use the existing verified delivery; do not overwrite')
     with tempfile.TemporaryDirectory(dir=base) as tmp:
@@ -170,7 +184,7 @@ def build(base, commit):
 
 Metalio E-INK4 Plus（ESP32-S31，16 MB）。请先备份，不要整片擦除。
 
-- `{update}`：TF / OTA 应用镜像。
+{migration}- `{update}`：TF / OTA 应用镜像。
 - `{full}`：USB 单文件镜像，从 `0x0` 写入。
 - `{usb}`：完整 USB 包，解压后在 `flash_args` 所在目录使用 ESP-IDF v6.1 的 esptool：`python -m esptool --chip esp32s31 --port <串口> write-flash @flash_args`。
 - `README.txt`、`SHA256SUMS`、`release-provenance.json`：说明、校验值和来源。

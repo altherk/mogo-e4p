@@ -37,6 +37,10 @@ cc $san $flags tools/ota_online_host_test.c main/ota/ota_release.c "$out/cjson.o
   "$out/network_http.o" "$out/network_http_dns.o" "$out/http_parser.o" \
   -o "$out/online" -lpthread
 "$out/online"
+cc $san $flags tools/ota_signed_route_host.c main/ota/ota_release.c "$out/cjson.o" \
+  "$out/network_http.o" "$out/network_http_dns.o" "$out/http_parser.o" \
+  -o "$out/signed_route" -lpthread
+"$out/signed_route"
 
 # 覆盖真实设备分支的租约准入，防止仅测非 ESP_PLATFORM 路径而遗漏联网错误。
 # Exercise device-side lease admission as well as the legacy non-ESP_PLATFORM path.

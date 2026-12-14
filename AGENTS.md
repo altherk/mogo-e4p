@@ -17,7 +17,7 @@
 ## 硬约束
 
 - **`冻结 / Frozen:` 决策**：文件头中的 `冻结 / Frozen:` 段落是产品决策而非建议；改行为前必须先改写该段并说明决策变更原因。
-- **品牌与服务边界**：固件与项目品牌统一小写 `mogo`（默认设备名、热点前缀、界面与传书网页），仅迁移历史默认设备名、保留用户自定义名称；热点口令 `mogo1234`；网页设备称「墨水屏」、保持纯白底色。天气与 OTA 官方域名为 `mogo.mantake.shop`，联网 OTA 仅读官方服务器清单（无 GitHub 回退源）。源码与新版本发布使用当前 `origin`（现为 `chopper1026/mogo-e4p`）；保留已发布下载/OTA 地址、备份文件名、内部协议标识与历史许可/版权声明。
+- **品牌与服务边界**：固件与项目品牌统一小写 `mogo`（默认设备名、热点前缀、界面与传书网页），仅迁移历史默认设备名、保留用户自定义名称；热点口令 `mogo1234`；网页设备称「墨水屏」、保持纯白底色。天气与 OTA 官方域名为 `mogo.mantake.shop`，旧版和未配置公钥的开发构建仅读官网 OTA 清单；自 1.3.4 起发布构建强制官方签名模式，仅允许 `mogo-e4p/stable` 经 `mogo-ota/mogo-e4p` 的 CNB 受限镜像获取官方签名清单及同源应用包，不信任镜像选版、不回退无签名清单或 GitHub。源码与新版本发布使用当前 `origin`（现为 `chopper1026/mogo-e4p`）；保留已发布下载/OTA 地址、备份文件名、内部协议标识与历史许可/版权声明。
 - **硬件与电源红线**：
   - S31 面板 VCOM 标定存于 ESP NVS `panel/vcom`，由 `device_power_metalio.c` 启动读取；仅出厂标定页（`main/factory/vcom_setup.c`）可写入，未标定时拦住开机，产品页只读。
   - 旧 SY7636A 路径禁写 VCOM / VLDO / 放电 / 延时 / VCOMCTL，电源页只读（不替代 S31 正常上电应用已保存 VCOM 的流程）。
@@ -31,7 +31,7 @@
 - **构建与本机环境**：使用 ESP-IDF v6.1，`esp32s31` 为 preview 目标，构建必须带 `--preview`（`sdkconfig.defaults` 为产品配置，`sdkconfig.ci` 仅叠加警告；CI 不替代真机验证）。本机构建与宿主回归必须先遵循 [本机环境硬约束](docs/ONBOARDING.md#本机环境硬约束--local-environment-hard-rules)：固定 IDF v6.1 / Python 3.13 路径禁裸跑 `idf.py`；macOS 禁用系统 clang/cc/gcc，使用 CLT、限时 sanitizer 探针与 `tools/run_reader_baseline.py`，无输出超 30 秒即停止并留日志，禁全局关闭 sanitizer；环境检查失败不得跑全量回归、冷构建或刷机。
 - **本地刷机**：优先使用本仓 [mogo-e4p-flash](.agents/skills/mogo-e4p-flash/SKILL.md) 与 `python3 tools/flash_fast.py flash --yes`（默认及上限 180 秒，末尾 10 秒用于安全清理与恢复；使用官方 S31 RAM stub，不回退 ROM 读取、不硬编码活动槽、不自动退回整机擦写、不刷旧包；skill 仅放本仓 `.agents/skills/`，不安装全局）。开发构建阶段可先 `prepare --build-dir` 登记构建。每次刷机、超时准备或整机恢复均须用户明确授权，设计或测试工具不代表刷机授权。
 - **本地版本与产物**：日常本地测试沿用当前正式发布的固件版本号，用日期和说明区分，不另增 rc 编号；本地包放忽略构建目录，严禁覆盖 `flash/` 中已发布的固定下载文件。联网 OTA 不同版本专项测试须先获明确授权。
-- **正式发布**：完整遵循 [正式发布契约](docs/development/guides/RELEASE.md)——正式标签前先提交准确的中文 OTA 日志（≤383 字节），核对当前 `origin`，以同源产物同步 GitHub Release、官网刷机、TF 下载与 OTA 草稿，遵守不可覆盖已发布附件与管理员审核边界。调用治理不授予发布权限。
+- **正式发布**：完整遵循 [正式发布契约](docs/development/guides/RELEASE.md)——正式标签前先提交准确的中文 OTA 日志（≤383 字节），核对当前 `origin`，以同源产物同步 GitHub Release、官网刷机、TF 下载与 OTA 草稿，遵守不可覆盖已发布附件与管理员审核边界。正式版审核上线后须核验官网与 CNB 同源签名、应用及续传；平台负责同步，不向固件仓库提供私钥或 CNB 令牌。调用治理不授予发布权限。
 - **Git 提交**：遵循 [中文提交规范](docs/COMMIT_CONVENTION.md)——标题 `分类（范围）：中文摘要`，正文按分类顺序从 `1.` 连续编号、每项一事，末尾如实写验证结果；agent 提交末尾注明 `代理：<名称>`；不改写历史提交。
 
 ## 架构与页面契约

@@ -170,13 +170,29 @@ endmenu
 # Online update source; keep the default public site, or point at a self-hosted platform.
 menu "Online update (OTA)"
 
+    config MOGO_OTA_SIGNED
+        bool "Signed official stable OTA with CNB transport"
+        default n
+        help
+            仅适用于官方 stable；开启后不接受未签名清单。/ Official stable only, with no unsigned fallback.
+
+    config MOGO_OTA_SIGNER_HEX
+        string "Primary uncompressed P-256 public key"
+        depends on MOGO_OTA_SIGNED
+        default ""
+
+    config MOGO_OTA_BACKUP_HEX
+        string "Backup uncompressed P-256 public key"
+        depends on MOGO_OTA_SIGNED
+        default ""
+
     config PICO_OTA_FEED_URL
         string "Manifest URL"
         default "https://mogo.mantake.shop/api/v2/ota/devices/mogo-e4p/update.json"
         help
-            设备读取的唯一 JSON 清单地址。必须是 HTTPS，服务器不得重定向，
+            未启用签名线路时，设备读取的唯一 JSON 清单地址。必须是 HTTPS，服务器不得重定向，
             响应体不超过 8 KB。
-            The only manifest URL. Must be HTTPS, the server must not redirect,
+            The only manifest URL in legacy mode. Must be HTTPS, the server must not redirect,
             and the body must stay under 8 KB.
 
     config PICO_OTA_EXTRA_ORIGIN

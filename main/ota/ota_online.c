@@ -9,6 +9,11 @@
  */
 #include "../ui/ui_locale.h"
 #include "ota_online.h"
+#ifdef CONFIG_MOGO_OTA_SIGNED
+#include "ota_receipt.h"
+_Static_assert(sizeof(CONFIG_MOGO_OTA_SIGNER_HEX) == 131 && sizeof(CONFIG_MOGO_OTA_BACKUP_HEX) == 131,
+               "Signed OTA requires two P-256 public keys");
+#endif
 #include "esp_app_desc.h"
 #include "esp_app_format.h"
 #include "esp_crt_bundle.h"
@@ -47,6 +52,13 @@ static atomic_bool s_cancel;
 static bool s_joinable, s_download;
 static const esp_partition_t *s_verified;
 static network_http_session_t s_http_session;
+#ifdef CONFIG_MOGO_OTA_SIGNED
+// 只有 OTA 任务持有线路选择；自动提示不直接安装。/ Route state belongs to the OTA worker, never auto-install.
+static ota_decision_t s_decision;
+static bool s_from_mirror, s_certificate_error, s_automatic_check;
+static int64_t s_checked_at;
+static ota_receipt_t s_receipt;
+#endif
 #ifdef ESP_PLATFORM
 static network_lease_t s_network_lease;
 static bool s_network_lease_active;
@@ -297,13 +309,26 @@ static bool online(bool *owned) {
 }
 typedef struct {
     uint32_t start, end, size;
-    bool valid;
+    bool valid, range_seen, invalid;
+#ifdef CONFIG_MOGO_OTA_SIGNED
+    char location[320];
+#endif
 } download_range_t;
 static esp_err_t range_header(esp_http_client_event_t *event) {
     download_range_t *range = event->user_data;
     if (!range || event->event_id != HTTP_EVENT_ON_HEADER || !event->header_key || !event->header_value)
         return ESP_OK;
+    if (!strcasecmp(event->header_key, "Content-Encoding") && strcasecmp(event->header_value, "identity"))
+        range->invalid = true;
+#ifdef CONFIG_MOGO_OTA_SIGNED
+    if (!strcasecmp(event->header_key, "Location")) {
+        if (range->location[0] || !ota_asset_location(event->header_value)) range->invalid = true;
+        else strcpy(range->location, event->header_value);
+    }
+#endif
     if (!strcasecmp(event->header_key, "Content-Range")) {
+        if (range->range_seen) range->invalid = true;
+        range->range_seen = true;
         unsigned long start, end, size; char tail;
         range->valid = strnlen(event->header_value, 96) < 96 &&
             sscanf(event->header_value, "bytes %lu-%lu/%lu%c", &start, &end, &size, &tail) == 3 &&
@@ -322,6 +347,10 @@ static esp_http_client_handle_t open_http_range(const char *url, uint32_t offset
 #if defined(CONFIG_MBEDTLS_DYNAMIC_BUFFER) && CONFIG_MBEDTLS_DYNAMIC_BUFFER
     cfg.tls_dyn_buf_strategy = HTTP_TLS_DYN_BUF_RX_STATIC;
 #endif
+#ifdef CONFIG_MOGO_OTA_SIGNED
+    s_certificate_error = false;
+    if (!range) cfg.timeout_ms = !strncmp(url, OTA_V2_PRIMARY, sizeof(OTA_V2_PRIMARY)-1) ? 8000 : 10000;
+#endif
     esp_err_t init_error;
     esp_http_client_handle_t client = network_http_client_init(&cfg, ota_bearer(), &s_http_session, &init_error);
     if (!client) {
@@ -333,6 +362,11 @@ static esp_http_client_handle_t open_http_range(const char *url, uint32_t offset
     esp_http_client_set_header(client, "User-Agent", PICO_OTA_CAPABILITY);
     esp_http_client_set_header(client, "Accept-Encoding", "identity");
     esp_http_client_set_header(client, "Cache-Control", "no-cache");
+#ifdef CONFIG_MOGO_OTA_SIGNED
+    static const char origin[] = "https://mogo.mantake.shop/files/firmware/ota/";
+    if (range && !strncmp(url, origin, sizeof(origin)-1) &&
+        esp_http_client_set_header(client, "X-Mogo-Ota-Task", s_receipt.id) != ESP_OK) goto fail;
+#endif
     if (offset) {
         char value[48]; snprintf(value, sizeof(value), "bytes=%lu-", (unsigned long)offset);
         result = esp_http_client_set_header(client, "Range", value);
@@ -350,6 +384,11 @@ static esp_http_client_handle_t open_http_range(const char *url, uint32_t offset
     return client;
 fail:
     if (!strcmp(phase, "open") || !strcmp(phase, "headers")) http_result(false);
+#ifdef CONFIG_MOGO_OTA_SIGNED
+    int tls = 0, flags = 0;
+    esp_http_client_get_and_clear_last_tls_error(client, &tls, &flags);
+    s_certificate_error = flags != 0;
+#endif
     http_failure(client, phase, result);
     esp_http_client_cleanup(client);
     return NULL;
@@ -378,8 +417,8 @@ static bool wait_network(void) {
 }
 // 读超时可重试；每次收到数据续期，避免慢速网络被总时长截断。
 // Retry temporary read timeouts and renew the idle deadline after each chunk.
-static int read_chunk(esp_http_client_handle_t client, uint8_t *buffer, int cap, int64_t *idle) {
-    while (!atomic_load(&s_cancel) && esp_timer_get_time() < *idle) {
+static int read_chunk(esp_http_client_handle_t client, uint8_t *buffer, int cap, int64_t *idle, int64_t deadline) {
+    while (!atomic_load(&s_cancel) && esp_timer_get_time() < *idle && esp_timer_get_time() < deadline) {
 #ifdef ESP_PLATFORM
         network_service_poll();
 #else
@@ -402,6 +441,33 @@ static int read_chunk(esp_http_client_handle_t client, uint8_t *buffer, int cap,
     http_failure(client, "body-timeout", ESP_ERR_TIMEOUT);
     return -1;
 }
+#ifdef CONFIG_MOGO_OTA_SIGNED
+static bool retryable_status(int code) {
+    return code == 408 || code == 429 || (code >= 500 && code <= 599);
+}
+static void flush_receipt(void) {
+    ota_receipt_t event;
+    if (atomic_load(&s_cancel) || !ota_receipt_peek(&event)) return;
+    char body[212];
+    int size = snprintf(body, sizeof(body),
+        "{\"eventId\":\"%s\",\"deviceSlug\":\"mogo-e4p\",\"version\":\"%s\",\"source\":\"%s\"}",
+        event.id, event.version, event.switched ? "OFFICIAL_CNB" : "CNB");
+    if (size <= 0 || size >= (int)sizeof(body)) return;
+    esp_http_client_config_t cfg = {.url="https://mogo.mantake.shop/api/v2/statistics/ota-events",
+        .method=HTTP_METHOD_POST, .timeout_ms=2500, .disable_auto_redirect=true, .crt_bundle_attach=esp_crt_bundle_attach};
+    esp_err_t err;
+    esp_http_client_handle_t c = network_http_client_init(&cfg, ota_bearer(), &s_http_session, &err);
+    if (!c) return;
+    int code = 0;
+    if (esp_http_client_set_header(c, "Content-Type", "application/json") == ESP_OK &&
+        esp_http_client_open(c, size) == ESP_OK && !atomic_load(&s_cancel) &&
+        esp_http_client_write(c, body, size) == size && esp_http_client_fetch_headers(c) >= 0)
+        code = esp_http_client_get_status_code(c);
+    esp_http_client_cleanup(c);
+    if (code == 204 || code == 400) ota_receipt_ack(event.id);
+}
+#endif
+
 static bool check_feed(void) {
     char *json = heap_caps_malloc(8193, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     pico_release_t *release = heap_caps_calloc(1, sizeof(*release), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -409,38 +475,75 @@ static bool check_feed(void) {
         state(PICO_UPDATE_FAILED, "PSRAM 分配失败，无法检查更新");
         goto failed;
     }
-    char url[192]; snprintf(url, sizeof(url), "%s?t=%lld", PICO_OTA_FEED_URL, (long long)time(NULL));
-    int code = -1; int64_t length = -1;
-    esp_http_client_handle_t client = NULL;
-    for (int i = 0; i < 2 && !atomic_load(&s_cancel); ++i) {
-        if (wait_network()) client = open_http(url, &code, &length);
-        if (client) break;
-        vTaskDelay(pdMS_TO_TICKS(250));
-    }
-    if (!client) goto invalid_feed;
-    if (code != 200 || length > 8192) {
-        http_result(true);
-        http_failure(client, code != 200 ? "feed-status" : "feed-size",
-                     code != 200 ? code : (long)length);
-        esp_http_client_cleanup(client);
-        goto invalid_feed;
-    }
-    size_t received = 0;
-    int64_t idle = esp_timer_get_time() + 30000000;
-    int n = -1;
-    while (received < 8192 && (n = read_chunk(client, (uint8_t *)json + received, (int)(8192 - received), &idle)) > 0)
-        received += n;
-    bool complete = esp_http_client_is_complete_data_received(client);
-    http_result(n >= 0 && complete);
-    json[received] = 0;
     bool valid = false;
-    if (n >= 0 && complete) {
-        network_diagnostics_http_response("ota", client, received);
-        esp_err_t parsed = pico_release_parse(json, received, release);
-        valid = parsed == ESP_OK;
-        if (!valid) http_failure(client, "feed-parse", parsed);
-    } else if (n >= 0) http_failure(client, "feed-incomplete", (long)received);
-    esp_http_client_cleanup(client);
+    int64_t deadline = INT64_MAX;
+    for (int i = 0; i < 2 && !atomic_load(&s_cancel); ++i) {
+        const char *source = PICO_OTA_FEED_URL;
+#ifdef CONFIG_MOGO_OTA_SIGNED
+        source = i ? OTA_V2_BACKUP : OTA_V2_PRIMARY;
+#endif
+        char url[192];
+        int len = snprintf(url, sizeof(url), "%s?t=%lld", source, (long long)time(NULL));
+        if (len <= 0 || len >= (int)sizeof(url)) break;
+        int code = -1;
+        int64_t length = -1;
+        if (!wait_network()) break;
+#ifdef CONFIG_MOGO_OTA_SIGNED
+        // 限制慢速清单，BIN 仍按空闲时间续期。/ Cap slow feeds while keeping idle-based BIN retries.
+        deadline = esp_timer_get_time() + (i ? 10000000 : 8000000);
+#endif
+        esp_http_client_handle_t client = open_http(url, &code, &length);
+        if (!client) {
+#ifdef CONFIG_MOGO_OTA_SIGNED
+            if (s_certificate_error) break;
+#endif
+            vTaskDelay(pdMS_TO_TICKS(250));
+            continue;
+        }
+        if (code != 200 || length > 8192
+#ifdef CONFIG_MOGO_OTA_SIGNED
+                || (!i && length <= 0)
+#endif
+        ) {
+            http_result(true);
+            http_failure(client, code != 200 ? "feed-status" : "feed-size", code != 200 ? code : (long)length);
+            esp_http_client_cleanup(client);
+#ifdef CONFIG_MOGO_OTA_SIGNED
+            if (retryable_status(code)) continue;
+#endif
+            break;
+        }
+        size_t received = 0;
+        int64_t idle = esp_timer_get_time() + 30000000;
+        int n = -1;
+        while (received < 8193 && (n = read_chunk(client, (uint8_t *)json + received, (int)(8193-received), &idle, deadline)) > 0)
+            received += n;
+        bool complete = n >= 0 && esp_http_client_is_complete_data_received(client);
+        http_result(n >= 0 && complete);
+        if (complete) network_diagnostics_http_response("ota", client, received);
+        else if (n >= 0) http_failure(client, "feed-incomplete", n);
+        esp_http_client_cleanup(client);
+        if (received > 8192 || atomic_load(&s_cancel)) break;
+#ifdef CONFIG_MOGO_OTA_SIGNED
+        if (!complete || (length > 0 && (int64_t)received != length)) continue;
+        ota_decision_t decision;
+        if (!ota_signed_verify(json, received, CONFIG_MOGO_OTA_SIGNER_HEX, CONFIG_MOGO_OTA_BACKUP_HEX,
+                time(NULL), &decision, release)) break;
+        if (!ota_floor_commit(&decision.floor)) {
+            if (!i && ota_floor_retry(&decision.floor, time(NULL))) continue;
+            break;
+        }
+        if (!i) flush_receipt();
+        if (decision.paused || (i && !decision.mirror)) break;
+        s_decision = decision;
+        s_from_mirror = i != 0;
+        s_checked_at = esp_timer_get_time();
+        valid = true;
+#else
+        valid = complete && pico_release_parse(json, received, release) == ESP_OK;
+#endif
+        break;
+    }
     if (!valid) goto invalid_feed;
     const esp_app_desc_t *running = esp_app_get_description();
     if (strcmp(release->project, running->project_name) || !layout_valid() ||
@@ -483,6 +586,22 @@ static bool download(void) {
         goto failed;
     }
     xSemaphoreTake(s_mutex, portMAX_DELAY); *release = s_status->release; xSemaphoreGive(s_mutex);
+#ifdef CONFIG_MOGO_OTA_SIGNED
+    // 延迟提示和长时间停留必须重查，目标变化就交还页面重新确认。/ Refresh deferred offers and require consent for changed targets.
+    if (s_automatic_check || time(NULL) >= s_decision.expires || esp_timer_get_time() - s_checked_at > 600000000LL) {
+        if (!check_feed()) goto failed;
+        xSemaphoreTake(s_mutex, portMAX_DELAY);
+        bool same = s_status->state == PICO_UPDATE_AVAILABLE && !memcmp(release, &s_status->release, sizeof(*release));
+        xSemaphoreGive(s_mutex);
+        if (!same) goto failed;
+        state(PICO_UPDATE_DOWNLOADING, "正在下载，短暂断网会自动重连");
+    }
+    bool mirror = s_from_mirror, queued = false;
+    ota_receipt_init(&s_receipt, release->version);
+    char backup_url[224];
+    snprintf(backup_url, sizeof(backup_url), OTA_CNB_ROOT "releases/download/v%s/mogo-e4p-update-%s.bin",
+             release->version, release->version);
+#endif
     const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
     if (!layout_valid() || !target || target == esp_ota_get_running_partition() || release->size > target->size) {
         state(PICO_UPDATE_FAILED, "基础包不兼容，请通过官网完整刷机"); goto failed;
@@ -502,7 +621,25 @@ static bool download(void) {
     bool complete = false;
     while (error == ESP_OK && !atomic_load(&s_cancel)) {
         if (!client) {
-            if (wait_network()) client = open_http_range(release->url, total, &range, &code, &length);
+            const char *url = release->url;
+#ifdef CONFIG_MOGO_OTA_SIGNED
+            if (retries && s_decision.mirror) mirror = true;
+            if (mirror) url = backup_url;
+#endif
+            if (wait_network()) client = open_http_range(url, total, &range, &code, &length);
+#ifdef CONFIG_MOGO_OTA_SIGNED
+            if (client && mirror && code == 302 && !range.invalid && range.location[0]) {
+                char asset[sizeof(range.location)];
+                strcpy(asset, range.location);
+                esp_http_client_cleanup(client);
+                client = atomic_load(&s_cancel) ? NULL : open_http_range(asset, total, &range, &code, &length);
+            }
+            if (client && retryable_status(code) && !mirror && s_decision.mirror) {
+                esp_http_client_cleanup(client);
+                client = NULL;
+            }
+            if (!client && s_certificate_error) { error = ESP_FAIL; break; }
+#endif
             if (!client) {
                 if (atomic_load(&s_cancel) || retries++ >= 3) { error = ESP_FAIL; break; }
                 vTaskDelay(pdMS_TO_TICKS(250 * retries)); continue;
@@ -511,14 +648,21 @@ static bool download(void) {
             // Resumed responses must match their offset and full length; the whole image still gets SHA256 verification.
             bool response_ok = total ? code == 206 && range.valid && range.start == total &&
                 range.size == release->size && range.end == release->size - 1 : code == 200;
-            if (!response_ok || (length > 0 && (uint64_t)length != release->size - total)) {
+            if (range.invalid || !response_ok || (length > 0 && (uint64_t)length != release->size - total)) {
                 http_result(true);
                 http_failure(client, "range-response", ESP_ERR_INVALID_RESPONSE);
                 error = ESP_ERR_INVALID_RESPONSE; break;
             }
+#ifdef CONFIG_MOGO_OTA_SIGNED
+            if (mirror && !queued) {
+                s_receipt.switched = !s_from_mirror;
+                ota_receipt_queue(&s_receipt);
+                queued = true;
+            }
+#endif
             idle = esp_timer_get_time() + 30000000;
         }
-        n = read_chunk(client, buffer, 4096, &idle);
+        n = read_chunk(client, buffer, 4096, &idle, INT64_MAX);
         if (n <= 0) {
             complete = esp_http_client_is_complete_data_received(client);
             esp_http_client_cleanup(client); client = NULL;
@@ -554,6 +698,9 @@ static bool download(void) {
         esp_http_client_cleanup(client);
     }
     uint8_t digest[32]; size_t digest_size = 0; char hex[65];
+#ifdef CONFIG_MOGO_OTA_SIGNED
+    if (time(NULL) < s_decision.issued || time(NULL) >= s_decision.expires) error = ESP_FAIL;
+#endif
     if (error == ESP_OK && (!begun || n < 0 || !complete || total != release->size || atomic_load(&s_cancel))) error = ESP_FAIL;
     if (error == ESP_OK && psa_hash_finish(&hash, digest, sizeof(digest), &digest_size) != PSA_SUCCESS) error = ESP_FAIL;
     psa_hash_abort(&hash);
@@ -653,6 +800,9 @@ static esp_err_t start(bool downloading, bool automatic) {
     }
     atomic_store(&s_cancel, false);
     s_download = downloading; s_verified = NULL;
+#ifdef CONFIG_MOGO_OTA_SIGNED
+    if (!downloading) s_automatic_check = automatic;
+#endif
 #ifdef ESP_PLATFORM
     s_network_use = automatic ? NETWORK_USE_OTA : NETWORK_USE_OTA_MANUAL;
 #endif
@@ -685,6 +835,13 @@ void pico_online_cancel_join(void) {
 esp_err_t pico_online_commit(void) {
     if (s_joinable) { xSemaphoreTake(s_done, portMAX_DELAY); s_joinable = false; }
     if (!s_verified || atomic_load(&s_cancel)) return ESP_ERR_INVALID_STATE;
+#ifdef CONFIG_MOGO_OTA_SIGNED
+    if (time(NULL) < s_decision.issued || time(NULL) >= s_decision.expires) {
+        s_verified = NULL;
+        state(PICO_UPDATE_FAILED, "启动切换失败，当前版本保持不变");
+        return ESP_ERR_INVALID_STATE;
+    }
+#endif
     bool held = pico_online_display_begin();
     if (!epd_flash_begin()) {
         pico_online_display_end(held);

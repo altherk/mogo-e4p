@@ -37,7 +37,11 @@ static _Thread_local unsigned lock_depth;
 static atomic_bool display_active;
 static void assert_flash_locked(void) {assert(lock_depth && hv_flash_depth && !atomic_load(&display_active));}
 
-struct FakeHttp {const uint8_t *data;size_t size,at,offset;bool firmware,primary;int (*event_handler)(esp_http_client_event_t*);void *user_data;};
+#ifdef CONFIG_MOGO_OTA_SIGNED
+static bool bad_redirect, tls_failure, allow_mirror, paused;
+static int queued, assets, task_headers;
+#endif
+struct FakeHttp {const uint8_t *data;size_t size,at,offset;bool firmware,primary,redirect,asset;int (*event_handler)(esp_http_client_event_t*);void *user_data;};
 void *heap_caps_malloc(size_t n,int c){(void)c;return n==failed_allocation?NULL:malloc(n);}
 void *heap_caps_calloc(size_t n,size_t s,int c){(void)c;return calloc(n,s);}
 void heap_caps_free(void *p){free(p);}
@@ -92,11 +96,38 @@ esp_err_t esp_wifi_get_ps(wifi_ps_type_t*p){*p=wifi_ps;return ESP_OK;}
 esp_err_t esp_wifi_set_ps(wifi_ps_type_t p){wifi_ps=p;if(p==WIFI_PS_NONE)++ps_disabled;else ++ps_restored;return ESP_OK;}
 esp_err_t wifi_transfer_sync_time_online(uint32_t*p){*p=1791200000;return ESP_OK;}
 int esp_crt_bundle_attach(void*p){(void)p;return ESP_OK;}
-esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t*c){assert(c->disable_auto_redirect&&c->crt_bundle_attach&&c->timeout_ms==15000);struct FakeHttp*h=calloc(1,sizeof(*h));h->firmware=!strstr(c->url,"update.json");h->primary=!strncmp(c->url,PICO_OTA_FEED_URL,strlen(PICO_OTA_FEED_URL));if(!h->firmware){if(h->primary)++primary_feeds;else ++unexpected_feeds;}h->data=h->firmware?firmware:(const uint8_t*)feed;h->size=h->firmware?sizeof(firmware):strlen(feed);h->event_handler=c->event_handler;h->user_data=c->user_data;return h;}
-esp_err_t esp_http_client_set_header(esp_http_client_handle_t h,const char*k,const char*v){if(!strcmp(k,"Range")){unsigned long at=0;assert(sscanf(v,"bytes=%lu-",&at)==1);h->offset=at;h->at=ignored_range?0:at;++range_requests;}return ESP_OK;}
+esp_http_client_handle_t esp_http_client_init(const esp_http_client_config_t*c){
+ assert(c->disable_auto_redirect&&c->crt_bundle_attach);
+ struct FakeHttp*h=calloc(1,sizeof(*h));
+#ifdef CONFIG_MOGO_OTA_SIGNED
+ h->firmware=!strstr(c->url,"stable.json");
+ h->primary=!strncmp(c->url,OTA_V2_PRIMARY,strlen(OTA_V2_PRIMARY));
+ h->redirect=strstr(c->url,OTA_CNB_ROOT "releases/download/")!=NULL;
+ h->asset=!strcmp(c->url,"https://asset.cnb.cool/assets/t/test");
+ if(h->asset) ++assets;
+ assert(c->timeout_ms==(h->firmware?15000:h->primary?8000:10000));
+#else
+ assert(c->timeout_ms==15000);
+ h->firmware=!strstr(c->url,"update.json");
+ h->primary=!strncmp(c->url,PICO_OTA_FEED_URL,strlen(PICO_OTA_FEED_URL));
+#endif
+ if(!h->firmware){if(h->primary)++primary_feeds;else ++unexpected_feeds;}h->data=h->firmware?firmware:(const uint8_t*)feed;h->size=h->firmware?sizeof(firmware):strlen(feed);h->event_handler=c->event_handler;h->user_data=c->user_data;return h;}
+esp_err_t esp_http_client_set_header(esp_http_client_handle_t h,const char*k,const char*v){
+#ifdef CONFIG_MOGO_OTA_SIGNED
+ if(!strcmp(k,"X-Mogo-Ota-Task")){assert(h->firmware&&!h->asset&&!h->redirect&&!strcmp(v,"task"));++task_headers;}
+#endif
+ if(!strcmp(k,"Range")){unsigned long at=0;assert(sscanf(v,"bytes=%lu-",&at)==1);h->offset=at;h->at=ignored_range?0:at;++range_requests;}return ESP_OK;}
 esp_err_t esp_http_client_open(esp_http_client_handle_t h,int n){(void)n;++http_opens;assert(wifi_ps==WIFI_PS_NONE);if(!h->firmware&&h->primary&&primary_down)return ESP_FAIL;if(h->firmware&&open_failures){--open_failures;return ESP_FAIL;}return ESP_OK;}
-int64_t esp_http_client_fetch_headers(esp_http_client_handle_t h){if(h->offset&&!ignored_range){char value[96];snprintf(value,sizeof(value),"bytes %lu-%lu/%lu",(unsigned long)(h->offset+(wrong_range?1:0)),(unsigned long)h->size-1,(unsigned long)h->size);esp_http_client_event_t event={.event_id=HTTP_EVENT_ON_HEADER,.user_data=h->user_data,.header_key="Content-Range",.header_value=value};assert(h->event_handler(&event)==ESP_OK);}return h->size-(ignored_range?0:h->offset);}
-int esp_http_client_get_status_code(esp_http_client_handle_t h){return !h->firmware?feed_status:h->offset&&!ignored_range?206:200;}
+int64_t esp_http_client_fetch_headers(esp_http_client_handle_t h){
+#ifdef CONFIG_MOGO_OTA_SIGNED
+ if(h->redirect){
+  esp_http_client_event_t e={.event_id=HTTP_EVENT_ON_HEADER,.user_data=h->user_data,.header_key="Location",
+      .header_value=bad_redirect?"https://wrong.invalid/":"https://asset.cnb.cool/assets/t/test"};
+  assert(h->event_handler(&e)==ESP_OK);return 0;
+ }
+#endif
+ if(h->offset&&!ignored_range){char value[96];snprintf(value,sizeof(value),"bytes %lu-%lu/%lu",(unsigned long)(h->offset+(wrong_range?1:0)),(unsigned long)h->size-1,(unsigned long)h->size);esp_http_client_event_t event={.event_id=HTTP_EVENT_ON_HEADER,.user_data=h->user_data,.header_key="Content-Range",.header_value=value};assert(h->event_handler(&event)==ESP_OK);}return h->size-(ignored_range?0:h->offset);}
+int esp_http_client_get_status_code(esp_http_client_handle_t h){return h->redirect?302:!h->firmware?feed_status:h->offset&&!ignored_range?206:200;}
 esp_err_t esp_http_client_set_timeout_ms(esp_http_client_handle_t h,int ms){(void)h;(void)ms;return ESP_OK;}
 int esp_http_client_read(esp_http_client_handle_t h,char*p,int cap){if(again){again=false;return -ESP_ERR_HTTP_EAGAIN;}if(h->firmware&&drops&&h->at>=drop_at){--drops;offline_polls=5;return -1;}size_t end=h->firmware?limit:h->size;if(h->at>=end)return 0;size_t n=end-h->at;if(n>37)n=37;if(n>(size_t)cap)n=cap;memcpy(p,h->data+h->at,n);h->at+=n;if(cancel_read&&h->firmware&&h->at>500)atomic_store(&s_cancel,true);return (int)n;}
 bool esp_http_client_is_complete_data_received(esp_http_client_handle_t h){return h->at==h->size;}
@@ -189,4 +220,5 @@ int main(void){
  puts("PASS: only the official manifest is requested; connection failures keep two attempts, HTTP/schema failures stop, cancellation sends no request");
  puts("PASS: low/fragmented memory and allocation failures keep the current slot; 2000 concurrent display/flash operations remain exclusive; sequential erases");
  puts("PASS: OTA split headers, EAGAIN, bounded Range resume, rejected wrong/ignored ranges, radio power-save restoration, hash/project checks, cancellation, inactive slot and explicit boot commit");
+ return 0;
 }
