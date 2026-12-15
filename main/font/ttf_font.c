@@ -94,9 +94,9 @@ typedef struct {
 
 /* ---- SD 分块 IO / SD block I/O ---- */
 // 装得下时，打开字体即顺读 glyf/gvar 到 PSRAM。其余默认用 32 个 4 KiB 槽，
-// 行内按偏移合并预读；已扩展字框的大字库用 exact_outline 按需读取静态轮廓。
+// 行内按偏移合并预读；大字库可精读静态轮廓或分批测量变体字框。
 // Load glyf/gvar into PSRAM when they fit. Otherwise merge line reads into 32 × 4 KiB slots,
-// except for large streams where exact_outline selects on-demand static outline reads.
+// except for large streams with exact static reads or batched variable bounds.
 #if !MOGO_PACKED_BUILTIN_TTF
 extern const uint8_t builtin_ttf_start[] asm("_binary_builtin_ttf_start");
 extern const uint8_t builtin_ttf_end[] asm("_binary_builtin_ttf_end");
@@ -346,25 +346,29 @@ static uint64_t layout_hash_add(uint64_t hash, const uint8_t *data, size_t len) 
     return hash;
 }
 
-// 仅对已扩展字框的大字库精读静态轮廓；变体数据仍按块预读。
-// Read static outlines exactly for large faces with expanded bounds. Variable deltas retain block I/O.
+// 大字库仅在静态轮廓时全程精读；非默认字重只在字框批处理中精读。
+// Only static outlines always use exact reads on large faces. Non-default weights opt in during bounds batching.
 static bool exact_outline(void) {
     return s_cur->f_stream_boxes && file_glyf_len > TTF_MAP_MAX && (!gvar_ready || current_weight == wght_def);
 }
 
-static bool file_read_at(uint32_t offset, void *dst, size_t n) {
+static bool read_font_range(uint32_t offset, void *dst, size_t n, bool exact) {
     if (n == 0 || io_from_map(offset, n, dst)) return true;
     // 装载时直接读；分块预读只服务已就绪的流式字形。/ Load directly; block prefetch serves only ready stream faces.
     if (font_mem != NULL || s_cur->f_source.f_packed_builtin || !font_ready) return io_read_raw(offset, dst, n);
     if (font_fd < 0 || s_cur->f_failed_length || (uint64_t)offset + n > s_cur->f_file_size) return false;
     const ttf_block_source_t source = block_source();
-    if (exact_outline() ? io_read_raw(offset, dst, n) :
+    if (exact ? io_read_raw(offset, dst, n) :
         ttf_block_cache_read(&s_cur->f_blocks, &source, offset, dst, n)) return true;
     // 元数据无法证明重开后未常驻的轮廓仍同源。保留旧度量和字形，交给所有者完整装载后再换槽。
     // Metadata cannot prove reopened stream data belongs to this face. Keep old metrics and glyphs until the owner commits a full load.
     s_cur->f_failed_offset = offset;
     s_cur->f_failed_length = (uint32_t)n;
     return false;
+}
+
+static bool file_read_at(uint32_t offset, void *dst, size_t n) {
+    return read_font_range(offset, dst, n, exact_outline());
 }
 
 static void io_touch(uint32_t off, uint32_t len) {
@@ -1122,15 +1126,7 @@ static bool apply_gvar_deltas(
     return true;
 }
 
-static bool apply_gvar_simple(uint8_t* blob, uint32_t* len, uint32_t cap, int gid) {
-    uint32_t a = gvar_glyph_off[gid];
-    uint32_t b = gvar_glyph_off[gid + 1];
-    if (b <= a || b - a > TTF_GVAR_SLICE_MAX) return true;
-    uint8_t* slice = work->slice;
-    if (!file_read_at(file_gvar_off + gvar_data_array_off + a, slice, b - a)) {
-        return false;
-    }
-
+static bool apply_gvar_simple(uint8_t* blob, uint32_t* len, uint32_t cap, const uint8_t *slice, uint32_t data_len) {
     int16_t* x = work->x;
     int16_t* y = work->y;
     int16_t* endpts = work->endpts;
@@ -1147,7 +1143,7 @@ static bool apply_gvar_simple(uint8_t* blob, uint32_t* len, uint32_t cap, int gi
     memset(dx, 0, sizeof(work->dx));
     memset(dy, 0, sizeof(work->dy));
     if (!apply_gvar_deltas(
-            dx, dy, x, y, n_pts, n_var, endpts, n_contours, slice, b - a
+            dx, dy, x, y, n_pts, n_var, endpts, n_contours, slice, data_len
         )) {
         return true;
     }
@@ -1163,15 +1159,7 @@ static bool apply_gvar_simple(uint8_t* blob, uint32_t* len, uint32_t cap, int gi
     return true;
 }
 
-static bool apply_gvar_composite(uint8_t* blob, uint32_t len, int gid) {
-    uint32_t a = gvar_glyph_off[gid];
-    uint32_t b = gvar_glyph_off[gid + 1];
-    if (b <= a || b - a > TTF_GVAR_SLICE_MAX) return true;
-    uint8_t* slice = work->slice;
-    if (!file_read_at(file_gvar_off + gvar_data_array_off + a, slice, b - a)) {
-        return false;
-    }
-
+static bool apply_gvar_composite(uint8_t* blob, uint32_t len, const uint8_t *data, uint32_t data_len) {
     typedef struct {
         size_t arg_off;
         bool words;
@@ -1207,8 +1195,6 @@ static bool apply_gvar_composite(uint8_t* blob, uint32_t len, int gid) {
 
     // 复合 gvar 点序：4 个幻影点 + 每分量 4 点，前两个是原点 x/y。
     int n_var = 4 + 4 * ncomp;
-    const uint8_t* data = slice;
-    uint32_t data_len = b - a;
     if (data_len < 4) return true;
     uint16_t tvc = be16(data);
     int tuple_n = tvc & 0x0FFF;
@@ -1307,16 +1293,32 @@ static bool ensure_work(void) {
     return work != NULL;
 }
 
-static bool apply_gvar_to_blob(uint8_t* blob, uint32_t* len, uint32_t cap, int gid) {
+static uint32_t variation_size(int gid) {
+    const uint32_t a = gvar_glyph_off[gid], b = gvar_glyph_off[gid + 1];
+    return b > a && b - a <= TTF_GVAR_SLICE_MAX ? b - a : 0;
+}
+
+static bool read_variation(int gid, uint8_t *dst, uint32_t len, bool exact) {
+    const uint64_t off = (uint64_t)gvar_data_array_off + gvar_glyph_off[gid];
+    if (off + len > file_gvar_len || off + file_gvar_off + len > UINT32_MAX) return false;
+    return read_font_range(file_gvar_off + (uint32_t)off, dst, len, exact);
+}
+
+static bool apply_gvar_to_blob(uint8_t* blob, uint32_t* len, uint32_t cap, int gid, const uint8_t *slice) {
     if (!gvar_ready || current_weight == wght_def || gid < 0 || gid >= num_glyphs) {
         return true;
     }
     if (!ensure_work()) return false;
     if (*len < 2) return true;
     int16_t contours = (int16_t)be16(blob);
-    if (contours > 0) return apply_gvar_simple(blob, len, cap, gid);
-    if (contours < 0) return apply_gvar_composite(blob, *len, gid);
-    return true;
+    const uint32_t bytes = variation_size(gid);
+    if (!contours || !bytes) return true;
+    if (!slice) {
+        if (!read_variation(gid, work->slice, bytes, false)) return false;
+        slice = work->slice;
+    }
+    return contours > 0 ? apply_gvar_simple(blob, len, cap, slice, bytes)
+                        : apply_gvar_composite(blob, *len, slice, bytes);
 }
 
 static void reset_variation(void) {
@@ -1417,7 +1419,7 @@ static bool load_variation(const uint8_t* header, size_t header_len) {
 
 // 把当前字形及其复合引用从 SD 填进工作字体的 glyf 窗口，并改写 loca。
 // Pack a glyph and its composite references into the working glyf window and patch loca.
-static bool pack_glyph_tree(int root_gid) {
+static bool pack_glyph_tree(int root_gid, const uint8_t *root_delta) {
     // CFF 字形由 stb 直接从 CFF 表取，没有 glyf 可打包。
     // CFF outlines come straight out of the CFF table, so there is no glyf run to pack.
     if (cff_outline) return true;
@@ -1438,20 +1440,22 @@ static bool pack_glyph_tree(int root_gid) {
     for (int i = 0; i < tree_n; i++) {
         int gid = tree[i];
         uint32_t len = file_glyph_len(gid);
-        if (packed + len > TTF_GLYF_ARENA) {
+        if (len > TTF_GLYF_ARENA - packed) {
             ESP_LOGE(TAG, "glyf arena overflow gid=%d len=%u", gid, (unsigned)len);
             return false;
         }
         uint8_t* blob = arena + packed;
-        if (len > 0
-            && !file_read_at(file_glyf_off + file_glyph_off(gid), blob, len)) {
+        // 仅根字形借用本批变体；复合引用仍按自己的 gid 读取。/ Only the root borrows a staged delta. Children read their own.
+        const uint8_t *delta = i == 0 ? root_delta : NULL;
+        if (len > 0 && !read_font_range(file_glyf_off + file_glyph_off(gid), blob, len,
+                                       delta != NULL || exact_outline())) {
             return false;
         }
         uint32_t used = len;
         if (len > 0) {
             uint32_t varied = len;
             if (apply_gvar_to_blob(
-                    blob, &varied, TTF_GLYF_ARENA - packed, gid
+                    blob, &varied, TTF_GLYF_ARENA - packed, gid, delta
                 )) {
                 used = varied;
             } else if (s_cur->f_failed_length && gvar_ready && current_weight != wght_def) {
@@ -1777,7 +1781,7 @@ static glyph_entry_t* rasterize_glyph(uint32_t codepoint, int pixel_height) {
     // text, drop the packed memo and the 4 KB block cache and read the outline once more; if it
     // is still empty, leave it out of the cache so one bad read cannot pin the page.
     for (int attempt = 0; attempt < 2; ++attempt) {
-        if (!pack_glyph_tree(gid)) {
+        if (!pack_glyph_tree(gid, NULL)) {
             note_glyph_failure(codepoint, gid, pixel_height, TTF_FONT_FAIL_READ);
             return NULL;
         }
@@ -2801,6 +2805,14 @@ static ttf_bbox_entry_t *bbox_slot(unsigned gid) {
     ttf_bbox_entry_t *set = (*s_cur->f_stream_boxes)[gid % TTF_BOX_SETS];
     for (unsigned i = 0; i < TTF_BOX_WAYS; ++i)
         if (set[i].gid < 0 || (unsigned)set[i].gid == gid) return &set[i];
+    // 主组满后才会在备用组留项；清理时两组一起失效。非默认字重查两张表，尽量避免冲突重读。
+    // Only a full primary spills to the alternate set; both reset together. Avoid re-reading two tables on collisions.
+    if (gvar_ready && current_weight != wght_def && file_glyf_len > TTF_MAP_MAX) {
+        const unsigned other = (gid + 1u + 2u * (gid / TTF_BOX_SETS)) % TTF_BOX_SETS;
+        ttf_bbox_entry_t *alt = (*s_cur->f_stream_boxes)[other];
+        for (unsigned i = 0; i < TTF_BOX_WAYS; ++i)
+            if (alt[i].gid < 0 || (unsigned)alt[i].gid == gid) return &alt[i];
+    }
     return &set[(gid / TTF_BOX_SETS) % TTF_BOX_WAYS];
 }
 
@@ -2808,7 +2820,8 @@ static ttf_bbox_entry_t *bbox_slot(unsigned gid) {
 // 并按槽缓存字形原始包围盒，避免二分适配字号和页面重绘时反复打包与读卡。
 // Shared line and punctuation bounds matching rasterize_glyph's pack, retry and stroke-pad math,
 // with a per-slot raw-bbox cache to avoid repeated outline packing and card reads during size fitting.
-static bool measure_glyph_box(uint32_t codepoint, int pixel_height, int* top_out, int* under_out, int *edges) {
+static bool measure_glyph_box(uint32_t codepoint, int pixel_height, int* top_out, int* under_out, int *edges,
+                              const uint8_t *root_delta) {
     if (!font_ready) return false;
     const glyph_entry_t *cached = cache_lookup(codepoint, pixel_height);
     if (!cached && cff_outline) cached = get_glyph(codepoint, pixel_height);
@@ -2856,11 +2869,11 @@ static bool measure_glyph_box(uint32_t codepoint, int pixel_height, int* top_out
                     iy1 = (int16_t)be16(box + 6);
                     has_box = true;
                 } else if (glen > 0) {
-                    if (!pack_glyph_tree(gid)) return false;
+                    if (!pack_glyph_tree(gid, NULL)) return false;
                     has_box = stbtt_GetGlyphBox(&font_info, gid, &ix0, &iy0, &ix1, &iy1) != 0;
                 }
             } else {
-                if (!pack_glyph_tree(gid)) return false;
+                if (!pack_glyph_tree(gid, attempt ? NULL : root_delta)) return false;
                 has_box = stbtt_GetGlyphBox(&font_info, gid, &ix0, &iy0, &ix1, &iy1) != 0;
             }
             stbtt_GetGlyphHMetrics(&font_info, gid, &advance, &lsb);
@@ -2910,20 +2923,19 @@ static bool measure_glyph_box(uint32_t codepoint, int pixel_height, int* top_out
 }
 
 static bool measure_glyph_vertical(uint32_t cp, int px, int *top, int *under) {
-    return measure_glyph_box(cp, px, top, under, NULL);
+    return measure_glyph_box(cp, px, top, under, NULL, NULL);
 }
 
 bool ttf_horizontal_ink_px(int pixel_height, uint32_t cp, int edges[2]) {
     int top, under;
-    return edges && measure_glyph_box(cp, clamp_px(pixel_height), &top, &under, edges) && edges[1] > edges[0];
+    return edges && measure_glyph_box(cp, clamp_px(pixel_height), &top, &under, edges, NULL) && edges[1] > edges[0];
 }
 
 static bool can_warm_bounds(void) {
     if (!font_ready || font_fd < 0 || s_draw_runs ||
-        file_glyf_len <= TTF_MAP_MAX || s_cur->f_failed_length || touch_n ||
-        (gvar_ready && current_weight != wght_def)) return false;
+        file_glyf_len <= TTF_MAP_MAX || s_cur->f_failed_length || touch_n) return false;
     stream_boxes_prepare();
-    return exact_outline();
+    return s_cur->f_stream_boxes != NULL;
 }
 
 static bool warm_sorted_bounds(int pixel_height, const uint32_t *codepoints, const uint32_t *pending, unsigned n) {
@@ -2939,15 +2951,52 @@ static bool warm_sorted_bounds(int pixel_height, const uint32_t *codepoints, con
     return true;
 }
 
+// 非默认字重需要真实变体字框。先顺序暂存一批 gvar，再同序读 glyf，避免逐字在两张大表之间往返。
+// Non-default weights need varied bounds. Stage gvar in glyph order, then read glyf in the same order to avoid per-glyph table seeks.
+static bool warm_variable_bounds(int px, const uint32_t *cps, const uint32_t *pending, unsigned n) {
+    _Static_assert(TTF_GVAR_SLICE_MAX <= TTF_IO_RUN_MAX * TTF_IO_BLOCK, "one variation must fit");
+    uint8_t *scratch = s_cur->f_blocks.f_io_run_buf;
+
+    for (unsigned first = 0; first < n;) {
+        unsigned end = first;
+        size_t used = 0;
+        while (end < n) {
+            const int gid = pending[end] >> 16;
+            const uint32_t bytes = variation_size(gid);
+            if (bytes > TTF_IO_RUN_MAX * TTF_IO_BLOCK - used) break;
+            if (bytes && !read_variation(gid, scratch + used, bytes, true)) return false;
+            used += bytes;
+            ++end;
+        }
+        // 度量不触发连续块预取；无论字框冲突、命中或复合字形，都按原切片长度推进。
+        // Measurement never flushes block runs. Advance by the staged length even on conflicts, hits or composites.
+        used = 0;
+        for (; first < end; ++first) {
+            const int gid = pending[first] >> 16;
+            if (bbox_slot((unsigned)gid)->gid < 0) {
+                int top, under;
+                measure_glyph_box(cps[pending[first] & 0xffffu], px, &top, &under, NULL, scratch + used);
+                if (s_cur->f_failed_length) return false;
+            }
+            used += variation_size(gid);
+        }
+    }
+    return true;
+}
+
 bool ttf_warm_bounds_px(int pixel_height, const uint32_t *codepoints, size_t count) {
     if (!codepoints || count > TTF_PREFETCH_MAX || !can_warm_bounds()) return false;
     // 精读不使用分块预取队列。借其空闲数组按 loca 顺序插入，每个字形只保留一个码点索引。
     // Exact reads bypass block prefetch. Borrow its idle array, sorting one codepoint index per glyph in loca order.
     uint32_t *pending = s_cur->f_blocks.f_touch_blocks;
+    const bool variable = gvar_ready && current_weight != wght_def;
+    if (variable && !s_cur->f_blocks.f_io_run_buf) return false;
+    pixel_height = clamp_px(pixel_height);
     unsigned n = 0;
     for (unsigned i = 0; i < count; ++i) {
         int gid = stbtt_FindGlyphIndex(&font_info, (int)codepoints[i]);
         if (gid <= 0 || gid >= num_glyphs || bbox_slot((unsigned)gid)->gid >= 0) continue;
+        if (variable && cache_lookup(codepoints[i], pixel_height)) continue;
         unsigned j = n;
         while (j && (pending[j - 1] >> 16) > (unsigned)gid) --j;
         if (j && (pending[j - 1] >> 16) == (unsigned)gid) continue;
@@ -2955,6 +3004,7 @@ bool ttf_warm_bounds_px(int pixel_height, const uint32_t *codepoints, size_t cou
         pending[j] = ((unsigned)gid << 16) | i;
         ++n;
     }
+    if (variable) return warm_variable_bounds(pixel_height, codepoints, pending, n);
     return warm_sorted_bounds(pixel_height, codepoints, pending, n);
 }
 
@@ -2971,7 +3021,7 @@ typedef struct {
 _Static_assert(sizeof(bounds_leaf_t) <= TTF_IO_RUN_MAX * TTF_IO_BLOCK, "bounds scratch exceeds block run");
 
 bool ttf_warm_bounds_leaf_px(int pixel_height, const char *text, size_t bytes) {
-    if (!text || !bytes || bytes > BOUNDS_LEAF_BYTES || !can_warm_bounds()) return false;
+    if (!text || !bytes || bytes > BOUNDS_LEAF_BYTES || !can_warm_bounds() || !exact_outline()) return false;
     bounds_leaf_t *work = (void *)s_cur->f_blocks.f_io_run_buf;
     if (!work) return false;
     memcpy(work->text, text, bytes);

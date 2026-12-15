@@ -19,6 +19,7 @@ def build_unit(book_draw_code: str) -> str:
     return r'''
 #include "ttf_font.h"
 #include "ttf_font_preview.h"
+#include "ttf_block_cache.h"
 #include "apps/reader_font_picker.h"
 #include <assert.h>
 #include <fcntl.h>
@@ -34,7 +35,8 @@ typedef union { max_align_t align; size_t bytes; } alloc_hdr_t;
 static size_t s_live, s_peak;
 static unsigned s_opens, s_closes;
 static size_t s_read_bytes, s_read_calls;
-static bool trace_headers;
+static bool trace_headers, trace_variable, reject_run;
+static size_t fail_call;
 static size_t backwards;
 static off_t last_header;
 static bool reject_boxes, fail_header, fail_outline;
@@ -44,6 +46,7 @@ static size_t s_largest_psram = 8u * 1024u * 1024u;
 size_t heap_caps_get_largest_free_block(int caps) { (void)caps; return s_largest_psram; }
 void *heap_caps_malloc(size_t n, int caps) {
     (void)caps;
+    if (reject_run && n == TTF_IO_RUN_MAX * TTF_IO_BLOCK) return NULL;
     if (reject_boxes) { ++box_attempts; return NULL; }
     alloc_hdr_t *p = malloc(sizeof(*p) + n);
     assert(p);
@@ -91,8 +94,9 @@ int preview_test_close(int fd) {
 }
 ssize_t preview_test_read(int fd, void *buf, size_t n) {
     if ((fail_header && n == 10) || (fail_outline && n > 10)) return -1;
-    if (trace_headers) {
-        assert(n == 10);
+    if (fail_call && fail_call == s_read_calls + 1) return -1;
+    if (trace_headers || trace_variable) {
+        if (trace_headers) assert(n == 10);
         off_t pos = lseek(fd, 0, SEEK_CUR);
         assert(pos >= 0);
         if (pos < last_header) ++backwards;
@@ -188,13 +192,13 @@ static const ttf_font_item_t *mock_font_item(int i) { return (i >= 0 && i < s_mo
 #undef ttf_font_item
 
 int main(int argc, char **argv) {
-    assert(argc == 7);
+    assert(argc == 8);
     const char *cjk_ttf = argv[1];
     const char *latin_ttf = argv[2];
     const char *otto_ttf = argv[3];
     const char *corrupt_ttf = argv[4];
     const char *missing_ttf = argv[5];
-    const char *large_ttf = argv[6];
+    const char *large_ttf = argv[6], *variable = argv[7];
 
     // 1. 先打开活动阅读字体并预热字形缓存。/ Open active reading font and warm its glyph cache.
     assert(ttf_font_open(cjk_ttf) == ESP_OK);
@@ -458,6 +462,78 @@ int main(int argc, char **argv) {
     assert(s_read_bytes > read_before && !ttf_font_needs_reload());
     check_all_memory_accounted();
 
+    // 非默认字重的字框必须与逐字插值相同，跨暂存区边界、空切片和回读也不能串字。
+    // Match scalar interpolation across scratch splits, empty deltas and repeated reads at non-default weight.
+    size_t original_bytes = 0, original_backwards = 0;
+    int changed = 0, varied_index = -1;
+    for (int batch = 0; batch <= 1; ++batch) {
+        assert(ttf_font_open_stream(variable) == ESP_OK && ttf_get_weight() == 400);
+        size_t start = s_read_bytes;
+        last_header = 0; backwards = 0; trace_variable = true;
+        assert(!ttf_warm_bounds_leaf_px(78, leaf, sizeof(leaf)));
+        for (int i = 0; i < N; ++i) {
+            if (batch && !(i % BATCH)) assert(ttf_warm_bounds_px(78, codepoints+i, BATCH));
+            int a, b;
+            ttf_measure_line_px(78, chars[i], &a, &b);
+            if (!batch) {
+                if (a != top[i] || b != bottom[i]) { ++changed; varied_index = i; }
+                top[i] = a; bottom[i] = b;
+            } else assert(a == top[i] && b == bottom[i]);
+        }
+        trace_variable = false;
+        printf("variable batch=%d backward=%zu bytes=%zu\n",batch,backwards,s_read_bytes-start);
+        if (!batch) {
+            assert(changed > N / 2);
+            original_bytes = s_read_bytes-start; original_backwards = backwards;
+        } else {
+            assert(s_read_bytes-start < original_bytes / 2 && backwards < original_backwards / 4);
+            size_t calls = s_read_calls;
+            for (int i = 0; i < N; i += BATCH) assert(ttf_warm_bounds_px(78, codepoints+i, BATCH));
+            assert(s_read_calls == calls);
+        }
+        // 核对后续绘制不借用过期暂存。/ Check rasterization after releasing the staging buffer.
+        for (int i = 0; i < PAGE; ++i) {
+            memset(s_fb, 255, 96 * 684);
+            ttf_draw_text_px(s_fb, 5, 79, 78, chars[i], EPD_DRAW_ALIGN_LEFT, 0, 15);
+            for (int y = 0; y < 96; ++y) {
+                if (!batch) memcpy(expected[i] + y * 96, s_fb + y * 684, 96);
+                else assert(!memcmp(expected[i] + y * 96, s_fb + y * 684, 96));
+            }
+        }
+        check_all_memory_accounted();
+    }
+    ttf_set_weight(250);
+    assert(ttf_warm_bounds_leaf_px(78, leaf, sizeof(leaf)));
+    for (int i = 0; i < N; ++i) {
+        int a,b; ttf_measure_line_px(78,chars[i],&a,&b);
+        changed -= a != top[i] || b != bottom[i];
+    }
+    assert(!changed);
+    ttf_set_weight(400);
+    for (int i = 0; i < N; ++i) {
+        int a,b; ttf_measure_line_px(78,chars[i],&a,&b);
+        assert(a==top[i] && b==bottom[i]);
+    }
+    // 暂存不可用时回退；分别注入变体和轮廓读错，不能提交错误字框。
+    // Fall back without scratch. Inject failures in both passes and never publish bad bounds.
+    ttf_font_cache_clear_all(); reject_run = true;
+    assert(ttf_font_open_stream(variable) == ESP_OK);
+    assert(!ttf_warm_bounds_px(78,codepoints,BATCH));
+    ttf_measure_line_px(78,chars[0],&above1,&below1);
+    assert(above1==top[0] && below1==bottom[0]);
+    reject_run = false;
+    for (size_t which = 1; which <= 2; ++which) {
+        assert(ttf_font_open_stream(variable) == ESP_OK);
+        fail_call = s_read_calls + which;
+        assert(!ttf_warm_bounds_px(78, codepoints + varied_index, 1) && ttf_font_needs_reload());
+        fail_call = 0;
+        assert(ttf_font_retry_source() && !ttf_font_needs_reload());
+        assert(ttf_warm_bounds_px(78, codepoints + varied_index, 1));
+        ttf_measure_line_px(78, chars[varied_index], &above1, &below1);
+        assert(above1 == top[varied_index] && below1 == bottom[varied_index]);
+        check_all_memory_accounted();
+    }
+
     // 7. LRU 淘汰与内存回收：大量条目不超过上限，清空后完全归零。
     // LRU eviction and cleanup stay bounded and release all bytes on clear.
     for (int i = 0; i < 120; ++i) {
@@ -484,6 +560,45 @@ int main(int argc, char **argv) {
     return 0;
 }
 '''
+
+
+def variable_fixture(large: Path, out: Path):
+    # 用现有轮廓合成单轴字重，按 gid 平移纵坐标；混合空切片与不同长度以强制分批。
+    # Add one synthetic weight axis translating each outline by glyph ID, mixing empty and padded slices to force splits.
+    data = bytearray(large.read_bytes())
+    count = struct.unpack_from(">H", data, 4)[0]
+    end = 12 + count * 16
+    data[end:end] = bytes(32)
+    struct.pack_into(">H", data, 4, count + 2)
+    offsets = {}
+    for at in range(12, end, 16):
+        pos = struct.unpack_from(">I", data, at + 8)[0] + 32
+        struct.pack_into(">I", data, at + 8, pos)
+        offsets[bytes(data[at:at+4])] = pos
+    glyphs = struct.unpack_from(">H", data, offsets[b"maxp"] + 4)[0]
+    long_loca = struct.unpack_from(">H", data, offsets[b"head"] + 50)[0]
+    loca = struct.unpack_from(f">{glyphs+1}{'I' if long_loca else 'H'}", data, offsets[b"loca"])
+    slices = bytearray()
+    positions = [0]
+    for gid in range(glyphs):
+        pos = offsets[b"glyf"] + loca[gid] * (1 if long_loca else 2)
+        contours = struct.unpack_from(">h", data, pos)[0] if loca[gid+1] > loca[gid] else 0
+        if contours > 0 and gid % 13:
+            points = struct.unpack_from(">H", data, pos + 8 + 2 * contours)[0] + 5
+            runs = [min(64, points-i) for i in range(0, points, 64)]
+            deltas = bytes(0x80 | (n-1) for n in runs)
+            deltas += b"".join(bytes([n-1]) + bytes([70 + gid % 55]) * n for n in runs)
+            record = struct.pack(">5H", 1, 10, len(deltas), 0x8000, 0x4000) + deltas
+            slices += record.ljust(768 + 4 * (gid % 64), b"\0")
+        positions.append(len(slices))
+    axis = struct.pack(">I6H4s3I2H", 0x10000, 16, 2, 1, 20, 0, 8, b"wght", 250<<16, 250<<16, 900<<16, 0, 256)
+    var = struct.pack(">IHHIHHI", 0x10000, 1, 0, 0, glyphs, 1, 20+4*len(positions))
+    var += struct.pack(f">{len(positions)}I", *positions) + slices
+    for tag, table in ((b"fvar", axis), (b"gvar", var)):
+        struct.pack_into(">4sIII", data, end, tag, 0, len(data), len(table))
+        data.extend(table)
+        end += 16
+    out.write_bytes(data)
 
 
 def main():
@@ -557,6 +672,8 @@ def main():
             stream.write(data)
             stream.write(data[off:off + length])
             stream.truncate(len(data) + padded)
+        variable = work / "variable.ttf"
+        variable_fixture(large_ttf, variable)
         latin_ttf.write_bytes(CLOCK_TTF)
         otto_ttf.write_bytes(b"OTTO" + b"\x00" * 128)
         corrupt_ttf.write_bytes(b"\x00\x01\x00\x00\x00\x05" + b"\xff" * 96)
@@ -598,7 +715,7 @@ def main():
         exe = work / "test"
         subprocess.run(["cc", "-fsanitize=address,undefined", *objs, "-lm", "-o", str(exe)], check=True)
         subprocess.run(
-            [str(exe), str(cjk_ttf), str(latin_ttf), str(otto_ttf), str(corrupt_ttf), str(work / "missing.ttf"), str(large_ttf)],
+            [str(exe), str(cjk_ttf), str(latin_ttf), str(otto_ttf), str(corrupt_ttf), str(work / "missing.ttf"), str(large_ttf), str(variable)],
             check=True,
         )
 
