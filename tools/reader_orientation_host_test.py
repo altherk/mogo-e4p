@@ -161,6 +161,9 @@ static reader_checkpoint_t s_checkpoint;
 static void reader_motion_reset_gate(void) {}
 static const char *s_text;
 static size_t s_jump_offset=SIZE_MAX,s_jump_page,s_selected_toc,s_toc_current;
+typedef enum { BOOK_TOC_TAB_CHAPTERS = 0 } book_toc_tab_t;
+static book_toc_tab_t s_toc_tab;
+static bool s_toc_partial_pending;
 static void book_toc_clear(void){}
 static bool s_reader_progress_bar=true,s_clear_confirm;
 static bool s_reader_chrome_fp_valid,s_reader_footer_pending,s_reader_image_refresh_pending;

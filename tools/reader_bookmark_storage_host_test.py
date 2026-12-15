@@ -81,12 +81,7 @@ view=ROOT/'main/apps/reader_view.c'
 header=view.with_suffix('.h').read_text()
 unit+=r'''
 typedef struct {int x,y,width,height;} EpdRect;
-typedef enum { READER_PANEL_BOOKMARKS,READER_PANEL_STATS } reader_panel_t;
-static reader_panel_t s_reader_panel,s_bookmark_parent;
 static unsigned title_reads;
-#define UI_LOCK_WIDTH 684
-static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x && x<r.x+r.width && y>=r.y && y<r.y+r.height;}
-static int app_settings_system_font_size(void){return 100;}
 #ifndef ui_tr
 #define ui_tr(text) (text)
 #endif
@@ -97,14 +92,12 @@ static esp_err_t book_chapter_title(uint16_t chapter,char *out,size_t cap){
     snprintf(out,cap,"title %u",chapter);return ESP_OK;
 }
 '''
-unit+=header[header.index('#define READER_BOOKMARK_SHEET_TOP'):header.index('/// 只绘制已有正文')]
-for name in ('reader_view_bookmark_step','reader_view_bookmark_rows','reader_view_bookmark_rect'):
-    unit+=function(name,view)+'\n'
+unit+=header[header.index('#define READER_BOOKMARK_VISIBLE_ROWS'):header.index('/// 只绘制已有正文')]
 api=PANEL.with_suffix('.h').read_text()
 unit+=api[api.index('typedef enum {'):api.index('/// 同步书签快照')]
 panel=PANEL.read_text()
 unit+=panel[panel.index('static reader_bookmarks_unbounded_t *s_reader_bookmarks;'):]
-for name in ('bookmark_snapshot_load','bookmark_page_marked','bookmark_is_current','bookmark_sheet_open','bookmark_toggle_current'):
+for name in ('bookmark_snapshot_load','bookmark_page_marked','bookmark_is_current','bookmark_toggle_current'):
     unit+=function(name,BOOK)+'\n'
 unit += r'''
 #define bookmark_load(out) bookmark_load(&s_reader_session,out)
@@ -171,30 +164,26 @@ int main(void){
     assert(!bookmark_toggle_current() && !strcmp(s_reader_notice,"书签保存失败"));
     assert(!bookmark_is_current()&&bookmark_page_marked(72));
     assert(!bookmark_load(&m) && m->count==73 && m->entries[72].byte_off==72);free(m);
-    s_reader_panel=READER_PANEL_STATS;
-    bookmark_sheet_open();
-    assert(s_bookmark_parent==READER_PANEL_STATS && s_reader_panel==READER_PANEL_BOOKMARKS);
-    assert(s_bookmark_sheet.row_count==6 && title_reads==6 && !s_bookmark_sheet.read_error);
+    reader_bookmarks_open(&s_reader_session);
+    assert(s_bookmark_sheet.row_count==7 && s_bookmark_sheet.total_count==73 && title_reads==7 && !s_bookmark_sheet.read_error);
     assert(s_bookmark_sheet.row[0].page==73 && !strcmp(s_bookmark_sheet.row[0].title,"title 0"));
     reader_bookmarks_target_t target={0};
-    EpdRect first=bookmark_row_rect(0);
-    assert(reader_bookmarks_tap(&s_reader_session,first.x,first.y,&target)==READER_BOOKMARKS_LAND);
-    assert(target.mark.byte_off==72 && target.mark.chapter==0 && !target.structural && title_reads==6);
+    assert(reader_bookmarks_row_action(&s_reader_session,0,&target)==READER_BOOKMARKS_LAND);
+    assert(target.mark.byte_off==72 && target.mark.chapter==0 && !target.structural && title_reads==7);
     reader_bookmarks_landing_failed(&s_reader_session);
-    assert(reader_bookmarks_view()->row_count==6 && title_reads==6);
-    assert(reader_bookmarks_tap(&s_reader_session,22,READER_BOOKMARK_SHEET_TOP-1,&target)==READER_BOOKMARKS_DISMISS);
-    assert(reader_bookmarks_tap(&s_reader_session,22,READER_BOOKMARK_SHEET_TOP+20,&target)==READER_BOOKMARKS_MORE);
-
-    s_bookmark_edit=true;s_bookmark_page=1;bookmark_sheet_refresh(true);
-    assert(s_bookmark_sheet.row_count==5 && title_reads==11 && s_bookmark_sheet.row[0].page==68);
-    assert(bookmark_selection_prepare(73));bookmark_selected_set(67,true);bookmark_sheet_refresh(false);
-    assert(s_bookmark_sheet.row[0].selected && s_bookmark_sheet.selected_count==1 && title_reads==11);
+    assert(reader_bookmarks_view()->row_count==7 && title_reads==7);
+    assert(reader_bookmarks_toggle_edit(&s_reader_session)==READER_BOOKMARKS_REDRAW && reader_bookmarks_editing());
+    assert(reader_bookmarks_page_step(&s_reader_session,1));
+    assert(s_bookmark_sheet.row_count==6 && s_bookmark_sheet.row[0].page==67);
+    unsigned reads_after_step=title_reads;
+    assert(reader_bookmarks_row_action(&s_reader_session,0,&target)==READER_BOOKMARKS_REDRAW);
+    assert(s_bookmark_sheet.row[0].selected && s_bookmark_sheet.selected_count==1 && title_reads==reads_after_step);
     // 换掉磁盘中同一个索引，确认不会删到新书签。/ Replacing the displayed index on disk must not delete a different bookmark.
     assert(bookmark_load(&m)==ESP_OK);
-    uint32_t old_off=m->entries[67].byte_off;
-    m->entries[67].byte_off=96;assert(book_bookmark_compat_save(m)==ESP_OK);
+    uint32_t old_off=m->entries[66].byte_off;
+    m->entries[66].byte_off=96;assert(book_bookmark_compat_save(m)==ESP_OK);
     assert(!bookmark_delete_selected());
-    m->entries[67].byte_off=old_off;assert(book_bookmark_compat_save(m)==ESP_OK);free(m);
+    m->entries[66].byte_off=old_off;assert(book_bookmark_compat_save(m)==ESP_OK);free(m);
     bookmark_selection_clear();
     assert(bookmark_selection_prepare(73));
     bookmark_selected_set(72,true);
@@ -239,8 +228,7 @@ int main(void){
     assert(!reader_bookmarks_record_valid(m,native_bytes)&&book_bookmark_store_save(m)==ESP_ERR_INVALID_ARG);
     free(m);
     reader_bookmarks_open(&s_reader_session);
-    first=bookmark_row_rect(0);
-    assert(reader_bookmarks_tap(&s_reader_session,first.x,first.y,&target)==READER_BOOKMARKS_LAND);
+    assert(reader_bookmarks_row_action(&s_reader_session,0,&target)==READER_BOOKMARKS_LAND);
     assert(target.mark.byte_off==15 && target.mark.chapter==1 && target.structural);
     const unsigned before_close=title_reads;
     reader_bookmarks_close();

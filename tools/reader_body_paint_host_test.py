@@ -178,7 +178,8 @@ static void reader_chrome_data(reader_chrome_data_t *data){*data=(reader_chrome_
 static int64_t s_dictionary_notice_until;
 typedef struct {int unused;} book_layout_glyph_t;
 typedef struct {bool active;char query[16];} reader_selection_t;
-static struct {struct {size_t chapter,page;} position;} s_reader_session;
+typedef struct {struct {size_t chapter,page;} position;} reader_session_t;
+static reader_session_t s_reader_session;
 typedef struct {bool open;} ui_reader_dictionary_t;
 typedef struct {char query[8];} book_dictionary_result_t;
 typedef struct {unsigned marker;} re_xpointer_t;
@@ -189,7 +190,19 @@ typedef struct {int mode;} ui_reader_highlight_menu_t;
 static reader_selection_t s_dictionary_selection;
 static ui_reader_dictionary_t s_dictionary_view;
 static book_dictionary_result_t s_dictionary_result;
-static struct {book_highlights_t records;bool loaded,editing;int page;} s_list;
+'''
+annot = ROOT / 'main/apps/reader_annotations.c'
+annot_h = annot.with_suffix('.h').read_text()
+unit += annot_h[annot_h.index('typedef enum {'):annot_h.index('typedef enum {\n    READER_ANNOTATION_NOTE_MISS')]
+unit += r'''
+static struct {
+    book_highlights_t records;
+    bool loaded,available,editing,confirm,delete_error;
+    int page;
+    uint8_t *selection_bits;
+    size_t selection_bytes;
+    reader_annotations_list_view_t view;
+} s_list;
 #define s_highlights (s_list.records)
 #define s_highlights_loaded (s_list.loaded)
 #define s_highlight_list_page (s_list.page)
@@ -249,37 +262,28 @@ static void fit_panel_text(char *text,int px,int width){(void)text;(void)px;(voi
 '''
 for name in ('reader_panel_text_vc','reader_panel_text'):
     unit += function(name, ROOT / 'main/apps/reader_typography_ui.c') + '\n'
-for name in ('reader_view_stats','reader_view_stats_recent','reader_view_highlights_pages',
-             'reader_view_highlight_row','reader_view_highlights'):
+for name in ('reader_view_stats','reader_view_stats_recent'):
     unit += function(name, view) + '\n'
 unit += r'''
 typedef struct {int64_t now_ms;} app_ctx_t;
 typedef int app_redraw_t;
-enum { APP_REDRAW_NONE, APP_REDRAW_PAGE, READER_PANEL_MORE, READER_PANEL_HIGHLIGHTS, READER_PANEL_STATS_RECENT };
+enum { APP_REDRAW_NONE, APP_REDRAW_PAGE, READER_PANEL_MORE, READER_PANEL_STATS_RECENT };
 #define ESP_OK 0
 typedef int esp_err_t;
-static int64_t s_reader_notice_until;
 static unsigned deletes;
 static bool fail_delete_save;
-static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
+static bool reader_annotations_available(const reader_session_t *session){(void)session;return true;}
 static bool book_highlights_delete(book_highlights_t *marks,uint32_t id){
-    assert(marks->count==6&&id==marks->entries[5].id);--marks->count;++deletes;return true;
+    assert(marks->count==5&&id==marks->entries[4].id);--marks->count;++deletes;return true;
 }
-static int book_highlight_store_save(const book_highlights_t *marks){assert(marks->count==5);return fail_delete_save?-1:ESP_OK;}
-static size_t book_chapter_count(void){return 2;}
-static bool load_chapter(app_ctx_t *ctx,size_t ch,size_t offset,bool last){(void)ctx;(void)ch;(void)offset;(void)last;return false;}
-static void reader_excerpt_reposition(void){}
-static void save_progress(void){}
-static void invalidate_prep(void){}
+static int book_highlight_store_save(const book_highlights_t *marks){assert(marks->count==4);return fail_delete_save?-1:ESP_OK;}
 '''
-annot = ROOT / 'main/apps/reader_annotations.c'
-annot_h = annot.with_suffix('.h').read_text()
-unit += annot_h[annot_h.index('typedef enum {'):annot_h.index('typedef enum {\n    READER_ANNOTATION_NOTE_MISS')]
-unit += function('reader_annotations_list_tap',annot) + '\n'
-actions = function('reader_panel_action',BOOK)
-start = actions.index('    if (s_reader_panel == READER_PANEL_HIGHLIGHTS) {')
-end = actions.index('    if (s_reader_panel == READER_PANEL_STATS_RECENT)',start)
-unit += 'static app_redraw_t highlights_action(app_ctx_t *ctx,uint16_t x,uint16_t y){\n' + actions[start:end] + 'return APP_REDRAW_NONE;\n}\n'
+for name in ('annotation_selection_clear','annotation_selection_prepare','annotation_selected_at','annotation_selected_set',
+             'annotation_selected_count','annotation_rows','annotation_pages','annotation_view_refresh',
+             'reader_annotations_list_open','reader_annotations_list_view','reader_annotations_toggle_edit',
+             'reader_annotations_select_all_page','reader_annotations_request_delete','reader_annotations_confirm_delete',
+             'reader_annotations_page_step','reader_annotations_row_action'):
+    unit += function(name, annot) + '\n'
 for name in ('reader_view_header','reader_view_composite','reader_view_render'):
     unit += function(name, view) + '\n'
 unit += function('draw_reader_frame', BOOK) + '\n'
@@ -489,29 +493,38 @@ int main(void){
         free(plain);free(fb);
     }
     puts("PASS: pure black bookmark has a notched tail, stays out of the body, and follows the requested page on direct and prefetched paints");
-    // 只读画任意列表页；删除末页最后一条，在点击路径夹回上一页。
-    // Painting any requested sheet page is read-only; the delete event clamps an emptied last page.
-    book_highlight_entry_t entries[6]={0};
-    entries[5]=(book_highlight_entry_t){.id=6,.quote="line\nbreak",.chapter_title="Title"};
-    s_highlights=(book_highlights_t){.count=6,.entries=entries};
-    s_highlights_loaded=s_highlight_list_edit=true;s_highlight_list_page=1;
-    s_reader_panel=READER_PANEL_HIGHLIGHTS;
-    fb=white_frame();uint8_t *same=white_frame();
-    reader_view_highlights(fb,true,&s_highlights,99,true,fit_panel_text);
-    reader_view_highlights(same,true,&s_highlights,1,true,fit_panel_text);
-    assert(s_highlight_list_page==1&&s_highlights.count==6&&!memcmp(fb,same,(size_t)row_bytes*UI_LOCK_HEIGHT));
-    EpdRect entry=reader_view_highlight_row(0);app_ctx_t app={0};
-    assert(highlights_action(&app,entry.x+entry.width-30,entry.y+22)==APP_REDRAW_PAGE);
-    assert(s_highlight_list_page==0&&s_highlights.count==5&&s_highlight_list_edit&&deletes==1);
-    s_highlights.count=6;s_highlight_list_page=1;fail_delete_save=true;app.now_ms=12;
-    assert(highlights_action(&app,entry.x+entry.width-30,entry.y+22)==APP_REDRAW_PAGE);
-    assert(s_highlight_list_page==0&&s_highlights.count==5&&deletes==2&&s_reader_notice_until==2212);
-    s_highlight_list_edit=false;
-    entries[0]=(book_highlight_entry_t){.chapter=1,.start_byte=42,.start_position={173},.has_position=true};
+    // 批量删除末页最后一条时在事件路径夹回上一页，绘制视图保持只读。
+    // Deleting the final row on the last page clamps in the event path while the view stays read-only.
+    book_highlight_entry_t entries[5]={0};
+    entries[4]=(book_highlight_entry_t){.id=5,.quote="line\nbreak",.chapter_title="Title"};
+    s_highlights=(book_highlights_t){.count=5,.entries=entries};
+    s_highlights_loaded=true;
+    reader_annotations_list_open(&s_reader_session);
+    assert(reader_annotations_list_view()->row_count==5 && reader_annotations_list_view()->pages==1);
+    assert(reader_annotations_toggle_edit(&s_reader_session)==READER_ANNOTATIONS_REDRAW);
+    assert(reader_annotations_list_view()->pages==2 && reader_annotations_page_step(&s_reader_session,1));
+    assert(reader_annotations_list_view()->page==1 && reader_annotations_list_view()->row_count==1);
     reader_annotations_target_t landing;
-    assert(reader_annotations_list_tap(entry.x+1,entry.y+1,&landing)==READER_ANNOTATIONS_LAND);
+    assert(reader_annotations_row_action(&s_reader_session,0,&landing)==READER_ANNOTATIONS_REDRAW);
+    assert(reader_annotations_list_view()->selected_count==1);
+    assert(reader_annotations_request_delete(&s_reader_session)==READER_ANNOTATIONS_REDRAW && reader_annotations_list_view()->confirm);
+    assert(reader_annotations_confirm_delete(&s_reader_session,true)==READER_ANNOTATIONS_REDRAW);
+    assert(s_highlight_list_page==0 && s_highlights.count==4 && s_highlight_list_edit && deletes==1);
+    s_highlights.count=5;
+    assert(reader_annotations_toggle_edit(&s_reader_session)==READER_ANNOTATIONS_REDRAW);
+    assert(reader_annotations_toggle_edit(&s_reader_session)==READER_ANNOTATIONS_REDRAW);
+    assert(reader_annotations_page_step(&s_reader_session,1));
+    assert(reader_annotations_select_all_page(&s_reader_session)==READER_ANNOTATIONS_REDRAW);
+    assert(reader_annotations_request_delete(&s_reader_session)==READER_ANNOTATIONS_REDRAW);
+    fail_delete_save=true;
+    assert(reader_annotations_confirm_delete(&s_reader_session,true)==READER_ANNOTATIONS_DELETE_ERROR);
+    assert(s_highlight_list_page==0 && s_highlights.count==4 && deletes==2 && reader_annotations_list_view()->delete_error);
+    assert(reader_annotations_toggle_edit(&s_reader_session)==READER_ANNOTATIONS_REDRAW);
+    entries[0]=(book_highlight_entry_t){.chapter=1,.start_byte=42,.start_position={173},.has_position=true};
+    assert(reader_annotations_row_action(&s_reader_session,0,&landing)==READER_ANNOTATIONS_LAND);
     entries[0].start_position.marker=99;
     assert(landing.chapter==1&&landing.byte==42&&landing.has_position&&landing.position.marker==173);
+    fb=white_frame();uint8_t *same=white_frame();
     memset(fb,0xff,(size_t)row_bytes*UI_LOCK_HEIGHT);
     const reader_view_stats_t stats={.percent=37,.elapsed_ms=72000,.turns=15,.bookmarks=2,.page=16,.pages=47};
     reader_view_stats(fb,&stats);
@@ -520,7 +533,7 @@ int main(void){
     reader_view_stats_recent(same,days);reader_view_stats_recent(same,NULL);
     assert(days[0]==1000&&days[29]==10&&stats.percent==37);
     free(same);free(fb);
-    puts("PASS: read-only statistics/highlight sheets; deleting the final row clamps the event-owned page");
+    puts("PASS: read-only statistics and batch highlight list; deleting the final row clamps the event-owned page");
     return 0;
 }
 '''

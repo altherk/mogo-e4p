@@ -89,7 +89,6 @@ static void ui_draw_icon(uint8_t *fb,int x,int y,int px,ui_icon_t icon,int color
  if(icon==UI_ICON_LOCK){++lock_count;lock_x=x;lock_y=y;}
 }
 static void ui_hairline(uint8_t *fb,int y,int x,int w,uint8_t color){(void)fb;(void)y;(void)x;(void)w;(void)color;}
-static void copy_text(char *to,size_t cap,const char *from){snprintf(to,cap,"%s",from);}
 static int app_settings_book_weight_fine(void){return 2;}
 static int app_settings_book_title_style(void){return 3;}
 static const char *reader_title_style_name(int style){(void)style;return "静页余白";}
@@ -100,11 +99,6 @@ static bool app_settings_book_text_ink(void){return true;}
 static bool app_settings_book_fonts(void){return true;}
 typedef enum { APP_BOOK_AA_OFF, APP_BOOK_AA_STANDARD, APP_BOOK_AA_WEAK } app_book_antialias_t;
 static app_book_antialias_t app_settings_book_antialias(void){return APP_BOOK_AA_WEAK;}
-static struct {struct {char path[32];} book;} s_reader_session = {{"/sdcard/books/preview.txt"}};
-typedef struct {unsigned count;} mock_highlight_view_t;
-static const mock_highlight_view_t *reader_annotations_view(void){return NULL;}
-#define book_highlights_t mock_highlight_view_t
-static bool book_is_epub_comic(void){return false;}
 static unsigned app_settings_book_reading_line(void){return 2;}
 static const char *ttf_font_display_name(void){return "测试字体的名称";}
 static unsigned app_settings_reader_full_pages(void){return 15;}
@@ -180,23 +174,11 @@ for name in ('reader_weight_value','reader_typography_paint'):
 for name in ('draw_font_settings', 'draw_reader_more', 'draw_book_display', 'draw_reading_settings', 'draw_turn_settings', 'draw_auto_turn_settings'):
     unit+=function(name,book)+'\n'
 unit+=function('reader_font_picker_top',typography)+'\n'+function('reader_font_pick_rect',typography)+'\n'
-view=ROOT/'main/apps/reader_view.c'
-header=view.with_suffix('.h').read_text()
-unit+=header[header.index('#define READER_BOOKMARK_SHEET_TOP'):header.index('/// 只绘制已有正文')]
 unit+=r'''
 #ifndef ui_tr
 #define ui_tr(text) (text)
 #endif
-static void ui_draw_button(uint8_t *fb,EpdRect r,const char *text,bool active){
- ui_text_box(fb,r,22,text,EPD_DRAW_ALIGN_CENTER,active);
-}
-static void epd_draw_line(int x,int y,int right,int bottom,uint8_t gray,uint8_t *fb){
- (void)gray;(void)fb;assert(x>=0&&right<=684&&y>=0&&bottom<=1216);
-}
 '''
-for name in ('reader_view_bookmark_step','reader_view_bookmark_rows','reader_view_bookmark_rect','bookmark_text','reader_view_bookmarks'):
-    unit+=function(name,view)+'\n'
-unit+=function('fit_text',book)+'\n'
 unit+=r'''
 static bool overlap(EpdRect a,EpdRect b){return a.x<b.x+b.width&&b.x<a.x+a.width&&a.y<b.y+b.height&&b.y<a.y+a.height;}
 static void check_night_controls(uint8_t *fb,bool locked){
@@ -206,7 +188,7 @@ static void check_night_controls(uint8_t *fb,bool locked){
  assert(lock_count==locked&&aa_weak_label!=locked&&aa_off_label==locked);
  if(locked)assert(lock_x==aa.x+aa.width-20&&lock_y==aa.y+aa.height/2);
  lock_count=0;background_paused=false;draw_reader_more(fb);
- EpdRect bg=reader_more_rect(3);
+ EpdRect bg=reader_more_rect(1);
  assert(lock_count==locked&&background_paused==locked);
  if(locked)assert(lock_x==bg.x+bg.width-20&&lock_y==bg.y+bg.height/2);
  s_reader_settings_group=UI_READER_SETTINGS_PAGE;
@@ -249,25 +231,10 @@ int main(void){uint8_t fb[1]={0};
    for(int i=0;i<7;++i){EpdRect a=reader_font_card(i);assert(a.y>=reader_font_top()+100&&a.y+a.height<=1200);for(int j=0;j<i;++j)assert(!overlap(a,reader_font_card(j)));}
    EpdRect slider=reader_slider_rect(0);assert(slider.y>reader_font_top()+100&&slider.y+slider.height<reader_font_card(0).y);
    for(int i=0;i<9;++i){EpdRect a=reader_font_pick_rect(i);assert(a.y>reader_font_picker_top()+120&&a.y+a.height<1141);for(int j=0;j<i;++j)assert(!overlap(a,reader_font_pick_rect(j)));}
-   for(int edit=0;edit<2;++edit){
-    const int step=reader_view_bookmark_step(scale),rows=reader_view_bookmark_rows(step,edit);
-    reader_view_bookmarks_t sheet={.step=step,.row_count=rows,.pages=2,.edit=edit,.confirm=edit,.selected_count=1};
-    assert(rows>=3&&rows<=READER_BOOKMARK_VISIBLE_ROWS);
-    for(int row=0;row<rows;++row){
-     EpdRect a=reader_view_bookmark_rect(step,row);assert(a.y+a.height<=560+(edit?520:600));
-     if(row)assert(!overlap(a,reader_view_bookmark_rect(step,row-1)));
-     strcpy(sheet.row[row].title,"测试书签标题｜Pagination with the original chapter title");
-     sheet.row[row].chapter=row+12;sheet.row[row].page=row?0:103;sheet.row[row].current=row==0;sheet.row[row].selected=row==1;
-    }
-    reader_view_bookmarks_t before;
-    memcpy(&before,&sheet,sizeof(before));
-    unsigned was=glyphs;reader_view_bookmarks(fb,&sheet,fit_text);assert(glyphs>was);
-    assert(!memcmp(&before,&sheet,sizeof(before)));
-   }
  }
  assert(glyphs>500);
  scaling=false;scale=200;assert(ui_text_effective_px(30)==32);
- puts("PASS: 100–200% native glyph bounds for 3 font metrics, grouped full-width sheets/sliders/switches and shared hits, expanded font grid and bookmark rows; body scaling isolated");
+ puts("PASS: 100–200% native glyph bounds for 3 font metrics, grouped full-width sheets/sliders/switches and shared hits, expanded font grid; body scaling isolated");
 }
 '''
 with tempfile.TemporaryDirectory(dir=ROOT/'build') as folder:

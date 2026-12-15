@@ -14,8 +14,8 @@
 
 #define READER_FOOTER_PROGRESS_SPACE 19
 
-#define READER_BOOKMARK_SHEET_TOP 560
-#define READER_BOOKMARK_VISIBLE_ROWS 6
+#define READER_BOOKMARK_VISIBLE_ROWS 7
+#define READER_BOOKMARK_EDIT_ROWS 6
 
 typedef struct {
     char title[96];
@@ -24,16 +24,10 @@ typedef struct {
 } reader_view_bookmark_row_t;
 typedef struct {
     reader_view_bookmark_row_t row[READER_BOOKMARK_VISIBLE_ROWS];
-    int step,row_count,page,pages;
-    size_t selected_count;
+    int row_count,page,pages;
+    size_t total_count,selected_count;
     bool edit,read_error,confirm,delete_error;
 } reader_view_bookmarks_t;
-/// 共用书签列表几何；step 取自 reader_view_bookmark_step。/ Shared bookmark geometry; obtain step from reader_view_bookmark_step.
-int reader_view_bookmark_step(int scale);
-int reader_view_bookmark_rows(int step,bool edit);
-EpdRect reader_view_bookmark_rect(int step,int row);
-/// 仅画书签快照；fit_title 只度量当前字体并剪裁局部副本。/ Paint a prepared snapshot; fit_title only measures the active face and trims its local copy.
-void reader_view_bookmarks(uint8_t *fb,const reader_view_bookmarks_t *sheet,void (*fit_title)(char *,int,int));
 
 /// 只绘制已有正文之外的书签标记，不改行列位置。/ Paint the bookmark outside the body without moving lines or columns.
 void reader_view_bookmark(uint8_t *fb,EpdRect body,int top,int screen_width);
@@ -97,8 +91,6 @@ void reader_view_render(uint8_t *fb,const reader_view_page_t *snapshot,int px,co
 
 #define READER_STATS_SHEET_TOP 768
 #define READER_STATS_RECENT_TOP 584
-#define READER_HIGHLIGHTS_SHEET_TOP 560
-#define READER_HIGHLIGHT_LIST_ROWS 5
 
 typedef struct {
     unsigned percent, elapsed_ms, turns, bookmarks;
@@ -107,8 +99,3 @@ typedef struct {
 /// 只画已准备的统计；没有可用日期时 days 为 NULL。/ Paint prepared statistics only; pass NULL days when time is unavailable.
 void reader_view_stats(uint8_t *fb,const reader_view_stats_t *stats);
 void reader_view_stats_recent(uint8_t *fb,const uint32_t days[30]);
-/// 手势与绘制共用卡片几何；不更改划线记录或列表位置。/ Share card geometry with input; never mutate highlights or the list position.
-int reader_view_highlights_pages(size_t count);
-EpdRect reader_view_highlight_row(int row);
-void reader_view_highlights(uint8_t *fb,bool supported,const book_highlights_t *marks,int page,bool edit,
-                            void (*fit_text)(char *,int,int));

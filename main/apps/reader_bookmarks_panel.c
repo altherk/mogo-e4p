@@ -8,9 +8,7 @@
 #include "book/book_bookmark_compat.h"
 #include "book/book_layout.h"
 #include "book/book_source.h"
-#include "settings.h"
 #include "ui/ui_locale.h"
-#include "ui/ui_kit.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -153,9 +151,7 @@ bool reader_bookmarks_marked(const reader_session_t *session,size_t page) {
 size_t reader_bookmarks_count(void) {
     return s_reader_bookmarks ? s_reader_bookmarks->count : 0;
 }
-static int bookmark_row_step(void) { return reader_view_bookmark_step(app_settings_system_font_size()); }
-static int bookmark_rows(void) { return reader_view_bookmark_rows(bookmark_row_step(),s_bookmark_edit); }
-static EpdRect bookmark_row_rect(int row) { return reader_view_bookmark_rect(bookmark_row_step(),row); }
+static int bookmark_rows(void) { return s_bookmark_edit ? READER_BOOKMARK_EDIT_ROWS : READER_BOOKMARK_VISIBLE_ROWS; }
 static int bookmark_pages(size_t count) {
     return count ? ((int)count + bookmark_rows() - 1) / bookmark_rows() : 1;
 }
@@ -199,14 +195,15 @@ static bool bookmark_delete_selected(const reader_session_t *session) {
 static void bookmark_sheet_refresh(const reader_session_t *session,bool titles) {
     reader_view_bookmarks_t *sheet=&s_bookmark_sheet;
     const reader_bookmarks_unbounded_t *marks=s_bookmark_read_status==ESP_OK?s_reader_bookmarks:NULL;
-    sheet->step=bookmark_row_step();
     sheet->pages=bookmark_pages(marks?marks->count:0);
     if (s_bookmark_page>=sheet->pages) s_bookmark_page=sheet->pages-1;
+    if (s_bookmark_page<0) s_bookmark_page=0;
     sheet->page=s_bookmark_page;
     sheet->edit=s_bookmark_edit;
     sheet->confirm=s_bookmark_delete_confirm;
     sheet->delete_error=s_bookmark_delete_error;
     sheet->read_error=s_bookmark_read_status!=ESP_OK && s_bookmark_read_status!=ESP_ERR_NOT_FOUND;
+    sheet->total_count=marks?marks->count:0;
     sheet->selected_count=bookmark_selected_count();
     sheet->row_count=0;
     if (!marks || !marks->count) return;
@@ -320,57 +317,91 @@ bool reader_bookmarks_back(const reader_session_t *session) {
     return true;
 }
 
-reader_bookmarks_event_t reader_bookmarks_tap(const reader_session_t *session,int x,int y,reader_bookmarks_target_t *target) {
-    const int top=READER_BOOKMARK_SHEET_TOP;
-    bool rows_changed=false;
-    if (s_bookmark_delete_confirm) {
-        if (y >= top + 348 && y < top + 412) {
-            if (x < 342) s_bookmark_delete_confirm = s_bookmark_delete_error = false;
-            else if (bookmark_delete_selected(session)) {
-                s_bookmark_delete_confirm=s_bookmark_delete_error=false;
-                rows_changed=true;
-            }
-            else s_bookmark_delete_error = true;
-        }
-    } else if (y < top) return READER_BOOKMARKS_DISMISS;
-    else if (y < top + 86) {
-        if (x >= 544 && s_bookmark_sheet.row_count) {
-            s_bookmark_edit = !s_bookmark_edit;
-            bookmark_selection_clear();
-            s_bookmark_page = 0;
-            rows_changed=true;
-        } else return READER_BOOKMARKS_MORE;
+bool reader_bookmarks_editing(void) {
+    return s_bookmark_edit;
+}
+
+bool reader_bookmarks_confirming(void) {
+    return s_bookmark_delete_confirm;
+}
+
+reader_bookmarks_event_t reader_bookmarks_toggle_edit(const reader_session_t *session) {
+    const reader_bookmarks_unbounded_t *marks = s_bookmark_read_status == ESP_OK ? s_reader_bookmarks : NULL;
+    if (!s_bookmark_edit && (!marks || !marks->count)) return READER_BOOKMARKS_NONE;
+    if (!s_bookmark_edit) {
+        if (!bookmark_selection_prepare(marks->count)) return READER_BOOKMARKS_NO_MEMORY;
+        s_bookmark_edit = true;
     } else {
-        const reader_bookmarks_unbounded_t *marks=s_bookmark_read_status==ESP_OK?s_reader_bookmarks:NULL;
-        bool valid=marks!=NULL;
-        if (s_bookmark_edit && (!valid || !bookmark_selection_prepare(marks->count)))
-            return valid ? READER_BOOKMARKS_NO_MEMORY : READER_BOOKMARKS_READ_ERROR;
-        int pages=s_bookmark_sheet.pages;
-        if (s_bookmark_edit && y >= top + 520 && y < top + 584) {
-            if (x < 303) {
-                int first = s_bookmark_page * bookmark_rows();
-                for (int row = 0; row < bookmark_rows() && marks && first + row < (int)marks->count; ++row)
-                    bookmark_selected_set(marks->count - 1u - (size_t)(first + row), true);
-            } else if (bookmark_selected_count()) s_bookmark_delete_confirm = true;
-        } else if (y >= top + (s_bookmark_edit ? 590 : 570)) {
-            if (x < UI_LOCK_WIDTH / 2 && s_bookmark_page > 0) --s_bookmark_page;
-            else if (x >= UI_LOCK_WIDTH / 2 && s_bookmark_page + 1 < pages) ++s_bookmark_page;
-            rows_changed=s_bookmark_page!=s_bookmark_sheet.page;
-        } else if (valid && y >= top + 96) {
-            int row = ((int)y - (top + 96)) / bookmark_row_step();
-            int position = s_bookmark_page * bookmark_rows() + row;
-            if (row >= 0 && row < bookmark_rows() && marks && position < (int)marks->count &&
-                ui_rect_hit(bookmark_row_rect(row),x,y)) {
-                int newest = (int)marks->count - 1 - position;
-                if (s_bookmark_edit) bookmark_selected_set((size_t)newest, !bookmark_selected_at((size_t)newest));
-                else {
-                    target->mark=marks->entries[newest];
-                    target->structural=reader_bookmark_position(marks,(uint32_t)newest,&target->position);
-                    return READER_BOOKMARKS_LAND;
-                }
-            }
-        }
+        s_bookmark_edit = false;
+        bookmark_selection_clear();
     }
-    bookmark_sheet_refresh(session,rows_changed);
+    s_bookmark_delete_confirm = s_bookmark_delete_error = false;
+    s_bookmark_page = 0;
+    bookmark_sheet_refresh(session, true);
     return READER_BOOKMARKS_REDRAW;
+}
+
+reader_bookmarks_event_t reader_bookmarks_select_all_page(const reader_session_t *session) {
+    const reader_bookmarks_unbounded_t *marks = s_bookmark_read_status == ESP_OK ? s_reader_bookmarks : NULL;
+    if (!s_bookmark_edit || !marks || !marks->count) return READER_BOOKMARKS_NONE;
+    if (!bookmark_selection_prepare(marks->count)) return READER_BOOKMARKS_NO_MEMORY;
+    int first = s_bookmark_page * bookmark_rows();
+    for (int row = 0; row < bookmark_rows() && first + row < (int)marks->count; ++row)
+        bookmark_selected_set(marks->count - 1u - (size_t)(first + row), true);
+    bookmark_sheet_refresh(session, false);
+    return READER_BOOKMARKS_REDRAW;
+}
+
+reader_bookmarks_event_t reader_bookmarks_request_delete(const reader_session_t *session) {
+    if (!s_bookmark_edit || !bookmark_selected_count()) return READER_BOOKMARKS_NONE;
+    s_bookmark_delete_confirm = true;
+    s_bookmark_delete_error = false;
+    bookmark_sheet_refresh(session, false);
+    return READER_BOOKMARKS_REDRAW;
+}
+
+reader_bookmarks_event_t reader_bookmarks_confirm_delete(const reader_session_t *session, bool confirm) {
+    if (!s_bookmark_delete_confirm) return READER_BOOKMARKS_NONE;
+    bool rows_changed = false;
+    if (!confirm) {
+        s_bookmark_delete_confirm = s_bookmark_delete_error = false;
+    } else if (bookmark_delete_selected(session)) {
+        s_bookmark_delete_confirm = s_bookmark_delete_error = false;
+        rows_changed = true;
+    } else {
+        s_bookmark_delete_error = true;
+    }
+    bookmark_sheet_refresh(session, rows_changed);
+    return READER_BOOKMARKS_REDRAW;
+}
+
+bool reader_bookmarks_page_step(const reader_session_t *session, int delta) {
+    if (s_bookmark_delete_confirm || !delta) return false;
+    int pages = s_bookmark_sheet.pages;
+    int next = s_bookmark_page + delta;
+    if (next < 0) next = 0;
+    if (next >= pages) next = pages - 1;
+    if (next == s_bookmark_page) return false;
+    s_bookmark_page = next;
+    bookmark_sheet_refresh(session, true);
+    return true;
+}
+
+reader_bookmarks_event_t reader_bookmarks_row_action(const reader_session_t *session, int row,
+                                                     reader_bookmarks_target_t *target) {
+    if (s_bookmark_delete_confirm) return READER_BOOKMARKS_NONE;
+    const reader_bookmarks_unbounded_t *marks = s_bookmark_read_status == ESP_OK ? s_reader_bookmarks : NULL;
+    if (!marks) return s_bookmark_edit ? READER_BOOKMARKS_READ_ERROR : READER_BOOKMARKS_NONE;
+    int position = s_bookmark_page * bookmark_rows() + row;
+    if (row < 0 || row >= bookmark_rows() || position >= (int)marks->count) return READER_BOOKMARKS_NONE;
+    size_t newest = marks->count - 1u - (size_t)position;
+    if (s_bookmark_edit) {
+        if (!bookmark_selection_prepare(marks->count)) return READER_BOOKMARKS_NO_MEMORY;
+        bookmark_selected_set(newest, !bookmark_selected_at(newest));
+        bookmark_sheet_refresh(session, false);
+        return READER_BOOKMARKS_REDRAW;
+    }
+    target->mark = marks->entries[newest];
+    target->structural = reader_bookmark_position(marks, (uint32_t)newest, &target->position);
+    return READER_BOOKMARKS_LAND;
 }

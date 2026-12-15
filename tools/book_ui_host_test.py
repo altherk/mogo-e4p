@@ -156,10 +156,19 @@ static bool s_batch_confirm;
 static batch_kind_t s_batch_kind;
 static int book_chapter_count(void){return 1;}
 static size_t book_navigation_count(void){return (size_t)book_chapter_count();}
-#define BOOK_TOC_ROWS 7
+#define BOOK_TOC_ROWS 9
 static size_t book_toc_visible_count(size_t count){return count;}
 static void book_toc_warm_page(int page,size_t count){(void)page;(void)count;}
 static int book_toc_pages(size_t chapters){return chapters?1+(int)((chapters-1)/BOOK_TOC_ROWS):1;}
+static EpdRect book_toc_jump_modal_rect(void){return (EpdRect){44,344,596,560};}
+static app_redraw_t toc_request_partial(EpdRect area){(void)area;return APP_REDRAW_AREA;}
+static bool toc_unwind_local(void){return false;}
+static bool toc_page_step(app_ctx_t *ctx,int delta){
+    int next=ctx->leaf+delta;
+    if(next<0||next>=book_toc_pages(book_toc_visible_count(book_navigation_count())))return false;
+    ctx->leaf=next;
+    return true;
+}
 static int s_filter;
 static book_shelf_sort_t s_sort_mode;
 static int test_shelf_style;
@@ -1506,9 +1515,9 @@ int main(void) {
     test_hold_action=APP_READER_KEY_REFRESH;
     test_hold_refresh=test_power_turn=false;test_reader_statusbar=true;
     s_view=TOC;s_toc_jump_open=true;s_toc_jump_percent=50;
-    assert(on_key(&ctx,UI_KEY_1)==APP_REDRAW_PAGE&&s_toc_jump_percent==45);
-    assert(on_key(&ctx,UI_KEY_3)==APP_REDRAW_PAGE&&s_toc_jump_percent==50);
-    assert(on_key(&ctx,UI_KEY_2)==APP_REDRAW_PAGE&&!s_toc_jump_open);
+    assert(on_key(&ctx,UI_KEY_1)==APP_REDRAW_AREA&&s_toc_jump_percent==45);
+    assert(on_key(&ctx,UI_KEY_3)==APP_REDRAW_AREA&&s_toc_jump_percent==50);
+    assert(on_key(&ctx,UI_KEY_2)==APP_REDRAW_AREA&&!s_toc_jump_open);
     // 目录统一切系统字形；返回正文与长按返回都恢复阅读字形。
     // TOC switches to the system face; both return paths restore the reader face.
     const int font_reflows_before=test_reflows;

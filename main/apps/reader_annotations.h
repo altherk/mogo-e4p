@@ -8,12 +8,27 @@
 #include "ui_keyboard.h"
 
 typedef enum {
-    READER_ANNOTATIONS_REDRAW, ///< 原面板重绘 / Keep and repaint the list
-    READER_ANNOTATIONS_DISMISS, ///< 点击面板外 / Tapped outside the list
-    READER_ANNOTATIONS_MORE, ///< 返回更多 / Return to More
-    READER_ANNOTATIONS_LAND, ///< 按值交还书位 / Return a landing by value
-    READER_ANNOTATIONS_DELETE_ERROR, ///< 删除后的存储写入失败 / Storage write failed after removing the entry
+    READER_ANNOTATIONS_NONE,         ///< 无状态变化 / No state change
+    READER_ANNOTATIONS_REDRAW,       ///< 重画当前列表 / Repaint the list
+    READER_ANNOTATIONS_NO_MEMORY,    ///< 选择位图分配失败 / Cannot allocate selection bits
+    READER_ANNOTATIONS_LAND,         ///< 按值交还书位 / Return a landing by value
+    READER_ANNOTATIONS_DELETE_ERROR, ///< 删除后的存储写入失败 / Storage write failed after removing entries
 } reader_annotations_event_t;
+
+#define READER_ANNOTATION_VISIBLE_ROWS 5
+#define READER_ANNOTATION_EDIT_ROWS 4
+
+typedef struct {
+    const book_highlight_entry_t *entry; ///< 借用快照条目，绘制期只读 / Borrowed snapshot entry, read-only during paint
+    bool selected;
+} reader_annotation_row_t;
+
+typedef struct {
+    reader_annotation_row_t row[READER_ANNOTATION_VISIBLE_ROWS];
+    int row_count, page, pages;
+    size_t total_count, selected_count;
+    bool available, edit, confirm, delete_error;
+} reader_annotations_list_view_t;
 
 typedef struct {
     uint16_t chapter; ///< 兼容章节号 / Compatibility chapter index
@@ -53,13 +68,27 @@ bool reader_annotations_range(const reader_session_t *session,uint32_t id,uint32
 bool reader_annotations_change(const reader_session_t *session,uint32_t id,uint32_t start,uint32_t end,uint32_t *saved);
 /// 删除并保存，仅存储失败时返回 true。/ Remove and save, returning true only on a storage write failure.
 bool reader_annotations_remove_failed(uint32_t id);
-/// 打开时回到首屏和非编辑态；返回先退出编辑。/ Open the first page out of edit mode; Back first leaves edit mode.
+/// 打开时回到首屏和非编辑态；返回先退确认弹窗，再退编辑态。/ Open the first page out of edit mode; Back unwinds confirm then edit.
 void reader_annotations_list_reset(void);
+void reader_annotations_list_open(const reader_session_t *session);
 bool reader_annotations_list_back(void);
-/// 列表按原几何处理滚动、删除、跳转；不会绘制或加载章节。/ Handle paging, deletion and landing with the existing list geometry, without painting or loading chapters.
-reader_annotations_event_t reader_annotations_list_tap(int x,int y,reader_annotations_target_t *target);
-/// 只读绘制列表内容，调用方保留弹层外框和返回键。/ Paint list content read-only; the caller owns the panel shell and Back.
-void reader_annotations_list_paint(uint8_t *fb,const reader_session_t *session,void (*fit)(char *,int,int));
+/// 纯查询当前是否处于批量编辑态或删除确认态。/ Pure queries for batch edit and delete-confirm states.
+bool reader_annotations_editing(void);
+bool reader_annotations_confirming(void);
+/// 只读绘制快照，下次列表事件前有效；不执行磁盘 I/O。/ Read-only paint snapshot, valid until next list event; no disk I/O.
+const reader_annotations_list_view_t *reader_annotations_list_view(void);
+/// 切换批量管理态。/ Toggle batch edit mode.
+reader_annotations_event_t reader_annotations_toggle_edit(const reader_session_t *session);
+/// 全选当前页划线。/ Select all highlights on the active page.
+reader_annotations_event_t reader_annotations_select_all_page(const reader_session_t *session);
+/// 打开删除确认弹窗。/ Open the delete confirmation modal when at least one row is selected.
+reader_annotations_event_t reader_annotations_request_delete(const reader_session_t *session);
+/// 确认或取消删除选中划线。/ Confirm or cancel deleting selected highlights.
+reader_annotations_event_t reader_annotations_confirm_delete(const reader_session_t *session, bool confirm);
+/// 翻动划线页；仅页码变化时返回 true。/ Step highlight pages; returns true only when the page changes.
+bool reader_annotations_page_step(const reader_session_t *session, int delta);
+/// 点按可见行：编辑态切换勾选，普通态返回按值复制的跳转目标。/ Tap a visible row: toggle selection in edit mode, or copy out a landing target.
+reader_annotations_event_t reader_annotations_row_action(const reader_session_t *session, int row, reader_annotations_target_t *target);
 /// 切换页面前按值复制草稿；只有成功切到笔记页才调用 begin。/ Copy a draft before switching views; begin only after the editor opens.
 bool reader_annotations_note_stage(uint32_t id);
 void reader_annotations_note_begin(void);

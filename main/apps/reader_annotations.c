@@ -3,7 +3,6 @@
  * English: Reader highlight snapshot, compatibility positions and note editing. Paint never accesses storage; the page navigates and presents.
  */
 #include "reader_annotations.h"
-#include "reader_view.h"
 #include "book_file_path.h"
 #include "book_source.h"
 #include "book_layout.h"
@@ -11,13 +10,17 @@
 #include "ui_locale.h"
 #include "ui_reader_highlight.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 static struct {
     book_highlights_t records;
-    bool loaded,editing;
+    bool loaded, available, editing, confirm, delete_error;
     int page;
+    uint8_t *selection_bits;
+    size_t selection_bytes;
+    reader_annotations_list_view_t view;
 } s_list;
 
 static struct {
@@ -45,6 +48,7 @@ bool reader_annotations_available(const reader_session_t *session) {
 void reader_annotations_clear(void) {
     book_highlights_free(&s_list.records);
     s_list.loaded=false;
+    s_list.available=false;
     reader_annotations_list_reset();
 }
 #if defined(ESP_PLATFORM) || defined(READER_NATIVE_TEXT_HOST)
@@ -127,6 +131,7 @@ static esp_err_t highlight_save_entry(const reader_session_t *session,uint32_t i
 void reader_annotations_load(const reader_session_t *session) {
     reader_annotations_clear();
     if (!reader_annotations_available(session)) return;
+    s_list.available = true;
     const char *title = session->book.title[0] ? session->book.title : "";
     book_highlights_init(&s_list.records, session->book.path, session->book.file_size, title);
     esp_err_t err = book_highlight_store_load(session->book.path, session->book.file_size, &s_list.records);
@@ -182,60 +187,223 @@ bool reader_annotations_remove_failed(uint32_t id) {
     return s_list.loaded && book_highlights_delete(&s_list.records,id) && book_highlight_store_save(&s_list.records)!=ESP_OK;
 }
 
-/* ---- 划线列表 / Highlight list ---- */
+/* ---- 划线列表与批量管理 / Highlight list and batch selection ---- */
 
-void reader_annotations_list_reset(void) { s_list.page=0; s_list.editing=false; }
-
-bool reader_annotations_list_back(void) {
-    const bool editing=s_list.editing;
-    s_list.editing=false;
-    return editing;
+static void annotation_selection_clear(void) {
+    free(s_list.selection_bits);
+    s_list.selection_bits = NULL;
+    s_list.selection_bytes = 0;
 }
 
-reader_annotations_event_t reader_annotations_list_tap(int x,int y,reader_annotations_target_t *target) {
-    const int top=READER_HIGHLIGHTS_SHEET_TOP;
-    const size_t count=s_list.loaded?s_list.records.count:0;
-    if (y<top) {
-        s_list.editing=false;
-        return READER_ANNOTATIONS_DISMISS;
+static bool annotation_selection_prepare(size_t count) {
+    size_t bytes = count / 8u + (count % 8u != 0u);
+    if (bytes == s_list.selection_bytes) return true;
+    uint8_t *next = bytes ? calloc(1, bytes) : NULL;
+    if (bytes && !next) return false;
+    free(s_list.selection_bits);
+    s_list.selection_bits = next;
+    s_list.selection_bytes = bytes;
+    return true;
+}
+
+static bool annotation_selected_at(size_t index) {
+    return s_list.selection_bits && index / 8u < s_list.selection_bytes &&
+        (s_list.selection_bits[index / 8u] & (uint8_t)(1u << (index % 8u)));
+}
+
+static void annotation_selected_set(size_t index, bool selected) {
+    if (!s_list.selection_bits || index / 8u >= s_list.selection_bytes) return;
+    uint8_t mask = (uint8_t)(1u << (index % 8u));
+    if (selected) s_list.selection_bits[index / 8u] |= mask;
+    else s_list.selection_bits[index / 8u] &= (uint8_t)~mask;
+}
+
+static size_t annotation_selected_count(void) {
+    size_t count = 0;
+    for (size_t i = 0; i < s_list.selection_bytes; ++i) {
+        uint8_t bits = s_list.selection_bits[i];
+        while (bits) { count += bits & 1u; bits >>= 1; }
     }
-    if (y<top+86) {
-        if (x>=544 && count) s_list.editing=!s_list.editing;
-        else {
-            s_list.editing=false;
-            return READER_ANNOTATIONS_MORE;
-        }
-        return READER_ANNOTATIONS_REDRAW;
+    return count;
+}
+
+static int annotation_rows(void) {
+    return s_list.editing ? READER_ANNOTATION_EDIT_ROWS : READER_ANNOTATION_VISIBLE_ROWS;
+}
+
+static int annotation_pages(size_t count) {
+    int rows = annotation_rows();
+    return count ? ((int)count + rows - 1) / rows : 1;
+}
+
+static void annotation_view_refresh(const reader_session_t *session) {
+    if (session) s_list.available = reader_annotations_available(session);
+    reader_annotations_list_view_t *view = &s_list.view;
+    const size_t count = (s_list.available && s_list.loaded) ? s_list.records.count : 0;
+    view->available = s_list.available;
+    view->total_count = count;
+    view->pages = annotation_pages(count);
+    if (s_list.page >= view->pages) s_list.page = view->pages - 1;
+    if (s_list.page < 0) s_list.page = 0;
+    view->page = s_list.page;
+    view->edit = s_list.editing && count > 0;
+    view->confirm = view->edit && s_list.confirm;
+    view->delete_error = s_list.delete_error;
+    view->selected_count = view->edit ? annotation_selected_count() : 0;
+    view->row_count = 0;
+    if (!count) return;
+    int rows = annotation_rows();
+    int first = s_list.page * rows;
+    for (int row = 0; row < rows && first + row < (int)count; ++row) {
+        size_t pos = (size_t)(first + row);
+        view->row[row].entry = &s_list.records.entries[pos];
+        view->row[row].selected = view->edit && annotation_selected_at(pos);
+        ++view->row_count;
     }
-    if (!count) return READER_ANNOTATIONS_REDRAW;
-    if (y>=top+570) {
-        if (x<UI_LOCK_WIDTH/2 && s_list.page>0) --s_list.page;
-        else if (x>=UI_LOCK_WIDTH/2 && s_list.page+1<reader_view_highlights_pages(count)) ++s_list.page;
-        return READER_ANNOTATIONS_REDRAW;
+}
+
+void reader_annotations_list_reset(void) {
+    s_list.page = 0;
+    s_list.editing = false;
+    s_list.confirm = false;
+    s_list.delete_error = false;
+    annotation_selection_clear();
+    annotation_view_refresh(NULL);
+}
+
+void reader_annotations_list_open(const reader_session_t *session) {
+    s_list.page = 0;
+    s_list.editing = false;
+    s_list.confirm = false;
+    s_list.delete_error = false;
+    annotation_selection_clear();
+    annotation_view_refresh(session);
+}
+
+bool reader_annotations_list_back(void) {
+    if (s_list.confirm) {
+        s_list.confirm = false;
+        s_list.delete_error = false;
+        annotation_view_refresh(NULL);
+        return true;
     }
-    for (int row=0;row<READER_HIGHLIGHT_LIST_ROWS;++row) {
-        const size_t pos=(size_t)s_list.page*READER_HIGHLIGHT_LIST_ROWS+row;
-        if (pos>=count || !ui_rect_hit(reader_view_highlight_row(row),x,y)) continue;
-        const book_highlight_entry_t *entry=&s_list.records.entries[pos];
-        if (!s_list.editing) {
-            *target=(reader_annotations_target_t){.chapter=entry->chapter,.byte=entry->start_byte,
-                .has_position=entry->has_position,.position=entry->start_position};
-            return READER_ANNOTATIONS_LAND;
-        }
-        if (!book_highlights_delete(&s_list.records,entry->id)) break;
-        const esp_err_t err=book_highlight_store_save(&s_list.records);
-        // 删除末页最后一项时在输入边界夹回，绘制不改写位置。
-        // After deleting the final row, clamp in the input path; painting never changes the page.
-        const int remaining=reader_view_highlights_pages(s_list.records.count);
-        if (s_list.page>=remaining) s_list.page=remaining-1;
-        if (!s_list.records.count) s_list.editing=false;
-        return err==ESP_OK?READER_ANNOTATIONS_REDRAW:READER_ANNOTATIONS_DELETE_ERROR;
+    if (s_list.editing) {
+        s_list.editing = false;
+        annotation_selection_clear();
+        annotation_view_refresh(NULL);
+        return true;
     }
+    return false;
+}
+
+bool reader_annotations_editing(void) {
+    return s_list.editing;
+}
+
+bool reader_annotations_confirming(void) {
+    return s_list.confirm;
+}
+
+const reader_annotations_list_view_t *reader_annotations_list_view(void) {
+    return &s_list.view;
+}
+
+reader_annotations_event_t reader_annotations_toggle_edit(const reader_session_t *session) {
+    if (session) s_list.available = reader_annotations_available(session);
+    const size_t count = (s_list.available && s_list.loaded) ? s_list.records.count : 0;
+    if (!s_list.editing && !count) return READER_ANNOTATIONS_NONE;
+    if (!s_list.editing) {
+        if (!annotation_selection_prepare(count)) return READER_ANNOTATIONS_NO_MEMORY;
+        s_list.editing = true;
+    } else {
+        s_list.editing = false;
+        annotation_selection_clear();
+    }
+    s_list.confirm = false;
+    s_list.delete_error = false;
+    s_list.page = 0;
+    annotation_view_refresh(session);
     return READER_ANNOTATIONS_REDRAW;
 }
 
-void reader_annotations_list_paint(uint8_t *fb,const reader_session_t *session,void (*fit)(char *,int,int)) {
-    reader_view_highlights(fb,reader_annotations_available(session),reader_annotations_view(),s_list.page,s_list.editing,fit);
+reader_annotations_event_t reader_annotations_select_all_page(const reader_session_t *session) {
+    const size_t count = (s_list.available && s_list.loaded) ? s_list.records.count : 0;
+    if (!s_list.editing || !count) return READER_ANNOTATIONS_NONE;
+    if (!annotation_selection_prepare(count)) return READER_ANNOTATIONS_NO_MEMORY;
+    int rows = annotation_rows();
+    int first = s_list.page * rows;
+    for (int row = 0; row < rows && first + row < (int)count; ++row)
+        annotation_selected_set((size_t)(first + row), true);
+    annotation_view_refresh(session);
+    return READER_ANNOTATIONS_REDRAW;
+}
+
+reader_annotations_event_t reader_annotations_request_delete(const reader_session_t *session) {
+    if (!s_list.editing || !annotation_selected_count()) return READER_ANNOTATIONS_NONE;
+    s_list.confirm = true;
+    s_list.delete_error = false;
+    annotation_view_refresh(session);
+    return READER_ANNOTATIONS_REDRAW;
+}
+
+reader_annotations_event_t reader_annotations_confirm_delete(const reader_session_t *session, bool confirm) {
+    if (!s_list.confirm) return READER_ANNOTATIONS_NONE;
+    if (!confirm) {
+        s_list.confirm = false;
+        s_list.delete_error = false;
+        annotation_view_refresh(session);
+        return READER_ANNOTATIONS_REDRAW;
+    }
+    bool removed = false;
+    for (size_t i = s_list.records.count; i > 0; --i) {
+        size_t pos = i - 1u;
+        if (annotation_selected_at(pos)) {
+            removed = book_highlights_delete(&s_list.records, s_list.records.entries[pos].id) || removed;
+        }
+    }
+    esp_err_t err = removed ? book_highlight_store_save(&s_list.records) : ESP_OK;
+    annotation_selection_clear();
+    s_list.confirm = false;
+    s_list.delete_error = (err != ESP_OK);
+    if (!s_list.records.count) s_list.editing = false;
+    else if (s_list.editing && !annotation_selection_prepare(s_list.records.count)) s_list.editing = false;
+    annotation_view_refresh(session);
+    return err == ESP_OK ? READER_ANNOTATIONS_REDRAW : READER_ANNOTATIONS_DELETE_ERROR;
+}
+
+bool reader_annotations_page_step(const reader_session_t *session, int delta) {
+    if (s_list.confirm || !delta) return false;
+    int pages = s_list.view.pages;
+    int next = s_list.page + delta;
+    if (next < 0) next = 0;
+    if (next >= pages) next = pages - 1;
+    if (next == s_list.page) return false;
+    s_list.page = next;
+    annotation_view_refresh(session);
+    return true;
+}
+
+reader_annotations_event_t reader_annotations_row_action(const reader_session_t *session, int row,
+                                                         reader_annotations_target_t *target) {
+    if (s_list.confirm) return READER_ANNOTATIONS_NONE;
+    const size_t count = (s_list.available && s_list.loaded) ? s_list.records.count : 0;
+    int rows = annotation_rows();
+    int pos = s_list.page * rows + row;
+    if (row < 0 || row >= rows || pos >= (int)count) return READER_ANNOTATIONS_NONE;
+    if (s_list.editing) {
+        if (!annotation_selection_prepare(count)) return READER_ANNOTATIONS_NO_MEMORY;
+        annotation_selected_set((size_t)pos, !annotation_selected_at((size_t)pos));
+        annotation_view_refresh(session);
+        return READER_ANNOTATIONS_REDRAW;
+    }
+    const book_highlight_entry_t *entry = &s_list.records.entries[pos];
+    *target = (reader_annotations_target_t){
+        .chapter = entry->chapter,
+        .byte = entry->start_byte,
+        .has_position = entry->has_position,
+        .position = entry->start_position,
+    };
+    return READER_ANNOTATIONS_LAND;
 }
 
 /* ---- 笔记编辑 / Note editor ---- */
