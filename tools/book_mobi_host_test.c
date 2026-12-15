@@ -493,6 +493,12 @@ static void cache_test(book_mobi_t *cold) {
             assert(book_mobi_load_target(cold, i, NULL, 0, &x, &a) == ESP_OK);
             assert(book_mobi_load_target(hot, i, NULL, 0, &y, &b) == ESP_OK);
             assert(x == y && a.len == b.len && !memcmp(a.utf8, b.utf8, a.len));
+            assert(a.link_count==b.link_count);
+            for (size_t j=0;j<a.link_count;++j) {
+                const html_link_t *l=&a.links[j],*r=&b.links[j];
+                assert(l->icon_source==r->icon_source && l->inline_tail==r->inline_tail && l->href_len==r->href_len &&
+                       !memcmp(a.strings+l->href,b.strings+r->href,l->href_len));
+            }
             html_text_free(&a); html_text_free(&b);
         }
         book_mobi_close(hot);
@@ -512,6 +518,30 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "invalid")) { assert(err != ESP_OK && !b); return 0; }
     if (err != ESP_OK) fprintf(stderr, "MOBI open error %x\n", err);
     assert(err == ESP_OK && b);
+    if (!strcmp(argv[1], "icon-notes")) {
+        html_text_t body={0},prior={0},ordinary={0};
+        assert(b->count==4 && book_mobi_load_target(b,1,NULL,SIZE_MAX,NULL,&body)==ESP_OK);
+        assert(body.image_count==2 && body.link_count==3 && body.links[0].inline_tail && !body.links[1].inline_tail);
+        for (size_t i=0;i<2;++i) {
+            const html_link_t *link=&body.links[i];
+            assert(link->icon_source && link->image_noteref && link->len==3 &&
+                !memcmp(body.utf8+link->offset,"\xef\xbf\xbc",3));
+        }
+        // 两条注释，外加普通图和已带链接的图；仅前两条变成角标。/ Only two of four backlinks reference unlinked raised art.
+        assert(b->icon_count==4);
+        const size_t count=b->icon_count;
+        b->icon_count=0;
+        assert(book_mobi_load_target(b,1,NULL,SIZE_MAX,NULL,&prior)==ESP_OK && prior.link_count==1 &&
+            body.len==prior.len && !memcmp(body.utf8,prior.utf8,body.len) && body.count==prior.count &&
+            !memcmp(body.slice_blocks,prior.slice_blocks,body.count*sizeof(*body.slice_blocks)));
+        b->icon_count=count;
+        assert(book_mobi_load_target(b,3,NULL,SIZE_MAX,NULL,&ordinary)==ESP_OK && ordinary.image_count==15 && ordinary.link_count>=15);
+        for (size_t i=0;i<ordinary.link_count;++i) assert(!ordinary.links[i].icon_source);
+        html_text_free(&body); html_text_free(&prior); html_text_free(&ordinary);
+        cache_test(b); book_mobi_close(b);
+        puts("PASS: unique reverse icons, duplicate rejection and unchanged MOBI bytes");
+        return 0;
+    }
     if (!strcmp(argv[1], "raw")) {
         uint8_t *in = malloc(RECORD_BYTES), *raw = malloc(RECORD_BYTES);
         assert(in && raw);

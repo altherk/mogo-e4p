@@ -29,6 +29,7 @@ typedef struct {
     bool (*points_to_origin)(void *ctx,const char *uri,uint32_t source_offset); ///< 可选原生定位反向验证 / Optional native backlink verifier
     void *position_ctx;
     bool legacy_marker; ///< 来自旧版已验角标；仅在目标块首接受 / Proven legacy marker; only accepted at the start of a destination block
+    bool reverse_icon; ///< 反向索引须在目标处复核原图位置 / Revalidate a reverse index against the original icon at the destination
     bool resource_only; ///< 非书脊资源只预览，无持久化坐标 / Non-spine resource is preview-only without a persistent position
     uint32_t node; ///< 适配器直接返回定位时覆盖 #id，0 表示默认 / Optional explicit target (e.g. Kindle position), zero uses #id
 } re_note_destination_t;
@@ -55,6 +56,7 @@ typedef struct {
 typedef struct {
     const char *href,*label; ///< 同步借用的属性和角标，不要求零结尾 / Synchronously borrowed attribute and marker; not NUL-terminated
     size_t href_bytes,label_bytes; ///< 各自可读字节数 / Readable bytes in each view
+    uint32_t icon_source; ///< MOBI6 反向脚注原图的全书位置，其他为零 / Absolute MOBI6 reverse icon position, otherwise zero
     bool icon; ///< 已验证的图标注释标记 / Validated noteref icon marker
 } re_note_marker_t;
 

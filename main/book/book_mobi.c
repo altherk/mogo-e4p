@@ -34,7 +34,9 @@
 #define TEXT_MAX (64u * 1024u * 1024u)
 #define META_MAX (1024u * 1024u)
 #define SEGMENT_TARGET (96u * 1024u)
-#define CACHE_VERSION 2u
+#define CACHE_VERSION 4u
+#define META_CACHE_VERSION 2u
+#define ICON_MAX 2048u
 #define PATH_CAP 512u
 
 typedef struct { uint32_t offset, raw, len; } record_t;
@@ -45,17 +47,20 @@ typedef struct {
     char title[MOBI_TITLE_CAP];
 } navigation_t;
 typedef struct { char title[256], author[160]; } metadata_t;
+typedef struct { uint32_t image, note; } icon_note_t;
 struct book_mobi {
     FILE *file;
     uint32_t size, records, text_records, total, encoding, first_image, cover;
     uint16_t compression, extra;
-    bool plain;
+    bool plain, skip_cache;
     uint32_t fingerprint, ncx_rec;
     record_t *record;
     uint32_t *segments;
     size_t count, segment_cap;
     navigation_t *navigation;
     size_t nav_count, nav_cap;
+    icon_note_t *icons;
+    size_t icon_count;
     metadata_t metadata;
     char path[PATH_CAP];
 };
@@ -300,7 +305,23 @@ static void prune_groups(book_mobi_t *b) {
 }
 
 typedef struct {
+    enum {
+        ICON_IDLE,  ///< 不在候选块内 / Outside a candidate block
+        ICON_START, ///< 等待段首回链 / Awaiting a leading backlink
+        ICON_LABEL, ///< 正在收集角标 / Collecting the marker
+        ICON_BODY   ///< 等待同块注释正文 / Awaiting note content in this block
+    } phase;
+    uint32_t image, note;
+    size_t cap, used;
+    bool disabled;
+    unsigned excluded_depth;
+    char excluded[sizeof(((mobi_token_t *)0)->name)], block[sizeof(((mobi_token_t *)0)->name)];
+    char text[RE_MOBI_NOTE_PREFIX];
+} icon_scan_t;
+
+typedef struct {
     uint32_t toc, link, position, cut;
+    icon_scan_t icon;
     bool head, hidden, visible, capture, indexed, toc_done;
     book_palm_toc_t tree;
     navigation_t *headings;
@@ -308,10 +329,128 @@ typedef struct {
     char label[BOOK_PALM_TOC_LABEL]; size_t label_len;
 } scanner_t;
 
+/* ---- 单向图标脚注 / Backlink-only icon notes ---- */
+
+static void save_icon_note(book_mobi_t *b,icon_scan_t *s) {
+    if (b->icon_count==s->cap) {
+        size_t cap=s->cap?s->cap*2:16;
+        icon_note_t *more=cap<=ICON_MAX?heap_caps_realloc(b->icons,cap*sizeof(*more),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
+        // 残表不能排除后续重复，整表降级；临时缺内存时下次打开重试。
+        // A partial table cannot rule out duplicates. Drop it and retry transient allocation failures on reopen.
+        if (!more) {
+            free(b->icons); b->icons=NULL; b->icon_count=0; s->disabled=true;
+            b->skip_cache=cap<=ICON_MAX;
+            return;
+        }
+        b->icons=more; s->cap=cap;
+    }
+    b->icons[b->icon_count++]=(icon_note_t){s->image,s->note};
+}
+
+// 只跟踪最外层被排除的容器及同名嵌套，不为全书建树。/ Track only the outer excluded container and same-name nesting.
+static bool icon_excluded(icon_scan_t *s,const mobi_token_t *t) {
+    const char *name=t->name;
+    const bool empty=t->len>=2 && t->bytes[t->len-2]=='/';
+    if (s->excluded_depth) {
+        if (!strcmp(name,s->excluded)) {
+            if (t->closing) --s->excluded_depth;
+            else if (!empty) ++s->excluded_depth;
+        }
+        return true;
+    }
+    if (t->closing || !*name) return false;
+    bool skip=!strcmp(name,"nav") || !strcmp(name,"template") || !strcmp(name,"figure") ||
+              (name[0]=='h' && name[1]>='1' && name[1]<='6' && !name[2]);
+    const char *at=t->bytes+1,*end=t->bytes+t->len-1;
+    while (at<end && re_legacy_ascii_space((uint8_t)*at)) ++at;
+    at+=strlen(name);
+    re_markup_attr_t attr;
+    while (!skip && at<end && re_markup_attr_next(&at,end,RE_MARKUP_HTML,&attr)==RE_MARKUP_ATTR) {
+        if (attr.name_len==6 && !strncasecmp(attr.name,"hidden",6)) skip=true;
+        else if (attr.value_len) {
+            static const char *const keys[]={"id","role","class","type","epub:type"};
+            for (size_t i=0;i<sizeof(keys)/sizeof(*keys);++i) {
+                if (attr.name_len!=strlen(keys[i]) || strncasecmp(attr.name,keys[i],attr.name_len)) continue;
+                skip=re_legacy_auxiliary_label(attr.value,attr.value_len);
+                break;
+            }
+        }
+    }
+    if (skip && !empty && !re_legacy_void_tag(name)) {
+        memcpy(s->excluded,name,sizeof(s->excluded)); s->excluded_depth=1;
+    }
+    return skip;
+}
+
+// 在同一块内依次找段首、短回链、非空正文；不依赖列表嵌套或具体符号。正文图片在回放时另验。
+// Match block start, compact backlink and nonempty body in order, independent of list nesting or glyph. Verify art on replay.
+static void scan_icon_note(book_mobi_t *b,scanner_t *scan,const mobi_token_t *t) {
+    icon_scan_t *s=&scan->icon;
+    if (s->disabled || b->first_image==UINT32_MAX || b->encoding!=65001u || t->comment) return;
+    if (scan->head || scan->hidden) { s->phase=ICON_IDLE; return; }
+    if (!t->tag) {
+        if (s->phase==ICON_IDLE) return;
+        // 标记和实体可以横跨 Palm 记录，只攒一个有界前缀。/ Carry a bounded prefix across split Palm records and entities.
+        size_t room=sizeof(s->text)-s->used;
+        size_t n=t->len<room?t->len:room;
+        memcpy(s->text+s->used,t->bytes,n); s->used+=n;
+        if (n<t->len && s->phase!=ICON_BODY) s->phase=ICON_IDLE;
+        return;
+    }
+    const char *name=t->name,*v; size_t len;
+    if (icon_excluded(s,t)) { s->phase=ICON_IDLE; return; }
+    if (re_legacy_mobi_note_block(name)) {
+        // 整块闭合后才接受，防止把下一个段落或整节内容并入弹窗。
+        // Require a closed block so another paragraph or section cannot leak into the popup.
+        if (t->closing && s->phase==ICON_BODY && !strcmp(name,s->block) &&
+            re_legacy_mobi_note_content(s->text,s->used,true)) save_icon_note(b,s);
+        s->phase=t->closing?ICON_IDLE:ICON_START;
+        if (!t->closing) memcpy(s->block,name,sizeof(s->block));
+        s->used=0;
+        return;
+    }
+    if (s->phase==ICON_IDLE) return;
+    if (!strcmp(name,"a")) {
+        if (s->phase==ICON_START && !t->closing && !re_legacy_mobi_note_content(s->text,s->used,true) &&
+            !book_mobi_attr(t,"href",&v,&len) && book_mobi_attr(t,"filepos",&v,&len) &&
+            book_mobi_number(v,len,&s->image) && s->image && s->image<scan->position) {
+            s->phase=ICON_LABEL; s->note=scan->position; s->used=0;
+        } else if (s->phase==ICON_LABEL && t->closing && re_legacy_mobi_note_marker(s->text,s->used,true)) {
+            s->phase=ICON_BODY; s->used=0;
+        } else s->phase=ICON_IDLE;
+    } else if (strcmp(name,"font") && strcmp(name,"span") && strcmp(name,"sup") && strcmp(name,"small") &&
+               strcmp(name,"b") && strcmp(name,"i") && strcmp(name,"em") && strcmp(name,"strong")) s->phase=ICON_IDLE;
+}
+
+static int compare_icon(const void *a,const void *b) {
+    const uint32_t x=((const icon_note_t *)a)->image,y=((const icon_note_t *)b)->image;
+    return (x>y)-(x<y);
+}
+static void unique_icons(book_mobi_t *b) {
+    if (!b->icon_count) return;
+    qsort(b->icons,b->icon_count,sizeof(*b->icons),compare_icon);
+    size_t kept=0;
+    for (size_t i=0,j;i<b->icon_count;i=j) {
+        for (j=i+1;j<b->icon_count && b->icons[j].image==b->icons[i].image;++j) {}
+        if (j==i+1) b->icons[kept++]=b->icons[i];
+    }
+    b->icon_count=kept;
+}
+static uint32_t icon_note_at(const void *ctx,uint32_t image) {
+    const book_mobi_t *b=ctx;
+    size_t lo=0,hi=b->icon_count;
+    while (lo<hi) {
+        size_t mid=lo+(hi-lo)/2;
+        if (b->icons[mid].image<image) lo=mid+1; else hi=mid;
+    }
+    return lo<b->icon_count && b->icons[lo].image==image?b->icons[lo].note:0;
+}
+
 static esp_err_t scan_token(book_mobi_t *b, scanner_t *s, const mobi_token_t *t) {
     const char *value; size_t len; uint32_t number;
     esp_err_t err;
     uint32_t end = s->position + (uint32_t)t->len;
+    scan_icon_note(b,s,t);
     if (t->tag) {
         if (!strcmp(t->name, "head")) s->head = !t->closing;
         if (!strcmp(t->name, "script") || !strcmp(t->name, "style")) s->hidden = !t->closing;
@@ -438,6 +577,7 @@ static esp_err_t build_index(book_mobi_t *b) {
     }
     if (total != b->total || remaining || utf8.used) { err = ESP_ERR_INVALID_SIZE; goto done; }
     if (b->plain) goto done;
+    unique_icons(b);
     if (b->count > 1 && !scan->visible) --b->count;
     if (!scan->indexed) {
         prune_groups(b);
@@ -453,10 +593,11 @@ done:
     return err;
 }
 
-typedef struct { uint32_t fingerprint, records, segments, navigation, checksum; } cache_t;
+typedef struct { uint32_t fingerprint, records, segments, navigation, icons, checksum; } cache_t;
 static uint32_t index_checksum(const book_mobi_t *b) {
     uint32_t h = re_legacy_hash(2166136261u, b->record + 1, b->text_records * sizeof(*b->record));
     h = re_legacy_hash(h, b->segments, b->count * sizeof(*b->segments));
+    if (b->icon_count) h=re_legacy_hash(h,b->icons,b->icon_count*sizeof(*b->icons));
     return re_legacy_hash(h, b->navigation, b->nav_count * sizeof(*b->navigation));
 }
 static bool cache_read(book_mobi_t *b, const char *path, const book_index_cache_header_t *key) {
@@ -464,17 +605,24 @@ static bool cache_read(book_mobi_t *b, const char *path, const book_index_cache_
     if (!file) return false;
     cache_t c;
     bool ok = fread(&c, sizeof(c), 1, file) == 1 && c.fingerprint == b->fingerprint &&
-        c.records == b->text_records && c.segments && c.segments <= MOBI_NAV_MAX && c.navigation <= MOBI_NAV_MAX;
+        c.records == b->text_records && c.segments && c.segments <= MOBI_NAV_MAX && c.navigation <= MOBI_NAV_MAX &&
+        c.icons <= ICON_MAX && (!c.icons || (!b->plain && b->encoding==65001u && b->first_image!=UINT32_MAX));
     record_t *records = NULL;
     if (ok) {
         records = allocate(c.records * sizeof(*records));
         b->segments = allocate(c.segments * sizeof(*b->segments));
         if (c.navigation) b->navigation = allocate(c.navigation * sizeof(*b->navigation));
-        ok = records && b->segments && (!c.navigation || b->navigation);
+        if (c.icons) b->icons=allocate(c.icons*sizeof(*b->icons));
+        ok = (!c.icons || b->icons) && records && b->segments && (!c.navigation || b->navigation);
     }
     if (ok) ok = fread(records, sizeof(*records), c.records, file) == c.records &&
         fread(b->segments, sizeof(*b->segments), c.segments, file) == c.segments &&
-        (!c.navigation || fread(b->navigation, sizeof(*b->navigation), c.navigation, file) == c.navigation) && fgetc(file) == EOF;
+        (!c.navigation || fread(b->navigation, sizeof(*b->navigation), c.navigation, file) == c.navigation) &&
+        (!c.icons || fread(b->icons,sizeof(*b->icons),c.icons,file)==c.icons) && fgetc(file) == EOF;
+    if (ok) for (size_t i=0;i<c.icons;++i) {
+        const icon_note_t *v=&b->icons[i];
+        if (!v->image || v->image>=v->note || v->note>=b->total || (i && b->icons[i-1].image>=v->image)) { ok=false; break; }
+    }
     uint32_t total = 0;
     if (ok) for (size_t i = 0; i < c.records; ++i) {
         if (records[i].offset != b->record[i + 1].offset || records[i].raw != total ||
@@ -498,10 +646,12 @@ static bool cache_read(book_mobi_t *b, const char *path, const book_index_cache_
     if (ok) {
         memcpy(b->record + 1, records, c.records * sizeof(*records));
         b->count = b->segment_cap = c.segments; b->nav_count = b->nav_cap = c.navigation;
+        b->icon_count=c.icons;
         ok = index_checksum(b) == c.checksum;
     }
     free(records); fclose(file);
     if (!ok) {
+        free(b->icons); b->icons=NULL; b->icon_count=0;
         free(b->segments); free(b->navigation);
         b->segments = NULL; b->navigation = NULL;
         b->count = b->segment_cap = b->nav_count = b->nav_cap = 0;
@@ -512,16 +662,17 @@ static void cache_write(book_mobi_t *b, const char *path, const book_index_cache
     char temp[PATH_CAP];
     FILE *f = book_index_cache_open_write(path, key, temp, sizeof(temp));
     if (!f) return;
-    cache_t c = {b->fingerprint, b->text_records, (uint32_t)b->count, (uint32_t)b->nav_count, index_checksum(b)};
+    cache_t c = {b->fingerprint, b->text_records, (uint32_t)b->count, (uint32_t)b->nav_count, (uint32_t)b->icon_count, index_checksum(b)};
     bool ok = fwrite(&c, sizeof(c), 1, f) == 1 &&
         fwrite(b->record + 1, sizeof(*b->record), b->text_records, f) == b->text_records &&
         fwrite(b->segments, sizeof(*b->segments), b->count, f) == b->count &&
-        (!b->nav_count || fwrite(b->navigation, sizeof(*b->navigation), b->nav_count, f) == b->nav_count);
+        (!b->nav_count || fwrite(b->navigation, sizeof(*b->navigation), b->nav_count, f) == b->nav_count) &&
+        (!b->icon_count || fwrite(b->icons,sizeof(*b->icons),b->icon_count,f)==b->icon_count);
     book_index_cache_finish_write(f, temp, path, ok);
 }
 static void metadata_write(const book_mobi_t *b) {
     char path[PATH_CAP], temp[PATH_CAP]; book_index_cache_header_t key;
-    if (!book_index_cache_prepare(b->path, "mobi-meta", CACHE_VERSION, path, sizeof(path), &key)) return;
+    if (!book_index_cache_prepare(b->path, "mobi-meta", META_CACHE_VERSION, path, sizeof(path), &key)) return;
     FILE *f = book_index_cache_open_write(path, &key, temp, sizeof(temp));
     if (!f) return;
     uint32_t checksum = re_legacy_hash(2166136261u, &b->metadata, sizeof(b->metadata));
@@ -540,7 +691,7 @@ esp_err_t book_mobi_open(const char *path, book_mobi_t **out) {
     if (!enabled || !cache_read(b, cache, &key)) {
         err = build_index(b);
         if (err != ESP_OK) { book_mobi_close(b); return err; }
-        if (enabled) cache_write(b, cache, &key);
+        if (enabled && !b->skip_cache) cache_write(b, cache, &key);
     }
     metadata_write(b);
     *out = b;
@@ -549,7 +700,7 @@ esp_err_t book_mobi_open(const char *path, book_mobi_t **out) {
 void book_mobi_close(book_mobi_t *b) {
     if (!b) return;
     if (b->file) fclose(b->file);
-    free(b->record); free(b->segments); free(b->navigation); free(b);
+    free(b->record); free(b->segments); free(b->navigation); free(b->icons); free(b);
 }
 size_t book_mobi_chapter_count(const book_mobi_t *b) { return b ? b->count : 0; }
 size_t book_mobi_navigation_count(const book_mobi_t *b) { return b ? b->nav_count ? b->nav_count : b->count : 0; }
@@ -673,6 +824,7 @@ esp_err_t book_mobi_load_projection(book_mobi_t *b,size_t i,const char *anchor,s
     if (b->plain) return book_mobi_load_plain(b,i,&out->utf8,&out->len);
     mobi_replay_t replay={b,i};
     const book_palm_projection_t p={.read=replay_mobi,.source=&replay,.len=len,.encoding=b->encoding,
+        .format=b,.icon_note=b->icon_count?icon_note_at:NULL,
         .origin=begin,.art={b->first_image,b->records,UINT32_MAX,false},.output=output};
     const esp_err_t err=book_palm_project(&p,anchor,source_offset,text_offset,out);
     if (err==ESP_OK && output!=HTML_BODY_COORDINATES) for (size_t n = 0; n < b->nav_count; ++n) {
@@ -814,7 +966,7 @@ esp_err_t book_mobi_metadata_cached(const char *source, char *title, size_t titl
     if (!title || !title_cap || !author || !author_cap) return ESP_ERR_INVALID_ARG;
     title[0] = author[0] = 0;
     char path[PATH_CAP]; book_index_cache_header_t key;
-    if (!book_index_cache_prepare(source, "mobi-meta", CACHE_VERSION, path, sizeof(path), &key)) return ESP_ERR_NOT_FOUND;
+    if (!book_index_cache_prepare(source, "mobi-meta", META_CACHE_VERSION, path, sizeof(path), &key)) return ESP_ERR_NOT_FOUND;
     FILE *f = book_index_cache_open_read(path, &key);
     if (!f) return ESP_ERR_NOT_FOUND;
     metadata_t meta; uint32_t checksum;
@@ -831,7 +983,7 @@ esp_err_t book_mobi_metadata_cached(const char *source, char *title, size_t titl
 void book_mobi_memory_stats(const book_mobi_t *b, reader_source_memory_stats_t *stats) {
     if (!b) return;
     stats->mobi_state = reader_memory_owned(b);
-    stats->mobi_index = reader_memory_owned(b->record) + reader_memory_owned(b->segments) + reader_memory_owned(b->navigation);
+    stats->mobi_index = reader_memory_owned(b->record) + reader_memory_owned(b->segments) + reader_memory_owned(b->navigation) + reader_memory_owned(b->icons);
     stats->open_files += b->file != NULL;
 }
 #endif

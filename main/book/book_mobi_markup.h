@@ -70,6 +70,7 @@ typedef struct {
     uint32_t encoding,origin; ///< 原始编码与全书字节基址 / Source code page and book-relative byte base
     book_palm_art_t art; ///< 书内记录索引的参数 / Parameters for in-book asset indexes
     html_body_output_t output; ///< 正文、切片证据或混排坐标 / Body, slice evidence or hybrid coordinates
+    uint32_t (*icon_note)(const void *,uint32_t); ///< 可选反向图标定位，仅限未转码 MOBI6 / Optional reverse icon lookup, untranslated MOBI6 only
     void *format; ///< 格式钩子的上下文 / Format hook context
     esp_err_t (*collect)(void *,const mobi_token_t *,book_palm_targets_t *); ///< 收集原始目标和资源元数据 / Collect raw targets and resource metadata
     esp_err_t (*rewrite)(void *,const mobi_token_t *,book_palm_markup_buf_t *); ///< 只替换当前标签；空输出保留原标签 / Replace a single tag; empty output keeps it

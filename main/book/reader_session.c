@@ -81,7 +81,7 @@ bool reader_session_note_marker(const reader_session_t *session,int link,re_note
         session->layout_owned && session->slice_history?book_layout_slice_history_window(NULL,entry->offset,entry->offset+entry->len):NULL;
     if (!label) return false;
     *out=(re_note_marker_t){.href=text->strings+entry->href,.href_bytes=entry->href_len,
-        .label=label,.label_bytes=entry->len,.icon=entry->image_noteref};
+        .label=label,.label_bytes=entry->len,.icon=entry->image_noteref,.icon_source=entry->icon_source};
     return true;
 }
 

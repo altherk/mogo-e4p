@@ -159,6 +159,58 @@ def make_tree_mobi(path, mode):
     make_mobi(path, raw=template.format(**pos).encode(), ncx=ncx, chunk=43)
 
 
+ICON_VARIANTS = (
+    ('li/p', '◎', '◎'), ('p', '↩', '①'), ('li', '※', '[12]'),
+    ('dd', '＊', '❶'), ('div', '&#x21a9;', '【注３】'), ('aside', '†', '★'),
+)
+
+
+def make_icon_notes(path, block, local, remote):
+    # 同一图号用于两条注释、普通图与歧义图，按原始图标签位置而非出现顺序匹配。
+    # Two notes, ordinary art and ambiguous art share one record. Match by raw tag offset, not order.
+    img = '<img recindex="1" width="19" height="25"></img>'
+    icon = '<sup><small>' + img + '</small></sup>'
+    raw = ('<html><body><p>Front</p><mbp:pagebreak/><p>First海' + icon + 'tail.</p>'
+           '<p>Second' + icon + '</p>').encode()
+    first, second = raw.index(b'<img'), raw.rindex(b'<img')
+
+    def note(pos, text, label, container=block):
+        tags = container.split('/')
+        start = ''.join('<' + tag + '>' for tag in tags)
+        end = ''.join('</' + tag + '>' for tag in reversed(tags))
+        return (f'{start}<sup><a filepos={pos:010}><font size="2">{label}</font></a></sup>'
+                f'<font size="2">{text}</font>{end}').encode()
+
+    wrapper = {'li': 'ol', 'dd': 'dl'}.get(block.split('/')[0], 'section')
+    for pos, text, label in [(second, 'Local note.', local), (first, 'Remote note.', remote)]:
+        raw += f'<{wrapper}>'.encode() + note(pos, text, label) + f'</{wrapper}><mbp:pagebreak/>'.encode()
+    # 反例都有精确的回跳坐标，不能仅凭 filepos 生成脚注。/ All negatives have exact filepos links, which alone prove nothing.
+    raw += ('<p>Ordinary' + img + '</p><p>Duplicate' + icon + '</p>').encode()
+    ordinary = raw.index(b'<img', raw.index(b'Ordinary'))
+    duplicate = raw.rindex(b'<img')
+    raw += note(ordinary, 'Not raised.', '①', 'p') + note(duplicate, 'Ambiguous A.', '*', 'p')
+    raw += note(duplicate, 'Ambiguous B.', '[2]', 'li/p')
+    for template in ('<p><a filepos={pos}>Index</a>Word</p>',
+                     '<p>Before <a filepos={pos}>↩</a>Middle</p>',
+                     '<p><a filepos={pos}>①</a>&nbsp;　</p><p>Unrelated.</p>',
+                     '<nav><p><a filepos={pos}>[1]</a>Contents</p></nav>',
+                     '<h2><a filepos={pos}>※</a>Heading</h2>',
+                     '<div role="doc-toc"><div><p><a filepos={pos}>1</a>Chapter</p></div></div>',
+                     '<aside hidden><p><a filepos={pos}>↩</a>Hidden</p></aside>',
+                     '<div><a filepos={pos}>①</a>Intro<p>Another paragraph.</p></div>',
+                     '<p><a filepos={pos}>[1]</a></p><p>Other paragraph.</p>',
+                     '<p><a filepos={pos}>12345</a>Long</p>',
+                     '<p><a filepos={pos}>★</a><span hidden="hidden">Invisible</span></p>',
+                     '<p><a filepos={pos}>[3]</a><a href="#other">Other link</a></p>'):
+        raw += ('<p>Other' + icon + '</p>').encode()
+        raw += template.format(pos=raw.rindex(b'<img')).encode()
+    # 已有链接的上标图仍归原链接，不另补反向脚注。/ Never override an existing link around the superscript.
+    raw += ('<p>Linked<a href="#dest">' + icon + '</a></p>').encode()
+    raw += note(raw.rindex(b'<img'), 'Authored link.', '①', 'p') + b'</body></html>'
+    # 刻意在首个标记或实体中拆分记录。/ Force a record boundary inside the first marker or entity.
+    make_mobi(path, raw=raw, chunk=raw.index(local.encode(), raw.index(b'<font size="2">')) + 1)
+
+
 def compile_test(folder):
     compiler = os.environ.get('CC', 'cc')
     flags = ['-std=c11', '-D_DEFAULT_SOURCE', '-DBOOK_PALM_MARKUP_ALLOC_TEST', '-Wall', '-Wextra', '-Werror', '-g',
@@ -184,6 +236,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix='mogo-mobi-') as temp:
         folder = Path(temp)
         exe = compile_test(folder)
+        icons = folder / 'icon-notes.mobi'
+        for variant in ICON_VARIANTS:
+            make_icon_notes(icons, *variant)
+            subprocess.run([str(exe), 'icon-notes', str(icons)], check=True)
         for compression, encoding, hybrid in [(1,65001,False), (2,65001,False), (2,1252,False), (2,65001,True)]:
             path = folder / 'fixture.mobi'
             expected = make_mobi(path, compression=compression, encoding=encoding, hybrid=hybrid)

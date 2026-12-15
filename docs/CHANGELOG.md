@@ -3,6 +3,10 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
+## 未发布 / Unreleased
+
+- 部分 MOBI 的上标图片脚注现在可通过注释开头的符号或编号回链识别。点击正文上标「注」即可查看，关闭插图后仍可使用。/ Some MOBI superscript image notes are now recognized by symbol or number backlinks. Tap the superscript 注 to read the note, even with illustrations hidden.
+
 ## v1.3.4 · 2026-12-15
 
 - 新增 OTA 国内备用通道。安装 1.3.4 后，官网连接失败或下载中断时，可从国内镜像获取同一份官方签名清单和升级包。旧版需先通过官网、TF 卡或 USB 升级一次。/ Add a domestic OTA fallback for network failures and interrupted downloads. Install 1.3.4 via the original website, TF card or USB first to enable the signed mirror route.

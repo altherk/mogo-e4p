@@ -105,6 +105,9 @@ typedef struct re_legacy_sites {
     re_legacy_map_image_fn image; ///< 原始记录图映射 / Raw record art mapping
     void *art; ///< 格式有界图记录上下文 / Format-bounded art record context
     const re_legacy_site_t *next,*end; ///< 按位置排序的原位事件 / Position-ordered lexical sites
+    uint32_t (*icon_note)(const void *ctx,uint32_t image); ///< 按 UTF-8 原字节查唯一回链 / Unique backlink lookup by original UTF-8 byte
+    const void *icon_ctx; ///< 借用书源索引 / Borrowed source index
+    uint32_t image_source; ///< 当前无链接记录图的原始位置，零为无 / Current unlinked record image position, zero if absent
     size_t palm; ///< 下一个 Palm 记号的绝对词法偏移 / Absolute lexical offset of the next Palm token
     const char *family; ///< 历史 ID 的格式前缀 / Format prefix of the historical ID
     uint32_t origin,extent; ///< MOBI6 原始起点及跨度；KF8 跨度置零 / Raw MOBI6 start and extent; zero extent for KF8
@@ -166,6 +169,14 @@ size_t re_legacy_note_label(const char *href,size_t len,char label[6]);
 uint32_t re_legacy_hash(uint32_t hash,const void *data,size_t len);
 /// 原始 Palm 十进制坐标，不解码实体，不接受溢出。/ Raw decimal Palm coordinate: no entities or overflow.
 bool re_legacy_palm_number(const char *s,size_t len,uint32_t *number);
+#define RE_MOBI_NOTE_PREFIX 64u
+/// 可独立承载一条回链注释的块。/ Blocks that can carry a single backlink-only note.
+bool re_legacy_mobi_note_block(const char *name);
+/// 无链接上标图的回链证据：只对源标记解码实体，原生 DOM 已解码。
+/// Backlink evidence for unlinked superscript art. Decode entities only in source markup, never twice in DOM text.
+bool re_legacy_mobi_note_marker(const char *text,size_t len,bool raw);
+/// 忽略排版空白，判断段首或回链后是否有正文。/ Ignore layout spaces when checking for text before or after a backlink.
+bool re_legacy_mobi_note_content(const char *text,size_t len,bool raw);
 /// 生成历史内部链接，返回不含 NUL 的长度。/ Format the historical internal link and return its length excluding NUL.
 size_t re_legacy_mobi_link_uri(char *uri,uint32_t offset,bool local);
 #define RE_LEGACY_RECORD_URI_CAP 16u

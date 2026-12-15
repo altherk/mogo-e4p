@@ -365,6 +365,7 @@ esp_err_t book_palm_project(const book_palm_projection_t *p,const char *anchor,s
     if (p->css) css=p->css(p->format,&css_len,&borrowed);
     book_palm_art_t art=p->art;
     r.sites=(re_legacy_sites_t){.image=book_palm_record_art,.art=&art,.next=r.targets.items,.end=r.targets.items,
+        .icon_note=p->icon_note,.icon_ctx=p->format,
         .family=art.kf8?"kf8":"mobi",.origin=p->origin,.extent=art.kf8?0u:(uint32_t)p->len};
     const size_t target=(!anchor || (art.kf8 && !*anchor)) && source_offset<p->len?source_offset:SIZE_MAX;
     err=html_read_palm(replay_body,&r,r.styles.saved,r.styles.len,css,css_len,anchor,target,text_offset,out,&r.sites,p->output);

@@ -63,6 +63,7 @@ typedef struct {
     uint8_t heading_candidate;
     size_t heading_first, heading_depth;
     size_t depth,link_depth,auxiliary_depth;
+    size_t sup_depth,pending_icon;
     css_style_t current_style, block_style;
     // 规则表是解析器里最大的一块。留在栈上的话，任何从解析回调里往下走的
     // 长操作（解压、建表）都顶着它，主任务栈会不够用；放 PSRAM。
@@ -619,9 +620,35 @@ static size_t body_position(void *ctx,bool next_block) {
     const writer_t *w=ctx;
     return w->text.len+(next_block && !w->fold.active && w->text.count?1u:0u);
 }
-static int body_scalar(void *ctx,uint32_t cp) { return emit(ctx,cp); }
+static int body_scalar(void *ctx,uint32_t cp) {
+    writer_t *w=ctx;
+    int err=emit(w,cp);
+    if (w->pending_icon && w->fold.active) {
+        w->text.links[w->pending_icon-1].inline_tail=true;
+        w->pending_icon=0;
+    }
+    return err;
+}
 static int body_image(void *ctx,const char *path,bool decorative) {
-    return add_image(ctx,path,false,decorative);
+    writer_t *w=ctx;
+    w->pending_icon=0;
+    const uint32_t raw=w->sites && w->sites->icon_note?w->sites->image_source:0;
+    const bool candidate=raw && w->sup_depth && w->fold.active && !w->heading && !w->auxiliary_depth &&
+        w->output==HTML_BODY_FLOW && w->text.image_count<HTML_IMAGE_MAX;
+    int err=add_image(w,path,false,decorative);
+    if (err || !candidate) return err;
+    const uint32_t target=w->sites->icon_note(w->sites->icon_ctx,raw);
+    if (!target) return ESP_OK;
+    // 只给原有的三字节 U+FFFC 增加链接，不改历史正文、换行或图片序号。
+    // Attach a link to the existing three-byte U+FFFC without changing text, breaks or asset numbers.
+    char uri[RE_LEGACY_MOBI_LINK_CAP];
+    const size_t len=re_legacy_mobi_link_uri(uri,target,false),before=w->text.link_count;
+    err=html_text_append_link(&w->links,w->text.len-3,w->text.len,uri,len,true);
+    if (w->text.link_count>before) {
+        w->text.links[before].icon_source=raw;
+        w->pending_icon=before+1;
+    }
+    return err;
 }
 static void body_open_link(void *ctx,size_t depth) { ((writer_t *)ctx)->link_depth=depth; }
 static void body_leave(void *ctx,size_t depth) {
@@ -633,6 +660,7 @@ static void body_leave(void *ctx,size_t depth) {
         }
     }
     w->depth=depth;
+    if (w->sup_depth>depth) w->sup_depth=0;
     if (w->link_depth>depth) w->link_depth=0;
     if (w->auxiliary_depth>depth) w->auxiliary_depth=0;
     if (w->family_rules && depth<=RE_CSS_LEGACY_DEPTH)
@@ -641,6 +669,7 @@ static void body_leave(void *ctx,size_t depth) {
 static int body_enter(void *ctx,const re_legacy_tag_event_t *tag) {
     writer_t *w=ctx;
     w->depth=tag->depth;
+    if (w->sites && w->sites->icon_note && !strcmp(tag->name,"sup")) w->sup_depth=tag->depth;
     // 行内字体从父节点继承；没有字体规则时仅检测显式 style。/ Inline faces inherit, and only a style probe is needed without family rules.
     bool want_family=w->family_rules;
     if (!want_family && w->fonts && w->fonts->resolve) {
@@ -692,6 +721,8 @@ static int body_tag(void *ctx,const re_legacy_tag_event_t *tag) {
         if (err!=ESP_OK) return err;
     }
     if (tag->block) {
+        w->pending_icon=0;
+        w->sup_depth=0;
         const esp_err_t err=finish_block(w,tag->line_break);
         if (err!=ESP_OK) return err;
         // br 保留对齐和段后距，但不重复段前距与缩进。/ Keep alignment/trailing margin across br; do not repeat indent or leading margin.

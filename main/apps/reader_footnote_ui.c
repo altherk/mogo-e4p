@@ -31,7 +31,7 @@ typedef struct {
     const re_dom_t *source;
     uint16_t fragment,legacy;
     const reader_footnote_art_t *io;
-    bool compat;
+    bool compat,reverse_icon;
 } reader_footnote_build_t;
 
 void reader_footnote_ui_close(reader_footnote_ui_t *ui) {
@@ -143,7 +143,7 @@ static esp_err_t load_target(void *ctx,uint16_t origin,const char *href,re_note_
         uint32_t node;
         esp_err_t err=re_html_find_slice(b->doc,native_fragment,NULL,native_offset,&b->ui->target,&picked,&node);
         if (err==ESP_OK) *out=(re_note_destination_t){.dom=picked.dom,.fragment=(uint16_t)native_fragment,.node=node,
-            .points_to_origin=native_backlink,.position_ctx=b,.legacy_marker=b->compat};
+            .points_to_origin=native_backlink,.position_ctx=b,.legacy_marker=b->compat,.reverse_icon=b->reverse_icon};
         return err;
     }
     const char *source=path_at(b->doc,origin);
@@ -298,10 +298,12 @@ static bool layout_note(reader_footnote_build_t *b,const re_css_t *css,const re_
 
 static re_link_kind_t open_note(reader_footnote_ui_t *ui,const re_doc_t *doc,const re_dom_t *dom,
     uint16_t fragment,uint16_t legacy,uint32_t link,uint32_t generation,int width,int height,uint16_t reader_px,bool book_styles,bool art,
-    const reader_native_fonts_t *fonts,const reader_footnote_art_t *io,re_xpointer_t *landing,bool compat) {
+    const reader_native_fonts_t *fonts,const reader_footnote_art_t *io,re_xpointer_t *landing,const re_note_marker_t *marker) {
+    const bool compat=marker!=NULL;
     if (!ui || !fonts || !landing || width<300 || height<340 || width>4096 || height>4096) return RE_LINK_MISSING;
     reader_footnote_ui_close(ui);
-    reader_footnote_build_t b={.ui=ui,.doc=doc,.source=dom,.fragment=fragment,.legacy=legacy,.io=io,.compat=compat};
+    reader_footnote_build_t b={.ui=ui,.doc=doc,.source=dom,.fragment=fragment,.legacy=legacy,.io=io,.compat=compat,
+        .reverse_icon=marker && marker->icon_source};
     re_note_result_t note;
     const bool hybrid=doc && doc->shadow;
     if (re_footnote_resolve(dom,fragment,path_at(doc,fragment),link,hybrid?load_local_native:load_target,&b,&note)!=ESP_OK) goto fail;
@@ -345,7 +347,7 @@ fail:
 re_link_kind_t reader_footnote_ui_open(reader_footnote_ui_t *ui,const re_doc_t *doc,const re_dom_t *dom,
     uint16_t fragment,uint16_t legacy,uint32_t link,uint32_t generation,int width,int height,uint16_t reader_px,bool book_styles,bool art,
     const reader_native_fonts_t *fonts,const reader_footnote_art_t *io,re_xpointer_t *landing) {
-    return open_note(ui,doc,dom,fragment,legacy,link,generation,width,height,reader_px,book_styles,art,fonts,io,landing,false);
+    return open_note(ui,doc,dom,fragment,legacy,link,generation,width,height,reader_px,book_styles,art,fonts,io,landing,NULL);
 }
 
 bool reader_footnote_ui_active(const reader_footnote_ui_t *ui,uint32_t generation) {
@@ -405,16 +407,24 @@ bool reader_footnote_ui_open_marker(reader_footnote_ui_t *ui,const re_doc_t *doc
         !(len>9 && !memcmp(href,"mobi-pos:",9)) && !(len>8 && !memcmp(href,"kf8-pos:",8))) return false;
     // 旧热区只作为候选标记；真正目标、注释语义和可见内容均由原生树决定。
     // The legacy hit supplies a candidate marker only; the real destination, note semantics and visible content come from the native tree.
+    uint32_t source=0;
+    if (marker->icon_source) {
+        if (!marker->icon || doc->format!=RE_DOC_MOBI6 || !doc->ops || !doc->ops->offset ||
+            fragment>=re_doc_count(doc) || strncmp(href,"mobi-pos:",9)) return false;
+        const uint32_t start=re_doc_offset(doc,fragment);
+        if (marker->icon_source<start) return false;
+        source=marker->icon_source-start;
+    }
     re_arena_t reference;
     re_arena_init(&reference,RE_ARENA_BLOCK_SMALL,64u*1024u,RE_ARENA_READER_RESERVE);
     re_dom_t *dom=re_dom_create(&reference);
     uint32_t node;
     re_xpointer_t landing;
-    bool ready=dom && re_dom_add_element(dom,0,RE_TAG_A,NULL,0,marker->icon?RE_NODE_NOTEREF:0,0,&node)==ESP_OK &&
+    bool ready=dom && re_dom_add_element(dom,0,RE_TAG_A,NULL,0,marker->icon?RE_NODE_NOTEREF:0,source,&node)==ESP_OK &&
         re_dom_set_attr(dom,node,"href",4,href,len)==ESP_OK &&
         (marker->icon || re_dom_add_text(dom,node,marker->label,marker->label_bytes,0,NULL)==ESP_OK) &&
         re_dom_seal(dom)==ESP_OK && open_note(ui,doc,dom,fragment,fragment,node,generation,
-            width,height,reader_px,book_styles,art,fonts,io,&landing,true)==RE_LINK_NOTE;
+            width,height,reader_px,book_styles,art,fonts,io,&landing,marker)==RE_LINK_NOTE;
     re_arena_reset(&reference);
     return ready;
 }

@@ -14,7 +14,7 @@ import zipfile
 
 from reader_title_style_preview import ROOT, write_shims
 from test_book_kf8 import make_indx, make_kf8, png, vwi_fwd
-from test_book_mobi import make_mobi, make_palmdoc
+from test_book_mobi import ICON_VARIANTS, make_icon_notes, make_mobi, make_palmdoc
 
 WIDTH, HEIGHT = 684, 1216
 
@@ -233,6 +233,10 @@ size_t heap_caps_get_largest_free_block(int c){return heap_caps_get_free_size(c)
         subprocess.run(flags + units + [str(source), str(chapter), str(work / 'assets.c'), str(work / 'host_heap.c'), '-lm', '-lz', gc,
                                        '-o', str(exe)], cwd=ROOT, check=True)
         if args.compat_note:
+            icons = work / 'icon-notes.mobi'
+            for variant in ICON_VARIANTS:
+                make_icon_notes(icons, *variant)
+                subprocess.run([str(exe), str(icons), 'icon-notes'], cwd=ROOT, check=True)
             epub = work / 'compat-note.epub'
             mobi = work / 'compat-note.mobi'
             kf8 = work / 'compat-note.azw3'

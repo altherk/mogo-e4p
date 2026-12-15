@@ -545,6 +545,56 @@ bool re_legacy_palm_number(const char *s, size_t n, uint32_t *v) {
     return true;
 }
 
+bool re_legacy_mobi_note_block(const char *name) {
+    return !strcmp(name,"p") || !strcmp(name,"li") || !strcmp(name,"dd") || !strcmp(name,"aside") || !strcmp(name,"div");
+}
+
+// 冷扫描与点击复核共用同一套标记形态；它不是普通内链的脚注判据。
+// Cold scans and tap-time checks share this shape test. It never classifies ordinary links on its own.
+static size_t note_scalar(const char *text,size_t len,bool raw,uint32_t *cp) {
+    return raw?re_legacy_scalar_next(text,len,false,false,cp):re_utf8_read_nonzero(text,len,cp);
+}
+static bool note_space(uint32_t cp) {
+    return cp<=0x20 || cp==0xa0 || (cp>=0x2000 && cp<=0x200b) || cp==0x202f || cp==0x3000 || cp==0xfeff;
+}
+bool re_legacy_mobi_note_content(const char *text,size_t len,bool raw) {
+    for (size_t i=0;i<len;) {
+        uint32_t cp;
+        size_t n=note_scalar(text+i,len-i,raw,&cp);
+        if (!n) break;
+        if (!note_space(cp)) return true;
+        i+=n;
+    }
+    return false;
+}
+bool re_legacy_mobi_note_marker(const char *text,size_t len,bool raw) {
+    uint32_t label[7]; size_t count=0;
+    for (size_t i=0;i<len;) {
+        uint32_t cp;
+        size_t n=note_scalar(text+i,len-i,raw,&cp);
+        if (!n) return false;
+        i+=n;
+        if (note_space(cp)) continue;
+        if (count==sizeof(label)/sizeof(*label)) return false;
+        // 全角数字和括号折为半角，只用于识别，不改原文。/ Fold fullwidth digits and brackets for classification only.
+        label[count++]=cp>=0xff01 && cp<=0xff5e?cp-0xfee0:cp;
+    }
+    const uint32_t *p=label;
+    if (count>=2 && ((p[0]=='[' && p[count-1]==']') || (p[0]=='(' && p[count-1]==')') ||
+                     (p[0]==0x3010 && p[count-1]==0x3011))) { ++p; count-=2; }
+    if (!count) return false;
+    // 单个符号、重复符号或带变体选择符的符号；不把短标题或普通词当作回链。
+    // Accept a symbol, its repetition or a presentation variant, not short titles or ordinary words.
+    const uint32_t c=*p;
+    if (c=='*' || (c>=0x2020 && c<=0x2023) || (c>=0x203b && c<=0x203d) ||
+        (c>=0x2190 && c<=0x21ff) || (c>=0x2460 && c<=0x27bf) || (c>=0x2b00 && c<=0x2bff))
+        return count==1 || (count==2 && (p[1]==c || p[1]==0xfe0e || p[1]==0xfe0f));
+    if (c==0x6ce8) { ++p; --count; } // 可选的「注」前缀。/ Optional 注 prefix.
+    if (!count || count>4) return false;
+    for (size_t i=0;i<count;++i) if (p[i]<'0' || p[i]>'9') return false;
+    return true;
+}
+
 size_t re_legacy_mobi_link_uri(char *uri,uint32_t offset,bool local) {
     return (size_t)snprintf(uri,RE_LEGACY_MOBI_LINK_CAP,local?"#mobi-%u":"mobi-pos:%u",(unsigned)offset);
 }
@@ -673,6 +723,8 @@ int re_legacy_scan_push(re_legacy_scan_t *scan,const char *html,size_t len,bool 
                 size_t role_len;
                 const bool decorative=!mapped && !link->depth && img && xhtml_attr(attrs,end,"role",&role,&role_len) &&
                     ((role_len==12 && !strncasecmp(role,"presentation",role_len)) || (role_len==4 && !strncasecmp(role,"none",role_len)));
+                if (sites && sites->icon_note)
+                    sites->image_source=mapped && !link->depth ? sites->origin+(uint32_t)tag.source : 0;
                 const int err=ops->image(ctx,path,decorative);
                 if (err) return err;
             }

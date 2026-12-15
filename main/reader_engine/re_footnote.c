@@ -15,18 +15,21 @@
 
 typedef struct { const re_dom_t *dom; uint32_t root, next; unsigned left; } walk_t;
 static bool space(unsigned char c) { return c == ' ' || c == '\r' || c == '\n' || c == '\f' || c == '\t'; }
+static uint32_t after_branch(const walk_t *w,uint32_t id) {
+    while (id!=w->root) {
+        const re_node_t *n=re_dom_node(w->dom,id);
+        if (n->next_sibling) return n->next_sibling;
+        id=n->parent;
+    }
+    return 0;
+}
 static uint32_t walk(walk_t *w) {
     uint32_t id = w->next;
     if (!id || !w->left) return 0;
     --w->left;
-    uint32_t item = id;
     const re_node_t *n = re_dom_node(w->dom, id);
-    if (n->first_child) w->next = n->first_child;
-    else {
-        while (id != w->root && !n->next_sibling) { id = n->parent; n = re_dom_node(w->dom, id); }
-        w->next = id == w->root ? 0 : n->next_sibling;
-    }
-    return item;
+    w->next=n->first_child?n->first_child:after_branch(w,id);
+    return id;
 }
 static bool has(const char *s, const char *word) {
     size_t len = strlen(word);
@@ -310,6 +313,40 @@ static bool visible_note_start(const re_note_destination_t *to,uint32_t root) {
     return false;
 }
 
+// 缓存只能提名。复核回链本身及最近的正文块，不能借邻段文字、同一列表的其他链接通过。
+// A cache entry only nominates a candidate. Require this backlink and its own block, not a neighboring paragraph or link.
+static uint32_t reverse_icon_root(const re_dom_t *source,uint32_t link,const char *path,const re_note_destination_t *to) {
+    const re_dom_t *d=to->dom;
+    const re_node_t *a=re_dom_node(d,to->node);
+    char uri[24],label[RE_MOBI_NOTE_PREFIX+1];
+    if (a->tag!=RE_TAG_A || (!(a->flags&RE_NODE_PALM_POSITION) &&
+        (!re_dom_attr(d,to->node,"filepos") || re_dom_attr(d,to->node,"href"))) ||
+        !points_to_source(source,link,path,to,link_ref(d,to->node,uri))) return 0;
+    size_t len=label_text(d,to->node,label,sizeof(label),true);
+    if (len>=sizeof(label) || !re_legacy_mobi_note_marker(label,len,false)) return 0;
+    uint32_t root=0;
+    for (uint32_t id=to->node;id;id=re_dom_node(d,id)->parent) {
+        const re_node_t *n=re_dom_node(d,id);
+        if ((n->flags&RE_NODE_HIDDEN) || n->tag==RE_TAG_NAV || n->tag==RE_TAG_FIGURE || heading(n->tag)) return 0;
+        if (!root && flow_container(n->tag)) root=id;
+    }
+    if (!root || !re_legacy_mobi_note_block(re_dom_name(d,root)) ||
+        (re_dom_node(d,root)->flags&(RE_NODE_CONTINUED|RE_NODE_TAIL_OPEN))) return 0;
+    walk_t w={.dom=d,.root=root,.next=root,.left=MAX_INSPECT};
+    bool found=false,body=false;
+    for (uint32_t id;(id=walk(&w));) {
+        const re_node_t *n=re_dom_node(d,id);
+        if (id==to->node) { found=true; w.next=after_branch(&w,id); continue; }
+        if (id!=root && (flow_container(n->tag) || heading(n->tag) || n->tag==RE_TAG_A || n->tag==RE_TAG_IMG ||
+                         (n->flags&RE_NODE_HIDDEN))) return 0;
+        if (!body && n->tag==RE_TAG_TEXT && re_legacy_mobi_note_content(re_dom_text(d,id),n->text_len,false)) {
+            if (!found) return 0;
+            body=true;
+        }
+    }
+    return body && !w.next?root:0;
+}
+
 esp_err_t re_footnote_resolve(const re_dom_t *source, uint16_t fragment, const char *source_path,
                               uint32_t hit, re_note_load_fn load, void *ctx, re_note_result_t *out) {
     if (!source || !out || !re_dom_node(source, hit)) return ESP_ERR_INVALID_ARG;
@@ -346,6 +383,14 @@ esp_err_t re_footnote_resolve(const re_dom_t *source, uint16_t fragment, const c
     }
     // 脚注仍可展示，但深路径缺失的元素不能改用文字提示猜测跳转。 / A rich note can still open; a missing deep element cannot use an approximate text jump.
     r.has_landing=!to.resource_only && r.landing.flags!=RE_XP_HINT_ONLY;
+    if (to.reverse_icon) {
+        const uint32_t block=reverse_icon_root(source,link,source_path,&to);
+        if (!block) { *out=(re_note_result_t){0}; return ESP_OK; }
+        r.kind=RE_LINK_NOTE; r.tier=RE_NOTE_TARGET;
+        r.view=make_view(source,link,source_path,&to,block,to.node);
+        *out=r;
+        return ESP_OK;
+    }
     uint32_t root = 0, semantic_target = 0, list_item = 0, aside = 0;
     bool heading_target = heading(re_dom_node(to.dom, to.node)->tag);
     for (uint32_t id = to.node; id; id = re_dom_node(to.dom, id)->parent) {

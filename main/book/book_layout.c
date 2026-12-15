@@ -863,12 +863,15 @@ static esp_err_t native_flow_link_text(flow_style_t *style,re_dom_t *dom,uint32_
         uint32_t node;
         if (err==ESP_OK) err=re_dom_add_element(dom,parent,RE_TAG_A,NULL,0,link->image_noteref?RE_NODE_NOTEREF:0,(uint32_t)start,&node);
         if (err==ESP_OK) err=re_dom_set_attr(dom,node,"href",4,content->strings+link->href,link->href_len);
-        if (err==ESP_OK) err=native_flow_run_text(style,dom,node,start,stop);
+        // 原书符号未必有字形；仅绘制时用等长的「注」代替 U+FFFC，不改正文与书位。
+        // Original symbols may lack glyphs. Paint 注 in place of U+FFFC, preserving text and offsets.
+        if (err==ESP_OK) err=link->icon_source ? re_dom_add_text(dom,node,"注",sizeof("注")-1,(uint32_t)start,NULL) :
+            native_flow_run_text(style,dom,node,start,stop);
         // 旧链接只增加热区，不加原书样式的下划线；关闭书内样式时注释标记以角标显示。
         // Legacy links add hit areas without authored underlines; with book styles off, note markers render as superscripts.
         static const char ink[]="text-decoration:none";
         static const char note_sup[]="text-decoration:none;font-size:0.75em;vertical-align:super";
-        const bool sup=!s_book_styles && err==ESP_OK && re_css_note_ref_link(dom,node);
+        const bool sup=link->icon_source || (!s_book_styles && err==ESP_OK && re_css_note_ref_link(dom,node));
         if (err==ESP_OK) err=re_dom_set_attr(dom,node,"style",5,sup?note_sup:ink,sup?sizeof(note_sup)-1u:sizeof(ink)-1u);
         if (err!=ESP_OK) return err;
         begin=stop;
@@ -939,6 +942,22 @@ static esp_err_t native_flow_populate(void *ctx,re_dom_t *dom) {
         if (err==ESP_OK) err=native_flow_link_text(style,dom,node,begin,end);
         if (err==ESP_OK && end<s_len) err=native_flow_leaves(dom,node,s_text,end,end+1,true);
         if (err!=ESP_OK) return err;
+        // 只拼回有唯一回链的行内图及经解析器确认的同段后文；保留两侧不可见 LF。
+        // Rejoin only proven icon references and their same-paragraph tails, retaining both hidden LFs.
+        while (i+1<s_range_count && style->next_link<style->content->link_count) {
+            const html_link_t *link=&style->content->links[style->next_link];
+            if (!link->icon_source || link->offset!=s_ranges[i+1].start) break;
+            const unsigned pieces=link->inline_tail?2:1;
+            if (i+pieces>=s_range_count) return ESP_ERR_INVALID_SIZE;
+            for (unsigned part=0;part<pieces;++part) {
+                span=&s_ranges[++i];
+                if (next<s_change_count && s_changes[next].first==i) attrs=s_changes[next++];
+                const size_t stop=html_span_end(span);
+                err=native_flow_link_text(style,dom,node,span->start,stop);
+                if (err==ESP_OK && stop<s_len) err=native_flow_leaves(dom,node,s_text,stop,stop+1,true);
+                if (err!=ESP_OK) return err;
+            }
+        }
         if (opener && native_flow_heading_pair(i)) {
             // 原 LF 已由隐藏叶保留；br 仅负责布局，两段文字仍使用各自的偏移和链接。
             // The hidden leaf retains the LF. The br adds layout only; text keeps its offsets and links.
@@ -1230,6 +1249,12 @@ static bool native_flow_links_valid(const html_text_t *content) {
         // Legacy layout only hit-tests text labels. A complete raster cell may lie in the link,
         // but it must never stand in for its label.
         const html_slice_block_t *b=range_at(l->offset);
+        if (l->icon_source) {
+            if (!l->image_noteref || !b || !(b->end_flags&HTML_SLICE_IMAGE) || b->start!=l->offset ||
+                html_span_end(b)!=after || l->len!=3) return false;
+            previous=after;
+            continue;
+        }
         bool has_cell=false;
         for (;b && b<s_ranges+s_range_count && b->start<after;++b) {
             const size_t end=html_span_end(b);
@@ -1946,7 +1971,10 @@ static bool build_native_markup(const re_doc_t *doc,uint16_t fragment,uint16_t p
     if ((content->image_count && !content->images) || (content->link_count && !content->links) ||
         content->image_count>INT16_MAX || content->link_count>INT16_MAX) return false;
     size_t total=content->image_count;
-    for (size_t i=0;i<content->link_count;++i) total+=content->links[i].image_noteref;
+    for (size_t i=0;i<content->link_count;++i) {
+        if (content->links[i].icon_source) return false;
+        total+=content->links[i].image_noteref;
+    }
     native_markup_metrics_t metrics={.content=content,.doc=doc,.shadow=shadow};
     re_chapter_options_t options;
     native_markup_options(&metrics,rect,px,pitch,&options);

@@ -5857,6 +5857,46 @@ static esp_err_t collect_note_text(void *ctx,const re_page_t *page,const re_pain
     return ESP_OK;
 }
 
+static void product_icon_notes(const char *path) {
+    reader_session_t session={0};
+    html_text_t body={0};
+    assert(reader_session_open(&session,path)==ESP_OK && book_chapter_load_flow(1,&body)==ESP_OK);
+    assert(body.link_count==3 && body.image_count==2);
+    const re_doc_t *doc=reader_session_document(&session);
+    const reader_native_fonts_t fonts={0};
+    for (unsigned mode=0;mode<4;++mode) {
+        book_layout_set_vertical(mode&1);
+        book_layout_set_images_visible(!(mode&2));
+        book_layout_set_book_styles(!(mode&2));
+        assert(reader_session_build_layout_at(&session,&body,1,dense_body,34));
+        assert(book_layout_page_count()==1 && !book_layout_page_image_count(0));
+        bool seen[2]={0};
+        for (int y=dense_body.y;y<dense_body.y+dense_body.height;y+=4)
+            for (int x=dense_body.x;x<dense_body.x+dense_body.width;x+=4) {
+                int hit=book_layout_link_at(0,x,y);
+                if (hit==0 || hit==1) seen[hit]=true;
+            }
+        for (int i=0;i<2;++i) {
+            reader_footnote_ui_t ui={0};
+            assert(seen[i] && note_from_projection(&ui,doc,&body,1,i,11,W,H,!(mode&2),false,&fonts,NULL));
+            assert(ui.count==1 && ui.landing.fragment==(i?1:2));
+            note_text_t text={0}; re_paint_cursor_t cursor; bool done=false;
+            re_paint_begin(ui.pages[0],&cursor);
+            assert(re_paint_replay(&cursor,UINT32_MAX,collect_note_text,&text,&done)==ESP_OK && done);
+            assert(!strcmp(text.bytes,i?"Local note.":"Remote note."));
+            reader_footnote_ui_close(&ui);
+            // 过时索引不可弹出别处的注释。/ A stale index must not open a different note.
+            const reader_session_t view={.content=body};
+            re_note_marker_t stale;
+            assert(reader_session_note_marker(&view,i,&stale));
+            ++stale.icon_source;
+            assert(!reader_footnote_ui_open_marker(&ui,doc,&stale,1,11,W,H,BOOK_READER_PX_DEFAULT,true,false,&fonts,NULL));
+        }
+    }
+    reader_session_close(&session); html_text_free(&body); assert(!psram);
+    puts("PASS: MOBI icon hits and exact local/remote note text in both axes, including hidden art");
+}
+
 static void product_compat_note(const char *path) {
     reader_session_t session={0};
     assert(reader_session_open(&session,path)==ESP_OK);
@@ -6038,7 +6078,8 @@ int main(int argc,char **argv){
         return 0;
     }
     if (argc==3) {
-        if (!strcmp(argv[2],"compat-note")) product_compat_note(argv[1]);
+        if (!strcmp(argv[2],"icon-notes")) product_icon_notes(argv[1]);
+        else if (!strcmp(argv[2],"compat-note")) product_compat_note(argv[1]);
         else if (!strcmp(argv[2],"admitted-replay") || !strcmp(argv[2],"admitted-author")) {
             const bool authored=!strcmp(argv[2],"admitted-author");
             product_admitted_replay(argv[1],authored);
