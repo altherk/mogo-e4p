@@ -43,10 +43,48 @@ EpdRect reader_controls_heading_size_rect(int scroll,int index);
 void reader_controls_heading_paint(uint8_t *fb,const reader_controls_heading_t *panel);
 
 #define BOOK_TOOL_COUNT 5
+/// 悬浮跳章栏中间区的章内进度快照，不访问书源或排版。/ Intra-chapter progress snapshot for the floating chapter bar center, without accessing book state.
+typedef struct {
+    bool active;        ///< 是否显示章内进度与可点击提示 / Enable intra-chapter progress cue in center area
+    bool sliced;        ///< true：超长切片章按百分比显示；false：按章内页号 / Percentage mode for sliced chapters vs exact pages
+    unsigned current;   ///< 普通章 1..total 页号；切片章 0..100 百分比 / 1-based page or 0..100 percent
+    unsigned total;     ///< 普通章总页数（>1）；切片章 100 / Total pages (>1) or 100 for sliced
+} reader_controls_chapter_progress_t;
+
+/// 展开后的章内进度条快照（纯绘制，不改页面状态）。/ Expanded intra-chapter scrubber snapshot (paint-only, no state mutation).
+typedef struct {
+    bool sliced;        ///< true：按章内百分比 0..100；false：按章内页号 1..total / Percentage vs exact page mode
+    bool dragging;      ///< 连续拖动预览态（提示松手跳转并微调滑块） / Active drag preview state
+    bool can_undo;      ///< 当前是否已跳离进入进度条时的原页 / Whether current value differs from entry origin
+    unsigned value;     ///< 当前显示或拖动预览值 / Displayed or drag-preview value
+    unsigned total;     ///< 普通章总页数（>=2）；切片章 100 / Total pages (>=2) or 100
+    unsigned origin;    ///< 进入进度条时的原页号或原百分比 / Entry origin page or percent
+} reader_controls_chapter_scrubber_t;
+
+/// 章内进度条命中区域。/ Hit regions of the expanded intra-chapter scrubber card.
+typedef enum {
+    READER_SCRUBBER_HIT_NONE,   ///< 卡片外 / Outside the card
+    READER_SCRUBBER_HIT_BACK,   ///< 返回默认跳章栏 / Collapse back to chapter-jump bar
+    READER_SCRUBBER_HIT_UNDO,   ///< 回到进入时的原页 / Return to entry origin
+    READER_SCRUBBER_HIT_MINUS,  ///< 向前微调 1 页或 1% / Step back 1 page or 1%
+    READER_SCRUBBER_HIT_PLUS,   ///< 向后微调 1 页或 1% / Step forward 1 page or 1%
+    READER_SCRUBBER_HIT_TRACK,  ///< 滑杆轨道（支持点按与拖动） / Slider track (tap and drag)
+    READER_SCRUBBER_HIT_BODY,   ///< 卡片内部空白区（不关闭工具栏） / Inert card interior
+} reader_controls_scrubber_hit_t;
+
 /// 工具和章跳转所需数据由页面快照提供，控件不访问书源。/ Paint toolbar and chapter controls from a page snapshot, never the book source.
 void reader_controls_chapter_bar_title(uint8_t *fb,EpdRect box,int max_px,const char *title);
 void reader_controls_chapter_bar_paint(uint8_t *fb,EpdRect bar,EpdRect previous,EpdRect next,
                                        const char *title,bool can_previous,bool can_next);
+void reader_controls_chapter_bar_progress_paint(uint8_t *fb,EpdRect bar,EpdRect previous,EpdRect next,
+                                                const char *title,bool can_previous,bool can_next,
+                                                const reader_controls_chapter_progress_t *progress);
+EpdRect reader_controls_chapter_scrubber_track_rect(EpdRect bar);
+EpdRect reader_controls_chapter_scrubber_control_rect(EpdRect bar,reader_controls_scrubber_hit_t kind);
+reader_controls_scrubber_hit_t reader_controls_chapter_scrubber_hit(EpdRect bar,int x,int y);
+unsigned reader_controls_chapter_scrubber_value_at(EpdRect bar,int x,bool sliced,unsigned total);
+void reader_controls_chapter_scrubber_paint(uint8_t *fb,EpdRect bar,
+                                            const reader_controls_chapter_scrubber_t *scrubber);
 void reader_controls_toolbar_paint(uint8_t *fb,EpdRect band,const EpdRect tools[BOOK_TOOL_COUNT],bool marked);
 
 // 显隐与高度共用一行，六槽、两条信息栏、进度条和恢复默认一屏可见。

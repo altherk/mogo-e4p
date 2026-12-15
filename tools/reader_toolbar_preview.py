@@ -120,13 +120,22 @@ static bool bookmark_is_current(void){return false;}
 #define READER_HEIGHT 1216
 #define READER_BAR_TOP 1096
 #define READER_CHAPTER_BAR_HEIGHT 84
+#define READER_CHAPTER_SCRUBBER_HEIGHT 152
 #define READER_CHAPTER_BAR_GAP 18
 #define READER_CHAPTER_BAR_SHADOW 4
 #define READER_CHAPTER_BAR_TOP (READER_BAR_TOP - READER_CHAPTER_BAR_GAP - READER_CHAPTER_BAR_HEIGHT)
+#define READER_CHAPTER_SCRUBBER_TOP (READER_BAR_TOP - READER_CHAPTER_BAR_GAP - READER_CHAPTER_SCRUBBER_HEIGHT)
 #define BOOK_TOOL_COUNT 5
 #define READER_TOOL_ICON_PX 40
 #define BOOK_PX_MIN BOOK_READER_PX_MIN
 #define BOOK_PX_MAX BOOK_READER_PX_MAX
+static bool s_chapter_scrubber_open,s_chapter_scrubber_presented;
+typedef struct {bool active,sliced;unsigned current,total;} reader_controls_chapter_progress_t;
+typedef struct {bool sliced,dragging,can_undo;unsigned value,total,origin;} reader_controls_chapter_scrubber_t;
+static bool reader_chapter_progress_snapshot(reader_controls_chapter_progress_t *out){if(out)*out=(reader_controls_chapter_progress_t){0};return false;}
+static void reader_chapter_scrubber_snapshot(reader_controls_chapter_scrubber_t *out){if(out)*out=(reader_controls_chapter_scrubber_t){0};}
+static void reader_controls_chapter_bar_progress_paint(uint8_t *fb,EpdRect bar,EpdRect prev,EpdRect next,const char *title,bool can_prev,bool can_next,const reader_controls_chapter_progress_t *progress){(void)fb;(void)bar;(void)prev;(void)next;(void)title;(void)can_prev;(void)can_next;(void)progress;}
+static void reader_controls_chapter_scrubber_paint(uint8_t *fb,EpdRect bar,const reader_controls_chapter_scrubber_t *scrubber){(void)fb;(void)bar;(void)scrubber;}
 static bool reader_chapter_jump_available(int index){return index == 1;}
 static void reader_chapter_bar_title(char *dst,size_t cap){snprintf(dst,cap,"%s","第 1 章 目录与排版");}
 static const char *ui_reader_bg_settings_summary(char *buf,size_t cap){snprintf(buf,cap,"%s","方格");return buf;}
@@ -153,6 +162,7 @@ static const char *ui_reader_bg_settings_summary(char *buf,size_t cap){snprintf(
                         'reader_typography_weight_paint','indent_choice_rect','indent_adjust_rect',
                         'reader_typography_indent_paint','reader_typography_indent_nudge_paint')
     for name in ('reader_tools_area', 'tool_rect', 'reader_chapter_bar_rect', 'reader_chapter_jump_rect',
+                 'reader_chapter_scrubber_rect', 'draw_reader_chapter_scrubber',
                  'reader_more_rows', 'reader_more_top', 'reader_more_rect', 'reader_ui_extra', 'reader_font_top',
                  'reader_font_card', 'reader_slider_rect', 'reader_panel_text_vc', 'reader_panel_text', 'draw_sheet', 'reader_sheet_back_rect', 'draw_sheet_back',
                  'draw_pill_slider', 'draw_reader_size_slider', 'draw_reading_font_name', 'draw_font_pair', 'reader_weight_value',

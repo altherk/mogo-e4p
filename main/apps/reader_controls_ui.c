@@ -265,6 +265,236 @@ void reader_controls_chapter_bar_paint(uint8_t *fb,EpdRect bar,EpdRect prev,EpdR
             }
 }
 
+void reader_controls_chapter_bar_progress_paint(uint8_t *fb, EpdRect bar, EpdRect prev, EpdRect next,
+                                                const char *title, bool can_prev, bool can_next,
+                                                const reader_controls_chapter_progress_t *progress) {
+    if (!progress || !progress->active) {
+        reader_controls_chapter_bar_paint(fb, bar, prev, next, title, can_prev, can_next);
+        return;
+    }
+    // 复用切章栏外壳与左右按钮，中间改绘双行章名+章内进度与极细进度线。
+    // Reuse the floating bar shell and side buttons, drawing a two-line title/progress summary and thin indicator line in the center.
+    reader_controls_chapter_bar_paint(fb, bar, prev, next, NULL, can_prev, can_next);
+    const int mid_x = prev.x + prev.width;
+    const int mid_w = next.x - mid_x;
+    if (mid_w <= 28) return;
+    if (title && *title) {
+        EpdRect title_box = {mid_x + 14, bar.y + 7, mid_w - 28, 30};
+        reader_controls_chapter_bar_title(fb, title_box, 20, title);
+    }
+    char sub[48];
+    unsigned num = 0, den = 1;
+    if (progress->sliced) {
+        unsigned pct = progress->current > 100u ? 100u : progress->current;
+        snprintf(sub, sizeof(sub), ui_tr("章内 %u%%"), pct);
+        num = pct;
+        den = 100u;
+    } else {
+        unsigned total = progress->total ? progress->total : 1u;
+        unsigned cur = progress->current ? progress->current : 1u;
+        if (cur > total) cur = total;
+        snprintf(sub, sizeof(sub), ui_tr("第 %u / %u 页"), cur, total);
+        num = cur > 1u ? cur - 1u : 0u;
+        den = total > 1u ? total - 1u : 1u;
+    }
+    int sub_px = ui_text_effective_px(18);
+    if (sub_px > 21) sub_px = 21;
+    sub_px = ui_text_fit_px(sub_px, mid_w - 24, 22, sub);
+    ui_text_fixed_ink_vc(fb, mid_x + mid_w / 2, bar.y + 50, sub_px, sub, EPD_DRAW_ALIGN_CENTER, 0x50);
+    const int inset = mid_w > 56 ? 20 : 12;
+    const int line_w = mid_w - inset * 2;
+    if (line_w >= 16) {
+        const int line_y = bar.y + bar.height - 12;
+        ui_fill_round_rect_raw(fb, (EpdRect){mid_x + inset, line_y, line_w, 4}, 2, 0xD4);
+        int fill_w = (int)((uint64_t)line_w * num / den);
+        if (fill_w < 4) fill_w = 4;
+        if (fill_w > line_w) fill_w = line_w;
+        ui_fill_round_rect_raw(fb, (EpdRect){mid_x + inset, line_y, fill_w, 4}, 2, 0x20);
+    }
+}
+
+EpdRect reader_controls_chapter_scrubber_track_rect(EpdRect bar) {
+    const int top_h = 72;
+    const int bot_cy = bar.y + top_h + (bar.height - top_h) / 2;
+    const int track_x = bar.x + 108;
+    int track_w = bar.width - 216;
+    if (track_w < 16) track_w = 16;
+    return (EpdRect){track_x, bot_cy - 4, track_w, 8};
+}
+
+EpdRect reader_controls_chapter_scrubber_control_rect(EpdRect bar, reader_controls_scrubber_hit_t kind) {
+    const int top_h = 72;
+    const int bot_cy = bar.y + top_h + (bar.height - top_h) / 2;
+    switch (kind) {
+        case READER_SCRUBBER_HIT_BACK:
+            return (EpdRect){bar.x + 8, bar.y + 8, 138, 56};
+        case READER_SCRUBBER_HIT_UNDO:
+            return (EpdRect){bar.x + bar.width - 150, bar.y + 13, 136, 46};
+        case READER_SCRUBBER_HIT_MINUS:
+            return (EpdRect){bar.x + 18, bot_cy - 24, 64, 48};
+        case READER_SCRUBBER_HIT_PLUS:
+            return (EpdRect){bar.x + bar.width - 18 - 64, bot_cy - 24, 64, 48};
+        case READER_SCRUBBER_HIT_TRACK: {
+            EpdRect track = reader_controls_chapter_scrubber_track_rect(bar);
+            return (EpdRect){track.x - 16, bar.y + top_h + 1, track.width + 32, bar.height - top_h - 1};
+        }
+        case READER_SCRUBBER_HIT_BODY:
+            return bar;
+        default:
+            return (EpdRect){0, 0, 0, 0};
+    }
+}
+
+reader_controls_scrubber_hit_t reader_controls_chapter_scrubber_hit(EpdRect bar, int x, int y) {
+    static const reader_controls_scrubber_hit_t order[] = {
+        READER_SCRUBBER_HIT_BACK,
+        READER_SCRUBBER_HIT_UNDO,
+        READER_SCRUBBER_HIT_MINUS,
+        READER_SCRUBBER_HIT_PLUS,
+        READER_SCRUBBER_HIT_TRACK,
+    };
+    for (size_t i = 0; i < sizeof(order) / sizeof(order[0]); ++i)
+        if (ui_rect_hit(reader_controls_chapter_scrubber_control_rect(bar, order[i]), x, y))
+            return order[i];
+    return ui_rect_hit(bar, x, y) ? READER_SCRUBBER_HIT_BODY : READER_SCRUBBER_HIT_NONE;
+}
+
+unsigned reader_controls_chapter_scrubber_value_at(EpdRect bar, int x, bool sliced, unsigned total) {
+    EpdRect track = reader_controls_chapter_scrubber_track_rect(bar);
+    int dx = x - track.x;
+    if (dx < 0) dx = 0;
+    if (dx > track.width) dx = track.width;
+    if (sliced)
+        return (unsigned)(((uint64_t)dx * 100u + (uint64_t)track.width / 2u) / (uint64_t)track.width);
+    if (total <= 1u) return 1u;
+    unsigned span = total - 1u;
+    unsigned offset = (unsigned)(((uint64_t)dx * span + (uint64_t)track.width / 2u) / (uint64_t)track.width);
+    return 1u + (offset > span ? span : offset);
+}
+
+static void fade_disabled_rect(uint8_t *fb, EpdRect r) {
+    for (int y = r.y; y < r.y + r.height; ++y)
+        for (int x = r.x; x < r.x + r.width; ++x) {
+            uint8_t p = ui_read_pixel(fb, x, y);
+            if (p < 15) epd_draw_pixel(x, y, (uint8_t)((10 + (p * 5 + 7) / 15) << 4), fb);
+        }
+}
+
+static void draw_scrubber_stepper(uint8_t *fb, EpdRect rect, const char *symbol, bool enabled) {
+    ui_fill_round_rect_raw(fb, rect, 14, UI_GRAY_WHITE);
+    ui_draw_round_rect_raw(fb, rect, 14, enabled ? 0x70 : 0xC8);
+    if (enabled) ui_draw_round_rect_raw(fb, ui_inset_rect(rect, 1), 13, 0xB0);
+    ui_text_fixed_ink_vc(fb, rect.x + rect.width / 2, rect.y + rect.height / 2, 30, symbol,
+                         EPD_DRAW_ALIGN_CENTER, UI_GRAY_BLACK);
+    if (!enabled) fade_disabled_rect(fb, ui_inset_rect(rect, 3));
+}
+
+void reader_controls_chapter_scrubber_paint(uint8_t *fb, EpdRect bar,
+                                            const reader_controls_chapter_scrubber_t *scrubber) {
+    if (!fb || !scrubber || bar.width <= 0 || bar.height <= 0) return;
+    EpdRect shadow = {bar.x + 2, bar.y + 4, bar.width, bar.height};
+    ui_fill_round_rect(fb, shadow, 20, 0xC8);
+    ui_fill_round_rect(fb, bar, 20, UI_GRAY_WHITE);
+    ui_draw_control_frame(fb, bar, 20, UI_GRAY_BLACK);
+
+    const int top_h = 72;
+    const int top_cy = bar.y + top_h / 2;
+    const EpdRect back_r = reader_controls_chapter_scrubber_control_rect(bar, READER_SCRUBBER_HIT_BACK);
+    const EpdRect undo_r = reader_controls_chapter_scrubber_control_rect(bar, READER_SCRUBBER_HIT_UNDO);
+    const EpdRect minus_r = reader_controls_chapter_scrubber_control_rect(bar, READER_SCRUBBER_HIT_MINUS);
+    const EpdRect plus_r = reader_controls_chapter_scrubber_control_rect(bar, READER_SCRUBBER_HIT_PLUS);
+    const EpdRect track = reader_controls_chapter_scrubber_track_rect(bar);
+    const int bot_cy = track.y + track.height / 2;
+
+    // 上行左：返回切章栏。/ Top-left: return to chapter-jump bar.
+    ui_draw_icon(fb, back_r.x + 22, top_cy, 26, UI_ICON_CHEVRON_LEFT, UI_GRAY_BLACK);
+    int back_px = ui_text_effective_px(25);
+    if (back_px > 28) back_px = 28;
+    back_px = ui_text_fit_px(back_px, back_r.width - 42, 44, "返回");
+    ui_text_fixed_ink_vc(fb, back_r.x + 40, top_cy, back_px, "返回", EPD_DRAW_ALIGN_LEFT, UI_GRAY_BLACK);
+
+    // 上行右：回原页胶囊按钮。/ Top-right: return-to-origin pill button.
+    unsigned total = scrubber->sliced ? 100u : (scrubber->total >= 2u ? scrubber->total : 2u);
+    unsigned val = scrubber->value;
+    unsigned origin = scrubber->origin;
+    if (scrubber->sliced) {
+        if (val > 100u) val = 100u;
+        if (origin > 100u) origin = 100u;
+    } else {
+        if (val < 1u) val = 1u;
+        if (val > total) val = total;
+        if (origin < 1u) origin = 1u;
+        if (origin > total) origin = total;
+    }
+    char undo_label[32];
+    if (scrubber->sliced) snprintf(undo_label, sizeof(undo_label), "%s", ui_tr("回原位"));
+    else snprintf(undo_label, sizeof(undo_label), ui_tr("回第%u页"), origin);
+    ui_fill_round_rect_raw(fb, undo_r, 23, UI_GRAY_WHITE);
+    ui_draw_round_rect_raw(fb, undo_r, 23, scrubber->can_undo ? 0x20 : 0xC8);
+    if (scrubber->can_undo) ui_draw_round_rect_raw(fb, ui_inset_rect(undo_r, 1), 22, 0x60);
+    int undo_px = ui_text_effective_px(23);
+    if (undo_px > 26) undo_px = 26;
+    undo_px = ui_text_fit_px(undo_px, undo_r.width - 18, 36, undo_label);
+    ui_text_fixed_ink_vc(fb, undo_r.x + undo_r.width / 2, top_cy, undo_px, undo_label,
+                         EPD_DRAW_ALIGN_CENTER, UI_GRAY_BLACK);
+    if (!scrubber->can_undo) fade_disabled_rect(fb, ui_inset_rect(undo_r, 3));
+
+    // 上行中：当前或拖动预览的页码与百分比。/ Top-center: current or drag-preview page and percentage.
+    char mid_label[64];
+    if (scrubber->sliced) {
+        if (scrubber->dragging) snprintf(mid_label, sizeof(mid_label), ui_tr("章内 %u%% · 松手跳转"), val);
+        else snprintf(mid_label, sizeof(mid_label), ui_tr("章内 %u%%"), val);
+    } else {
+        unsigned pct = (unsigned)(((uint64_t)(val - 1u) * 100u + (total - 1u) / 2u) / (total - 1u));
+        if (pct > 100u) pct = 100u;
+        if (scrubber->dragging) snprintf(mid_label, sizeof(mid_label), ui_tr("第 %u / %u 页 · 松手跳转"), val, total);
+        else snprintf(mid_label, sizeof(mid_label), ui_tr("第 %u / %u 页 · %u%%"), val, total, pct);
+    }
+    const int mid_left = back_r.x + back_r.width + 4;
+    const int mid_right = undo_r.x - 4;
+    const int mid_w = mid_right - mid_left;
+    if (mid_w > 24) {
+        int mid_px = ui_text_effective_px(scrubber->dragging ? 24 : 26);
+        if (mid_px > 29) mid_px = 29;
+        mid_px = ui_text_fit_px(mid_px, mid_w - 8, 46, mid_label);
+        ui_text_fixed_ink_vc(fb, (mid_left + mid_right) / 2, top_cy, mid_px, mid_label,
+                             EPD_DRAW_ALIGN_CENTER, UI_GRAY_BLACK);
+    }
+
+    // 细分隔线。/ Hairline row divider.
+    ui_fill_rect_fast((EpdRect){bar.x + 20, bar.y + top_h, bar.width - 40, 1}, 0xD8, fb);
+
+    // 下行：−/+ 按钮与宽滑杆轨道。/ Bottom row: -/+ steppers and wide slider track.
+    const bool can_minus = scrubber->sliced ? val > 0u : val > 1u;
+    const bool can_plus = scrubber->sliced ? val < 100u : val < total;
+    draw_scrubber_stepper(fb, minus_r, "−", can_minus);
+    draw_scrubber_stepper(fb, plus_r, "+", can_plus);
+
+    unsigned num = scrubber->sliced ? val : val - 1u;
+    unsigned den = scrubber->sliced ? 100u : total - 1u;
+    unsigned orig_num = scrubber->sliced ? origin : origin - 1u;
+    int fill_w = (int)((uint64_t)track.width * num / den);
+    if (fill_w < 0) fill_w = 0;
+    if (fill_w > track.width) fill_w = track.width;
+    int knob_x = track.x + fill_w;
+
+    ui_fill_round_rect_raw(fb, track, 4, 0xCC);
+    if (fill_w > 0)
+        ui_fill_round_rect_raw(fb, (EpdRect){track.x, track.y, fill_w, track.height}, 4, 0x20);
+
+    // 跳离原页后在轨道上标出进入时的原位置刻度。/ Mark entry origin on the track once moved away.
+    if (scrubber->can_undo) {
+        int orig_x = track.x + (int)((uint64_t)track.width * orig_num / den);
+        ui_fill_round_rect_raw(fb, (EpdRect){orig_x - 2, bot_cy - 10, 4, 20}, 2, 0x88);
+    }
+
+    const int knob_r = scrubber->dragging ? 21 : 19;
+    epd_fill_circle(knob_x, bot_cy, knob_r, UI_GRAY_WHITE, fb);
+    epd_draw_circle(knob_x, bot_cy, knob_r, UI_GRAY_BLACK, fb);
+    epd_draw_circle(knob_x, bot_cy, knob_r - 1, 0x40, fb);
+    if (scrubber->dragging) epd_draw_circle(knob_x, bot_cy, knob_r - 2, 0x60, fb);
+}
+
 void reader_controls_toolbar_paint(uint8_t *fb,EpdRect band,const EpdRect tools[BOOK_TOOL_COUNT],bool marked) {
     ui_fill_rect_fast(band, UI_GRAY_WHITE, fb);
     // 1px 浅灰线在白底工具栏上几乎看不见；结构分隔改用深色双像素。

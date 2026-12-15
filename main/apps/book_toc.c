@@ -508,7 +508,7 @@ int book_toc_jump_hit(uint16_t x, uint16_t y) {
     if (x >= 520 && x < 592 && y >= 488 && y < 546) return BOOK_TOC_JUMP_INC;
     if (x >= 74 && x < 332 && y >= 822 && y < 882) return BOOK_TOC_JUMP_CANCEL;
     if (x >= 352 && x < 610 && y >= 822 && y < 882) return BOOK_TOC_JUMP_CONFIRM;
-    if (x >= 74 && x < 610 && y >= 576 && y < 656) return BOOK_TOC_JUMP_TRACK;
+    if (x >= 56 && x < 628 && y >= 560 && y < 686) return BOOK_TOC_JUMP_TRACK;
     return -1;
 }
 
@@ -525,7 +525,7 @@ int book_toc_confirm_hit(uint16_t x, uint16_t y) {
 int book_toc_jump_percent(uint16_t x) {
     if (x <= 92) return 0;
     if (x >= 592) return 100;
-    return ((int)x - 92) * 100 / 500;
+    return (((int)x - 92) * 100 + 250) / 500;
 }
 
 int book_toc_page_from_percent(int percent, int pages) {

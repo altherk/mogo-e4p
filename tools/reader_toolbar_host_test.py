@@ -27,11 +27,17 @@ static int width=684,height=1216;
 #define READER_HEIGHT height
 #define READER_BAR_TOP (height-120)
 #define READER_CHAPTER_BAR_HEIGHT 84
+#define READER_CHAPTER_SCRUBBER_HEIGHT 152
 #define READER_CHAPTER_BAR_GAP 18
 #define READER_CHAPTER_BAR_SHADOW 4
 #define READER_CHAPTER_BAR_TOP (READER_BAR_TOP-READER_CHAPTER_BAR_GAP-READER_CHAPTER_BAR_HEIGHT)
+#define READER_CHAPTER_SCRUBBER_TOP (READER_BAR_TOP-READER_CHAPTER_BAR_GAP-READER_CHAPTER_SCRUBBER_HEIGHT)
 #define BOOK_TOC_ROWS 9
 typedef enum { BOOK_TOC_TAB_CHAPTERS = 0, BOOK_TOC_TAB_BOOKMARKS = 1, BOOK_TOC_TAB_HIGHLIGHTS = 2 } book_toc_tab_t;
+typedef enum {
+    READER_SCRUBBER_HIT_NONE, READER_SCRUBBER_HIT_BACK, READER_SCRUBBER_HIT_UNDO,
+    READER_SCRUBBER_HIT_MINUS, READER_SCRUBBER_HIT_PLUS, READER_SCRUBBER_HIT_TRACK, READER_SCRUBBER_HIT_BODY,
+} reader_controls_scrubber_hit_t;
 '''
 unit += re.search(r'^#define BOOK_TOOL_COUNT .*', (ROOT/'main/apps/reader_controls_ui.h').read_text(), re.M)[0] + '\n'
 a = source.index('typedef enum {\n    READER_PANEL_NONE')
@@ -42,6 +48,11 @@ static reader_panel_t s_reader_panel;
 static book_toc_tab_t s_toc_tab;
 static int s_reader_settings_group,s_line_spacing,s_reader_slider,s_bookmark_page;
 static bool s_reader_tools_toggle,s_toc_jump_open,s_toc_jump_drag,s_toc_partial_pending;
+static bool s_chapter_scrubber_open,s_chapter_scrubber_dragging,s_chapter_scrubber_preview_painted,s_chapter_scrubber_feedback_pending,s_chapter_scrubber_feedback_settle;
+static int64_t s_chapter_scrubber_next_preview_ms;
+static bool scrubber_can_open;
+static unsigned scrubber_opens,scrubber_closes,scrubber_undos,scrubber_steps;
+static int last_scrubber_delta;
 static bool s_bookmark_edit,s_bookmark_delete_confirm,s_bookmark_delete_error;
 static unsigned annotation_opens;
 static void reader_annotations_list_open(const void *session){(void)session;++annotation_opens;}
@@ -77,13 +88,27 @@ static void book_toc_warm_page(int page,size_t count){assert(page>=0&&count==32)
 static bool bookmark_toggle_current(void){++bookmarked;return true;}
 static int app_settings_book_line_spacing(void){return 135;}
 static bool reader_chapter_jump_available(int index){return index?can_next_chapter:can_prev_chapter;}
+static bool reader_chapter_scrubber_available(void){return scrubber_can_open;}
+static app_redraw_t reader_chapter_scrubber_open_now(void){
+ if(!scrubber_can_open)return APP_REDRAW_NONE;
+ s_chapter_scrubber_open=true;s_reader_tools_toggle=true;++scrubber_opens;++invalidated;return APP_REDRAW_PAGE;
+}
+static app_redraw_t reader_chapter_scrubber_close_to_bar(void){
+ if(!s_chapter_scrubber_open)return APP_REDRAW_NONE;
+ s_chapter_scrubber_open=false;s_reader_tools_toggle=true;++scrubber_closes;++invalidated;return APP_REDRAW_PAGE;
+}
+static app_redraw_t reader_chapter_scrubber_undo(app_ctx_t *ctx){(void)ctx;++scrubber_undos;return APP_REDRAW_PAGE;}
+static app_redraw_t reader_chapter_scrubber_step(app_ctx_t *ctx,int delta){(void)ctx;++scrubber_steps;last_scrubber_delta=delta;return APP_REDRAW_PAGE;}
 static app_redraw_t reader_jump_chapter(app_ctx_t *ctx,int dir){
  (void)ctx;if((dir<0&&!can_prev_chapter)||(dir>0&&!can_next_chapter))return APP_REDRAW_NONE;
  ++chapter_jumps;last_jump_dir=dir;return APP_REDRAW_PAGE;
 }
 '''
+unit += function('reader_controls_chapter_scrubber_track_rect', BOOK.with_name('reader_controls_ui.c')) + '\n'
+unit += function('reader_controls_chapter_scrubber_control_rect', BOOK.with_name('reader_controls_ui.c')) + '\n'
+unit += function('reader_controls_chapter_scrubber_hit', BOOK.with_name('reader_controls_ui.c')) + '\n'
 unit += function('reader_bookmarks_open', BOOK.with_name('reader_bookmarks_panel.c')) + '\n'
-for name in ('reader_night_active', 'tool_rect', 'reader_chapter_bar_rect', 'reader_chapter_jump_rect', 'reader_more_rows', 'reader_more_top', 'reader_more_rect', 'reader_sheet_back_rect', 'reader_open_toc_tab', 'reader_open_toc'):
+for name in ('reader_night_active', 'tool_rect', 'reader_chapter_bar_rect', 'reader_chapter_jump_rect', 'reader_chapter_scrubber_rect', 'reader_chapter_scrubber_reset', 'reader_more_rows', 'reader_more_top', 'reader_more_rect', 'reader_sheet_back_rect', 'reader_open_toc_tab', 'reader_open_toc'):
     unit += function(name, BOOK) + '\n'
 action = function('reader_panel_action', BOOK)
 a = action.index('    if (s_reader_panel == READER_PANEL_TOOLS) {')
@@ -104,6 +129,8 @@ static void reset(void){
  s_toc_tab=BOOK_TOC_TAB_HIGHLIGHTS;
  s_bookmark_edit=s_bookmark_delete_confirm=s_bookmark_delete_error=true;
  s_bookmark_page=3;annotation_opens=0;selection_present=true;
+ s_chapter_scrubber_open=s_chapter_scrubber_dragging=s_chapter_scrubber_preview_painted=s_chapter_scrubber_feedback_pending=false;
+ scrubber_can_open=false;scrubber_opens=scrubber_closes=scrubber_undos=scrubber_steps=0;last_scrubber_delta=0;
  saved=bookmarked=invalidated=chapter_jumps=bg_sheet_opened=presets_refreshed=bookmark_reads=bookmark_prepares=0;last_jump_dir=0;can_prev_chapter=can_next_chapter=true;view=READING;toc_position=19;
 }
 static void check_tool(app_ctx_t *ctx,int index){
@@ -150,6 +177,26 @@ int main(void){
   reset();can_next_chapter=false;assert(feedback_at(next.x+10,next.y+10,&fb_rect)==-1);
   assert(tap(&ctx,next.x+10,next.y+10)==APP_REDRAW_NONE&&!chapter_jumps&&s_reader_panel==READER_PANEL_TOOLS);
   reset();assert(tap(&ctx,bar.x+bar.width/2,bar.y+bar.height/2)==APP_REDRAW_NONE&&!chapter_jumps&&s_reader_panel==READER_PANEL_TOOLS);
+  // 可章内跳转时：点中间区原地展开 132px 进度条，返回/回原页/−/+/书签保活/其他工具复位/点正文收起。
+  // When intra-chapter jump is available: center tap expands the 132 px scrubber; back/undo/step/bookmark/dismiss all route cleanly.
+  reset();scrubber_can_open=true;
+  assert(tap(&ctx,bar.x+bar.width/2,bar.y+bar.height/2)==APP_REDRAW_PAGE&&s_chapter_scrubber_open&&s_reader_tools_toggle&&scrubber_opens==1&&s_reader_panel==READER_PANEL_TOOLS);
+  EpdRect scrub=reader_chapter_scrubber_rect();
+  assert(scrub.x==bar.x&&scrub.width==bar.width&&scrub.height==READER_CHAPTER_SCRUBBER_HEIGHT&&scrub.y+scrub.height+READER_CHAPTER_BAR_GAP==READER_BAR_TOP);
+  assert(feedback_at(prev.x+10,prev.y+10,&fb_rect)==-1);
+  EpdRect r_minus=reader_controls_chapter_scrubber_control_rect(scrub,READER_SCRUBBER_HIT_MINUS);
+  EpdRect r_plus=reader_controls_chapter_scrubber_control_rect(scrub,READER_SCRUBBER_HIT_PLUS);
+  EpdRect r_undo=reader_controls_chapter_scrubber_control_rect(scrub,READER_SCRUBBER_HIT_UNDO);
+  EpdRect r_back=reader_controls_chapter_scrubber_control_rect(scrub,READER_SCRUBBER_HIT_BACK);
+  assert(tap(&ctx,r_minus.x+10,r_minus.y+10)==APP_REDRAW_PAGE&&scrubber_steps==1&&last_scrubber_delta==-1&&s_chapter_scrubber_open);
+  assert(tap(&ctx,r_plus.x+10,r_plus.y+10)==APP_REDRAW_PAGE&&scrubber_steps==2&&last_scrubber_delta==1&&s_chapter_scrubber_open);
+  assert(tap(&ctx,r_undo.x+10,r_undo.y+10)==APP_REDRAW_PAGE&&scrubber_undos==1&&s_chapter_scrubber_open);
+  EpdRect bm=tool_rect(1);
+  assert(tap(&ctx,bm.x+10,bm.y+10)==APP_REDRAW_PAGE&&bookmarked==1&&s_chapter_scrubber_open&&s_reader_panel==READER_PANEL_TOOLS);
+  assert(tap(&ctx,scrub.x+scrub.width/2,scrub.y+20)==APP_REDRAW_NONE&&s_chapter_scrubber_open&&s_reader_panel==READER_PANEL_TOOLS);
+  assert(tap(&ctx,r_back.x+10,r_back.y+10)==APP_REDRAW_PAGE&&!s_chapter_scrubber_open&&scrubber_closes==1&&s_reader_tools_toggle&&s_reader_panel==READER_PANEL_TOOLS);
+  s_chapter_scrubber_open=true;
+  assert(tap(&ctx,width/2,scrub.y-1)==APP_REDRAW_PAGE&&!s_chapter_scrubber_open&&s_reader_panel==READER_PANEL_NONE&&s_reader_tools_toggle);
   reset();assert(tap(&ctx,width/2,bar.y-1)==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_NONE&&s_reader_tools_toggle);
   reset();toc_position=SIZE_MAX;EpdRect toc=tool_rect(0);tap(&ctx,toc.x,toc.y);assert(ctx.leaf==0);
   reset();assert(tap(&ctx,width/2,READER_BAR_TOP-1)==APP_REDRAW_PAGE);
@@ -207,6 +254,7 @@ static const char *s_text="body";
 static bool s_clear_confirm,s_reader_chrome_fp_valid,s_reader_footer_pending,s_reader_image_refresh_pending;
 static bool s_reader_footer_strong,s_water_turn_pending,s_reader_turn_pending,s_reader_text_frame;
 static bool s_reader_stable_frame,s_reader_tools_toggle;
+static void reader_chapter_scrubber_reset(void){}
 #define MOGO_READER_NIGHT_27 1
 static bool s_night_enabled,s_night_turn_pending,comic;
 static bool book_is_epub_comic(void){return comic;}

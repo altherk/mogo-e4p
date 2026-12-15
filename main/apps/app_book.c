@@ -34,6 +34,8 @@
  * Frozen revision (2026-11-28): select Middle, Left, Right or Up, then assign tap, double tap and hold independently; retain existing bindings and volume switches. Body keys may jump chapters directly; a half-height paired picker avoids a long list or extra paging.
  * 用户2026-11-27修订：横屏阅读提示改为带「今后不再提示」选项与「确认」按钮的确认卡；按键控制增加「音量键反向」开关（五行首屏同显）；阅读工具栏上方增加悬浮式「上一章 / 下一章」快捷跳转栏，工具栏开关差分带向上扩展以覆盖悬浮栏。
  * User revision 2026-11-27: landscape reading prompt now includes a "don't show again" checkbox and Confirm button; key settings add a volume-key reverse switch with all five rows visible on one sheet; a floating previous/next chapter jump bar sits above the reader toolbar and shares its toggle diff band.
+ * 冻结修订（2026-12-15 用户确认）：悬浮跳章栏中间区在可章内跳转时显示章名、章内页码/切片百分比与底部细进度线（单页章保持原单行章名）；点按中间区后悬浮栏原地向上微扩至 152px 变身为章内进度条（上行 72px 放大按钮与字号，保留下方工具栏、横屏不转竖屏），支持拖动局刷预览、松手/点轨/±1微调即刻翻正文并保留进度条、提供「回第N页 / 回原位」与「返回」切回跳章栏，边缘返回先收起进度条再收工具栏；目录页进度跳转滑杆同步采用 on_tick 合并快刷预览与松手精刷落定。
+ * Frozen revision (2026-12-15 user-approved): when intra-chapter seeking is available, the floating chapter bar center shows the title, page/sliced percent and a thin bottom progress line (single-page chapters stay single-line); tapping the center expands the bar in place to 152 px as a chapter scrubber (72 px top row with larger controls/text, keeping the bottom toolbar and current orientation), with local-only drag preview, immediate body turn on release/track-tap/±1 step while staying open, origin restore and Back to chapter bar; edge Back collapses the scrubber first. TOC progress-jump slider adopts the same on_tick coalesced fast capsule preview with settled release repaint.
  * 用户2026-11-27续定：目录页选中项改为纯白底、加粗黑框与右侧实心黑圆点（同步去除页码胶囊和跳转预览卡灰底以减轻正文残影）；底栏升级为全书百分比进度跳转（0%–100%直接跳至对应正文页，兼容同章快速定位与跨章加载回滚），分页栏中间页码胶囊保留目录跳页入口。
  * User follow-up 2026-11-27: TOC active rows use pure white with a thicker black border and right-side solid black dot (also removing gray fills from the page pill and jump preview card to reduce body ghosting); the TOC footer opens whole-book percentage jump directly to the body page with fast same-chapter seek and cross-chapter rollback, while the center page pill retains TOC-page jump.
  * 用户修订：图文混排原样采用 PR9 的 book_layout；调用侧只适配图片缓存与上下文生命周期。
@@ -616,7 +618,10 @@ static size_t s_text_len;
 static size_t s_selected_toc = SIZE_MAX, s_toc_current = SIZE_MAX;
 static book_toc_tab_t s_toc_tab = BOOK_TOC_TAB_CHAPTERS;
 static bool s_toc_jump_open, s_toc_jump_drag, s_toc_partial_pending;
-static int s_toc_jump_percent;
+static bool s_toc_jump_preview_pending, s_toc_jump_preview_painted;
+static uint8_t s_toc_jump_preview_mode;
+static int s_toc_jump_percent, s_toc_jump_shown;
+static int64_t s_toc_jump_next_preview_ms;
 static book_toc_jump_mode_t s_toc_jump_mode;
 static char s_toc_jump_label[64], s_toc_jump_title[160];
 static size_t s_jump_offset = SIZE_MAX, s_jump_page;
@@ -633,6 +638,13 @@ static int s_reader_slider = -1;
 static bool s_reader_slider_dragged, s_reader_slider_feedback_pending;
 static int s_reader_slider_origin_x, s_reader_slider_shown;
 static int64_t s_reader_slider_next_preview_ms;
+static bool s_chapter_scrubber_open, s_chapter_scrubber_presented;
+static bool s_chapter_scrubber_dragging, s_chapter_scrubber_preview_painted, s_chapter_scrubber_feedback_pending;
+static bool s_chapter_scrubber_feedback_settle;
+static bool s_chapter_scrubber_sliced;
+static unsigned s_chapter_scrubber_preview, s_chapter_scrubber_shown, s_chapter_scrubber_origin;
+static size_t s_chapter_scrubber_origin_chapter, s_chapter_scrubber_origin_page;
+static int64_t s_chapter_scrubber_next_preview_ms;
 static int s_reader_preview_px, s_reader_preview_margin[MARGIN_COUNT], s_reader_preview_line, s_reader_preview_para;
 static int s_reader_preview_tracking;
 static uint32_t s_recent_days[30];
@@ -777,8 +789,10 @@ static size_t fb_bytes(void) { return (size_t)epd_width() * epd_height() / 2; }
 #define READER_HEIGHT epd_rotated_display_height()
 #define READER_BAR_TOP (READER_HEIGHT - UI_BAR_MARGIN - UI_BAR_H)
 #define READER_CHAPTER_BAR_HEIGHT 84
+#define READER_CHAPTER_SCRUBBER_HEIGHT 152
 #define READER_CHAPTER_BAR_GAP 18
 #define READER_CHAPTER_BAR_TOP (READER_BAR_TOP - READER_CHAPTER_BAR_GAP - READER_CHAPTER_BAR_HEIGHT)
+#define READER_CHAPTER_SCRUBBER_TOP (READER_BAR_TOP - READER_CHAPTER_BAR_GAP - READER_CHAPTER_SCRUBBER_HEIGHT)
 #define READER_EDGE_PROGRESS_SPACE 12
 // 隐藏页脚进度条只回收条形预留；独立隐藏页眉/页脚时回收整个信息栏。
 // Hiding only the footer progress bar reclaims its strip; hiding a chrome bar reclaims its full band.
@@ -808,10 +822,12 @@ static EpdRect reader_grid_tap_area(void) {
     }
     return area;
 }
-// 工具栏覆盖底部 120px 及其上方悬浮章节跳转栏（含阴影与间距）；默认页脚带仍在其内。
-// The tools band covers the bottom 120 px plus the floating chapter-jump bar above it.
+// 工具栏覆盖底部 120px 及其上方悬浮章节栏/章内进度条（含阴影与间距）；默认页脚带仍在其内。
+// The tools band covers the bottom 120 px plus the floating chapter bar or expanded scrubber above it.
 static EpdRect reader_tools_area(void) {
-    const int top = READER_CHAPTER_BAR_TOP - 2;
+    const int top = (s_chapter_scrubber_open || s_chapter_scrubber_presented)
+        ? (READER_CHAPTER_SCRUBBER_TOP - 2)
+        : (READER_CHAPTER_BAR_TOP - 2);
     return (EpdRect){0, top, READER_WIDTH, READER_HEIGHT - top};
 }
 static EpdRect body_rect_for_tracking(int tracking_index) {
@@ -1406,6 +1422,21 @@ static EpdRect reader_chapter_jump_rect(int direction) {
     EpdRect bar = reader_chapter_bar_rect();
     const int button_w = 176;
     return (EpdRect){direction ? bar.x + bar.width - button_w : bar.x, bar.y, button_w, bar.height};
+}
+static EpdRect reader_chapter_scrubber_rect(void) {
+    EpdRect bar = reader_chapter_bar_rect();
+    return (EpdRect){bar.x, READER_CHAPTER_SCRUBBER_TOP, bar.width, READER_CHAPTER_SCRUBBER_HEIGHT};
+}
+static EpdRect reader_chapter_float_rect(void) {
+    return s_chapter_scrubber_open ? reader_chapter_scrubber_rect() : reader_chapter_bar_rect();
+}
+static void reader_chapter_scrubber_reset(void) {
+    s_chapter_scrubber_open = false;
+    s_chapter_scrubber_dragging = false;
+    s_chapter_scrubber_preview_painted = false;
+    s_chapter_scrubber_feedback_pending = false;
+    s_chapter_scrubber_feedback_settle = false;
+    s_chapter_scrubber_next_preview_ms = 0;
 }
 static bool reader_night_active(void) {
 #if MOGO_READER_NIGHT_27
@@ -2957,10 +2988,29 @@ static void draw_note_sheet(uint8_t *fb) {
 
 static bool reader_chapter_jump_available(int index);
 static void reader_chapter_bar_title(char *dst, size_t cap);
+static bool reader_chapter_progress_snapshot(reader_controls_chapter_progress_t *out);
+static void reader_chapter_scrubber_snapshot(reader_controls_chapter_scrubber_t *out);
+
+static void draw_reader_chapter_scrubber(uint8_t *fb) {
+    reader_controls_chapter_scrubber_t scrubber = {0};
+    reader_chapter_scrubber_snapshot(&scrubber);
+    reader_controls_chapter_scrubber_paint(fb, reader_chapter_scrubber_rect(), &scrubber);
+}
 
 static void draw_reader_chapter_bar(uint8_t *fb) {
+    if (s_chapter_scrubber_open) {
+        draw_reader_chapter_scrubber(fb);
+        return;
+    }
     char title[128];
     reader_chapter_bar_title(title,sizeof(title));
+    reader_controls_chapter_progress_t progress = {0};
+    if (reader_chapter_progress_snapshot(&progress)) {
+        reader_controls_chapter_bar_progress_paint(fb, reader_chapter_bar_rect(), reader_chapter_jump_rect(0),
+            reader_chapter_jump_rect(1), title, reader_chapter_jump_available(0),
+            reader_chapter_jump_available(1), &progress);
+        return;
+    }
     reader_controls_chapter_bar_paint(fb,reader_chapter_bar_rect(),reader_chapter_jump_rect(0),reader_chapter_jump_rect(1),
         title,reader_chapter_jump_available(0),reader_chapter_jump_available(1));
 }
@@ -3614,6 +3664,9 @@ static bool reader_presets_present(app_ctx_t *ctx, app_redraw_t redraw) {
     return true;
 }
 
+static bool reader_chapter_scrubber_present(app_ctx_t *ctx, app_redraw_t redraw);
+static bool toc_jump_present(app_ctx_t *ctx, app_redraw_t redraw);
+
 static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     if (redraw != APP_REDRAW_NONE && redraw != APP_REDRAW_DONE && reader_orientation_sync())
         redraw = APP_REDRAW_FULL;
@@ -3622,6 +3675,8 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     const bool tools_toggle = s_reader_tools_toggle;
     s_reader_tools_toggle = false;
     if (reader_slider_present(ctx, redraw)) return true;
+    if (reader_chapter_scrubber_present(ctx, redraw)) return true;
+    if (toc_jump_present(ctx, redraw)) return true;
     if (shelf_author_present(ctx, redraw)) return true;
     bool tools_band = false;
     if (s_dictionary_feedback_pending && redraw == APP_REDRAW_AREA) {
@@ -3860,6 +3915,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     s_reader_image_refresh_pending = false;
     s_presented_view = (int)s_view;
     s_presented_panel = (int)s_reader_panel;
+    s_chapter_scrubber_presented = s_view == READING && s_reader_panel == READER_PANEL_TOOLS && s_chapter_scrubber_open;
     if (err == EPD_DRAW_SUCCESS && (redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL))
         s_dictionary_presented = s_view == READING && (s_dictionary_view.open || s_highlight_menu.mode != UI_HL_MENU_NONE);
     if (err == EPD_DRAW_SUCCESS && (!tools_band || s_view != READING) &&
@@ -3986,6 +4042,7 @@ static void free_book(void) {
     s_reader_controller.hidden.direction=0;
 #endif
     ui_reader_bg_sheet_close();
+    reader_chapter_scrubber_reset();
     reader_bookmarks_close();
     highlights_snapshot_clear();
     book_ticket_set_live(NULL);
@@ -4453,9 +4510,222 @@ static bool toc_jump_to_progress(app_ctx_t *ctx, int pct) {
     s_reader_tools_toggle = false;
     s_view = READING;
     s_reader_panel = READER_PANEL_NONE;
+    reader_chapter_scrubber_reset();
     save_progress();
     invalidate_prep();
     return true;
+}
+
+static EXT_RAM_BSS_ATTR reader_jump_origin_t s_chapter_scrubber_origin_jump;
+static EXT_RAM_BSS_ATTR reader_jump_origin_t s_chapter_scrubber_rollback;
+
+static unsigned reader_chapter_sliced_percent(size_t page) {
+#ifdef ESP_PLATFORM
+    uint32_t slice = 0, slices = 0, begin = 0, end = 0;
+    const uint32_t ch_start = book_chapter_byte_offset(s_reader_session.position.chapter);
+    const uint32_t ch_end = chapter_end();
+    if (ch_end > ch_start && book_layout_slice_info(&slice, &slices, NULL) && book_layout_slice_bytes(&begin, &end)) {
+        const uint32_t ch_len = ch_end - ch_start;
+        return reader_controller_slice_percent(ch_len, 0, ch_len, begin, end, page, book_layout_page_count(),
+                                               slice + 1 == slices);
+    }
+#else
+    (void)page;
+#endif
+    return 0;
+}
+
+static bool reader_chapter_progress_snapshot(reader_controls_chapter_progress_t *out) {
+    if (!out) return false;
+    *out = (reader_controls_chapter_progress_t){0};
+    if (s_view != READING || !s_text) return false;
+#ifdef ESP_PLATFORM
+    if (s_reader_session.sliced) {
+        const uint32_t ch_start = book_chapter_byte_offset(s_reader_session.position.chapter);
+        const uint32_t ch_end = chapter_end();
+        if (ch_end <= ch_start) return false;
+        out->active = true;
+        out->sliced = true;
+        out->current = reader_chapter_sliced_percent(s_reader_session.position.page);
+        out->total = 100u;
+        return true;
+    }
+#endif
+    const size_t pages = book_layout_page_count();
+    if (pages <= 1) return false;
+    size_t page = s_reader_session.position.page;
+    if (page >= pages) page = pages - 1;
+    out->active = true;
+    out->sliced = false;
+    out->current = (unsigned)(page + 1);
+    out->total = (unsigned)pages;
+    return true;
+}
+
+static bool reader_chapter_scrubber_available(void) {
+    reader_controls_chapter_progress_t progress = {0};
+    return reader_chapter_progress_snapshot(&progress);
+}
+
+static unsigned reader_chapter_scrubber_total(void) {
+    if (s_chapter_scrubber_sliced) return 100u;
+    const size_t pages = book_layout_page_count();
+    return pages > 1 ? (unsigned)pages : 1u;
+}
+
+static unsigned reader_chapter_scrubber_current_value(void) {
+    if (s_chapter_scrubber_sliced) return reader_chapter_sliced_percent(s_reader_session.position.page);
+    const size_t pages = book_layout_page_count();
+    if (!pages) return 1u;
+    size_t page = s_reader_session.position.page;
+    if (page >= pages) page = pages - 1;
+    return (unsigned)(page + 1);
+}
+
+static bool reader_chapter_scrubber_can_undo(void) {
+    if (!s_chapter_scrubber_open || s_reader_session.position.chapter != s_chapter_scrubber_origin_chapter)
+        return false;
+    if (s_chapter_scrubber_sliced) {
+        return s_reader_session.position.page != s_chapter_scrubber_origin_page ||
+               reader_excerpt_slice() != s_chapter_scrubber_origin_jump.layout.slice ||
+               reader_chapter_scrubber_current_value() != s_chapter_scrubber_origin;
+    }
+    return s_reader_session.position.page != s_chapter_scrubber_origin_page;
+}
+
+static void reader_chapter_scrubber_snapshot(reader_controls_chapter_scrubber_t *out) {
+    if (!out) return;
+    const unsigned total = reader_chapter_scrubber_total();
+    const unsigned current = reader_chapter_scrubber_current_value();
+    *out = (reader_controls_chapter_scrubber_t){
+        .sliced = s_chapter_scrubber_sliced,
+        .dragging = s_chapter_scrubber_dragging,
+        .can_undo = reader_chapter_scrubber_can_undo(),
+        .value = s_chapter_scrubber_dragging ? s_chapter_scrubber_preview : current,
+        .total = total,
+        .origin = s_chapter_scrubber_origin,
+    };
+}
+
+static app_redraw_t reader_chapter_scrubber_open_now(void) {
+    reader_controls_chapter_progress_t progress = {0};
+    if (!reader_chapter_progress_snapshot(&progress)) return APP_REDRAW_NONE;
+    s_chapter_scrubber_open = true;
+    s_chapter_scrubber_dragging = false;
+    s_chapter_scrubber_feedback_pending = false;
+    s_chapter_scrubber_sliced = progress.sliced;
+    s_chapter_scrubber_origin = progress.current;
+    s_chapter_scrubber_preview = progress.current;
+    s_chapter_scrubber_shown = progress.current;
+    s_chapter_scrubber_origin_chapter = s_reader_session.position.chapter;
+    s_chapter_scrubber_origin_page = s_reader_session.position.page;
+    s_chapter_scrubber_origin_jump = reader_jump_origin();
+    s_chapter_scrubber_next_preview_ms = 0;
+    s_reader_tools_toggle = true;
+    invalidate_prep();
+    return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t reader_chapter_scrubber_close_to_bar(void) {
+    if (!s_chapter_scrubber_open) return APP_REDRAW_NONE;
+    reader_chapter_scrubber_reset();
+    s_reader_tools_toggle = true;
+    invalidate_prep();
+    return APP_REDRAW_PAGE;
+}
+
+static size_t reader_chapter_scrubber_find_visible_page(size_t target, size_t pages) {
+    if (!pages || target >= pages) return SIZE_MAX;
+    if (!book_layout_page_is_hidden_image(target)) return target;
+    for (size_t d = 1; d < pages; ++d) {
+        if (target + d < pages && !book_layout_page_is_hidden_image(target + d)) return target + d;
+        if (target >= d && !book_layout_page_is_hidden_image(target - d)) return target - d;
+    }
+    return SIZE_MAX;
+}
+
+static app_redraw_t reader_chapter_scrubber_commit_finish(app_ctx_t *ctx) {
+    ctx->user_activity = true;
+    s_stats_activity_ms = ctx->now_ms;
+    prepare_inline_image();
+    reader_excerpt_reposition();
+    size_t toc = current_toc_position();
+    if (toc != SIZE_MAX) {
+        s_selected_toc = toc;
+        char entry_title[sizeof(s_reader_session.book.chapter_title)];
+        if (book_navigation_title(toc, entry_title, sizeof(entry_title)) == ESP_OK && entry_title[0])
+            copy_text(s_reader_session.book.chapter_title, sizeof(s_reader_session.book.chapter_title), entry_title);
+    }
+    s_reader_chrome_fp_valid = false;
+    s_reader_footer_pending = s_reader_image_refresh_pending = false;
+    s_reader_footer_strong = s_water_turn_pending = s_reader_turn_pending = false;
+    s_reader_text_frame = s_reader_stable_frame = false;
+    s_reader_tools_toggle = false;
+    s_chapter_scrubber_shown = reader_chapter_scrubber_current_value();
+    reader_queue_jump_landing();
+    invalidate_prep();
+    return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t reader_chapter_scrubber_commit_value(app_ctx_t *ctx, unsigned value) {
+    if (s_view != READING || !s_text || s_reader_panel != READER_PANEL_TOOLS || !s_chapter_scrubber_open)
+        return APP_REDRAW_NONE;
+    if (!s_chapter_scrubber_sliced) {
+        const size_t pages = book_layout_page_count();
+        if (pages <= 1) return APP_REDRAW_NONE;
+        if (value < 1u) value = 1u;
+        if (value > (unsigned)pages) value = (unsigned)pages;
+        const size_t target = reader_chapter_scrubber_find_visible_page((size_t)(value - 1u), pages);
+        if (target == SIZE_MAX || target == s_reader_session.position.page) return APP_REDRAW_NONE;
+        if (!toc_progress_select_local(target)) return APP_REDRAW_NONE;
+        return reader_chapter_scrubber_commit_finish(ctx);
+    }
+    if (value > 100u) value = 100u;
+    const size_t ch = s_reader_session.position.chapter;
+    const uint32_t ch_start = book_chapter_byte_offset(ch);
+    const uint32_t ch_end = chapter_end();
+    if (ch_end <= ch_start) return APP_REDRAW_NONE;
+    const uint32_t ch_len = ch_end - ch_start;
+    const uint32_t target_byte = ch_start + (uint32_t)((uint64_t)ch_len * value / 100u);
+    const bool last = value >= 100u;
+    s_chapter_scrubber_rollback = reader_jump_origin();
+    if (!load_chapter_byte_target(ctx, ch, ch_start, ch_end, target_byte, last)) {
+        (void)reader_restore_jump_origin(ctx, &s_chapter_scrubber_rollback);
+        invalidate_prep();
+        return APP_REDRAW_PAGE;
+    }
+#ifdef ESP_PLATFORM
+    if (s_reader_session.identity) s_jump_offset = SIZE_MAX;
+#endif
+    if (book_layout_page_is_hidden_image(s_reader_session.position.page)) {
+        reader_hidden_status_t st = skip_hidden_image_pages(ctx, last ? -1 : 1);
+        if (st != READER_HIDDEN_VISIBLE || s_reader_session.position.chapter != ch) {
+            (void)reader_restore_jump_origin(ctx, &s_chapter_scrubber_rollback);
+            invalidate_prep();
+            return APP_REDRAW_PAGE;
+        }
+    }
+    return reader_chapter_scrubber_commit_finish(ctx);
+}
+
+static app_redraw_t reader_chapter_scrubber_undo(app_ctx_t *ctx) {
+    if (!reader_chapter_scrubber_can_undo()) return APP_REDRAW_NONE;
+    if (!s_chapter_scrubber_sliced)
+        return reader_chapter_scrubber_commit_value(ctx, (unsigned)(s_chapter_scrubber_origin_page + 1));
+    if (!reader_restore_jump_origin(ctx, &s_chapter_scrubber_origin_jump)) return APP_REDRAW_NONE;
+    return reader_chapter_scrubber_commit_finish(ctx);
+}
+
+static app_redraw_t reader_chapter_scrubber_step(app_ctx_t *ctx, int delta) {
+    if (!s_chapter_scrubber_open || !delta) return APP_REDRAW_NONE;
+    const unsigned cur = reader_chapter_scrubber_current_value();
+    const unsigned min_v = s_chapter_scrubber_sliced ? 0u : 1u;
+    const unsigned max_v = reader_chapter_scrubber_total();
+    unsigned next = cur;
+    if (delta < 0) next = cur > min_v ? cur - 1u : min_v;
+    else next = cur < max_v ? cur + 1u : max_v;
+    if (next == cur) return APP_REDRAW_NONE;
+    return reader_chapter_scrubber_commit_value(ctx, next);
 }
 static void reader_open_replace(void) {
     save_progress();
@@ -5447,6 +5717,7 @@ static bool reader_turn_chrome(app_ctx_t *ctx) {
     if (s_reader_panel == READER_PANEL_TYPOGRAPHY_PRESETS) reader_presets_reset_state(false);
     s_reader_panel = READER_PANEL_NONE;
     s_reader_slider = -1;
+    reader_chapter_scrubber_reset();
     if (changed) { invalidate_prep(); s_reader_text_frame = false; }
     return changed;
 }
@@ -5648,6 +5919,7 @@ static void reader_set_orientation_locked(display_orientation_t next) {
 // 页面交还绘制资源，控制器验证目标页并决定提交或回滚。/ The page returns draw resources; the controller verifies, commits, or restores the anchor page.
 static bool reader_orientation_apply_opts(display_orientation_t next, bool save_after) {
     const display_orientation_t previous = display_orientation_get();
+    if (previous != next) reader_chapter_scrubber_reset();
     if (previous == next) return false;
     const size_t offset = s_text ? reader_page_offset(s_reader_session.position.page) : 0;
     dictionary_cancel();
@@ -5778,6 +6050,7 @@ static app_redraw_t reader_jump_chapter(app_ctx_t *ctx, int dir) {
 #endif
     ctx->user_activity = true;
     s_stats_activity_ms = ctx->now_ms;
+    reader_chapter_scrubber_reset();
     reader_stage_jump_position();
     const reader_jump_origin_t origin = reader_jump_origin();
     const char *anchor = target_nav != SIZE_MAX ? book_navigation_anchor(target_nav) : NULL;
@@ -6239,6 +6512,10 @@ static bool book_gesture_capture_drag(const app_ctx_t *ctx, int x, int y) {
         bool first = false;
         if (dictionary_handle(g, gcount, x, y, &first)) return true;
     }
+    if (s_view == READING && s_text && !s_open_error[0] && !s_clear_confirm && !s_dictionary_selection.active &&
+        s_reader_panel == READER_PANEL_TOOLS && s_chapter_scrubber_open &&
+        reader_controls_chapter_scrubber_hit(reader_chapter_scrubber_rect(), x, y) == READER_SCRUBBER_HIT_TRACK)
+        return true;
     return reader_slider_capture(ctx, x, y) ||
         (s_view == TOC && s_toc_jump_open &&
          book_toc_jump_hit((uint16_t)x, (uint16_t)y) == BOOK_TOC_JUMP_TRACK);
@@ -6390,6 +6667,161 @@ static app_redraw_t reader_slider_gesture(app_ctx_t *ctx, const ui_gesture_event
         : reader_slider_feedback(ctx, slider, false);
 }
 
+static EpdRect reader_chapter_scrubber_refresh_rect(void) {
+    EpdRect r = reader_chapter_scrubber_rect();
+    r.width += 2;
+    r.height += 4;
+    if (r.x < 0) { r.width += r.x; r.x = 0; }
+    if (r.y < 0) { r.height += r.y; r.y = 0; }
+    if (r.x + r.width > READER_WIDTH) r.width = READER_WIDTH - r.x;
+    if (r.y + r.height > READER_HEIGHT) r.height = READER_HEIGHT - r.y;
+    return r;
+}
+
+static app_redraw_t reader_chapter_scrubber_feedback(app_ctx_t *ctx, bool settle) {
+    if (!ctx || !ctx->fb || s_view != READING || s_reader_panel != READER_PANEL_TOOLS || !s_chapter_scrubber_open)
+        return APP_REDRAW_NONE;
+    lock_draw();
+    ui_text_set_system_scale(true);
+    draw_reader_chapter_scrubber(ctx->fb);
+    ui_text_set_system_scale(false);
+    unlock_draw();
+    s_area = reader_chapter_scrubber_refresh_rect();
+    s_mode = settle ? MODE_GL16 : MODE_DU;
+    s_chapter_scrubber_feedback_pending = true;
+    s_chapter_scrubber_feedback_settle = settle;
+    return APP_REDRAW_AREA;
+}
+
+static bool reader_chapter_scrubber_present(app_ctx_t *ctx, app_redraw_t redraw) {
+    const bool pending = s_chapter_scrubber_feedback_pending;
+    const bool settle = s_chapter_scrubber_feedback_settle;
+    s_chapter_scrubber_feedback_pending = false;
+    s_chapter_scrubber_feedback_settle = false;
+    if (!pending || redraw != APP_REDRAW_AREA) return false;
+    guard_draw_result(ctx->hl, display_refresh_area(ctx->hl,
+        settle ? DISPLAY_REFRESH_SETTLE : DISPLAY_REFRESH_CAPSULE, s_area, DISPLAY_REFRESH_DEFAULT));
+    return true;
+}
+
+static app_redraw_t reader_chapter_scrubber_tick(app_ctx_t *ctx) {
+    if (!s_chapter_scrubber_dragging || ctx->now_ms < s_chapter_scrubber_next_preview_ms ||
+        !ctx->touch || !ctx->touch->touched || ctx->touch->count != 1)
+        return APP_REDRAW_NONE;
+    if (s_chapter_scrubber_preview == s_chapter_scrubber_shown) return APP_REDRAW_NONE;
+    const app_redraw_t redraw = reader_chapter_scrubber_feedback(ctx, false);
+    if (redraw == APP_REDRAW_AREA) {
+        s_chapter_scrubber_shown = s_chapter_scrubber_preview;
+        s_chapter_scrubber_preview_painted = true;
+        s_chapter_scrubber_next_preview_ms = ctx->now_ms + READER_SLIDER_PREVIEW_MS;
+    }
+    return redraw;
+}
+
+enum { TOC_JUMP_REFRESH_CAPSULE = 0, TOC_JUMP_REFRESH_DIFF = 1, TOC_JUMP_REFRESH_SETTLE = 2 };
+
+static app_redraw_t toc_jump_feedback(app_ctx_t *ctx, uint8_t mode) {
+    if (!ctx || !ctx->fb || s_view != TOC || !s_toc_jump_open) return APP_REDRAW_NONE;
+    lock_draw();
+    book_toc_render_jump(ctx->fb, s_toc_jump_mode, book_navigation_count(), s_toc_jump_percent,
+                         s_toc_jump_label, s_toc_jump_title);
+    unlock_draw();
+    // 只刷新弹窗内数值、滑杆与目标预览带；松手定稿走全像素 SETTLE，确保即便末帧像素与 DU 预览相同也能彻底清残影。
+    // Refresh only the modal's dynamic value/slider/preview band; release uses full-coverage SETTLE so DU ghosts clear even when final pixels match the last preview frame.
+    s_area = (EpdRect){64, 480, 556, 326};
+    s_mode = mode == TOC_JUMP_REFRESH_CAPSULE ? MODE_DU : MODE_GL16;
+    s_toc_jump_preview_pending = true;
+    s_toc_jump_preview_mode = mode;
+    return APP_REDRAW_AREA;
+}
+
+static bool toc_jump_present(app_ctx_t *ctx, app_redraw_t redraw) {
+    const bool pending = s_toc_jump_preview_pending;
+    const uint8_t mode = s_toc_jump_preview_mode;
+    s_toc_jump_preview_pending = false;
+    if (!pending || redraw != APP_REDRAW_AREA || s_view != TOC || s_presented_view != TOC || ctx->request_app)
+        return false;
+    const display_refresh_intent_t intent =
+        mode == TOC_JUMP_REFRESH_CAPSULE ? DISPLAY_REFRESH_CAPSULE :
+        mode == TOC_JUMP_REFRESH_SETTLE ? DISPLAY_REFRESH_SETTLE : DISPLAY_REFRESH_MAIN_SCROLL;
+    guard_draw_result(ctx->hl, display_refresh_area(ctx->hl, intent, s_area, DISPLAY_REFRESH_DEFAULT));
+    return true;
+}
+
+static app_redraw_t toc_jump_tick(app_ctx_t *ctx) {
+    if (s_view != TOC || !s_toc_jump_open || !s_toc_jump_drag ||
+        ctx->now_ms < s_toc_jump_next_preview_ms ||
+        !ctx->touch || !ctx->touch->touched || ctx->touch->count != 1)
+        return APP_REDRAW_NONE;
+    if (s_toc_jump_percent == s_toc_jump_shown) return APP_REDRAW_NONE;
+    toc_jump_update_preview();
+    const app_redraw_t redraw = toc_jump_feedback(ctx, TOC_JUMP_REFRESH_CAPSULE);
+    if (redraw == APP_REDRAW_AREA) {
+        s_toc_jump_shown = s_toc_jump_percent;
+        s_toc_jump_preview_painted = true;
+        s_toc_jump_next_preview_ms = ctx->now_ms + READER_SLIDER_PREVIEW_MS;
+    }
+    return redraw;
+}
+
+static app_redraw_t reader_chapter_scrubber_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev, bool *handled) {
+    *handled = false;
+    const bool visible = s_view == READING && s_text && !s_open_error[0] && !s_clear_confirm &&
+        !s_dictionary_selection.active && s_reader_panel == READER_PANEL_TOOLS && s_chapter_scrubber_open;
+    if (ev->type == UI_GESTURE_PRESS) {
+        if (!visible ||
+            reader_controls_chapter_scrubber_hit(reader_chapter_scrubber_rect(), ev->x0, ev->y0) != READER_SCRUBBER_HIT_TRACK)
+            return APP_REDRAW_NONE;
+        const unsigned total = reader_chapter_scrubber_total();
+        s_chapter_scrubber_dragging = true;
+        s_chapter_scrubber_preview_painted = false;
+        s_chapter_scrubber_shown = reader_chapter_scrubber_current_value();
+        s_chapter_scrubber_preview = reader_controls_chapter_scrubber_value_at(
+            reader_chapter_scrubber_rect(), ev->x0, s_chapter_scrubber_sliced, total);
+        s_chapter_scrubber_next_preview_ms = 0;
+        *handled = true;
+        return APP_REDRAW_NONE;
+    }
+    if (!s_chapter_scrubber_dragging) return APP_REDRAW_NONE;
+    *handled = true;
+    if (!visible) {
+        s_chapter_scrubber_dragging = false;
+        s_chapter_scrubber_preview_painted = false;
+        return APP_REDRAW_NONE;
+    }
+    const unsigned total = reader_chapter_scrubber_total();
+    if (ev->type == UI_GESTURE_MOVE) {
+        s_chapter_scrubber_preview = reader_controls_chapter_scrubber_value_at(
+            reader_chapter_scrubber_rect(), ev->x, s_chapter_scrubber_sliced, total);
+        return APP_REDRAW_NONE;
+    }
+    if (ev->type == UI_GESTURE_RELEASE) {
+        const unsigned target = reader_controls_chapter_scrubber_value_at(
+            reader_chapter_scrubber_rect(), ev->x, s_chapter_scrubber_sliced, total);
+        const unsigned current = reader_chapter_scrubber_current_value();
+        const bool painted_preview = s_chapter_scrubber_preview_painted || s_chapter_scrubber_shown != current;
+        s_chapter_scrubber_dragging = false;
+        s_chapter_scrubber_preview_painted = false;
+        s_chapter_scrubber_preview = target;
+        if (target != current) {
+            const app_redraw_t redraw = reader_chapter_scrubber_commit_value(ctx, target);
+            if (redraw != APP_REDRAW_NONE) return redraw;
+        }
+        s_chapter_scrubber_shown = current;
+        return painted_preview ? reader_chapter_scrubber_feedback(ctx, true) : APP_REDRAW_NONE;
+    }
+    if (ev->type == UI_GESTURE_CANCEL) {
+        const unsigned current = reader_chapter_scrubber_current_value();
+        const bool painted_preview = s_chapter_scrubber_preview_painted || s_chapter_scrubber_shown != current;
+        s_chapter_scrubber_dragging = false;
+        s_chapter_scrubber_preview_painted = false;
+        s_chapter_scrubber_preview = current;
+        s_chapter_scrubber_shown = current;
+        return painted_preview ? reader_chapter_scrubber_feedback(ctx, true) : APP_REDRAW_NONE;
+    }
+    return APP_REDRAW_NONE;
+}
+
 static app_redraw_t reader_notice_tick(app_ctx_t *ctx) {
     if (!s_reader_notice[0] || ctx->now_ms < s_reader_notice_until) return APP_REDRAW_NONE;
     s_reader_notice[0] = 0;
@@ -6408,6 +6840,7 @@ static app_redraw_t reader_toggle_touch(app_ctx_t *ctx) {
         s_reader_panel = READER_PANEL_NONE;
         s_landscape_notice_open = s_landscape_notice_mute = false;
         s_reader_slider = -1;
+        reader_chapter_scrubber_reset();
         s_pressed_control = -1;
         copy_text(s_reader_notice, sizeof(s_reader_notice), on ? "触摸已关闭\n底部三键与实体键仍可用\n按触摸开关快捷键恢复" : "触摸已开启\n可以触摸翻页和操作");
     }
@@ -6709,11 +7142,23 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         return APP_REDRAW_PAGE;
     }
     if (s_reader_panel == READER_PANEL_TOOLS) {
-        for (int i = 0; i < 2; ++i) if (ui_rect_hit(reader_chapter_jump_rect(i), x, y))
-            return reader_jump_chapter(ctx, i ? 1 : -1);
-        if (ui_rect_hit(reader_chapter_bar_rect(), x, y)) return APP_REDRAW_NONE;
+        if (s_chapter_scrubber_open) {
+            const reader_controls_scrubber_hit_t hit =
+                reader_controls_chapter_scrubber_hit(reader_chapter_scrubber_rect(), x, y);
+            if (hit == READER_SCRUBBER_HIT_BACK) return reader_chapter_scrubber_close_to_bar();
+            if (hit == READER_SCRUBBER_HIT_UNDO) return reader_chapter_scrubber_undo(ctx);
+            if (hit == READER_SCRUBBER_HIT_MINUS) return reader_chapter_scrubber_step(ctx, -1);
+            if (hit == READER_SCRUBBER_HIT_PLUS) return reader_chapter_scrubber_step(ctx, 1);
+            if (hit != READER_SCRUBBER_HIT_NONE) return APP_REDRAW_NONE;
+        } else {
+            for (int i = 0; i < 2; ++i) if (ui_rect_hit(reader_chapter_jump_rect(i), x, y))
+                return reader_jump_chapter(ctx, i ? 1 : -1);
+            if (ui_rect_hit(reader_chapter_bar_rect(), x, y))
+                return reader_chapter_scrubber_available() ? reader_chapter_scrubber_open_now() : APP_REDRAW_NONE;
+        }
         for (int i = 0; i < BOOK_TOOL_COUNT; ++i) if (ui_rect_hit(tool_rect(i), x, y)) {
             invalidate_prep();
+            if (i != 1) reader_chapter_scrubber_reset();
             if (i == 0) {
                 return reader_open_toc(ctx);
             } else if (i == 1) {
@@ -6731,6 +7176,7 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         }
         // 工具之间和左右留白不关闭面板；只有正文点按收起。/ Tool gutters stay inert; body taps dismiss.
         if (y >= READER_BAR_TOP) return APP_REDRAW_NONE;
+        reader_chapter_scrubber_reset();
         s_reader_panel = READER_PANEL_NONE;
         s_reader_tools_toggle = true;
         invalidate_prep();
@@ -7566,8 +8012,9 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
             int choice = book_toc_jump_hit(x, y);
             if (choice == BOOK_TOC_JUMP_TRACK) {
                 s_toc_jump_percent = book_toc_jump_percent(x);
+                s_toc_jump_shown = s_toc_jump_percent;
                 toc_jump_update_preview();
-                return toc_request_partial(book_toc_jump_modal_rect());
+                return toc_jump_feedback(ctx, TOC_JUMP_REFRESH_SETTLE);
             }
             if (choice == BOOK_TOC_JUMP_DEC || choice == BOOK_TOC_JUMP_INC) {
                 int next = s_toc_jump_percent + (choice == BOOK_TOC_JUMP_DEC ? -1 : 1);
@@ -7575,8 +8022,9 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
                 if (next > 100) next = 100;
                 if (next == s_toc_jump_percent) return APP_REDRAW_NONE;
                 s_toc_jump_percent = next;
+                s_toc_jump_shown = next;
                 toc_jump_update_preview();
-                return toc_request_partial(book_toc_jump_modal_rect());
+                return toc_jump_feedback(ctx, TOC_JUMP_REFRESH_DIFF);
             }
             if (choice == BOOK_TOC_JUMP_CONFIRM) {
                 s_toc_jump_open = s_toc_jump_drag = false;
@@ -7821,6 +8269,7 @@ static void on_enter(app_ctx_t* ctx) {
     s_shelf_selecting=false;
     shelf_initials_close();
     reader_indent_hold_cancel();
+    reader_chapter_scrubber_reset();
     s_shelf_key_mode=s_shelf_key_paint_pending=false;s_shelf_key_delta=s_shelf_key_pressed=0;
     shelf_category_init();
     book_shelf_categories_menu_close(&s_shelf_categories);
@@ -7947,6 +8396,7 @@ static void book_on_exit(app_ctx_t* ctx) {
     shelf_initials_close();
     track_ticket_stats(ctx);
     reader_indent_hold_cancel();
+    reader_chapter_scrubber_reset();
     // 离页恢复加速度计静默；门槛与静默窗口一并复位，下次进书重新起步。
     // Silence the accelerometer on exit; reset the gate and touch window so the next session starts clean.
     reader_motion_exit(ctx->acc);
@@ -7991,6 +8441,7 @@ static void book_on_media_lost(app_ctx_t* ctx) {
     s_shelf_selecting=false;
     shelf_initials_close();
     reader_indent_hold_cancel();
+    reader_chapter_scrubber_reset();
     s_shelf_key_mode=s_shelf_key_paint_pending=false;s_shelf_key_delta=s_shelf_key_pressed=0;
     shelf_category_remember(ctx);
     book_shelf_categories_menu_close(&s_shelf_categories);
@@ -8068,9 +8519,11 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
                 *rect = tool_rect(i);
                 if (ui_rect_hit(*rect, x, y)) return 200 + i;
             }
-            for (int i = 0; i < 2; ++i) {
-                *rect = reader_chapter_jump_rect(i);
-                if (reader_chapter_jump_available(i) && ui_rect_hit(*rect, x, y)) return 210 + i;
+            if (!s_chapter_scrubber_open) {
+                for (int i = 0; i < 2; ++i) {
+                    *rect = reader_chapter_jump_rect(i);
+                    if (reader_chapter_jump_available(i) && ui_rect_hit(*rect, x, y)) return 210 + i;
+                }
             }
         }
         return -1;
@@ -8487,6 +8940,16 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
             return redraw;
         }
     }
+    if (s_chapter_scrubber_dragging || ev->type == UI_GESTURE_PRESS) {
+        bool handled;
+        const app_redraw_t redraw = reader_chapter_scrubber_gesture(ctx, ev, &handled);
+        if (handled) {
+            if (ev->type == UI_GESTURE_PRESS) cancel_auto_resume();
+            else s_stats_activity_ms = ctx->now_ms;
+            reader_motion_touch(ctx->now_ms);
+            return redraw;
+        }
+    }
     if (s_open_error[0]) return open_error_gesture(ev);
     if (s_view == READING && s_landscape_notice_open) return reader_landscape_notice_gesture(ctx, ev);
     if (ev->type == UI_GESTURE_PRESS || ev->type == UI_GESTURE_TAP) cancel_auto_resume();
@@ -8595,23 +9058,30 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
             if (ev->type == UI_GESTURE_PRESS &&
                 book_toc_jump_hit(ev->x0, ev->y0) == BOOK_TOC_JUMP_TRACK) {
                 s_toc_jump_drag = true;
+                s_toc_jump_preview_painted = false;
+                s_toc_jump_shown = s_toc_jump_percent;
                 s_toc_jump_percent = book_toc_jump_percent(ev->x0);
-                toc_jump_update_preview();
-                return toc_request_partial(book_toc_jump_modal_rect());
+                s_toc_jump_next_preview_ms = 0;
+                return APP_REDRAW_NONE;
             }
             if (s_toc_jump_drag && ev->type == UI_GESTURE_MOVE) {
-                int next = book_toc_jump_percent(ev->x);
-                if (next == s_toc_jump_percent) return APP_REDRAW_NONE;
-                s_toc_jump_percent = next;
-                toc_jump_update_preview();
-                return toc_request_partial(book_toc_jump_modal_rect());
+                s_toc_jump_percent = book_toc_jump_percent(ev->x);
+                return APP_REDRAW_NONE;
             }
             if (s_toc_jump_drag && ev->type != UI_GESTURE_PRESS) {
+                const bool painted = s_toc_jump_preview_painted;
                 s_toc_jump_drag = false;
-                if (ev->type == UI_GESTURE_CANCEL) return APP_REDRAW_NONE;
+                s_toc_jump_preview_painted = false;
+                if (ev->type == UI_GESTURE_CANCEL) {
+                    if (!painted && s_toc_jump_shown == s_toc_jump_percent) return APP_REDRAW_NONE;
+                    s_toc_jump_percent = s_toc_jump_shown;
+                    toc_jump_update_preview();
+                    return toc_jump_feedback(ctx, TOC_JUMP_REFRESH_SETTLE);
+                }
                 s_toc_jump_percent = book_toc_jump_percent(ev->x);
+                s_toc_jump_shown = s_toc_jump_percent;
                 toc_jump_update_preview();
-                return toc_request_partial(book_toc_jump_modal_rect());
+                return toc_jump_feedback(ctx, TOC_JUMP_REFRESH_SETTLE);
             }
             if (ev->type == UI_GESTURE_TAP) return action_at(ctx, ev->x0, ev->y0);
             return APP_REDRAW_NONE;
@@ -8718,7 +9188,7 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
     }
     if (!s_clear_confirm && !s_scan_pending) {
         if (s_view == READING && (!s_toolbar || (s_reader_panel == READER_PANEL_TOOLS && ev->y0 < READER_BAR_TOP &&
-                !ui_rect_hit(reader_chapter_bar_rect(), ev->x0, ev->y0)))) {
+                !ui_rect_hit(reader_chapter_float_rect(), ev->x0, ev->y0)))) {
             const app_reader_tap_mode_t tap_mode = app_settings_reader_tap_mode();
             const int swipe_y = (tap_mode == APP_READER_TAP_GRID || tap_mode == APP_READER_TAP_SWIPE)
                 ? book_reader_grid_tap_y_in_area(body_rect(), reader_area(), ev->y0) : ev->y0;
@@ -8752,6 +9222,7 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
 static void toggle_reader_tools_panel(void) {
     const bool pure = s_reader_panel == READER_PANEL_NONE || s_reader_panel == READER_PANEL_TOOLS;
     if (s_reader_panel == READER_PANEL_BACKGROUND) ui_reader_bg_sheet_close();
+    reader_chapter_scrubber_reset();
     s_reader_panel = s_reader_panel == READER_PANEL_TOOLS ? READER_PANEL_NONE : READER_PANEL_TOOLS;
     if (pure) s_reader_tools_toggle = true;
 }
@@ -8840,8 +9311,9 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
             s_toc_jump_percent += key == UI_KEY_1 ? -5 : 5;
             if (s_toc_jump_percent < 0) s_toc_jump_percent = 0;
             if (s_toc_jump_percent > 100) s_toc_jump_percent = 100;
+            s_toc_jump_shown = s_toc_jump_percent;
             toc_jump_update_preview();
-            return toc_request_partial(book_toc_jump_modal_rect());
+            return toc_jump_feedback(ctx, TOC_JUMP_REFRESH_DIFF);
         }
         return APP_REDRAW_NONE;
     }
@@ -9148,6 +9620,8 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
     if (s_view == OPENING) return ctx->touch && ctx->touch->touched ? APP_REDRAW_NONE : reader_open_tick(ctx);
     // 回放结束后才画一次最新档位；按住期间不插入后台整页重画。/ Paint only the latest post-replay value; defer incidental page redraws while held.
     if (s_reader_slider >= 0) return reader_slider_tick(ctx);
+    if (s_chapter_scrubber_dragging) return reader_chapter_scrubber_tick(ctx);
+    if (s_view == TOC && s_toc_jump_open && s_toc_jump_drag) return toc_jump_tick(ctx);
     // 书架空闲时小批搬迁，无需插卡；遇卷满/损坏退避，不阻塞启动或在 render 中写入。
     // Drain small batches while the shelf is idle, even without a card; back off on failure and never migrate in render.
     static int64_t migrate_after;
@@ -9296,6 +9770,7 @@ static void before_lock(app_ctx_t* ctx) {
     reader_auto_turn_stop();
     if (s_view == OPENING) return;
     dictionary_cancel();
+    reader_chapter_scrubber_reset();
     if (s_reader_panel == READER_PANEL_BACKGROUND) {
         ui_reader_bg_sheet_close();
         s_reader_panel = READER_PANEL_NONE;
@@ -9368,7 +9843,7 @@ static app_horizontal_zone_t book_horizontal_zone(app_ctx_t *ctx, int x, int y) 
         ((s_view == SHELF || s_view == BULK) && s_initials_open && y >= UI_SHELF_INITIALS_TOP) ||
         (s_view == TOC && toc_tabs_locked()) ||
         (s_view == READING && s_landscape_notice_open) ||
-        (s_view == READING && s_reader_panel == READER_PANEL_TOOLS && ui_rect_hit(reader_chapter_bar_rect(), x, y)) ||
+        (s_view == READING && s_reader_panel == READER_PANEL_TOOLS && ui_rect_hit(reader_chapter_float_rect(), x, y)) ||
         (s_view == SHELF && book_shelf_categories_menu_is_open(&s_shelf_categories))) return APP_HORIZONTAL_BLOCK;
     if (s_view == TOC) return APP_HORIZONTAL_TABS;
     if (s_view == SHELF) {
@@ -9421,7 +9896,12 @@ static app_back_result_t book_edge_back(app_ctx_t *ctx) {
     s_reader_slider = -1;
     switch (s_reader_panel) {
         case READER_PANEL_NONE: ui_nav_request(ctx, 0); return (app_back_result_t){APP_REDRAW_NONE, true};
-        case READER_PANEL_TOOLS: toggle_reader_tools_panel(); break;
+        case READER_PANEL_TOOLS:
+            if (s_chapter_scrubber_open) {
+                reader_chapter_scrubber_reset();
+                s_reader_tools_toggle = true;
+            } else toggle_reader_tools_panel();
+            break;
         case READER_PANEL_NOTE:
 #ifdef ESP_PLATFORM
             reader_close_rich_note();

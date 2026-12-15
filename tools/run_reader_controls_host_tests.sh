@@ -12,6 +12,7 @@ python3 tools/reader_controls_host_test.py
 python3 tools/key_settings_order_host_test.py
 python3 tools/reader_title_style_scroll_host_test.py
 python3 tools/reader_toolbar_host_test.py
+python3 tools/reader_chapter_scrubber_host_test.py
 python3 tools/reader_touch_lock_host_test.py
 python3 tools/reading_settings_host_test.py
 python3 tools/reader_chrome_host_test.py

@@ -59,9 +59,13 @@ static int screen_width=684;
 #define READER_WIDTH screen_width
 #define READER_BAR_TOP 1096
 #define READER_CHAPTER_BAR_HEIGHT 84
+#define READER_CHAPTER_SCRUBBER_HEIGHT 152
 #define READER_CHAPTER_BAR_GAP 18
 #define READER_CHAPTER_BAR_SHADOW 4
 #define READER_CHAPTER_BAR_TOP (READER_BAR_TOP - READER_CHAPTER_BAR_GAP - READER_CHAPTER_BAR_HEIGHT)
+#define READER_CHAPTER_SCRUBBER_TOP (READER_BAR_TOP - READER_CHAPTER_BAR_GAP - READER_CHAPTER_SCRUBBER_HEIGHT)
+static bool s_chapter_scrubber_open,s_chapter_scrubber_dragging,s_chapter_scrubber_preview_painted,s_chapter_scrubber_feedback_pending,s_chapter_scrubber_feedback_settle;
+static int64_t s_chapter_scrubber_next_preview_ms;
 static EpdRect body_rect(void){return current_body;}
 
 static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
@@ -151,7 +155,7 @@ void ui_reader_tap_picker_draw(uint8_t *fb,unsigned slot,const char *const choic
 # 编入真实的输入与绘制实现；只替换画笔及设置后端。/ Compile the real input and paint logic, stubbing only canvas and settings.
 unit += "\nstatic struct {" + CONTROLS.read_text().split("/* ---- 按键动作选择",1)[0].split("static struct {",1)[1] + "\n"
 unit += function('reader_sheet_back_rect',BOOK)+'\n'
-for name in ('app_book_reader_body_visible','share_top_edge_tap','reader_footer_height','reader_area','reader_chapter_bar_rect','reader_grid_tap_area','reader_tap_grid_action','reader_turn_settings_action','toggle_reader_tools_panel','reader_key_action','reader_grid_dispatch','reader_swipe_vector_dir','reader_swipe_turn_for_dir'):
+for name in ('app_book_reader_body_visible','share_top_edge_tap','reader_footer_height','reader_area','reader_chapter_bar_rect','reader_chapter_scrubber_rect','reader_chapter_float_rect','reader_chapter_scrubber_reset','reader_grid_tap_area','reader_tap_grid_action','reader_turn_settings_action','toggle_reader_tools_panel','reader_key_action','reader_grid_dispatch','reader_swipe_vector_dir','reader_swipe_turn_for_dir'):
     unit += function(name,BOOK)+'\n'
 unit += r'''
 static app_redraw_t reader_panel_action(app_ctx_t *ctx,uint16_t x,uint16_t y){

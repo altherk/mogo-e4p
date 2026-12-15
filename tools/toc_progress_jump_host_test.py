@@ -66,6 +66,16 @@ static reader_panel_t s_reader_panel = READER_PANEL_NONE;
 static book_kind_t mock_kind = BOOK_KIND_EPUB;
 static bool s_toc_jump_open;
 static int s_toc_jump_percent;
+static char s_open_error[16];
+static bool s_clear_confirm, s_chapter_scrubber_open;
+typedef struct { int x, y, width, height; } EpdRect;
+enum { READER_SCRUBBER_HIT_NONE = 0, READER_SCRUBBER_HIT_TRACK = 5 };
+static EpdRect reader_chapter_scrubber_rect(void) { return (EpdRect){36, 926, 612, 152}; }
+static int reader_controls_chapter_scrubber_hit(EpdRect bar, int x, int y) {
+    (void)bar; (void)x; (void)y;
+    return READER_SCRUBBER_HIT_NONE;
+}
+static void reader_chapter_scrubber_reset(void) { s_chapter_scrubber_open = false; }
 static book_toc_jump_mode_t s_toc_jump_mode = BOOK_TOC_JUMP_MODE_PROGRESS;
 static char s_toc_jump_label[64], s_toc_jump_title[160], s_message[128];
 static size_t s_selected_toc = SIZE_MAX, s_jump_offset = SIZE_MAX, s_jump_page;
@@ -227,6 +237,9 @@ static int book_toc_jump_hit(uint16_t x, uint16_t y) {
     return mock_toc_hit;
 }
 '''
+unit += function("book_toc_jump_percent", ROOT / "main/apps/book_toc.c") + "\n"
+unit += "#define BOOK_TOC_JUMP_DEC (-11)\n#define BOOK_TOC_JUMP_INC (-12)\n#define BOOK_TOC_JUMP_CANCEL (-13)\n#define BOOK_TOC_JUMP_CONFIRM (-14)\n"
+unit += function("book_toc_jump_hit", ROOT / "main/apps/book_toc.c").replace("int book_toc_jump_hit(", "static int real_book_toc_jump_hit(") + "\n"
 
 from reader_reflow_test_code import jump_origin_code
 unit += jump_origin_code(exact_ui=True)
@@ -401,6 +414,12 @@ int main(void) {
     assert(s_reader_session.position.chapter==1 && s_reader_session.position.page==2);
     assert(save_calls==2 && saved_chapter==1 && s_selected_toc==1 && excerpt_calls==1);
     assert(!strcmp(s_reader_session.book.chapter_title,"选中的章"));
+    // 验证目录进度弹窗轨道扩展命中区与四舍五入百分比映射。/ Verify expanded TOC track hit zone and rounded percent mapping.
+    assert(real_book_toc_jump_hit(56, 560) == BOOK_TOC_JUMP_TRACK);
+    assert(real_book_toc_jump_hit(627, 685) == BOOK_TOC_JUMP_TRACK);
+    assert(real_book_toc_jump_hit(342, 662) == BOOK_TOC_JUMP_TRACK);
+    assert(book_toc_jump_percent(92) == 0 && book_toc_jump_percent(342) == 50 && book_toc_jump_percent(592) == 100);
+    assert(book_toc_jump_percent(95) == 1 && book_toc_jump_percent(590) == 100);
     puts("PASS: TOC progress jump (fast same-chapter, cross-chapter byte target, 0%/100% boundaries, rollback, pure-RAM preview, slider capture, locale sort)");
     return 0;
 }

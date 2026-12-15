@@ -60,6 +60,8 @@ typedef enum { BOOK_TOC_TAB_CHAPTERS = 0, BOOK_TOC_TAB_BOOKMARKS = 1, BOOK_TOC_T
 static book_toc_tab_t s_toc_tab;
 static EpdRect s_area;
 static bool s_toc_partial_pending;
+static bool s_chapter_scrubber_open,s_chapter_scrubber_dragging,s_chapter_scrubber_preview_painted,s_chapter_scrubber_feedback_pending,s_chapter_scrubber_feedback_settle;
+static int64_t s_chapter_scrubber_next_preview_ms;
 static app_redraw_t toc_request_partial(EpdRect area){s_area=area;s_toc_partial_pending=true;return APP_REDRAW_AREA;}
 '''
 unit += function('reader_bookmarks_back', BOOK.with_name('reader_bookmarks_panel.c')) + '\n'
@@ -69,7 +71,7 @@ unit += 'static struct { bool picker; } s_grid;\n'
 unit += function('reader_controls_grid_back', BOOK.with_name('reader_controls_settings.c')) + '\n'
 unit += 'static struct { bool editing, confirm, delete_error; } s_list;\nstatic void annotation_selection_clear(void){}\nstatic void annotation_view_refresh(const void *s){(void)s;}\n'
 unit += function('reader_annotations_list_back', BOOK.with_name('reader_annotations.c')) + '\n'
-for name in ('toc_unwind_local', 'toggle_reader_tools_panel', 'book_edge_back'):
+for name in ('reader_chapter_scrubber_reset', 'toc_unwind_local', 'toggle_reader_tools_panel', 'book_edge_back'):
     unit += function(name, BOOK) + '\n'
 unit += '''
 static app_redraw_t expect_back(app_ctx_t *ctx, bool accepted) {
@@ -82,6 +84,12 @@ int main(void) {
         assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_reader_panel==chain[i] && ctx.target==-1);
     }
     assert(s_reader_tools_toggle && expect_back(&ctx,true)==APP_REDRAW_NONE && ctx.target==0);
+    // 展开的章内进度条边缘返回先折回跳章栏，再次返回才收起工具栏。
+    // Edge Back collapses the expanded chapter scrubber first, then closes the toolbar on the next Back.
+    ctx.target=-1;s_reader_panel=READER_PANEL_TOOLS;s_chapter_scrubber_open=true;s_reader_tools_toggle=false;
+    assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && !s_chapter_scrubber_open && s_reader_panel==READER_PANEL_TOOLS && s_reader_tools_toggle);
+    s_reader_tools_toggle=false;
+    assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_NONE && s_reader_tools_toggle);
     ctx.target=-1;s_landscape_notice_open=true;landscape_confirmed=true;
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && !s_landscape_notice_open && !landscape_confirmed && ctx.target==-1);
     s_reader_panel=READER_PANEL_BOOK_DISPLAY;

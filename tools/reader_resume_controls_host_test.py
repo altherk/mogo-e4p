@@ -52,6 +52,9 @@ static int s_px=48,s_reader_panel=READER_PANEL_NONE,s_reader_slider=-1,s_view=RE
 static bool s_clear_confirm,s_landscape_notice_open,s_reader_text_frame,s_reader_turn_pending;
 static bool s_reader_stable_frame,s_reader_footer_strong,s_excerpt_forward;
 static bool s_reader_turn_backward,s_water_turn_pending,s_reader_cleanup,draw_locked,load_failed;
+static bool s_chapter_scrubber_open,s_chapter_scrubber_dragging,s_chapter_scrubber_preview_painted,s_chapter_scrubber_feedback_pending;
+static int64_t s_chapter_scrubber_next_preview_ms;
+static void reader_chapter_scrubber_reset(void){s_chapter_scrubber_open=s_chapter_scrubber_dragging=s_chapter_scrubber_preview_painted=s_chapter_scrubber_feedback_pending=false;s_chapter_scrubber_next_preview_ms=0;}
 static int s_water_turn_dir;
 static unsigned percent(size_t page){return (unsigned)page;}
 static void reader_presets_reset_state(bool clear_cache){assert(!clear_cache);}

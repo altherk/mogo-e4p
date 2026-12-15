@@ -112,9 +112,13 @@ layout += r'''
 #define READER_HEIGHT (display_orientation_get()%2?684:1216)
 #define READER_BAR_TOP (READER_HEIGHT-UI_BAR_MARGIN-UI_BAR_H)
 #define READER_CHAPTER_BAR_HEIGHT 84
+#define READER_CHAPTER_SCRUBBER_HEIGHT 152
 #define READER_CHAPTER_BAR_GAP 18
 #define READER_CHAPTER_BAR_SHADOW 4
 #define READER_CHAPTER_BAR_TOP (READER_BAR_TOP-READER_CHAPTER_BAR_GAP-READER_CHAPTER_BAR_HEIGHT)
+#define READER_CHAPTER_SCRUBBER_TOP (READER_BAR_TOP-READER_CHAPTER_BAR_GAP-READER_CHAPTER_SCRUBBER_HEIGHT)
+static bool s_chapter_scrubber_open,s_chapter_scrubber_presented,s_chapter_scrubber_dragging,s_chapter_scrubber_preview_painted,s_chapter_scrubber_feedback_pending,s_chapter_scrubber_feedback_settle;
+static int64_t s_chapter_scrubber_next_preview_ms;
 #define READER_FOOTER_PROGRESS_SPACE 19
 #define READER_EDGE_PROGRESS_SPACE 12
 enum {MARGIN_LEFT,MARGIN_RIGHT,MARGIN_TOP,MARGIN_BOTTOM,MARGIN_COUNT};
@@ -254,7 +258,7 @@ for name in ("plain_document", "reader_controller_progress_frame", "reader_contr
 layout += re.search(r'^static const char s_landscape_turn_notice\[\] = .+;$', BOOK.read_text(), re.M).group(0) + "\n"
 for name in ("reader_night_active", "reader_night_portrait", "reader_night_switch_visible",
              "reader_background_path", "reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect",
-             "reader_status_area", "progress_rect", "reader_tools_area", "reader_page_offset",
+             "reader_status_area", "progress_rect", "reader_tools_area", "reader_chapter_scrubber_reset", "reader_page_offset",
              "free_book", "reader_open_replace", "reader_reflow_build", "reader_set_orientation_locked", "reader_orientation_apply_opts", "reader_orientation_apply",
              "reader_landscape_notice_dismiss", "reader_landscape_notice_gesture",
              "reader_orientation_portrait_opts", "reader_orientation_portrait",

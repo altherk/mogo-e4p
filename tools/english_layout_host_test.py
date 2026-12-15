@@ -65,12 +65,21 @@ static void observe(int x,int y,int px,const char *s,enum EpdFontFlags align){
 #define READER_HEIGHT 1216
 #define READER_BAR_TOP 1096
 #define READER_CHAPTER_BAR_HEIGHT 84
+#define READER_CHAPTER_SCRUBBER_HEIGHT 152
 #define READER_CHAPTER_BAR_GAP 18
 #define READER_CHAPTER_BAR_SHADOW 4
 #define READER_CHAPTER_BAR_TOP (READER_BAR_TOP - READER_CHAPTER_BAR_GAP - READER_CHAPTER_BAR_HEIGHT)
+#define READER_CHAPTER_SCRUBBER_TOP (READER_BAR_TOP - READER_CHAPTER_BAR_GAP - READER_CHAPTER_SCRUBBER_HEIGHT)
 #define READER_TOOL_ICON_PX 40
 static bool marked,s_shelf_selecting,chapter_title_on;
+static bool s_chapter_scrubber_open,s_chapter_scrubber_presented;
 static int s_pressed_control=-1;
+typedef struct {bool active,sliced;unsigned current,total;} reader_controls_chapter_progress_t;
+typedef struct {bool sliced,dragging,can_undo;unsigned value,total,origin;} reader_controls_chapter_scrubber_t;
+static bool reader_chapter_progress_snapshot(reader_controls_chapter_progress_t *out){if(out)*out=(reader_controls_chapter_progress_t){0};return false;}
+static void reader_chapter_scrubber_snapshot(reader_controls_chapter_scrubber_t *out){if(out)*out=(reader_controls_chapter_scrubber_t){0};}
+static void reader_controls_chapter_bar_progress_paint(uint8_t *fb,EpdRect bar,EpdRect prev,EpdRect next,const char *title,bool can_prev,bool can_next,const reader_controls_chapter_progress_t *progress){(void)fb;(void)bar;(void)prev;(void)next;(void)title;(void)can_prev;(void)can_next;(void)progress;}
+static void reader_controls_chapter_scrubber_paint(uint8_t *fb,EpdRect bar,const reader_controls_chapter_scrubber_t *scrubber){(void)fb;(void)bar;(void)scrubber;}
 static bool bookmark_is_current(void){return marked;}
 static bool reader_chapter_jump_available(int index){(void)index;return true;}
 static void reader_chapter_bar_title(char *dst,size_t cap){snprintf(dst,cap,"%s",chapter_title_on?"Chapter 12":"");}
@@ -80,6 +89,7 @@ static void check_line(int cy,bool uniform){group_y=cy;group_px=uniform?-1:0;gro
     for name in ('draw_reader_tool_icon','reader_controls_chapter_bar_title','reader_controls_chapter_bar_paint','reader_controls_toolbar_paint'):
         code += host.function(name, host.CONTROLS) + '\n'
     for name in ('reader_tools_area', 'tool_rect', 'reader_chapter_bar_rect', 'reader_chapter_jump_rect',
+                 'reader_chapter_scrubber_rect', 'draw_reader_chapter_scrubber',
                  'draw_reader_chapter_bar', 'draw_reader_toolbar',
                  'shelf_header_action_rect', 'draw_shelf_header_button'):
         code += host.function(name, BOOK) + '\n'

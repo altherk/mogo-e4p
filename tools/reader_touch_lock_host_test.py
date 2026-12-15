@@ -72,6 +72,7 @@ unit += r'''
 static app_reader_key_action_t up_action=APP_READER_KEY_TOUCH;
 static app_reader_key_action_t app_settings_key_binding(unsigned key,app_key_gesture_t gesture){(void)key;(void)gesture;return up_action;}
 static app_redraw_t on_key(app_ctx_t *ctx,int key){(void)ctx;(void)key;return APP_REDRAW_NONE;}
+static void reader_chapter_scrubber_reset(void){}
 '''
 header = book.with_name('reader_controller_input.h').read_text()
 end = header.index('} reader_key_route_t;') + len('} reader_key_route_t;')
