@@ -13,7 +13,7 @@ import prepare_release_validation as validation
 
 SHARDS = 5
 SMOKE = ('excerpt', 'journal_reader', 'orientation', 'open')
-EXTRA = ('boot_panel_actions_host_test.py', 'lock_pin_host_test.py', 'lock_screen_host_test.py',
+EXTRA = ('boot_settings_tabs_host_test.py', 'lock_pin_host_test.py', 'lock_screen_host_test.py',
          'reader_line_controls_host_test.py', 'test_book_toc.py', 'vertical_punctuation_host_test.py',
          'vertical_number_host_test.py', 'test_platform_submission.py')
 

@@ -3,7 +3,11 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
-## 未发布 / Unreleased
+## v1.3.4 · 2026-12-15
+
+- 新增 OTA 国内备用通道。安装 1.3.4 后，官网连接失败或下载中断时，可从国内镜像获取同一份官方签名清单和升级包。旧版需先通过官网、TF 卡或 USB 升级一次。/ Add a domestic OTA fallback for network failures and interrupted downloads. Install 1.3.4 via the original website, TF card or USB first to enable the signed mirror route.
+
+- 重构首页组件和组件库页面，改为左右滑动或点击页码翻页。「最近阅读」新增「画廊」和「叠层」，可在「外观与样式」中与原有的「书刊」样式自由切换。/ Swipe horizontally or tap page numbers to browse Home widgets and the widget library. In Appearance and Style, switch Recent Reading between the original Magazine layout and the new Gallery and Stacked layouts.
 
 - 重设计「设置」主页及全部设置子页为纯白圆角分组卡片风格：主页改为「连接／显示／个性／系统」四页横向循环切换（一屏完整展示、取消纵向滚动，顶部白底描边选中胶囊减少切页残影），并响应「主页刷新模式」（水波纹模式下左右切页仅对内容带执行跟向水波纹刷新，普通模式走局部 GL16）；统一重绘系统对比度、手势操作、充电档位、移动网络、日期与时间、个人资料、系统字体、主页刷新模式、自动休眠锁屏、待机方式、锁屏密码、触摸震动、快捷栏管理、保存与恢复、系统升级、自动电量校准与日志调试等全部子页，并精简冗余说明文案。/ Redesign Settings and all its subpages in a pure-white rounded grouped-card style: replace vertical scrolling on the root page with four cyclic horizontal tabs (Connectivity, Display, Personal, System) fitting cleanly in one screen with a white dark-outlined active segmented pill to reduce page-entry ghosting, and honor Home Refresh Mode (directional content-band water ripple in Water Ripple mode, local GL16 otherwise); restyle all 17 Settings subpages (contrast, gestures, charging profile, cellular, date & time, profile, system font, home refresh mode, auto sleep/lock, standby mode, lock PIN, haptics, quick bar, backup & restore, system update, battery calibration, and log debug) and trim verbose copy.
 

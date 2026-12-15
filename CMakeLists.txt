@@ -11,7 +11,7 @@ idf_build_set_property(MINIMAL_BUILD ON)
 if(DEFINED ENV{PICO_PROJECT_VER} AND NOT "$ENV{PICO_PROJECT_VER}" STREQUAL "")
     set(PROJECT_VER "$ENV{PICO_PROJECT_VER}")
 else()
-    set(PROJECT_VER "1.3.3")
+    set(PROJECT_VER "1.3.4")
 endif()
 # 正式发布单独使用 Actions Secret，不读取本机 CloudZao 配置。
 # Public releases use the Actions secret and never read local CloudZao configuration.
