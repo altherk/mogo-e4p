@@ -41,7 +41,7 @@ static void check_raster(void) {
     assert(ready());
     stbtt_fontinfo oracle={0};
     assert(stbtt_InitFont(&oracle,raw,0));
-    assert(oracle.numGlyphs==1683 && oracle.numGlyphs==s_font.numGlyphs);
+    assert(oracle.numGlyphs==1689 && oracle.numGlyphs==s_font.numGlyphs);
     const int sizes[]={12,32,72};
     size_t rendered=0;
     const unsigned before_boxes=atomic_load(&test_inflates);
@@ -71,7 +71,7 @@ static void check_raster(void) {
         }
     }
     assert(rendered>4950);
-    puts("PASS: all 1683 glyph boxes and visible UI outline pixels at 12/32/72 px, no box inflates");
+    printf("PASS: all %d glyph boxes and visible UI outline pixels at 12/32/72 px, no box inflates\n", oracle.numGlyphs);
 }
 
 static void check_invalid_block(void) {
@@ -90,7 +90,7 @@ static void check_invalid_block(void) {
     assert(!builtin_font_read(BUILTIN_FONT_UI,0,&byte,SIZE_MAX));
     assert(!builtin_font_read(BUILTIN_FONT_UI,0,NULL,1));
     assert(builtin_font_read(BUILTIN_FONT_UI,(uint32_t)raw_bytes,NULL,0));
-    assert(!builtin_font_box(1683) && !builtin_font_box(-1));
+    assert(!builtin_font_box(s_font.numGlyphs) && !builtin_font_box(-1));
     assert(raw_bytes==builtin_font_size());
 }
 

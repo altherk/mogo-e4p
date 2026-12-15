@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""中文：首页组件改版、130% 封顶系统字号、纵向滚动、方案一双胶囊底栏、多主题背景、bulk_io 守卫及天气选城回归。
-English: Regress redesigned Home components, 130%-capped system font scaling, vertical scroll, Option-1 footer, multi-pack themes, bulk_io guards and weather/city flows.
+"""中文：首页组件改版、130% 封顶系统字号、横向分页、方案一双胶囊底栏、多主题背景、bulk_io 守卫及天气选城回归。
+English: Regress redesigned Home components, 130%-capped system font scaling, horizontal paging, Option-1 footer, multi-pack themes, bulk_io guards and weather/city flows.
 """
 from pathlib import Path
 import subprocess
@@ -35,6 +35,7 @@ typedef struct {bool touched;int count,x,y;} touch_t;
 typedef struct {uint8_t *fb;int64_t now_ms;bool request_return,consumed,released;touch_t *touch;const int *request_app;void *hl;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE} app_redraw_t;
 typedef struct {app_redraw_t redraw; bool accepted;} app_back_result_t;
+typedef enum {APP_HORIZONTAL_DEFAULT,APP_HORIZONTAL_TABS,APP_HORIZONTAL_LOCAL} app_horizontal_zone_t;
 typedef int ui_text_edit_t;
 typedef EpdRect display_rect_t;
 enum EpdFontFlags {EPD_DRAW_ALIGN_LEFT,EPD_DRAW_ALIGN_CENTER,EPD_DRAW_ALIGN_RIGHT};
@@ -99,7 +100,13 @@ static void display_set_bulk_io(bool active) {
 }
 
 void app_home_components_init(bool legacy) { assert(legacy == view.enabled); ++layout_inits; }
-static uint8_t stats_style;
+static uint8_t reading_style, stats_style;
+uint8_t app_home_reading_style(void) { return reading_style; }
+bool app_home_set_reading_style(uint8_t style) {
+    assert(style < APP_HOME_READING_STYLE_COUNT);
+    if (layout_save_ok) reading_style = style;
+    return layout_save_ok;
+}
 uint8_t app_home_stats_style(void) { return stats_style; }
 bool app_home_set_stats_style(uint8_t style) { if (layout_save_ok) stats_style = style; return layout_save_ok; }
 bool app_home_streak_visible(void) { return show_streak; }
@@ -322,6 +329,16 @@ static void ui_fill_rect_fast(EpdRect rect,uint8_t gray,uint8_t *fb){(void)rect;
 static void epd_fill_circle(int x,int y,int radius,int gray,uint8_t *fb){(void)x;(void)y;(void)radius;(void)gray;(void)fb;}
 static void epd_draw_circle(int x,int y,int radius,int gray,uint8_t *fb){(void)x;(void)y;(void)radius;(void)gray;(void)fb;}
 static int ui_text_fixed_width_px(int px,const char *value){return px*(int)strlen(value)/2;}
+static int ui_text_fit_px(int px,int width,int height,const char *value){
+    while(px>0 && (px>height || ui_text_fixed_width_px(px,value)>width)) --px;
+    return px;
+}
+static void ui_text_title_bold_vc(uint8_t *fb,int x,int y,int px,const char *value,const char *sample,enum EpdFontFlags align){
+    (void)sample;ui_text_fixed_vc(fb,x,y,px,value,align,false);
+}
+static void ui_text_title_ink_vc(uint8_t *fb,int x,int y,int px,const char *value,const char *sample,enum EpdFontFlags align,uint8_t ink,uint8_t paper){
+    (void)sample;(void)paper;ui_text_fixed_ink_vc(fb,x,y,px,value,align,ink);
+}
 static bool ui_rect_hit(EpdRect r,uint16_t x,uint16_t y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
 static void ui_text_input_draw(uint8_t *fb,int *edit,EpdRect rect,int px,bool masked,void *suffix){(void)fb;(void)edit;(void)rect;(void)px;(void)masked;(void)suffix;++fields;}
 static void ui_keyboard_draw(uint8_t *fb,int top){(void)fb;assert(top==560);++draws;}
@@ -365,7 +382,7 @@ static void setup_mock_multipack(void) {
         s_tb_packs[0].items[i].installed = (i == 15); // 秋分 installed
     }
 
-    // Pack 1: custom multi-pack "城市建筑" (10 items -> scrollable gallery)
+    // 第 2 个系列的十项分两页显示。/ Custom city pack: ten items across two pages.
     strcpy(s_tb_catalog.packs[1].code, "city_arch");
     strcpy(s_tb_catalog.packs[1].name, "城市建筑");
     strcpy(s_tb_catalog.packs[1].description, "天际线与现代地标剪影");
@@ -404,12 +421,7 @@ static void setup_mock_multipack(void) {
 }
 
 static void tap_doc_rect(app_ctx_t *ctx, EpdRect doc_rect, app_redraw_t expect) {
-    int sy = doc_rect.y + doc_rect.height / 2 - s_scroll;
-    if (sy < COMP_VIEW_TOP + 4 || sy >= UI_NAV_TOP - 4) {
-        s_scroll = doc_rect.y - COMP_VIEW_TOP - 20;
-        clamp_scroll();
-        sy = doc_rect.y + doc_rect.height / 2 - s_scroll;
-    }
+    int sy = doc_rect.y + doc_rect.height / 2;
     assert(sy >= COMP_VIEW_TOP && sy < UI_NAV_TOP);
     ui_gesture_event_t ev = {UI_GESTURE_TAP, doc_rect.x + 16, sy, doc_rect.x + 16, sy};
     assert(gesture(ctx, &ev) == expect);
@@ -454,7 +466,7 @@ int main(void) {
     app_components_open_home(&ctx, APP_HOME_SLOT_BOTTOM);
     assert(ctx.request_app == &app_components);
     enter(&ctx);
-    assert(s_page == COMP_PAGE_HOME && s_editing_slot == APP_HOME_SLOT_BOTTOM && !s_tomorrow && s_scroll == 0);
+    assert(s_page == COMP_PAGE_HOME && s_editing_slot == APP_HOME_SLOT_BOTTOM && !s_tomorrow && s_home_tab == COMP_HOME_TAB_LAYOUT);
     assert(layout_inits == 1 && weather_inits == 1 && prepares == 1);
 
     // Opening directly to city picker
@@ -488,24 +500,18 @@ int main(void) {
         }
     }
 
-    // 5. Redesigned Home Components with 125% scaling & vertical scroll
-    s_page = COMP_PAGE_HOME; s_editing_slot = APP_HOME_SLOT_TOP; s_scroll = 0;
+    // 横滑切换布局与外观，纵滑不翻页。/ Horizontal swipes switch tabs; vertical gestures stay put.
+    s_page = COMP_PAGE_HOME; s_editing_slot = APP_HOME_SLOT_TOP; s_home_tab = COMP_HOME_TAB_LAYOUT;
     slots[0] = APP_HOME_WIDGET_READING; slots[1] = APP_HOME_WIDGET_WEATHER;
-    assert(current_max_scroll() > 0);
     render(&ctx, NULL);
-
-    // Swipe up scrolls down; swipe down scrolls back up; short vertical drag works on lift
+    assert(comp_horizontal_zone(&ctx, 340, 500) == APP_HORIZONTAL_TABS);
+    assert(comp_horizontal_zone(&ctx, 340, UI_NAV_TOP) == APP_HORIZONTAL_DEFAULT);
     ui_gesture_event_t ev = {UI_GESTURE_SWIPE_U, 340, 800, 340, 500};
-    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_scroll > 0);
+    assert(gesture(&ctx, &ev) == APP_REDRAW_NONE && s_home_tab == COMP_HOME_TAB_LAYOUT);
+    ev = (ui_gesture_event_t){UI_GESTURE_SWIPE_L, 540, 500, 140, 500};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_home_tab == COMP_HOME_TAB_APPEARANCE);
     render(&ctx, NULL);
-    ev = (ui_gesture_event_t){UI_GESTURE_SWIPE_D, 340, 500, 340, 800};
-    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_scroll == 0);
-    touch_t released_touch = {.touched = false, .count = 0};
-    ctx.released = true; ctx.touch = &released_touch;
-    ev = (ui_gesture_event_t){UI_GESTURE_CANCEL, 340, 700, 340, 620};
-    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_scroll == 80);
-    ctx.released = false; ctx.touch = NULL;
-    s_scroll = 0;
+    assert(comp_step_tab(&ctx, -1) == APP_REDRAW_PAGE && s_home_tab == COMP_HOME_TAB_LAYOUT);
 
     // Tap bottom mini wireframe slot -> switches editing slot to BOTTOM
     tap_doc_rect(&ctx, mini_slot_rect(APP_HOME_SLOT_BOTTOM), APP_REDRAW_PAGE);
@@ -534,7 +540,13 @@ int main(void) {
     tap_doc_rect(&ctx, widget_card_rect(2), APP_REDRAW_PAGE);
     assert(slots[0] == APP_HOME_WIDGET_WEATHER && !s_notice[0]);
 
-    // Streak toggle row (reachable by scrolling down!)
+    // 三种续读样式循环后回到书刊。/ Cycle through all reading styles back to Editorial.
+    tap_doc_rect(&ctx, home_seg_tab_rect(COMP_HOME_TAB_APPEARANCE), APP_REDRAW_PAGE);
+    assert(s_home_tab == COMP_HOME_TAB_APPEARANCE);
+    for (unsigned i = 1; i <= APP_HOME_READING_STYLE_COUNT; ++i) {
+        tap_doc_rect(&ctx, reading_style_row(), APP_REDRAW_PAGE);
+        assert(reading_style == i % APP_HOME_READING_STYLE_COUNT);
+    }
     tap_doc_rect(&ctx, streak_toggle_row(), APP_REDRAW_PAGE);
     assert(!show_streak && !s_notice[0]);
     layout_save_ok = false;
@@ -544,9 +556,9 @@ int main(void) {
     tap_doc_rect(&ctx, streak_toggle_row(), APP_REDRAW_PAGE);
     assert(show_streak && !s_notice[0]);
 
-    // 6. Two-Tier Multi-Pack Theme Background Overview, Scroll & bulk_io guard
+    // 主题总览、分页与批量读写保护。/ Theme overview, paging and bulk I/O guard.
     tap_doc_rect(&ctx, theme_bg_row(), APP_REDRAW_PAGE);
-    assert(s_page == COMP_PAGE_THEME_LIST && s_scroll == 0);
+    assert(s_page == COMP_PAGE_THEME_LIST && s_theme_list_page == 0);
     tb_preview_draws = 0;
     render(&ctx, NULL);
     assert(tb_preview_draws >= 1);
@@ -567,10 +579,11 @@ int main(void) {
     ++s_tb_status.revision;
     assert(tick(&ctx) == APP_REDRAW_PAGE && !mock_bulk_io);
 
-    // Open solar_terms pack card (index 0) -> scrollable 4x6 grid
+    // 节气分两页，每页十二项。/ The solar pack uses two 4×3 grids.
     tap_doc_rect(&ctx, theme_pack_card_rect(0), APP_REDRAW_PAGE);
-    assert(s_page == COMP_PAGE_THEME_PACK && s_scroll == 0 && theme_pack_is_solar_grid());
-    assert(current_max_scroll() > 0);
+    assert(s_page == COMP_PAGE_THEME_PACK && theme_pack_is_solar_grid());
+    assert(theme_pack_page_count() == 2 && s_pack_view.active_index >= 0);
+    assert(s_theme_pack_page == (unsigned)s_pack_view.active_index / COMP_THEME_SOLAR_PER_PAGE);
     render(&ctx, NULL);
 
     // Tap sync pack button -> deferred to tick() with bulk_io ON; complete -> bulk_io OFF
@@ -582,10 +595,14 @@ int main(void) {
     assert(tick(&ctx) == APP_REDRAW_PAGE && !mock_bulk_io);
 
     // Tap installed term #15 (秋分) -> switches to FIXED mode with qiufen
-    tap_doc_rect(&ctx, theme_bg_term_cell(15), APP_REDRAW_PAGE);
+    if (!s_theme_pack_page) tap_doc_rect(&ctx, pager_next_rect(), APP_REDRAW_PAGE);
+    assert(s_theme_pack_page == 1);
+    tap_doc_rect(&ctx, theme_bg_term_cell(15 - COMP_THEME_SOLAR_PER_PAGE), APP_REDRAW_PAGE);
     assert(s_tb_mode == THEME_BG_MODE_FIXED && !strcmp(s_tb_fixed_key, "qiufen"));
 
     // Tap uninstalled term #0 (立春) -> deferred download of lichun via tick() with bulk_io ON
+    tap_doc_rect(&ctx, pager_prev_rect(), APP_REDRAW_PAGE);
+    assert(s_theme_pack_page == 0);
     tap_doc_rect(&ctx, theme_bg_term_cell(0), APP_REDRAW_PAGE);
     assert(tb_dl_items == 0 && s_pending_job == THEME_PENDING_ITEM);
     assert(tick(&ctx) == APP_REDRAW_NONE && tb_dl_items == 1 && !strcmp(tb_last_dl_key, "lichun") && mock_bulk_io);
@@ -603,22 +620,25 @@ int main(void) {
     tap_doc_rect(&ctx, theme_pack_clear_button(), APP_REDRAW_PAGE);
     assert(!s_theme_clear_confirm && tb_clear_packs == 1);
 
-    // Header back button returns to Theme Overview with scroll reset
+    // 点按返回回到主题总览第一页。/ Return to the first page of the theme overview.
     EpdRect pback = theme_pack_back_rect();
     ev = (ui_gesture_event_t){UI_GESTURE_TAP, pback.x + 20, pback.y + 20, pback.x + 20, pback.y + 20};
-    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_page == COMP_PAGE_THEME_LIST && s_scroll == 0);
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_page == COMP_PAGE_THEME_LIST && s_theme_list_page == 0);
 
-    // Open custom pack card (index 1: city_arch) -> scrollable 2-col gallery
+    // 打开城市系列的双列画廊。/ Open the two-column city gallery.
     tap_doc_rect(&ctx, theme_pack_card_rect(1), APP_REDRAW_PAGE);
-    assert(s_page == COMP_PAGE_THEME_PACK && !theme_pack_is_solar_grid() && s_scroll == 0);
+    assert(s_page == COMP_PAGE_THEME_PACK && !theme_pack_is_solar_grid() && s_theme_pack_page == 0);
     render(&ctx, NULL);
 
     // Tap installed custom item #0 (city_1) -> activates city_arch in FIXED mode
     tap_doc_rect(&ctx, theme_pack_gallery_cell(0), APP_REDRAW_PAGE);
     assert(!strcmp(s_tb_pack, "city_arch") && s_tb_mode == THEME_BG_MODE_FIXED && !strcmp(s_tb_fixed_key, "city_1"));
 
-    // Scroll down to item #9 (city_10) in custom gallery and tap to download -> tick() launches, back() cancels & clears bulk_io
-    tap_doc_rect(&ctx, theme_pack_gallery_cell(9), APP_REDRAW_PAGE);
+    // 第二页下载第十项，返回时取消。/ Start item ten from page two and cancel on back.
+    ev = (ui_gesture_event_t){UI_GESTURE_SWIPE_L, 560, 600, 120, 600};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_theme_pack_page == 1);
+    assert(gesture(&ctx, &ev) == APP_REDRAW_NONE && s_theme_pack_page == 1);
+    tap_doc_rect(&ctx, theme_pack_gallery_cell(9 - COMP_THEME_GALLERY_PER_PAGE), APP_REDRAW_PAGE);
     assert(tick(&ctx) == APP_REDRAW_NONE && !strcmp(tb_last_dl_pack, "city_arch") && !strcmp(tb_last_dl_key, "city_10") && mock_bulk_io);
     render(&ctx, NULL);
     assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_THEME_LIST && !mock_bulk_io);
@@ -632,11 +652,11 @@ int main(void) {
 
     // Render all 4 redesigned pages at 200% system font size (capped at 130%) cleanly
     mock_sys_font_size = 200;
-    s_page = COMP_PAGE_HOME; s_scroll = current_max_scroll(); render(&ctx, NULL);
-    s_page = COMP_PAGE_THEME_LIST; s_scroll = current_max_scroll(); render(&ctx, NULL);
-    s_page = COMP_PAGE_THEME_PACK; s_scroll = current_max_scroll(); render(&ctx, NULL);
-    s_page = COMP_PAGE_WEATHER; s_scroll = 0; render(&ctx, NULL);
-    mock_sys_font_size = 100; s_page = COMP_PAGE_HOME; s_scroll = 0;
+    s_page = COMP_PAGE_HOME; render(&ctx, NULL);
+    s_page = COMP_PAGE_THEME_LIST; render(&ctx, NULL);
+    s_page = COMP_PAGE_THEME_PACK; render(&ctx, NULL);
+    s_page = COMP_PAGE_WEATHER; render(&ctx, NULL);
+    mock_sys_font_size = 100; s_page = COMP_PAGE_HOME;
 
     // 7. Weather Settings & City Picker full regression
     tap_doc_rect(&ctx, weather_settings_row(), APP_REDRAW_PAGE);
@@ -744,7 +764,7 @@ int main(void) {
     leave(&ctx);
     assert(tb_header_syncs == syncs_before_leave + 1 && !mock_bulk_io && bulk_io_ons == bulk_io_offs);
 
-    puts("PASS: 130%-capped scaling, vertical scroll, bulk_io guard, Option-1 dual-capsule footer, multi-pack themes & weather/city flows");
+    puts("PASS: 130%-capped scaling, horizontal paging, bulk_io guard, Option-1 dual-capsule footer, multi-pack themes & weather/city flows");
     return 0;
 }
 '''

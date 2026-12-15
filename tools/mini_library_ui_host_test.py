@@ -29,6 +29,7 @@ int main(int argc,char **argv){
  for(unsigned y=0;y<240;++y)for(unsigned x=0;x<176;++x){gray[y*176+x]=(x/22)*32; if(x%16<8)bits[y*22+x/8]|=1u<<(x&7);}
  unsigned hits[5]={0};
  for(unsigned slot=0;slot<2;++slot)for(unsigned n=0;n<=5;++n)for(unsigned selected=0;selected<(n?n:1);++selected){
+  if(selected==0){printf("mini_library_ui: slot %u, %u books\n",slot,n);fflush(stdout);}
   EpdRect r={0,168+472*(int)slot,684,472};allowed_top=r.y;allowed_bottom=r.y+448;
   home_library_view_t v={books,covers,n,selected,false,false,""};
   for(unsigned i=0;i<5;++i)covers[i]=(home_library_cover_t){0};

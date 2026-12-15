@@ -27,6 +27,7 @@ enum {UI_GESTURE_PRESS,UI_GESTURE_MOVE,UI_GESTURE_TAP,UI_GESTURE_LONG_PRESS,UI_G
 typedef struct {int type,x0,y0,x,y;} ui_gesture_event_t;
 #define ESP_OK 0
 static int s_view=HOME_ROOT;
+uint8_t app_home_reading_style(void){return APP_HOME_READING_STYLE_EDITORIAL;}
 static bool s_press_pending,s_manual_refresh_pending;
 static char s_pending_open_path[288];
 static unsigned s_cover_generation;
@@ -74,7 +75,7 @@ unit += doubles()
 unit += r'''
 static ui_mini_hit_t ui_mini_library_hit(EpdRect r,const home_library_view_t *v,int x,int y){(void)r;(void)v;(void)x;(void)y;return(ui_mini_hit_t){0};}
 '''
-unit+='\n'.join(function(n,home) for n in ['mini_cancel','home_region','continue_card_rect','continue_card_hit_rect','continue_card_pressed','control_feedback_area','home_book_work_running','home_book_work_busy','redraw_widgets','mini_select','open_home_book','request_home_book','hit','control','on_gesture'])
+unit+='\n'.join(function(n,home) for n in ['mini_cancel','home_region','reading_cover_rect','continue_card_rect','continue_card_hit_rect','continue_card_pressed','control_feedback_area','home_book_work_running','home_book_work_busy','redraw_widgets','mini_select','open_home_book','request_home_book','hit','control','on_gesture'])
 settings=(root/'main/settings/settings.h').read_text();a=settings.index('typedef enum {\n    APP_READER_KEY_PREV');b=settings.index('} app_reader_key_action_t;',a)+len('} app_reader_key_action_t;');unit+=settings[a:b]
 unit+=r'''
 enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_BACKGROUND};

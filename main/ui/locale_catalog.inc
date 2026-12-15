@@ -1,3 +1,4 @@
+{"\n例句：","\n例句：","\nExample sentence:"},
 {" · 单文件 ≤ 1 MB"," · 單檔案 ≤ 1 MB"," · Max 1 MB per file"},
 {" · 已保存"," · 已儲存"," · Saved"},
 {" · 缓存"," · 快取"," · Cached"},
@@ -158,7 +159,6 @@
 {"WiFi 未就绪或无线被占用","WiFi 尚未就緒或無線連線使用中","WiFi unavailable or radio in use"},
 {"WiFi 连接失败，请重试","WiFi 連線失敗，請重試","WiFi connection failed, please try again"},
 {"WiFi传输","WiFi傳輸","Wi-Fi"},
-{"\n例句：","\n例句：","\nExample sentence:"},
 {"mogo  /  阅读票根","mogo  /  閱讀票根","mogo / Reading ticket"},
 {"mogo 已关机","mogo 已關機","mogo is off"},
 {"mogo 暂不支持 .ebook，请使用 TXT 或 EPUB。","mogo 暫不支援 .ebook，請使用 TXT 或 EPUB。","mogo does not support .ebook. Use TXT or EPUB instead."},

@@ -20,12 +20,15 @@ def unit(source):
         code += f'#include "{ROOT / "main" / header}"\n'
     code += host.function('ui_text_fixed_ink_vc', ROOT / 'main/ui/ui_kit.c') + '\n'
     code += host.function('ui_image_dither_gray', ROOT / 'main/ui/ui_image_dither.c') + '\n'
+    code += next(line for line in (ROOT / 'main/book/book_excerpt.h').read_text().splitlines()
+                 if line.startswith('#define BOOK_EXCERPT_CAP ')) + '\n'
     code += r'''
 #undef ui_text_fixed_context_aa_vc
 #define HOME_REGION_TOP 168
 #define HOME_REGION_HEIGHT 472
-#define APP_HOME_SLOT_COUNT 2
-#define BOOK_EXCERPT_CAP 128
+#include "settings/home_components.h"
+static uint8_t reading_style;
+uint8_t app_home_reading_style(void){return reading_style;}
 typedef struct {char path[288],title[128],author[128];uint8_t *cover;
     bool cover_fast;uint16_t cover_width,cover_height;bool has_progress;
     struct {unsigned pct;} progress;} home_book_t;
@@ -52,8 +55,11 @@ static void checked_home_text(uint8_t *fb,int x,int y,int px,const char *text,co
 }
 #define ui_text_fixed_context_aa_vc checked_home_text
 '''
+    code += host.function('ui_text_title_ink_vc', native.KIT) + '\n'
     names = ('home_region', 'reading_cover_rect', 'continue_card_pressed', 'fit', 'label', 'label_on',
-             'home_frame', 'featured', 'draw_cover', 'title_lines', 'render_reading')
+             'home_frame', 'featured', 'draw_cover_mode', 'draw_cover', 'title_lines',
+             'reading_closing_punct', 'reading_wrap_text_widths', 'reading_draw_solid_cta',
+             'render_reading_gallery', 'render_reading_layered', 'render_reading')
     for name in names:
         code += host.function(name, source) + '\n'
     code += r'''
@@ -77,6 +83,7 @@ int main(int argc,char **argv){
     uint8_t *fb=malloc(684*1216/2);assert(fb);sample_cover(fb);
     const char *titles[]={"瓦尔登湖","月亮与六便士：一个人追寻自我的漫长旅途","The Moon and Sixpence"};
     const unsigned percentages[]={0,42,100};
+    for(reading_style=0;reading_style<APP_HOME_READING_STYLE_COUNT;++reading_style)
     for(unsigned slot=0;slot<2;++slot)for(unsigned shape=0;shape<3;++shape)
     for(unsigned pct=0;pct<3;++pct)for(unsigned scale=100;scale<=200;scale+=50){
         font_percent=scale;s_current=(home_book_t){.cover=cover,.cover_width=176,.cover_height=240,.has_progress=true};
@@ -88,9 +95,10 @@ int main(int argc,char **argv){
         ui_fill_rect_fast(r,255,fb);allowed_top=r.y;allowed_bottom=r.y+r.height;box_count=0;
         render_reading(fb,slot);
         for(int y=0;y<1216;++y)if(y<r.y||y>=r.y+r.height)for(int x=0;x<684;++x)assert(pixel_at(fb,x,y)==0x70);
-        if(scale==100&&pct==1){char name[64];snprintf(name,sizeof(name),"reading-slot%u-title%u",slot,shape);snapshot(fb,argv[1],name);}
+        if(reading_style==APP_HOME_READING_STYLE_EDITORIAL&&scale==100&&pct==1){char name[64];snprintf(name,sizeof(name),"reading-slot%u-title%u",slot,shape);snapshot(fb,argv[1],name);}
     }
     // 空书摘、未知作者、无封面和空记录必须走生产回退。/ Exercise production fallbacks for missing data.
+    reading_style=APP_HOME_READING_STYLE_EDITORIAL;
     for(unsigned state=0;state<4;++state){
         s_current.author[0]=0;s_current.cover=NULL;s_current.cover_width=s_current.cover_height=0;
         if(state==1)s_excerpt[0]=0;
@@ -100,7 +108,7 @@ int main(int argc,char **argv){
         char name[64];snprintf(name,sizeof(name),"reading-fallback%u",state);snapshot(fb,argv[1],name);
     }
     free(fb);ttf_font_unload();
-    puts("PASS: 54 native recent-reading layouts, both slots, 100/150/200% UI settings, title/text bounds, missing data and ASan/UBSan");
+    puts("PASS: 162 native recent-reading layouts, both slots, 100/150/200% UI settings, title/text bounds, missing data and ASan/UBSan");
 }
 '''
     return code
