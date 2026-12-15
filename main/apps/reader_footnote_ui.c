@@ -277,9 +277,9 @@ static void fit_single_note(reader_footnote_ui_t *ui) {
 }
 static bool layout_note(reader_footnote_build_t *b,const re_css_t *css,const re_note_view_t *view,uint16_t reader_px,bool book_styles) {
     reader_footnote_ui_t *ui=b->ui;
-    // 排版前锁定正文的九成字号，防止原书样式或嵌套小字再次缩小注释。
-    // Lock 90% of the reading size before pagination so CSS and nested small text cannot shrink notes again.
-    const unsigned px=(reader_px*9u+5u)/10u;
+    // 排版前锁定正文的八成字号，防止原书样式或嵌套小字再次缩小注释。
+    // Lock 80% of the reading size before pagination so CSS and nested small text cannot shrink notes again.
+    const unsigned px=(reader_px*8u+5u)/10u;
     const uint16_t note_px=px<36?36:px>56?56:px;
     // 注释用阅读字体的实际字身加 20% 行距，不继承正文行距或字号自带的上下留白。
     // Use 20% leading on the reading face's em, independent of body spacing and raster padding.

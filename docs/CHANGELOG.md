@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 注释弹窗的正文字号从阅读字号的 90% 调至 80%，仍限制在 36–56 像素。/ Reduce footnote text from 90% to 80% of the reading size, keeping the 36–56 px limits.
+
 - 使用大型可变字体横排阅读时，减少打开长章节和恢复阅读时的重复读卡，不改变所选字重。/ Reduce repeated card reads when opening or resuming long chapters in horizontal layout with large variable fonts, keeping the selected weight.
 
 - 部分 MOBI 的上标图片脚注现在可通过注释开头的符号或编号回链识别。点击正文上标「注」即可查看，关闭插图后仍可使用。/ Some MOBI superscript image notes are now recognized by symbol or number backlinks. Tap the superscript 注 to read the note, even with illustrations hidden.

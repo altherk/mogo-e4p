@@ -1862,7 +1862,7 @@ static void assert_native_compat_note(const re_doc_t *doc,const html_text_t *old
     assert(note_from_projection(&ui,doc,old,fragment,link,11,W,H,true,false,&fonts,NULL));
     assert(reader_footnote_ui_active(&ui,11) && ui.count);
     const re_css_prefs_t *prefs=re_css_prefs(re_page_styles(ui.pages[0]));
-    assert(prefs->font_px==43 && prefs->body_em==ttf_em_px(43) && prefs->line_percent==120);
+    assert(prefs->font_px==38 && prefs->body_em==ttf_em_px(38) && prefs->line_percent==120);
     reader_footnote_ui_close(&ui);
     assert(psram==held);
 }
@@ -2321,7 +2321,7 @@ static void product_rich_note(const char *dir) {
         "<h3 id='head' style='line-height:3'>Heading</h3>"
         "<small id='tiny' style='font-size:8px;font-style:italic;line-height:4'>Tiny</small>"
         "<strong id='big' style='font-size:120px'>Big</strong></aside>");
-    static const struct { uint16_t reader,expected; } sizes[]={{18,36},{45,41},{48,43},{60,54},{90,56}};
+    static const struct { uint16_t reader,expected; } sizes[]={{18,36},{45,36},{46,37},{48,38},{60,48},{90,56}};
     for (unsigned i=0;i<sizeof(sizes)/sizeof(sizes[0]);++i) {
         assert(reader_footnote_ui_open(&ui,&doc,dom,0,0,marker,11,W,H,sizes[i].reader,true,false,&fonts,&io,&landing)==RE_LINK_NOTE);
         const re_dom_t *target=re_page_dom(ui.pages[0]);
