@@ -477,7 +477,15 @@ void app_settings_set_reader_hold_refresh(bool on);
 /// 上1/3与下2/3轻点分区；默认左右各半。/ Upper 1/3 and lower 2/3 tap regions; default horizontal halves.
 bool app_settings_reader_vertical_turn(void);
 void app_settings_set_reader_vertical_turn(bool on);
-/// 书架排序偏好重启后保持。/ Persist the shelf's recent-reading sort across restarts.
+/// 书架排序偏好重启后保持（0 按名称、1 按最近阅读、2 按最近添加）。/ Persist the shelf sort mode across restarts (0 name, 1 recent read, 2 recent added).
+enum {
+    APP_SHELF_SORT_NAME = 0,
+    APP_SHELF_SORT_RECENT = 1,
+    APP_SHELF_SORT_ADDED = 2,
+    APP_SHELF_SORT_COUNT = 3,
+};
+uint8_t app_settings_shelf_sort_mode(void);
+void app_settings_set_shelf_sort_mode(uint8_t mode);
 bool app_settings_shelf_recent_sort(void);
 void app_settings_set_shelf_recent_sort(bool on);
 /// 按只读书库身份保存稳定分类ID；未保存时返回UINT32_MAX（全部），v48 起按身份恢复。

@@ -471,7 +471,7 @@ static bool s_ble_turner;
 static bool s_frontlight_on;
 static uint8_t s_frontlight_brightness = 40;
 static uint8_t s_frontlight_cct = 50;
-static bool s_shelf_recent_sort;
+static uint8_t s_shelf_sort_mode;
 // 书内自带字体默认开启：多数带字体的书排版就是靠它才对得上版。
 // Embedded book faces are on by default: most books that ship a face only typeset correctly
 // with it.
@@ -930,7 +930,8 @@ void app_settings_init(void) {
     uint8_t hide_images = 0, recent_sort = 0, ble_turner = 0, book_fonts = 1, book_vertical = 0;
     if (nvs_get_u8(h, NVS_KEY_HIDE_IMAGES, &hide_images) == ESP_OK) s_reader_hide_images = hide_images == 1;
     if (nvs_get_u8(h, NVS_KEY_BLE_TURNER, &ble_turner) == ESP_OK) s_ble_turner = ble_turner == 1;
-    if (nvs_get_u8(h, NVS_KEY_SHELF_RECENT, &recent_sort) == ESP_OK) s_shelf_recent_sort = recent_sort == 1;
+    if (nvs_get_u8(h, NVS_KEY_SHELF_RECENT, &recent_sort) == ESP_OK)
+        s_shelf_sort_mode = recent_sort < APP_SHELF_SORT_COUNT ? recent_sort : APP_SHELF_SORT_NAME;
     if (nvs_get_u8(h, NVS_KEY_BOOK_FONTS, &book_fonts) == ESP_OK) s_book_fonts = book_fonts == 1;
     if (nvs_get_u8(h, NVS_KEY_BOOK_VERTICAL, &book_vertical) == ESP_OK) s_book_vertical = book_vertical == 1;
     uint8_t book_styles = 1;
@@ -2000,11 +2001,16 @@ void app_settings_set_frontlight_cct(uint8_t percent) {
     s_frontlight_cct = percent;
     nvs_put_u8(NVS_KEY_FRONTLIGHT_CCT, percent);
 }
-bool app_settings_shelf_recent_sort(void) { return s_shelf_recent_sort; }
+uint8_t app_settings_shelf_sort_mode(void) { return s_shelf_sort_mode; }
+void app_settings_set_shelf_sort_mode(uint8_t mode) {
+    if (mode >= APP_SHELF_SORT_COUNT) mode = APP_SHELF_SORT_NAME;
+    if (s_shelf_sort_mode == mode) return;
+    s_shelf_sort_mode = mode;
+    nvs_put_u8(NVS_KEY_SHELF_RECENT, mode);
+}
+bool app_settings_shelf_recent_sort(void) { return s_shelf_sort_mode == APP_SHELF_SORT_RECENT; }
 void app_settings_set_shelf_recent_sort(bool on) {
-    if (s_shelf_recent_sort == on) return;
-    s_shelf_recent_sort = on;
-    nvs_put_u8(NVS_KEY_SHELF_RECENT, on ? 1 : 0);
+    app_settings_set_shelf_sort_mode(on ? APP_SHELF_SORT_RECENT : APP_SHELF_SORT_NAME);
 }
 static bool shelf_category_key(const char *library, char key[12]) {
     if (!library || !library[0] || strnlen(library, 40) >= 40) return false;
@@ -3029,7 +3035,7 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     // V5+ reuse reserved bits here; bit 6 stores wallpaper fit and older firmware ignores it.
     profile.home_full_refresh = (s_home_full_refresh ? 1 : 0) |
                                 (s_reader_hide_images ? 2 : 0) |
-                                (s_shelf_recent_sort ? 4 : 0) |
+                                (s_shelf_sort_mode == APP_SHELF_SORT_RECENT ? 4 : 0) |
                                 (s_ble_turner ? 8 : 0) |
                                 (s_reader_hold_refresh ? 16 : 0) |
                                 (s_reader_vertical_turn ? 32 : 0) |
@@ -4008,7 +4014,7 @@ esp_err_t app_settings_backup_restore(void) {
     s_off_art = restored_off_art;
     s_main_refresh = main_refresh;
     s_reader_hide_images = (profile.home_full_refresh & 2) != 0;
-    s_shelf_recent_sort = (profile.home_full_refresh & 4) != 0;
+    s_shelf_sort_mode = (profile.home_full_refresh & 4) != 0 ? APP_SHELF_SORT_RECENT : APP_SHELF_SORT_NAME;
     strlcpy(s_device_name, profile.device_name, sizeof(s_device_name));
     strlcpy(s_avatar, profile.avatar, sizeof(s_avatar));
     strlcpy(s_status_signature, profile.status_signature, sizeof(s_status_signature));

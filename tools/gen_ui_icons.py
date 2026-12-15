@@ -113,6 +113,7 @@ ICONS = (
     "moon",              # 设置·待机方式 / settings, standby mode
     "lock-keyhole",      # 设置·电源键双击锁屏／唤醒 / settings, double-click to lock/wake
     "signpost",          # 设置·开机引导 / settings, startup guide
+    "mogo-trash",        # 书架管理·删除文件 / shelf manage, delete files
 )
 
 _NUMBER = re.compile(r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?")

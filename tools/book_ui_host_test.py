@@ -121,11 +121,17 @@ typedef book_shelf_entry_t shelf_entry_t;
 #define BOOK_GRID_ROWS 9
 #define APP_SHELF_STYLE_NOTEPAD 6
 #define UI_NOTEPAD_ROWS 10
-#define BOOK_BULK_ROWS 6
+#define BOOK_BULK_ROWS 7
 #include "book_bookmark_format.h"
 #define UI_BTN_H 84
 #define UI_GAP 12
 static EpdRect ui_row_rect(int i,int count,int y,int height){EpdRect r=ui_bar_rect(i,count);r.y=y;r.height=height;return r;}
+static int ui_text_effective_px(int px){return px;}
+static int ui_text_fixed_width_px(int px,const char *s){return s?(int)strlen(s)*(px/2):0;}
+static int ui_text_fit_px(int px,int w,int h,const char *s){(void)w;(void)h;(void)s;return px;}
+static EpdRect book_selection_pager_rect(int control){const int x[]={36,124,488,576};return control>=0&&control<4?(EpdRect){x[control],1020,72,64}:(EpdRect){0};}
+static int book_selection_pager_hit(uint16_t x,uint16_t y){for(int i=0;i<4;++i)if(ui_rect_hit(book_selection_pager_rect(i),x,y))return i;return -1;}
+static int ui_pager_target(int action,int page,int pages){if(pages<1)return 0;if(action==0)return 0;if(action==1)return page>0?page-1:0;if(action==2)return page+1<pages?page+1:pages-1;return pages-1;}
 static char s_query[65],s_search_draft[65],s_batch_message[128];
 static ui_text_edit_t s_search_input;
 static void ui_keyboard_begin(ui_text_edit_t *e,bool ascii){(void)e;(void)ascii;}
@@ -141,11 +147,13 @@ static size_t book_toc_visible_count(size_t count){return count;}
 static void book_toc_warm_page(int page,size_t count){(void)page;(void)count;}
 static int book_toc_pages(size_t chapters){return chapters?1+(int)((chapters-1)/BOOK_TOC_ROWS):1;}
 static int s_filter;
-static bool s_recent_sort;
+static book_shelf_sort_t s_sort_mode;
 static int test_shelf_style;
 static int app_settings_shelf_style(void){return test_shelf_style;}
-static bool app_settings_shelf_recent_sort(void){return s_recent_sort;}
-static void app_settings_set_shelf_recent_sort(bool value){s_recent_sort=value;}
+static uint8_t app_settings_shelf_sort_mode(void){return (uint8_t)s_sort_mode;}
+static void app_settings_set_shelf_sort_mode(uint8_t value){s_sort_mode=value<BOOK_SHELF_SORT_COUNT?(book_shelf_sort_t)value:BOOK_SHELF_SORT_NAME;}
+static bool app_settings_shelf_recent_sort(void){return s_sort_mode==BOOK_SHELF_SORT_RECENT;}
+static void app_settings_set_shelf_recent_sort(bool value){s_sort_mode=value?BOOK_SHELF_SORT_RECENT:BOOK_SHELF_SORT_NAME;}
 typedef int nvs_handle_t;
 #define NVS_READONLY 0
 #define NVS_READWRITE 1
@@ -314,7 +322,7 @@ static void invalidate_covers(void){}
 static shelf_entry_t s_managed;
 static bool s_delete_confirm,s_file_removed,s_clear_confirm;
 static char s_manage_message[128];
-typedef enum {SHELF,SETTINGS,READING,TOC,MANAGE,BULK,IMPORT,SEARCH,EDIT,CATEGORIES,HIGHLIGHT_NOTE,PRESET_RENAME,OPENING} book_view_t;
+typedef enum {SHELF,SETTINGS,READING,TOC,MANAGE,BULK,SEARCH,EDIT,CATEGORIES,HIGHLIGHT_NOTE,PRESET_RENAME,OPENING} book_view_t;
 static book_view_t s_view,s_search_parent;
 static bool s_shelf_selecting;
 static char s_cache_library[40]="builtin";
@@ -628,8 +636,8 @@ for name in ("reader_controller_retry_progress", "reader_controller_progress_tur
     unit += function(name, CONTROLLER) + "\n"
 for name in ("reader_motion_touch", "reader_motion_reset_gate", "reader_motion_after_sleep", "reader_motion_exit"):
     unit += function(name, source.with_name("reader_motion.c")) + "\n"
-for name in ("reader_margin_choices", "reader_margin_level_for", "reader_margin_value_for", "slider_index", "reader_margin_input_for", "reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect", "progress_rect", "copy_text", "clean_filename", "reader_footer_strip_number", "favorite_key", "favorite_read_handle", "favorite_save", "shelf_hidden_key", "shelf_hidden_read_handle", "shelf_hidden_load", "shelf_hidden_save", "shelf_layout", "shelf_rows", "row_rect", "shelf_category_add", "shelf_category_init", "shelf_query", "shelf_category_remember", "shelf_category_restore", "shelf_categories_recount", "sort_shelf", "delete_retry_find", "shelf_scan_cancel", "shelf_scan_context", "shelf_backfill_read_books", "scan_shelf", "refresh_cached_progress",
-             "pending_discard", "pending_drop_invalidated", "reader_page_offset", "measure_progress", "save_progress", "reader_stage_jump_position", "reader_flush_jump_origin", "retry_progress", "layout_name", "manage_panel", "manage_rect", "batch_rect", "manage_back_rect", "bulk_filter_rect", "bulk_nav_rect", "bulk_nav_hit", "leaves", "selected_count", "clear_selection", "toggle_selection", "select_page", "bookmark_selection_clear", "bookmark_selection_prepare", "bookmark_selected_set", "bookmark_selected_at", "bookmark_compact", "reader_bookmarks_reset_panel", "search_begin", "refresh_search_matches", "search_finish", "refresh_capacity", "shelf_management_context", "shelf_managed_removed", "manage_apply", "manage_action", "batch_apply", "batch_action", "bulk_turn_page", "bulk_finish", "bulk_action", "bulk_control_at", "menu_handle_enabled", "reader_manual_refresh", "apply_reader_option", "reader_return", "toggle_reader_tools_panel", "reader_key_action", "cancel_auto_resume", "open_error_button", "dismiss_open_error", "open_error_gesture", "open_error_input_owned", "draw_open_error", "show_open_error", "shelf_back_level", "on_key", "on_key_long", "draw_wrapped_name", "open_requested_book", "reader_apply_book_fonts", "on_enter", "book_on_exit"):
+for name in ("reader_margin_choices", "reader_margin_level_for", "reader_margin_value_for", "slider_index", "reader_margin_input_for", "reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect", "progress_rect", "copy_text", "clean_filename", "reader_footer_strip_number", "favorite_key", "favorite_read_handle", "favorite_save", "shelf_hidden_key", "shelf_hidden_read_handle", "shelf_hidden_load", "shelf_hidden_save", "shelf_layout", "shelf_rows", "bulk_has_substrip", "bulk_list_top", "bulk_row_height", "row_rect", "shelf_category_add", "shelf_category_init", "shelf_query", "shelf_category_remember", "shelf_category_restore", "shelf_categories_recount", "sort_shelf", "delete_retry_find", "shelf_scan_cancel", "shelf_scan_context", "shelf_backfill_read_books", "scan_shelf", "refresh_cached_progress",
+             "pending_discard", "pending_drop_invalidated", "reader_page_offset", "measure_progress", "save_progress", "reader_stage_jump_position", "reader_flush_jump_origin", "retry_progress", "layout_name", "manage_panel", "manage_rect", "selected_count", "clear_selection", "toggle_selection", "select_page", "shelf_next_sort_mode", "shelf_sort_label", "manage_back_rect", "bulk_back_rect", "bulk_top_rect", "bulk_filter_rect", "bulk_page_all_selected", "bulk_toggle_is_clear", "bulk_clear_sel_rect", "bulk_select_page_rect", "bulk_search_pill_rect", "bulk_search_clear_rect", "bulk_action_rect", "bulk_confirm_sheet_rect", "bulk_confirm_btn_rect", "leaves", "bookmark_selection_clear", "bookmark_selection_prepare", "bookmark_selected_set", "bookmark_selected_at", "bookmark_compact", "reader_bookmarks_reset_panel", "search_begin", "refresh_search_matches", "search_finish", "refresh_capacity", "shelf_management_context", "shelf_managed_removed", "manage_apply", "manage_action", "batch_apply", "batch_action", "bulk_turn_page", "bulk_finish", "bulk_action", "bulk_control_at", "menu_handle_enabled", "reader_manual_refresh", "apply_reader_option", "reader_return", "toggle_reader_tools_panel", "reader_key_action", "cancel_auto_resume", "open_error_button", "dismiss_open_error", "open_error_gesture", "open_error_input_owned", "draw_open_error", "show_open_error", "shelf_back_level", "on_key", "on_key_long", "draw_wrapped_name", "open_requested_book", "reader_apply_book_fonts", "on_enter", "book_on_exit"):
     panel_functions={"bookmark_selection_clear","bookmark_selection_prepare","bookmark_selected_set","bookmark_selected_at","bookmark_compact","reader_bookmarks_reset_panel"}
     fragment = function(name,source.with_name("reader_bookmarks_panel.c")) if name in panel_functions else function(name)
     unit += (fragment.replace("calloc(", "selection_alloc(") if name == "bookmark_selection_prepare" else fragment) + "\n"
@@ -966,13 +974,13 @@ int main(void) {
     test_shelf_sd_scan();
     test_shelf_services();
     test_shelf_fast_catalog();
-    for(int i=0;i<3;++i){
-        EpdRect r=bulk_nav_rect(i);
-        assert(r.x+r.width/2==134+i*208);
-        assert(r.y+r.height/2==1144);
-        assert(bulk_nav_hit(r.x+r.width/2,r.y+r.height/2)==i);
+    for(int i=0;i<4;++i){
+        EpdRect r=bulk_action_rect(i);
+        assert(r.x==36+i*153&&r.width==153&&r.y==1094&&r.height==104);
     }
-    assert(bulk_nav_hit(30,1144)==-1&&bulk_nav_hit(655,1144)==-1);
+    assert(shelf_next_sort_mode(BOOK_SHELF_SORT_RECENT)==BOOK_SHELF_SORT_ADDED);
+    assert(shelf_next_sort_mode(BOOK_SHELF_SORT_ADDED)==BOOK_SHELF_SORT_NAME);
+    assert(shelf_next_sort_mode(BOOK_SHELF_SORT_NAME)==BOOK_SHELF_SORT_RECENT);
     for(int mode=0;mode<4;++mode){
         app_reader_tap_mode_t m=(app_reader_tap_mode_t)mode;
         assert(reader_swipe_turn_for_dir(E0470_TURN_RTL,m)==1);
@@ -1135,18 +1143,22 @@ int main(void) {
     shelf_entry_t a={.search_match=true,.name="Same.txt",.path="/sdcard/books/A/Same.txt"};
     shelf_entry_t b={.search_match=true,.name="Same.txt",.path="/sdcard/books/B/Same.txt"};
     assert(compare_books(&a,&b)<0);
-    b.recent=10;s_recent_sort=true;
+    b.recent=10;b.modified=200;a.modified=100;s_sort_mode=BOOK_SHELF_SORT_RECENT;
     // 全局默认不能覆盖已访问分类的排序；用户切换通过分类接口更新。
     // The global default cannot override a visited category; user changes update its state.
     assert(compare_books(&a,&b)<0);
     book_shelf_categories_set_sort(&s_shelf_categories,true);assert(compare_books(&a,&b)>0);
-    s_recent_sort=false;book_shelf_categories_set_sort(&s_shelf_categories,false);a.favorite=true;
+    book_shelf_categories_set_sort_mode(&s_shelf_categories,BOOK_SHELF_SORT_ADDED);
+    assert(compare_books(&a,&b)>0);
+    a.modified=300;assert(compare_books(&a,&b)<0);
+    s_sort_mode=BOOK_SHELF_SORT_NAME;book_shelf_categories_set_sort(&s_shelf_categories,false);a.favorite=true;
     for(int style=1;style<=4;style++){test_shelf_style=style;assert(compare_books(&a,&b)<0);}
-    s_recent_sort=true;book_shelf_categories_set_sort(&s_shelf_categories,true);assert(compare_books(&a,&b)<0);
-    s_recent_sort=false;book_shelf_categories_set_sort(&s_shelf_categories,false);test_shelf_style=0;
+    s_sort_mode=BOOK_SHELF_SORT_RECENT;book_shelf_categories_set_sort(&s_shelf_categories,true);assert(compare_books(&a,&b)<0);
+    book_shelf_categories_set_sort_mode(&s_shelf_categories,BOOK_SHELF_SORT_ADDED);b.modified=999;assert(compare_books(&a,&b)<0);
+    s_sort_mode=BOOK_SHELF_SORT_NAME;book_shelf_categories_set_sort(&s_shelf_categories,false);test_shelf_style=0;
     b.is_flash=true;s_filter=1;assert(compare_books(&a,&b)<0);
     s_filter=2;assert(compare_books(&a,&b)>0);
-    s_filter=0;s_recent_sort=false;
+    s_filter=0;s_sort_mode=BOOK_SHELF_SORT_NAME;
     snprintf(test_roots[0].path,sizeof(test_roots[0].path),"/tmp/book-ui-%d",(int)getpid());
     assert(mkdir(test_roots[0].path,0700)==0);
     for(int i=0;i<65;i++){char path[340];snprintf(path,sizeof(path),"%s/book%03d.txt",test_roots[0].path,i);FILE* f=fopen(path,"w");assert(f);fputs("x",f);fclose(f);}
@@ -1196,14 +1208,18 @@ int main(void) {
     book_shelf_resolve_author(&s_shelf[0],false);
     assert(s_shelf[0].author_checked&&!strcmp(s_shelf[0].author,"作者"));
     refresh_cached_progress(&ctx);assert(s_count==66);
-    // 六个按钮可命中；取消不写入，失败可重试，移出不删除文件或修改进度。
-    // All six buttons respond; cancellation is safe and failed removal retries without data loss.
+    // 底部四项按钮可命中；取消或点外部关闭不写入，失败可重试，移出不删除文件或修改进度。
+    // Bottom 4-action dock responds; cancel/outside dismiss is safe and failed removal retries without data loss.
     s_view=BULK;clear_selection();toggle_selection(0);
-    EpdRect unshelf= batch_rect(5);int removal_delete_calls=test_delete_calls;
-    batch_action(&ctx,unshelf.x+1,unshelf.y+1);
+    EpdRect unshelf=bulk_action_rect(2);int removal_delete_calls=test_delete_calls;
+    batch_action(&ctx,unshelf.x+10,unshelf.y+10);
     assert(s_batch_confirm&&s_batch_kind==BATCH_UNSHELF&&!shelf_hidden_load(outside));
-    EpdRect dismiss=ui_row_rect(0,2,620,UI_BTN_H);
-    batch_action(&ctx,dismiss.x+1,dismiss.y+1);
+    EpdRect dismiss=bulk_confirm_btn_rect(0);
+    batch_action(&ctx,dismiss.x+10,dismiss.y+10);
+    assert(!s_batch_confirm&&!shelf_hidden_load(outside)&&selected_count()==1);
+    batch_action(&ctx,unshelf.x+10,unshelf.y+10);
+    assert(s_batch_confirm);
+    batch_action(&ctx,100,200); // 点确认面板外部收起。/ Tap outside sheet dismisses confirmation.
     assert(!s_batch_confirm&&!shelf_hidden_load(outside)&&selected_count()==1);
     unsigned hide_revision=book_store_revision();
     test_flash_blocked=true;batch_apply(&ctx);test_flash_blocked=false;
@@ -1234,46 +1250,67 @@ int main(void) {
     test_progress_count=0;test_recent_path[0]=test_favorite_key[0]=0;
     assert(unlink(outside)==0&&unlink(changed)==0&&rmdir(outside_dir)==0);
     scan_shelf(&ctx);assert(s_count==65);
-    // 真实批量路由覆盖旧菜单重叠区、跨页勾选、边界、确认与退出。
-    // Exercise real batch routing across the former menu overlap, selections, bounds and exit.
+    // 新版批量管理：顶栏搜索/重扫、三档排序保留勾选、来源清空勾选、7行四向分页、底部四项动作与底部确认面板。
+    // Redesigned bulk management: top search/rescan, 3-way sort keeping selection, source clearing selection, 7-row 4-way pager, bottom 4-action dock and bottom confirm sheet.
     s_view=BULK;ctx.leaf=0;ctx.request_menu=false;clear_selection();s_batch_confirm=false;
     assert(!menu_handle_enabled(&ctx));
-    EpdRect entry=row_rect(0),hit;
-    assert(bulk_control_at(&ctx,620,107,&hit)==718);
-    assert(bulk_action(&ctx,620,107)==APP_REDRAW_PAGE&&s_view==BULK&&!test_category_entries&&s_batch_message[0]);
+    EpdRect entry=row_rect(0),hit,classify=bulk_action_rect(0);
+    assert(bulk_control_at(&ctx,classify.x+10,classify.y+10,&hit)==-1);
+    assert(bulk_action(&ctx,classify.x+10,classify.y+10)==APP_REDRAW_NONE&&s_view==BULK&&!test_category_entries);
     assert(bulk_control_at(&ctx,entry.x+10,entry.y+10,&hit)==0);
     assert(bulk_action(&ctx,entry.x+10,entry.y+10)==APP_REDRAW_PAGE&&selected_count()==1);
-    assert(bulk_action(&ctx,620,107)==APP_REDRAW_PAGE&&s_view==CATEGORIES&&test_category_entries==1);
+    assert(bulk_control_at(&ctx,classify.x+10,classify.y+10,&hit)==610);
+    assert(bulk_action(&ctx,classify.x+10,classify.y+10)==APP_REDRAW_PAGE&&s_view==CATEGORIES&&test_category_entries==1);
     s_view=BULK;
-    for(int page=1;page<=10;++page){
-        assert(bulk_control_at(&ctx,636,1150,&hit)==102);
-        assert(bulk_action(&ctx,636,1150)==APP_REDRAW_PAGE&&ctx.leaf==page);
+    // 切换排序应保留勾选并按 最近阅读 -> 最近添加 -> 按名称 循环。
+    // Switching sort keeps selection and cycles Recent Read -> Recent Added -> Name.
+    EpdRect sort_btn=bulk_filter_rect(1);
+    assert(bulk_action(&ctx,sort_btn.x+10,sort_btn.y+10)==APP_REDRAW_PAGE&&s_sort_mode==BOOK_SHELF_SORT_RECENT&&selected_count()==1);
+    assert(bulk_action(&ctx,sort_btn.x+10,sort_btn.y+10)==APP_REDRAW_PAGE&&s_sort_mode==BOOK_SHELF_SORT_ADDED&&selected_count()==1);
+    assert(bulk_action(&ctx,sort_btn.x+10,sort_btn.y+10)==APP_REDRAW_PAGE&&s_sort_mode==BOOK_SHELF_SORT_NAME&&selected_count()==1);
+    EpdRect next_btn=book_selection_pager_rect(2);
+    for(int page=1;page<=9;++page){
+        assert(bulk_control_at(&ctx,next_btn.x+10,next_btn.y+10,&hit)==122);
+        assert(bulk_action(&ctx,next_btn.x+10,next_btn.y+10)==APP_REDRAW_PAGE&&ctx.leaf==page);
         assert(s_view==BULK&&!ctx.request_menu&&selected_count()==1);
     }
-    assert(bulk_action(&ctx,636,1150)==APP_REDRAW_NONE&&ctx.leaf==10);
+    assert(bulk_action(&ctx,next_btn.x+10,next_btn.y+10)==APP_REDRAW_NONE&&ctx.leaf==9);
+    assert(bulk_control_at(&ctx,entry.x+10,entry.y+10,&hit)==0);
     assert(bulk_action(&ctx,entry.x+10,entry.y+10)==APP_REDRAW_PAGE&&selected_count()==2);
-    assert(s_shelf[0].selected&&s_shelf[60].selected);
+    assert(s_shelf[0].selected&&s_shelf[63].selected);
     s_batch_confirm=true;
-    assert(bulk_control_at(&ctx,636,1150,&hit)==-1);
-    assert(bulk_action(&ctx,636,1150)==APP_REDRAW_NONE&&ctx.leaf==10);
-    EpdRect circle_button=manage_back_rect();
-    assert(bulk_action(&ctx,circle_button.x+10,circle_button.y+10)==APP_REDRAW_PAGE);
+    assert(bulk_control_at(&ctx,100,200,&hit)==602);
+    assert(bulk_control_at(&ctx,342,900,&hit)==-1);
+    EpdRect confirm_cancel=bulk_confirm_btn_rect(0);
+    assert(bulk_control_at(&ctx,confirm_cancel.x+10,confirm_cancel.y+10,&hit)==600);
+    EpdRect back_btn=bulk_back_rect();
+    assert(bulk_action(&ctx,back_btn.x+10,back_btn.y+10)==APP_REDRAW_PAGE);
     assert(!s_batch_confirm&&s_view==BULK&&selected_count()==2);
-    EpdRect finish=bulk_nav_rect(1);
-    assert(bulk_action(&ctx,finish.x+10,finish.y+10)==APP_REDRAW_PAGE);
-    assert(s_view==SHELF&&!selected_count()&&!ctx.request_menu&&ctx.leaf==6);
+    assert(bulk_action(&ctx,back_btn.x+10,back_btn.y+10)==APP_REDRAW_PAGE);
+    assert(s_view==SHELF&&!selected_count()&&!ctx.request_menu&&ctx.leaf==7);
     for(int view=SHELF;view<=EDIT;++view){s_view=view;assert(!menu_handle_enabled(&ctx));}
     s_view=BULK;ctx.leaf=0;
     assert(bulk_turn_page(&ctx,-1)==APP_REDRAW_NONE);
     s_scan_pending=true;assert(bulk_turn_page(&ctx,1)==APP_REDRAW_NONE);s_scan_pending=false;
-        ctx.leaf=3;s_view=MANAGE;s_clear_confirm=false;s_file_removed=false;
+    // 搜索胶囊 × 一键清空搜索与勾选；来源切换清空勾选。
+    // Search pill × clears query and selection; source filter change clears selection.
+    strcpy(s_query,"book00");refresh_search_matches();sort_shelf(&ctx);assert(s_visible_count==10);
+    toggle_selection(0);assert(selected_count()==1);
+    EpdRect clear_q=bulk_search_clear_rect();
+    assert(clear_q.width>0&&bulk_control_at(&ctx,clear_q.x+10,clear_q.y+10,&hit)==114);
+    assert(bulk_action(&ctx,clear_q.x+10,clear_q.y+10)==APP_REDRAW_PAGE&&!s_query[0]&&!selected_count()&&s_visible_count==65);
+    toggle_selection(0);assert(selected_count()==1);
+    EpdRect src_btn=bulk_filter_rect(0);
+    assert(bulk_action(&ctx,src_btn.x+10,src_btn.y+10)==APP_REDRAW_PAGE&&s_filter==1&&!selected_count());
+    s_filter=0;sort_shelf(&ctx);
+    ctx.leaf=3;s_view=MANAGE;s_clear_confirm=false;s_file_removed=false;
     EpdRect move=manage_panel();
     assert(manage_action(&ctx,UI_MARGIN+10,move.y+move.height-230)==APP_REDRAW_PAGE&&s_view==CATEGORIES&&test_category_entries==2);
     s_view=MANAGE;
     EpdRect back=manage_rect(0,4);manage_action(&ctx,back.x+1,back.y+1);
     assert(s_view==SHELF&&ctx.leaf==3);
     EpdRect circle=manage_back_rect();assert(circle.y==92&&circle.height==44);
-    EpdRect filter=bulk_filter_rect(1);assert(filter.y==216&&filter.height==70);
+    EpdRect filter=bulk_filter_rect(1);assert(filter.y==154&&filter.height==58);
     s_view=MANAGE;manage_action(&ctx,circle.x+20,circle.y+20);assert(s_view==SHELF);
     assert(!strcmp(s_shelf[0].name,"book000")&&!strcmp(s_shelf[64].name,"book064"));
     test_degraded=true;scan_shelf(&ctx);assert(s_count==65&&s_shelf_warning[0]);test_degraded=false;
@@ -1308,10 +1345,10 @@ int main(void) {
     for(int i=0;i<80;i++){memcpy(long_name+i*3,"书",3);}long_name[240]=0;test_wrapped[0]=0;
     assert(draw_wrapped_name(NULL,long_name,176)+104<870);assert(!strcmp(test_wrapped,long_name));
     scan_shelf(&ctx);s_view=BULK;toggle_selection(0);toggle_selection(14);assert(selected_count()==2);
-    s_recent_sort=true;book_shelf_categories_set_sort(&s_shelf_categories,true);sort_shelf(&ctx);
-    assert(shelf_query().recent_sort&&selected_count()==2);select_page(1);assert(selected_count()==8);
+    s_sort_mode=BOOK_SHELF_SORT_RECENT;book_shelf_categories_set_sort(&s_shelf_categories,true);sort_shelf(&ctx);
+    assert(shelf_query().recent_sort&&selected_count()==2);select_page(1);assert(selected_count()==9);
     ctx.leaf=2;strcpy(s_query,"book");search_begin();strcpy(s_search_draft,"bad");search_finish(&ctx,false);
-    assert(ctx.leaf==2&&!strcmp(s_query,"book")&&selected_count()==8);
+    assert(ctx.leaf==2&&!strcmp(s_query,"book")&&selected_count()==9);
     search_begin();assert(on_key(&ctx,UI_KEY_3)==APP_REDRAW_PAGE&&ctx.leaf==2&&s_view==BULK);
     search_begin();assert(on_key(&ctx,UI_KEY_1)==APP_REDRAW_PAGE&&ctx.leaf==2&&s_view==BULK);
     s_batch_confirm=true;assert(on_key(&ctx,UI_KEY_3)==APP_REDRAW_PAGE&&!s_batch_confirm&&ctx.leaf==2);
@@ -1330,7 +1367,7 @@ int main(void) {
     search_begin();strcpy(s_search_draft,"新搜索");search_finish(&ctx,true);
     assert(s_view==CATEGORIES&&!strcmp(s_category_ui.query,"新搜索")&&!s_category_ui.review&&!s_category_ui.page&&selected_count()==classified_count);
     strcpy(s_query,"");refresh_search_matches();sort_shelf(&ctx);clear_selection();s_view=BULK;toggle_selection(0);toggle_selection(1);
-    s_batch_confirm=true;calls=test_delete_calls;EpdRect bc=ui_row_rect(0,2,620,UI_BTN_H);batch_action(&ctx,bc.x+1,bc.y+1);assert(!s_batch_confirm&&test_delete_calls==calls);
+    s_batch_confirm=true;calls=test_delete_calls;EpdRect bc=bulk_confirm_btn_rect(0);batch_action(&ctx,bc.x+10,bc.y+10);assert(!s_batch_confirm&&test_delete_calls==calls);
     s_batch_kind=BATCH_DELETE;test_removed=false;test_delete_error=ESP_FAIL;batch_apply(&ctx);assert(selected_count()==2);
     assert(!strcmp(s_batch_message,"完成 0 · 未删 2 · 待清进度 0")&&!strcmp(test_shelf_stage,"remove_file"));
     test_removed=true;batch_apply(&ctx);assert(selected_count()==2);

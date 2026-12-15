@@ -103,6 +103,8 @@ static int app_settings_shelf_style(void){return style;}
 static bool app_settings_main_fast_refresh(void){return false;}
 static bool fast_cover_matches(int row,EpdRect r){(void)row;(void)r;return false;}
 static int ui_content_width(void){return 612;}
+#define BOOK_BULK_ROWS 7
+static char s_query[1],s_batch_message[1];
 #define UI_MARGIN 36
 #define UI_GAP 20
 #define UI_BTN_H 60
@@ -115,7 +117,7 @@ static void copy_text(char *d,size_t n,const char *v){snprintf(d,n,"%s",v);}
 static void fit_text(char *v,int px,int w){while(*v&&ui_text_fixed_width_px(px,v)>w){size_t n=strlen(v)-1;while(n&&((unsigned char)v[n]&0xc0)==0x80)--n;v[n]=0;}}
 '''
  unit=unit.replace('SHELF_CONTEXT_DECLARATIONS','')+implementation()
- for n in ('row_rect','shelf_cover_image','shelf_cover_frame_ready','draw_favorite_icon','draw_shelf_favorite_icon','cover_favorite_needs_white_edge','draw_shelf_cover','paint_list_cover_feedback','draw_list_title','draw_list_author','draw_list_row'):
+ for n in ('bulk_has_substrip','bulk_list_top','bulk_row_height','row_rect','shelf_cover_image','shelf_cover_frame_ready','draw_favorite_icon','draw_shelf_favorite_icon','cover_favorite_needs_white_edge','draw_shelf_cover','paint_list_cover_feedback','draw_list_title','draw_list_author','draw_list_row'):
   unit+=function(n,ROOT/'main/apps/app_book.c')+'\n'
  unit+=r'''
 static void save(const char *path,uint8_t *frame){FILE *f=fopen(path,"wb");assert(f);for(int y=0;y<1216;++y)for(int x=0;x<684;++x){uint8_t v=(pixel(frame,x,y)>>4)*17;assert(fwrite(&v,1,1,f)==1);}assert(!fclose(f));}

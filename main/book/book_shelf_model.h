@@ -32,15 +32,33 @@ typedef struct {
     bool new_book;                 ///< 本次完整扫描新发现。/ Newly discovered by this complete scan.
 } book_shelf_entry_t;
 
+typedef enum {
+    BOOK_SHELF_SORT_NAME = 0,   ///< 按名称。/ Sort by display title.
+    BOOK_SHELF_SORT_RECENT = 1, ///< 按最近阅读。/ Sort by recent reading.
+    BOOK_SHELF_SORT_ADDED = 2,  ///< 按最近添加（文件修改时间）。/ Sort by recently added (file mtime).
+    BOOK_SHELF_SORT_COUNT,
+} book_shelf_sort_t;
+
 typedef struct {
     const char *root;          ///< 书架根目录，调用期间借用。/ Shelf root borrowed for the call.
     const char *category_path; ///< 已选目录；NULL 表示全部。/ Selected folder; NULL means all.
     bool uncategorized;       ///< 仅未分类书籍，优先于目录。/ Uncategorized only, before folder selection.
     int filter;               ///< 原筛选值：0 全部、1 卡、2 内置。/ Existing filter: 0 all, 1 card, 2 flash.
-    bool recent_sort;         ///< 收藏之后按最近阅读排序。/ Sort by recency after favorites.
+    bool recent_sort;         ///< 兼容旧字段：等同于 BOOK_SHELF_SORT_RECENT。/ Legacy flag matching BOOK_SHELF_SORT_RECENT.
+    uint8_t sort_mode;        ///< 排序模式（book_shelf_sort_t）。/ Sort mode (book_shelf_sort_t).
     bool logical_categories;  ///< 分类按稳定ID而非文件夹筛选。/ Filter by stable IDs rather than folders.
     uint32_t category_id;     ///< 逻辑分类ID，未分类由uncategorized区分。/ Logical category ID; uncategorized is selected separately.
 } book_shelf_query_t;
+
+/// 规范化查询排序模式，兼容仅设置 recent_sort 的调用方。/ Resolve effective sort mode, keeping legacy recent_sort callers working.
+static inline book_shelf_sort_t book_shelf_query_sort_mode(const book_shelf_query_t *query) {
+    if (!query) return BOOK_SHELF_SORT_NAME;
+    if (query->sort_mode < BOOK_SHELF_SORT_COUNT &&
+        (query->sort_mode != BOOK_SHELF_SORT_NAME || !query->recent_sort)) {
+        return (book_shelf_sort_t)query->sort_mode;
+    }
+    return query->recent_sort ? BOOK_SHELF_SORT_RECENT : BOOK_SHELF_SORT_NAME;
+}
 
 /// 复用原目录边界规则；无文件访问。/ Apply the original folder boundary rules without I/O.
 bool book_shelf_category_matches(const book_shelf_query_t *query, const char *path);

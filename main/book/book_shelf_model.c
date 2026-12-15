@@ -33,7 +33,9 @@ bool book_shelf_matches(const book_shelf_query_t *query, const book_shelf_entry_
 int book_shelf_compare(const book_shelf_query_t *query, const book_shelf_entry_t *x, const book_shelf_entry_t *y) {
     if (book_shelf_matches(query, x) != book_shelf_matches(query, y)) return book_shelf_matches(query, x) ? -1 : 1;
     if (x->favorite != y->favorite) return x->favorite ? -1 : 1;
-    if (query->recent_sort && x->recent != y->recent) return x->recent > y->recent ? -1 : 1;
+    const book_shelf_sort_t sort_mode = book_shelf_query_sort_mode(query);
+    if (sort_mode == BOOK_SHELF_SORT_RECENT && x->recent != y->recent) return x->recent > y->recent ? -1 : 1;
+    if (sort_mode == BOOK_SHELF_SORT_ADDED && x->modified != y->modified) return x->modified > y->modified ? -1 : 1;
     int name = strcasecmp(x->name, y->name);
     return name ? name : strcmp(x->path, y->path);
 }

@@ -37,8 +37,12 @@ void book_shelf_categories_begin_scan(book_shelf_categories_t *state);
 void book_shelf_categories_recount(book_shelf_categories_t *state, const book_shelf_entry_t *entries, int count);
 /// 构造同步排序查询；路径借用至目录表或根目录下次变化。/ Build a synchronous sort query; paths are borrowed until the table or root next changes.
 book_shelf_query_t book_shelf_categories_query(const book_shelf_categories_t *state, int filter, bool recent_sort);
+/// 按三档排序模式构造同步排序查询。/ Build a synchronous sort query with the three-way shelf sort mode.
+book_shelf_query_t book_shelf_categories_query_mode(const book_shelf_categories_t *state, int filter, book_shelf_sort_t sort_mode);
 /// 记住当前分类本次开机的排序；未设置时沿用全局默认。/ Remember this boot's category sort; untouched categories use the global default.
 void book_shelf_categories_set_sort(book_shelf_categories_t *state, bool recent_sort);
+/// 记住当前分类本次开机的三档排序模式。/ Remember this boot's three-way category sort mode.
+void book_shelf_categories_set_sort_mode(book_shelf_categories_t *state, book_shelf_sort_t sort_mode);
 /// 原显示名；返回值仅供同步使用，不转移所有权。/ Original display name, borrowed for synchronous use.
 const char *book_shelf_categories_name(const book_shelf_categories_t *state, int index);
 /// 一级目录的借用路径；系统分类返回根目录。/ Borrow a direct folder path; system categories return the root.

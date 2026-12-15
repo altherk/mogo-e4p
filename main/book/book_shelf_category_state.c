@@ -17,7 +17,8 @@ struct book_shelf_category_entry {
     uint32_t id;
     int pages[BOOK_SHELF_LAYOUT_COUNT], count;
     bool available;
-    bool sort_known, recent_sort;
+    bool sort_known;
+    uint8_t sort_mode;
 };
 
 // 截断必须停在UTF8字符边界。/ Truncation must stop at a UTF8 character boundary.
@@ -89,7 +90,7 @@ bool book_shelf_categories_bind(book_shelf_categories_t *state, const book_colle
         }
         if (old >= 0 && old < state->count) {
             memcpy(next[i].pages, state->entries[old].pages, sizeof(next[i].pages));
-            next[i].sort_known=state->entries[old].sort_known;next[i].recent_sort=state->entries[old].recent_sort;
+            next[i].sort_known=state->entries[old].sort_known;next[i].sort_mode=state->entries[old].sort_mode;
         }
     }
     free(state->entries); state->entries = next; state->count = state->capacity = count; state->collection = collection;
@@ -165,18 +166,30 @@ void book_shelf_categories_recount(book_shelf_categories_t *state, const book_sh
     if (state->selected >= state->count || !state->entries[state->selected].available) state->selected = 0;
 }
 
-book_shelf_query_t book_shelf_categories_query(const book_shelf_categories_t *state, int filter, bool recent_sort) {
+book_shelf_query_t book_shelf_categories_query_mode(const book_shelf_categories_t *state, int filter, book_shelf_sort_t sort_mode) {
+    const uint8_t fallback = sort_mode < BOOK_SHELF_SORT_COUNT ? (uint8_t)sort_mode : (uint8_t)BOOK_SHELF_SORT_NAME;
+    const uint8_t resolved = has_selection(state) && state->entries[state->selected].sort_known
+        ? state->entries[state->selected].sort_mode : fallback;
     return (book_shelf_query_t){
         .root = state->root,
         .category_path = has_selection(state) && state->selected >= 2 ? state->entries[state->selected].path : NULL,
         .uncategorized = has_selection(state) && state->selected == 1,
-        .filter = filter, .recent_sort = has_selection(state) && state->entries[state->selected].sort_known ? state->entries[state->selected].recent_sort : recent_sort,
+        .filter = filter,
+        .recent_sort = resolved == BOOK_SHELF_SORT_RECENT,
+        .sort_mode = resolved,
         .logical_categories = state->published || state->collection != NULL,
         .category_id = (state->published || state->collection) && state->selected >= 2 ? book_shelf_categories_id(state, state->selected) : 0,
     };
 }
+book_shelf_query_t book_shelf_categories_query(const book_shelf_categories_t *state, int filter, bool recent_sort) {
+    return book_shelf_categories_query_mode(state, filter, recent_sort ? BOOK_SHELF_SORT_RECENT : BOOK_SHELF_SORT_NAME);
+}
+void book_shelf_categories_set_sort_mode(book_shelf_categories_t *state, book_shelf_sort_t sort_mode) {
+    const uint8_t mode = sort_mode < BOOK_SHELF_SORT_COUNT ? (uint8_t)sort_mode : (uint8_t)BOOK_SHELF_SORT_NAME;
+    if(has_selection(state)){state->entries[state->selected].sort_known=true;state->entries[state->selected].sort_mode=mode;}
+}
 void book_shelf_categories_set_sort(book_shelf_categories_t *state, bool recent_sort) {
-    if(has_selection(state)){state->entries[state->selected].sort_known=true;state->entries[state->selected].recent_sort=recent_sort;}
+    book_shelf_categories_set_sort_mode(state, recent_sort ? BOOK_SHELF_SORT_RECENT : BOOK_SHELF_SORT_NAME);
 }
 
 const char *book_shelf_categories_name(const book_shelf_categories_t *state, int index) {

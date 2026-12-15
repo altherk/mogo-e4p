@@ -25,7 +25,7 @@ def adapter():
         'enum { UI_NOTEPAD_ROWS = 10, UI_NOTEPAD_INK_STEPS = 3 };\n'
         'void ui_notepad_line(uint8_t *,int,bool,bool,bool,bool,const char *,const char *,unsigned);')
     code = notepad + checkpoint_types() + r'''
-typedef enum { SHELF, MANAGE, BULK, CATEGORIES, EDIT, SEARCH, IMPORT, HIGHLIGHT_NOTE, PRESET_RENAME, OPENING } book_view_t;
+typedef enum { SHELF, MANAGE, BULK, CATEGORIES, EDIT, SEARCH, HIGHLIGHT_NOTE, PRESET_RENAME, OPENING } book_view_t;
 typedef book_shelf_entry_t shelf_entry_t;
 static book_category_ui_t s_category_ui;
 static book_shelf_categories_t s_shelf_categories;
@@ -50,7 +50,7 @@ static book_view_t s_view,s_category_parent;
 static bool s_category_bulk,s_scan_pending;
 static int s_pressed_control,s_count,s_visible_count,s_presented_view=-1;
 static shelf_entry_t s_shelf[20],s_managed;
-static char s_batch_message[128],s_cache_library[40]="card-a";
+static char s_query[65],s_batch_message[128],s_cache_library[40]="card-a";
 static bool pending,usb_active,sd_present=true,sd_mounted=true;
 static char sd_identity[40]="card-a";
 typedef struct {bool present,mounted;char identity[40];} board_sd_info_t;
@@ -287,7 +287,7 @@ def shelf_fixture():
     code = r'''
 #define row_rect shelf_row_rect
 #define BOOK_GRID_ROWS 9
-#define BOOK_BULK_ROWS 6
+#define BOOK_BULK_ROWS 7
 #define SHELF_BOOK_LIFT_PX 16
 #define SHELF_FURNITURE_BOTTOM 226
 #define SHELF_LIST_BOUNCE_PX 8
@@ -338,7 +338,7 @@ static app_redraw_t shelf_turn_page(app_ctx_t *ctx,int delta){
         code += host.function(name, KIT) + "\n"
     code += host.function("book_cover_crop", ROOT / "main/image/image_decode.c") + "\n"
     code += host.function("icon", NAV) + host.function("ui_nav_draw", NAV) + host.function("ui_nav_hit", NAV)
-    for name in ("fit_text", "fit_fixed_text", "shelf_label", "row_rect", "shelf_cover_image", "shelf_cover_frame_ready", "draw_favorite_icon",
+    for name in ("fit_text", "fit_fixed_text", "shelf_label", "bulk_has_substrip", "bulk_list_top", "bulk_row_height", "row_rect", "shelf_cover_image", "shelf_cover_frame_ready", "draw_favorite_icon",
                  "draw_shelf_favorite_icon", "cover_favorite_needs_white_edge", "draw_shelf_cover", "shelf_corner_tab_inside", "draw_shelf_progress_badge", "draw_list_title", "draw_notepad_row", "draw_list_author", "draw_list_row",
                  "draw_shelf_furniture", "draw_shelf_titles", "shelf_header_action_rect", "shelf_category_title_rect", "shelf_manage_rect", "shelf_import_rect", "draw_shelf_header_button", "draw_shelf_pager", "shelf_page_arrow_rect",
                  "shelf_category_box", "draw_category_menu", "shelf_category_gesture", "toggle_selection", "main_page_visible"):
@@ -899,11 +899,11 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
     assert(shelf_category_gesture(&ctx,&(ui_gesture_event_t){.type=UI_GESTURE_TAP,.x0=title.x+20,.y0=title.y+40})==APP_REDRAW_AREA);
     shelf_snapshot(&ctx,output,"shelf-notepad-category");check_category_outline(&ctx);
     book_shelf_categories_menu_close(&s_shelf_categories);
-    for(int action=1;action<=3;++action){
+    for(int action=1;action<=2;++action){
         EpdRect r=shelf_header_action_rect(action);
         unsigned before=input_refreshes;
         assert(action_at(&ctx,r.x+r.width/2,r.y+r.height/2)==APP_REDRAW_PAGE);
-        assert(input_refreshes==before&&s_view==(action==1?SHELF:action==2?BULK:IMPORT));
+        assert(input_refreshes==before&&s_view==(action==1?SHELF:BULK));
         assert(s_shelf_selecting==(action==1));s_shelf_selecting=false;s_view=SHELF;
     }
     notepad_paging_checks(&ctx);
@@ -922,7 +922,8 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
         font_scale=scale;shelf_style=2;s_view=SHELF;s_shelf_selecting=false;category_select(&ctx,target);ctx.leaf=0;clear_selection();
         shelf_snapshot(&ctx,output,"shelf-grid");
         EpdRect hit,title=shelf_category_title_rect(),previous={0};
-        for(int action=0;action<4;++action){
+        assert(title.width==336);
+        for(int action=0;action<3;++action){
             EpdRect r=shelf_header_action_rect(action);
             assert(r.y==80&&r.width==80&&r.height==80&&r.x+r.width<=648);
             assert(!ui_rect_hit(title,r.x+r.width/2,r.y+r.height/2));
@@ -930,7 +931,7 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
             int control=control_at(&ctx,r.x+r.width/2,r.y+r.height/2,&hit);
             assert(control==(action<2?114+action:118+action)&&!memcmp(&hit,&r,sizeof(r)));
             assert(control_at(&ctx,r.x+r.width/2,159,&hit)==control);
-            if(action<3)assert(control_at(&ctx,r.x+r.width+6,120,&hit)==-1);
+            if(action<2)assert(control_at(&ctx,r.x+r.width+6,120,&hit)==-1);
             uint8_t *before=malloc(684*1216/2);assert(before);memcpy(before,fb,684*1216/2);
             s_pressed_control=control;draw_shelf_header_button(fb,r,action);
             for(int y=0;y<1216;++y)for(int x=0;x<684;++x)
@@ -939,12 +940,11 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
             assert(!memcmp(before,fb,684*1216/2));free(before);
             previous=r;
         }
-        assert(action_at(&ctx,516,120)==APP_REDRAW_PAGE&&s_view==BULK);s_view=SHELF;
-        assert(action_at(&ctx,608,120)==APP_REDRAW_PAGE&&s_view==IMPORT);s_view=SHELF;
-        assert(action_at(&ctx,516,168)==APP_REDRAW_NONE&&s_view==SHELF);
+        assert(action_at(&ctx,608,120)==APP_REDRAW_PAGE&&s_view==BULK);s_view=SHELF;
+        assert(action_at(&ctx,608,168)==APP_REDRAW_NONE&&s_view==SHELF);
         uint32_t generation=s_collection.generation;
         assert(action_at(&ctx,616,1082)==APP_REDRAW_NONE&&s_view==SHELF&&s_collection.generation==generation);
-        assert(action_at(&ctx,424,120)==APP_REDRAW_PAGE&&s_shelf_selecting&&!selected_count());
+        assert(action_at(&ctx,516,120)==APP_REDRAW_PAGE&&s_shelf_selecting&&!selected_count());
         assert(!main_page_visible(&ctx));
         assert(action_at(&ctx,500,1148)==APP_REDRAW_NONE&&!requested_nav&&s_view==SHELF);
         assert(action_at(&ctx,320,1148)==APP_REDRAW_NONE&&!requested_nav&&s_view==SHELF);
@@ -967,9 +967,9 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
         assert(action_at(&ctx,600,120)==APP_REDRAW_PAGE&&!s_shelf_selecting&&!selected_count());
         assert(main_page_visible(&ctx));
         assert(action_at(&ctx,500,168)==APP_REDRAW_NONE&&s_view==SHELF);
-        assert(action_at(&ctx,332,120)==APP_REDRAW_PAGE&&s_view==SEARCH);s_view=SHELF;
+        assert(action_at(&ctx,424,120)==APP_REDRAW_PAGE&&s_view==SEARCH);s_view=SHELF;
         shelf_style=5;category_select(&ctx,target);shelf_snapshot(&ctx,output,"shelf-list");
-        assert(action_at(&ctx,424,120)==APP_REDRAW_PAGE&&s_shelf_selecting);assert(action_at(&ctx,100,340)==APP_REDRAW_PAGE&&selected_count()==1);
+        assert(action_at(&ctx,516,120)==APP_REDRAW_PAGE&&s_shelf_selecting);assert(action_at(&ctx,100,340)==APP_REDRAW_PAGE&&selected_count()==1);
         shelf_snapshot(&ctx,output,"shelf-list-selected");clear_selection();s_shelf_selecting=false;
         category_select(&ctx,BOOK_COLLECTION_ALL);shelf_style=2;ctx.leaf=0;
         for(int i=0;i<s_count;++i)s_shelf[i].new_book=false;

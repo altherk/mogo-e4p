@@ -95,7 +95,8 @@ static void book_category_ui_edit(void *ui,const book_shelf_categories_t *c,bool
 static int s_view=SHELF;
 static unsigned manager_entries;
 static void category_begin(app_ctx_t *ctx,bool picker,bool bulk){(void)ctx;assert(!picker&&!bulk);++manager_entries;}
-static bool s_scan_pending,s_shelf_cache_valid,s_recent_sort;
+static bool s_scan_pending,s_shelf_cache_valid;
+static book_shelf_sort_t s_sort_mode;
 static int s_count,s_visible_count,s_filter;
 static book_shelf_entry_t s_shelf[40];
 '''
