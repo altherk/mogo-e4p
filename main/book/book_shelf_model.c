@@ -7,6 +7,7 @@
  */
 #include "book_shelf_model.h"
 #include "book_shelf_categories.h"
+#include "book_search.h"
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -21,13 +22,17 @@ bool book_shelf_category_matches(const book_shelf_query_t *query, const char *pa
     return !strncmp(path, query->category_path, size) && path[size] == '/';
 }
 
-bool book_shelf_matches(const book_shelf_query_t *query, const book_shelf_entry_t *item) {
+bool book_shelf_scope_matches(const book_shelf_query_t *query, const book_shelf_entry_t *item) {
     bool category = query->logical_categories ?
         (query->uncategorized ? item->category_id == 0 : !query->category_id || item->category_id == query->category_id) :
         book_shelf_category_matches(query, item->path);
-    return category && item->search_match &&
+    return category &&
         (query->filter == 0 || (query->filter == 1 && !item->is_flash) ||
          (query->filter == 2 && item->is_flash));
+}
+
+bool book_shelf_matches(const book_shelf_query_t *query, const book_shelf_entry_t *item) {
+    return book_shelf_scope_matches(query, item) && item->search_match;
 }
 
 int book_shelf_compare(const book_shelf_query_t *query, const book_shelf_entry_t *x, const book_shelf_entry_t *y) {
@@ -36,7 +41,7 @@ int book_shelf_compare(const book_shelf_query_t *query, const book_shelf_entry_t
     const book_shelf_sort_t sort_mode = book_shelf_query_sort_mode(query);
     if (sort_mode == BOOK_SHELF_SORT_RECENT && x->recent != y->recent) return x->recent > y->recent ? -1 : 1;
     if (sort_mode == BOOK_SHELF_SORT_ADDED && x->modified != y->modified) return x->modified > y->modified ? -1 : 1;
-    int name = strcasecmp(x->name, y->name);
+    int name = book_search_compare_name(x->name, y->name);
     return name ? name : strcmp(x->path, y->path);
 }
 

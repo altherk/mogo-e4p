@@ -62,6 +62,8 @@ static inline book_shelf_sort_t book_shelf_query_sort_mode(const book_shelf_quer
 
 /// 复用原目录边界规则；无文件访问。/ Apply the original folder boundary rules without I/O.
 bool book_shelf_category_matches(const book_shelf_query_t *query, const char *path);
+/// 判断条目是否属于当前分类与来源筛选范围（不含搜索词匹配）。/ Check category and source scope without search_match.
+bool book_shelf_scope_matches(const book_shelf_query_t *query, const book_shelf_entry_t *entry);
 /// 复用原可见性规则，不额外剔除待清理条目。/ Apply original visibility rules, including pending cleanup entries.
 bool book_shelf_matches(const book_shelf_query_t *query, const book_shelf_entry_t *entry);
 /// 原排序比较规则；不修改条目或查询。/ Original ordering without changing entries or query.

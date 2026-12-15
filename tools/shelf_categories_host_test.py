@@ -98,6 +98,8 @@ static void category_begin(app_ctx_t *ctx,bool picker,bool bulk){(void)ctx;asser
 static bool s_scan_pending,s_shelf_cache_valid;
 static book_shelf_sort_t s_sort_mode;
 static int s_count,s_visible_count,s_filter;
+static char s_initials[17];
+static void refresh_search_matches(void){}
 static book_shelf_entry_t s_shelf[40];
 '''
 unit += 'static void clear_selection(void){++clear_count;book_shelf_clear_selection(s_shelf,s_count); }\n'
@@ -327,7 +329,8 @@ with tempfile.TemporaryDirectory() as directory:
     c.write_text(unit)
     subprocess.run(['cc', '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                     '-I' + str(root / 'tools/shelf_categories_host_stubs'), '-I' + str(root / 'main/book'),
-                    '-I' + str(root / 'tools/book_storage_stubs'),
+                    '-I' + str(root / 'tools/book_storage_stubs'), '-I' + str(root / 'components/book_search/include'),
+                    str(root / 'components/book_search/book_search.c'),
                     str(root / 'main/book/book_shelf_model.c'), str(root / 'main/book/book_shelf_category_state.c'),
                     str(root / 'main/book/book_collection.c'),
                     str(c), '-o', str(binary)], check=True)

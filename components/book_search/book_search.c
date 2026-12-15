@@ -174,3 +174,179 @@ const char *book_search_syllable(size_t index) {
     return index < sizeof(search_syllable_offsets) / sizeof(search_syllable_offsets[0])
         ? search_syllables + search_syllable_offsets[index] : NULL;
 }
+
+static uint32_t normalize_fullwidth_ascii(uint32_t cp) {
+    if (cp >= 0xff10u && cp <= 0xff19u) return '0' + (cp - 0xff10u);
+    if (cp >= 0xff21u && cp <= 0xff3au) return 'A' + (cp - 0xff21u);
+    if (cp >= 0xff41u && cp <= 0xff5au) return 'a' + (cp - 0xff41u);
+    return cp;
+}
+
+static bool is_ignorable_punct(uint32_t cp) {
+    if (cp < 128u) {
+        unsigned char c = lower((unsigned char)cp);
+        return !letter(c) && !digit(c);
+    }
+    if (cp == 0x00a0u || cp == 0x00b7u || cp == 0xfeffu) return true;
+    if (cp >= 0x2000u && cp <= 0x206fu) return true;
+    if (cp >= 0x3000u && cp <= 0x303fu) return true;
+    if (cp >= 0xff00u && cp <= 0xff0fu) return true;
+    if (cp >= 0xff1au && cp <= 0xff20u) return true;
+    if (cp >= 0xff3bu && cp <= 0xff40u) return true;
+    if (cp >= 0xff5bu && cp <= 0xff65u) return true;
+    return false;
+}
+
+static uint32_t group_initials_mask(int group) {
+    uint32_t mask = 0;
+    for (unsigned j = search_group_offsets[group]; j < search_group_offsets[group + 1]; ++j) {
+        const char *syllable = search_syllables + search_syllable_offsets[search_readings[j]];
+        unsigned char c = (unsigned char)syllable[0];
+        if (letter(c)) mask |= UINT32_C(1) << (c - 'a');
+    }
+    return mask ? mask : BOOK_SEARCH_INITIAL_OTHER;
+}
+
+bool book_search_initials_prefix(const char* filename, const char* prefix, uint32_t* next_mask) {
+    if (next_mask) *next_mask = 0;
+    size_t length = 0, prefix_length = 0;
+    if (!bounded_length(filename, 255, &length) || !valid_utf8(filename, length)) return false;
+    if (!prefix) prefix = "";
+    if (!bounded_length(prefix, 64, &prefix_length) || !valid_utf8(prefix, prefix_length)) return false;
+    uint8_t ptok[64];
+    size_t plen = 0;
+    for (size_t i = 0; i < prefix_length; ++i) {
+        unsigned char c = (unsigned char)prefix[i];
+        if (space(c)) continue;
+        c = lower(c);
+        if (letter(c)) ptok[plen++] = (uint8_t)(c - 'a');
+        else if (c == '#') ptok[plen++] = 26u;
+        else return false;
+    }
+    length = stem_length(filename, length);
+    size_t i = 0, tok_idx = 0;
+    bool in_word = false, in_digits = false;
+    while (i < length) {
+        uint32_t cp = 0;
+        if (!utf8(filename, length, &i, &cp)) return false;
+        cp = normalize_fullwidth_ascii(cp);
+        if (is_ignorable_punct(cp)) {
+            in_word = false;
+            in_digits = false;
+            continue;
+        }
+        uint32_t tok_mask = 0;
+        if (cp < 128u) {
+            unsigned char c = lower((unsigned char)cp);
+            if (letter(c)) {
+                in_digits = false;
+                if (in_word) continue;
+                in_word = true;
+                tok_mask = UINT32_C(1) << (c - 'a');
+            } else if (digit(c)) {
+                in_word = false;
+                if (in_digits) continue;
+                in_digits = true;
+                tok_mask = BOOK_SEARCH_INITIAL_OTHER;
+            } else {
+                in_word = false;
+                in_digits = false;
+                continue;
+            }
+        } else {
+            in_word = false;
+            in_digits = false;
+            int group = lookup(cp);
+            tok_mask = group >= 0 ? group_initials_mask(group) : BOOK_SEARCH_INITIAL_OTHER;
+        }
+        if (tok_idx < plen) {
+            if (!(tok_mask & (UINT32_C(1) << ptok[tok_idx]))) return false;
+            ++tok_idx;
+        } else {
+            if (next_mask) *next_mask = tok_mask;
+            return true;
+        }
+    }
+    if (tok_idx == 0) {
+        if (plen == 0) {
+            if (next_mask) *next_mask = BOOK_SEARCH_INITIAL_OTHER;
+            return true;
+        }
+        return plen == 1 && ptok[0] == 26u;
+    }
+    return tok_idx == plen;
+}
+
+typedef struct {
+    const char *s;
+    size_t len, pos;
+    const char *syl;
+    bool in_word;
+} name_sort_cursor_t;
+
+static void name_sort_init(name_sort_cursor_t *cur, const char *s) {
+    cur->s = s;
+    cur->len = stem_length(s, strlen(s));
+    cur->pos = 0;
+    cur->syl = NULL;
+    cur->in_word = false;
+}
+
+static uint32_t name_sort_next(name_sort_cursor_t *cur) {
+    if (cur->syl) {
+        if (*cur->syl) return (unsigned char)*cur->syl++;
+        cur->syl = NULL;
+        return 0x20u;
+    }
+    while (cur->pos < cur->len) {
+        size_t saved = cur->pos;
+        uint32_t cp = 0;
+        if (!utf8(cur->s, cur->len, &cur->pos, &cp)) {
+            if (cur->in_word) { cur->in_word = false; cur->pos = saved; return 0x20u; }
+            cur->pos = saved + 1;
+            return 0x200u + (unsigned char)cur->s[saved];
+        }
+        cp = normalize_fullwidth_ascii(cp);
+        if (is_ignorable_punct(cp)) {
+            if (cur->in_word) { cur->in_word = false; return 0x20u; }
+            continue;
+        }
+        if (cp < 128u) {
+            unsigned char c = lower((unsigned char)cp);
+            if (letter(c)) {
+                cur->in_word = true;
+                return c;
+            }
+            if (digit(c)) {
+                if (cur->in_word) { cur->in_word = false; cur->pos = saved; return 0x20u; }
+                return 0x100u + c;
+            }
+        }
+        int group = lookup(cp);
+        if (group >= 0) {
+            if (cur->in_word) { cur->in_word = false; cur->pos = saved; return 0x20u; }
+            cur->syl = search_syllables + search_syllable_offsets[search_readings[search_group_offsets[group]]];
+            return (unsigned char)*cur->syl++;
+        }
+        if (cur->in_word) { cur->in_word = false; cur->pos = saved; return 0x20u; }
+        return 0x200u + cp;
+    }
+    if (cur->in_word) { cur->in_word = false; return 0x20u; }
+    return 0;
+}
+
+int book_search_compare_name(const char* a, const char* b) {
+    if (a == b) return 0;
+    if (!a) return -1;
+    if (!b) return 1;
+    name_sort_cursor_t ca, cb;
+    name_sort_init(&ca, a);
+    name_sort_init(&cb, b);
+    for (;;) {
+        uint32_t ka = name_sort_next(&ca), kb = name_sort_next(&cb);
+        if (ka != kb) return ka < kb ? -1 : 1;
+        if (!ka) break;
+    }
+    int raw = strcmp(a, b);
+    return raw < 0 ? -1 : raw > 0 ? 1 : 0;
+}

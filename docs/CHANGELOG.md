@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 新增书架原位「首字母快捷检索」：点击书架或「管理书架」搜索图标直接弹出底部 4×7 字母抽屉（A–Z、#、清空，支持连续首字母前缀筛选并实时灰显无匹配字母，上方原样展示书架可直点开书；长按搜索图标或点抽屉内「全键盘」进完整搜索页），收起后分页下方显示筛选胶囊支持一键清除；「按名称」排序升级为拼音字母序（A–Z 优先于数字与符号）。/ Add in-place shelf quick-initials search: tapping Search on the shelf or Manage Shelf opens a bottom 4x7 initials drawer (A-Z, #, Clear) with consecutive-prefix live filtering, dynamic dimming of unmatched next letters, direct book opening from the live shelf above, and full-keyboard handoff (via QWERTY button or long-pressing Search); show a collapsible filter pill with one-tap clear and upgrade Name sort to pinyin alphabetical order.
+
 - 移除书架顶栏与文件管理重复的「导入」入口并扩宽分类标题；重设计「管理书架」为无框 7 行极简清单（展示格式、大小、来源/分类与阅读进度，左侧黑竖条与实心勾选框减轻残影）、统一四向分页、底部无框四项操作栏（归类/清进度/移出/删除）与底部弹出确认面板；书架排序新增「按最近添加」（按文件修改时间降序），切排序与翻页保留勾选。/ Remove the redundant Import entry from the shelf header and widen the category title; redesign Manage Shelf as a frameless 7-row editorial list (showing format, size, source/folder and reading progress with left accent bars and solid checkboxes to reduce ghosting), a unified 4-way pager, a borderless 4-action bottom dock (Classify/Clear/Hide/Delete) and a bottom confirmation sheet; add Recently Added sort alongside Recent Read and Name while preserving selections across paging and sort changes.
 
 - 注释弹窗的正文字号从阅读字号的 90% 调至 80%，仍限制在 36–56 像素。/ Reduce footnote text from 90% to 80% of the reading size, keeping the 36–56 px limits.

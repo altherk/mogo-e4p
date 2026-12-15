@@ -328,6 +328,18 @@ static int book_reader_grid_tap_y_in_area(EpdRect a,EpdRect b,int y){(void)a;(vo
 static void retry_progress(void){}
 static bool open_book(app_ctx_t *ctx,const char *path){(void)ctx;assert(path[0]&&!in_ink_group);opened_after_refreshes=input_refreshes;++opened_books;return true;}
 static bool s_shelf_page_pending;
+static char s_initials[17];
+static bool s_initials_open;
+static uint32_t s_initials_avail;
+static void ui_text_set_system_scale(bool enabled){(void)enabled;}
+static int s_initials_pressed = UI_SHELF_INITIALS_NONE;
+static int s_shelf_key_delta;
+static bool s_shelf_feedback_pending;
+static EpdRect bulk_top_rect(int id){return (EpdRect){512 + id * 68, 78, 68, 68};}
+static EpdRect bulk_back_rect(void){return (EpdRect){26, 82, 64, 64};}
+static app_redraw_t bulk_finish(app_ctx_t *ctx){(void)ctx;s_initials_open=false;s_view=SHELF;return APP_REDRAW_PAGE;}
+static app_redraw_t bulk_turn_page(app_ctx_t *ctx,int d);
+static app_redraw_t action_at(app_ctx_t *ctx,uint16_t x,uint16_t y);
 static app_redraw_t shelf_turn_page(app_ctx_t *ctx,int delta){
     const int next=ctx->leaf+delta;
     if (!delta || next<0 || next>=leaves()) return APP_REDRAW_NONE;
@@ -341,6 +353,8 @@ static app_redraw_t shelf_turn_page(app_ctx_t *ctx,int delta){
     for name in ("fit_text", "fit_fixed_text", "shelf_label", "bulk_has_substrip", "bulk_list_top", "bulk_row_height", "row_rect", "shelf_cover_image", "shelf_cover_frame_ready", "draw_favorite_icon",
                  "draw_shelf_favorite_icon", "cover_favorite_needs_white_edge", "draw_shelf_cover", "shelf_corner_tab_inside", "draw_shelf_progress_badge", "draw_list_title", "draw_notepad_row", "draw_list_author", "draw_list_row",
                  "draw_shelf_furniture", "draw_shelf_titles", "shelf_header_action_rect", "shelf_category_title_rect", "shelf_manage_rect", "shelf_import_rect", "draw_shelf_header_button", "draw_shelf_pager", "shelf_page_arrow_rect",
+                 "shelf_filter_active", "shelf_filter_label", "shelf_filter_pill_rect", "shelf_filter_clear_rect", "draw_shelf_filter_pill",
+                 "shelf_initials_close", "shelf_initials_view", "refresh_search_matches", "shelf_initials_open", "shelf_initials_clear", "shelf_initials_apply_control",
                  "shelf_category_box", "draw_category_menu", "shelf_category_gesture", "toggle_selection", "main_page_visible"):
         code += host.function(name, BOOK) + "\n"
     for name in ("settings_card", "setting_toggle_track", "shelf_style_card", "shelf_style_toggle_rect", "draw_shelf_style_toggle", "shelf_style_id", "shelf_style_name", "draw_compact_shelf_style", "draw_style_thumbnail"):
@@ -389,6 +403,8 @@ static app_redraw_t turn_page(app_ctx_t *ctx,int d){(void)ctx;(void)d;assert(fal
 static app_redraw_t bulk_turn_page(app_ctx_t *ctx,int d){(void)ctx;(void)d;assert(false);return APP_REDRAW_NONE;}
 '''
     code += host.function("press_control", BOOK) + "\n"
+    code += host.function("shelf_initials_paint_control", BOOK) + "\n"
+    code += host.function("shelf_initials_gesture", BOOK) + "\n"
     gesture = host.function("gesture_event", BOOK)
     code += gesture.split("    bool indent_handled=false;", 1)[0]
     code += gesture[gesture.index("    EpdRect start_rect = {0}, end_rect = {0};"):] + "\n"
@@ -402,7 +418,7 @@ static void shelf_snapshot(app_ctx_t *ctx,const char *dir,const char *name){
     }
     int page=ctx->leaf,selected=book_shelf_categories_selected(&s_shelf_categories);unsigned n=selected_count();render(ctx,ctx->fb);
     assert(ctx->leaf==page&&book_shelf_categories_selected(&s_shelf_categories)==selected&&selected_count()==n);
-    if(!s_shelf_selecting&&shelf_style!=APP_SHELF_STYLE_NOTEPAD){
+    if(!s_shelf_selecting&&!s_initials_open&&!shelf_filter_active()&&shelf_style!=APP_SHELF_STYLE_NOTEPAD){
         for(int y=160;y<184;++y)for(int x=36;x<648;++x)assert(ui_read_pixel(ctx->fb,x,y)==15);
         for(int y=1056;y<1096;++y)for(int x=36;x<648;++x)assert(ui_read_pixel(ctx->fb,x,y)==15);
         EpdRect hit;
@@ -899,6 +915,32 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
     assert(shelf_category_gesture(&ctx,&(ui_gesture_event_t){.type=UI_GESTURE_TAP,.x0=title.x+20,.y0=title.y+40})==APP_REDRAW_AREA);
     shelf_snapshot(&ctx,output,"shelf-notepad-category");check_category_outline(&ctx);
     book_shelf_categories_menu_close(&s_shelf_categories);
+    // 书架原位首字母抽屉与收起后筛选胶囊渲染与命中检查。
+    // Shelf in-place quick-initials drawer and collapsed filter pill rendering & hit checks.
+    {
+        shelf_entry_t saved_shelf[20];memcpy(saved_shelf,s_shelf,sizeof(saved_shelf));
+        int saved_count=s_count,saved_vis=s_visible_count;
+        shelf_style=2;s_view=SHELF;ctx.leaf=0;s_shelf_selecting=false;
+        EpdRect search_btn=shelf_manage_rect();
+        assert(action_at(&ctx,search_btn.x+20,search_btn.y+20)==APP_REDRAW_PAGE&&s_initials_open);
+        assert(s_initials_avail!=0);
+        shelf_snapshot(&ctx,output,"shelf-initials-drawer");
+        EpdRect key_c=ui_shelf_initials_control_rect('c'-'a');
+        assert(ui_shelf_initials_hit(key_c.x+10,key_c.y+10)==('c'-'a'));
+        ui_gesture_event_t tap_c={.type=UI_GESTURE_TAP,.x0=key_c.x+10,.y0=key_c.y+10,.x=key_c.x+10,.y=key_c.y+10};
+        assert(gesture_event(&ctx,&tap_c)==APP_REDRAW_PAGE&&!strcmp(s_initials,"C")&&s_visible_count>0);
+        shelf_snapshot(&ctx,output,"shelf-initials-filtered");
+        EpdRect close_btn=ui_shelf_initials_control_rect(UI_SHELF_INITIALS_CLOSE);
+        ui_gesture_event_t tap_close={.type=UI_GESTURE_TAP,.x0=close_btn.x+10,.y0=close_btn.y+10,.x=close_btn.x+10,.y=close_btn.y+10};
+        assert(gesture_event(&ctx,&tap_close)==APP_REDRAW_PAGE&&!s_initials_open&&!strcmp(s_initials,"C"));
+        shelf_snapshot(&ctx,output,"shelf-initials-pill");
+        shelf_initials_clear(&ctx);assert(!s_initials[0]&&!s_query[0]);
+        memcpy(s_shelf,saved_shelf,sizeof(saved_shelf));
+        s_count=saved_count;s_visible_count=saved_vis;
+        shelf_style=APP_SHELF_STYLE_NOTEPAD;
+    }
+    assert(shelf_category_gesture(&ctx,&(ui_gesture_event_t){.type=UI_GESTURE_TAP,.x0=title.x+20,.y0=title.y+40})==APP_REDRAW_AREA);
+    book_shelf_categories_menu_close(&s_shelf_categories);
     for(int action=1;action<=2;++action){
         EpdRect r=shelf_header_action_rect(action);
         unsigned before=input_refreshes;
@@ -967,7 +1009,9 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
         assert(action_at(&ctx,600,120)==APP_REDRAW_PAGE&&!s_shelf_selecting&&!selected_count());
         assert(main_page_visible(&ctx));
         assert(action_at(&ctx,500,168)==APP_REDRAW_NONE&&s_view==SHELF);
-        assert(action_at(&ctx,424,120)==APP_REDRAW_PAGE&&s_view==SEARCH);s_view=SHELF;
+        assert(action_at(&ctx,424,120)==APP_REDRAW_PAGE&&s_view==SHELF&&s_initials_open&&!main_page_visible(&ctx));
+        shelf_initials_close();assert(main_page_visible(&ctx));
+        assert(gesture_event(&ctx,&(ui_gesture_event_t){.type=UI_GESTURE_LONG_PRESS,.x0=424,.y0=120,.x=424,.y=120})==APP_REDRAW_PAGE&&s_view==SEARCH);s_view=SHELF;
         shelf_style=5;category_select(&ctx,target);shelf_snapshot(&ctx,output,"shelf-list");
         assert(action_at(&ctx,516,120)==APP_REDRAW_PAGE&&s_shelf_selecting);assert(action_at(&ctx,100,340)==APP_REDRAW_PAGE&&selected_count()==1);
         shelf_snapshot(&ctx,output,"shelf-list-selected");clear_selection();s_shelf_selecting=false;
@@ -1061,6 +1105,7 @@ static void checked_text(uint8_t *fb,int x,int y,int px,const char *s,enum EpdFo
 #define ui_text_fixed_vc checked_text
 '''
     code += re.sub(r"^#(?:include[^\n]*|pragma once)\n", "", (ROOT / "main/apps/book_selection_ui.h").read_text(), flags=re.M)
+    code += re.sub(r"^#(?:include[^\n]*|pragma once)\n", "", (ROOT / "main/ui/ui_shelf_initials.h").read_text(), flags=re.M)
     code += re.sub(r"^#include[^\n]*\n", "", (ROOT / "main/apps/book_category_ui.c").read_text(), flags=re.M)
     code += adapter()
     code += shelf_fixture()
@@ -1203,7 +1248,7 @@ static inline tinfl_status tinfl_decompress(tinfl_decompressor *s,const unsigned
         for folder in (work, ROOT / "main", ROOT / "main/ui", ROOT / "main/font", ROOT / "main/apps", ROOT / "main/book", ROOT / "main/diagnostics", ROOT / "main/display", ROOT / "main/settings", ROOT / "main/app", ROOT / "main/boot", ROOT / "main/services", ROOT / "components/book_search/include"):
             flags += ["-I" + str(folder)]
         units = [work / "test.c", work / "assets.c"] + [ROOT / "main/font" / name for name in ("ttf_font.c", "ttf_font_source.c", "ttf_block_cache.c", "ttf_glyph_cache.c", "ui_font.c", "ui_hanzi.c")]
-        units += [ROOT / name for name in ("main/ui/ui_text_edit.c", "main/ui/ui_text_input.c", "main/ui/ui_keyboard.c", "main/ui/ui_ime.c", "main/ui/ui_gesture.c", "main/ui/ui_image_dither.c", "components/book_search/book_search.c", "main/book/book_shelf_category_state.c", "main/book/book_shelf_model.c", "main/book/book_collection.c", "main/book/book_category_ops.c", "main/book/book_folder_plan.c", "main/book/book_shelf_covers.c", "main/book/book_cover_auto.c")]
+        units += [ROOT / name for name in ("main/ui/ui_text_edit.c", "main/ui/ui_text_input.c", "main/ui/ui_keyboard.c", "main/ui/ui_ime.c", "main/ui/ui_gesture.c", "main/ui/ui_image_dither.c", "main/ui/ui_shelf_initials.c", "components/book_search/book_search.c", "main/book/book_shelf_category_state.c", "main/book/book_shelf_model.c", "main/book/book_collection.c", "main/book/book_category_ops.c", "main/book/book_folder_plan.c", "main/book/book_shelf_covers.c", "main/book/book_cover_auto.c")]
         flags += ["-ffunction-sections", "-fdata-sections"]
         linker = "-Wl,-dead_strip" if platform.system() == "Darwin" else "-Wl,--gc-sections"
         subprocess.run(flags + list(map(str, units)) + [linker, "-lm", "-lz", "-o", str(work / "test")], env=env, check=True)

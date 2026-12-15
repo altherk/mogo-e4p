@@ -23,3 +23,18 @@ size_t book_search_candidates(const char* syllable, uint32_t* out, size_t cap, s
 
 /// 只读音节枚举，越界返回 NULL；与单字输入共享字表。/ Enumerate shared immutable syllables; NULL past the end.
 const char *book_search_syllable(size_t index);
+
+/// 首字母位掩码：bit 0..25 对应 A..Z，bit 26 对应 #（数字或其他无拼音开头）。
+/// Initials bitmask: bits 0..25 map to A..Z and bit 26 maps to # (digits or non-pinyin tokens).
+#define BOOK_SEARCH_INITIAL_OTHER (UINT32_C(1) << 26)
+#define BOOK_SEARCH_INITIAL_MASK_ALL ((UINT32_C(1) << 27) - 1u)
+
+/// 书架首字母连续前缀匹配：跳过前导空白与常见书名号/括号后，从首个有效词起按多音首字母严格前缀匹配；
+/// 成功时把紧邻下一有效词的可选首字母写入 *next_mask（末尾为 0）；空前缀返回 true 并给出首字掩码。
+/// Consecutive initials prefix match for shelf quick search: skips leading whitespace/brackets, matches
+/// polyphonic initials strictly from the first meaningful token, and writes the next token's mask to *next_mask.
+bool book_search_initials_prefix(const char* filename, const char* prefix, uint32_t* next_mask);
+
+/// 按拼音字母序比较书名：跳过前导空白与常见书名号/括号，字母与拼音排在数字/符号之前，同键按原文顺序决胜。
+/// Compare display titles in pinyin/alphabetical order, placing letters/pinyin before digits/symbols with a deterministic tie-break.
+int book_search_compare_name(const char* a, const char* b);

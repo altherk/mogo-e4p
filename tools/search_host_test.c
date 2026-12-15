@@ -47,6 +47,45 @@ int main(void) {
     clock_t start = clock();
     for (int i = 0; i < 1000; ++i) miss(title, "chongzhongchongzhongchongzhongchongzhongchongzhongchongzhongxyz");
     double elapsed = (double)(clock() - start) / CLOCKS_PER_SEC;
+    // 首字母连续前缀匹配与动态可用字母掩码。/ Consecutive initials prefix match and next-letter availability mask.
+    uint32_t next_mask = 0;
+    assert(book_search_initials_prefix("《三体》.epub", "", &next_mask));
+    assert(next_mask == (UINT32_C(1) << ('s' - 'a')));
+    assert(book_search_initials_prefix("《三体》.epub", "S", &next_mask));
+    assert((next_mask & (UINT32_C(1) << ('t' - 'a'))) != 0);
+    assert(book_search_initials_prefix("《三体》.epub", "st", &next_mask));
+    assert(next_mask == 0);
+    assert(book_search_initials_prefix("《三门》.epub", "S", &next_mask) && next_mask == (UINT32_C(1) << ('m' - 'a')));
+    assert(!book_search_initials_prefix("《三体》.epub", "T", &next_mask));
+    assert(!book_search_initials_prefix("《三体》.epub", "STT", &next_mask));
+    // 多音字首字母（重庆 -> C/Z -> Q）。/ Polyphonic initials (重庆 -> C/Z -> Q).
+    assert(book_search_initials_prefix("重庆森林.txt", "", &next_mask));
+    assert((next_mask & (UINT32_C(1) << ('c' - 'a'))) && (next_mask & (UINT32_C(1) << ('z' - 'a'))));
+    assert(book_search_initials_prefix("重庆森林.txt", "C", &next_mask) && next_mask == (UINT32_C(1) << ('q' - 'a')));
+    assert(book_search_initials_prefix("重庆森林.txt", "ZQ", &next_mask) && next_mask == (UINT32_C(1) << ('s' - 'a')));
+    // 英文单词首字母与数字 #。/ English word initials and '#' digits/symbols.
+    assert(book_search_initials_prefix("Harry Potter.epub", "H", &next_mask) && next_mask == (UINT32_C(1) << ('p' - 'a')));
+    assert(book_search_initials_prefix("Harry Potter.epub", "HP", &next_mask) && next_mask == 0);
+    assert(book_search_initials_prefix("2001太空漫游.epub", "", &next_mask) && next_mask == BOOK_SEARCH_INITIAL_OTHER);
+    assert(book_search_initials_prefix("2001太空漫游.epub", "#", &next_mask) && next_mask == (UINT32_C(1) << ('t' - 'a')));
+    assert(book_search_initials_prefix("2001太空漫游.epub", "#TK", &next_mask) && next_mask == (UINT32_C(1) << ('m' - 'a')));
+    assert(book_search_initials_prefix("1984.txt", "#", &next_mask) && next_mask == 0);
+    assert(book_search_initials_prefix("---.txt", "#", &next_mask) && next_mask == 0);
+    assert(!book_search_initials_prefix("三体.txt", "s1", &next_mask));
+    assert(!book_search_initials_prefix(NULL, "", &next_mask));
+
+    // 按名称拼音字母序与严格弱序。/ Pinyin name ordering and strict total-order invariants.
+    static const char *const ordered[] = {
+        "Apple", "白夜行", "《红楼梦》", "活着", "三体", "三体2", "桑", "1984", "2001太空漫游",
+    };
+    const size_t n_ord = sizeof(ordered) / sizeof(ordered[0]);
+    for (size_t i = 0; i < n_ord; ++i) {
+        assert(book_search_compare_name(ordered[i], ordered[i]) == 0);
+        for (size_t j = i + 1; j < n_ord; ++j) {
+            assert(book_search_compare_name(ordered[i], ordered[j]) < 0);
+            assert(book_search_compare_name(ordered[j], ordered[i]) > 0);
+        }
+    }
     printf("search: PASS; 1000 x 255-byte polyphonic names: %.3f seconds\n", elapsed);
     return 0;
 }

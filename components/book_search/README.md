@@ -13,6 +13,9 @@ Three independent channels match literal substrings (ASCII case-insensitive), to
 All dictionary readings are considered per character, without segmentation or contextual disambiguation: 重庆 matches both `chongqing` and `zhongqing`. A 64-bit state set merges branches without generating a Cartesian product. Read-only tables use 131,793 bytes for 41,923 characters, 4,479 reading groups and 425 syllables.
 
 字符索引使用366个Unicode页，每页256码点；二分查页后，位图判断字符存在，再用页起点、32位字的前缀计数及popcount定位原读音组。无需展开整表或动态分配；补充平面汉字仍完整保留。再生成输入法索引时从同一位图恢复码点顺序。
+
+同一只读字表还提供 `book_search_initials_prefix(filename, prefix, &next_mask)`（供书架首字母快捷抽屉做连续首字母前缀匹配与下一步可用字母 27 位掩码计算，自动跳过前导空白与常见书名号/括号）与 `book_search_compare_name(a, b)`（供书架「按名称」排序使用拼音字母序，A–Z 排在数字与符号之前并保证严格弱序）。
+The same read-only tables also back `book_search_initials_prefix(filename, prefix, &next_mask)` (consecutive initials prefix matching and 27-bit next-letter masks for the shelf quick-initials drawer, skipping leading whitespace/brackets) and `book_search_compare_name(a, b)` (pinyin alphabetical ordering for shelf Name sort with A-Z before digits/symbols and a strict total order).
 The index uses 366 Unicode pages of 256 codepoints. Binary page lookup and membership bitmaps select the original reading group using a page start, a per-word rank and popcount. No decompression buffer or allocation is needed; supplementary-plane characters remain supported. IME regeneration reconstructs codepoint order from the same bitmaps.
 
 ## 数据来源与再生成 / Provenance and regeneration

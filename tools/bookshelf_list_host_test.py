@@ -104,7 +104,7 @@ static bool app_settings_main_fast_refresh(void){return false;}
 static bool fast_cover_matches(int row,EpdRect r){(void)row;(void)r;return false;}
 static int ui_content_width(void){return 612;}
 #define BOOK_BULK_ROWS 7
-static char s_query[1],s_batch_message[1];
+static char s_query[1],s_initials[1],s_batch_message[1];
 #define UI_MARGIN 36
 #define UI_GAP 20
 #define UI_BTN_H 60
