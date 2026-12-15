@@ -26,7 +26,6 @@ static bool reader_orientation_sync(void){return false;}
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <strings.h>
 #include <stddef.h>
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {void *hl;uint8_t *fb;int64_t now_ms;unsigned leaf;void *request_app;bool user_activity,request_menu;} app_ctx_t;
@@ -344,18 +343,21 @@ int main(void){
    assert(pushed_area.x==0&&pushed_area.y==176&&pushed_area.width==684&&pushed_area.height==912);
    pushes=trace_count=0;
  }
- test_style=0;test_fast=false;
+ puts("PASS: notepad pagination uses the ordinary shelf presenter with one target output");
+ test_fast=false;
  s_visible_count=1;strcpy(s_shelf[0].path,"/sdcard/Test.TxT");
  for(int style=0;style<=5;style+=5){
    test_style=style;EpdRect row=row_rect(0);
-   assert(press_control(&ctx,0,row)==APP_REDRAW_NONE&&s_pressed_control==-1);
+   assert(press_control(&ctx,0,row)==APP_REDRAW_AREA&&s_pressed_control==0&&s_shelf_feedback_pending);
+   if(style==5)assert(test_list_draws==1&&s_area.height==164);
+   else assert(s_area.y==row.y-16&&s_area.height==row.height+16);
    s_shelf_selecting=true;assert(press_control(&ctx,0,row)==APP_REDRAW_AREA);s_shelf_selecting=false;
    s_shelf[0].removed=true;assert(press_control(&ctx,0,row)==APP_REDRAW_AREA);s_shelf[0].removed=false;
    strcpy(s_shelf[0].path,"x.epub");assert(press_control(&ctx,0,row)==APP_REDRAW_AREA);
    strcpy(s_shelf[0].path,"x.txt");
  }
  s_shelf_feedback_pending=false;s_pressed_control=-1;test_style=0;s_visible_count=0;test_list_draws=0;
- puts("PASS: notepad pagination uses the ordinary shelf presenter with one target output");
+ puts("PASS: TXT presses lift covers in both grid and list views");
 
  // 缓存封面在合成前就绪；进入书架只有一次输出，不再等待框架先显示。
  // Cached covers are ready before composition; shelf entry uses one output without waiting for a furniture-first frame.

@@ -91,8 +91,8 @@ TXT 原位复开时 `writes` 仍计一次记录提交尝试；核对命中时 `b
 
 For TXT, `writes` counts a reopen checkpoint attempt even on an exact match. A match has zero `bucket_us`, but so can an early failure; check the save status and reopened location as well.
 
-普通书架的 TXT 条目不再等待封面按下和回弹，便签笔迹及多选不变。开书计时不含引擎入口前的书架或首页反馈。TXT 首屏推送、预绘交还后同步保存进度，因此 `total_us` 包含推屏后的保存时间，不能直接当作首屏耗时。
-Normal TXT shelf entries skip cover lift and settle, retaining notepad ink and multi-select feedback. Open timing excludes preceding shelf or Home feedback. TXT saves progress synchronously after first presentation and prefetch join, so `total_us` includes the subsequent save and is not time to first display.
+TXT 与其他格式共用书架按下反馈：网格封面上移 16 px，列表封面上移 8 px 并在开书前回位。便签笔迹及多选不变。开书计时不含引擎入口前的书架或首页反馈。TXT 首屏推送、预绘交还后同步保存进度，因此 `total_us` 包含推屏后的保存时间，不能直接当作首屏耗时。
+TXT uses the same press feedback as other formats: grid covers lift 16 px, while list covers lift 8 px and settle before opening. Notepad ink and multi-select feedback are unchanged. Open timing excludes preceding shelf or Home feedback. TXT saves progress synchronously after first presentation and prefetch join, so `total_us` includes the subsequent save and is not time to first display.
 
 TXT 首开未命中索引时仍需同步读完整本书，但探测样本和后续字节只扫一遍。扫描期间临时使用约 25 KiB PSRAM 保存两套候选位置，完成后释放。命中则直接读索引；随后只读取目标分段。单段目录超过 128 项时不额外创建题头块，仍执行段落整理。`book` 验证冷扫和按段读取量，`reader_palmdoc_pressure` 比较横竖排帧、跨叶缩进、空白尾页及切换样式前后的书位。
 A TXT cache miss still reads the entire book synchronously, but scans the probe and remaining bytes only once. Candidate offsets use about 25 KiB of temporary PSRAM. A hit loads the index directly; only the destination segment is then read. Segments with over 128 TOC rows skip extra heading blocks but retain paragraph normalization. `book` checks cold and per-segment read volume; `reader_palmdoc_pressure` checks both axes, cross-leaf indents, blank tails and anchor round trips.

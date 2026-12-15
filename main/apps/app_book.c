@@ -107,13 +107,13 @@
  * 用户 2026-10-16 修订：周期清残影改走整屏 GC16，原从白重绘的黑闪次数过多。
  * User revision 2026-10-16: periodic cleanup now uses whole-screen GC16; the from-white redraw flashed too many times.
  * 用户修订：目录由独立模块整页绘制与命中；目录标题清理换行并限制为单行，翻页不再沿用书架的局部刷新。
- * 冻结修订（2026-12-14）：为免开 TXT 前等待封面抽出和回弹，普通 TXT 书架行不画封面按下态；
- * 多选、已删除条目、便签笔迹和其他格式沿用原反馈。TXT 首帧先推屏，预绘交还后同一轮同步保存，失败仍重试。
- * Frozen revision (2026-12-14): avoid blocking TXT entry on lift/settle. Keep selection, removed items,
- * notepad ink and other formats unchanged. Save TXT synchronously after first output and prefetch join, retaining retries.
+ * 冻结修订（2026-12-15）：为让开书反馈一致，TXT 与其他格式共用书架封面上移动效，便签本仍只画笔迹。
+ * TXT 首帧先推屏，预绘交还后同一轮同步保存，失败仍重试。
+ * Frozen revision (2026-12-15): for consistent press feedback, TXT shares the shelf cover lift with other formats.
+ * Notepad keeps ink only. Save TXT synchronously after first output and prefetch join, retaining retries.
  * 用户修订：书架封面抽出与取消仅驱动变化像素，保持灰阶，不在点按时强制清屏。
- * 用户修订：除上述 TXT 例外，列表封面上弹8px，松手先回位再开书；只重画两位置的并集，复用缓存，不触碰文字/边框/分隔线。快刷用跟随DU，其他模式保留灰阶差分。
- * User revision: except for TXT as above, list covers bounce up 8px and settle before opening; repaint only the position union using cached artwork, preserving text, frames and separators. Fast uses FOLLOW DU; other modes retain gray differentials.
+ * 用户修订：列表封面上弹8px，松手先回位再开书；只重画两位置的并集，复用缓存，不触碰文字/边框/分隔线。快刷用跟随DU，其他模式保留灰阶差分。
+ * User revision: list covers bounce up 8px and settle before opening; repaint only the position union using cached artwork, preserving text, frames and separators. Fast uses FOLLOW DU; other modes retain gray differentials.
  * 用户确认：列表封面缩至120×156，保留原中心点与右侧文字位置，等比填充并居中裁切。
  * User approval: list covers use 120×156 boxes, retaining their center and right-side text positions with aspect fill and centered cropping.
  * 用户修订：快刷亚克力采用规则一像素棋盘格，与已缓存封面合并输出，不注册灰区或等待框架先显示；未缓存封面继续有界延后解码。普通及水波纹保留灰阶，切页/锁屏取消旧目标。
@@ -7644,13 +7644,6 @@ static app_redraw_t press_control(app_ctx_t *ctx, int control, EpdRect rect) {
     // Normal notepad entries only draw ink on a confirmed tap; press, drag-out and cancel need no repaint.
     if (s_view == SHELF && !s_shelf_selecting && app_settings_shelf_style() == APP_SHELF_STYLE_NOTEPAD &&
         control >= 0 && control < UI_NOTEPAD_ROWS) control = -1;
-    if (s_view == SHELF && !s_shelf_selecting && control >= 0 && control < shelf_rows()) {
-        const size_t index = (size_t)ctx->leaf * shelf_rows() + control;
-        if (index < (size_t)s_visible_count && !s_shelf[index].removed) {
-            const char *ext = strrchr(s_shelf[index].path, '.');
-            if (ext && !strcasecmp(ext, ".txt")) control = -1;
-        }
-    }
     s_pressed_control = control;
     return control >= 0 ? paint_control(ctx, rect) : APP_REDRAW_NONE;
 }
