@@ -1352,7 +1352,12 @@ static const char *upload_label(log_upload_state_t phase) {
         case LOG_UPLOAD_CANCELLED: return "已取消上传";
         case LOG_UPLOAD_NO_CARD: return "请检查 TF 卡和日志文件";
         case LOG_UPLOAD_NO_SPACE: return "空间不足，无法准备上传";
-        case LOG_UPLOAD_BUSY: return "资源占用，请结束其他业务后重试";
+        case LOG_UPLOAD_BUSY: return "设备正忙，请稍后重试";
+        case LOG_UPLOAD_USB: return "请先结束 USB 读卡";
+        case LOG_UPLOAD_TRANSFER: return "请先结束 Wi-Fi 传书";
+        case LOG_UPLOAD_OTA: return "请等待系统更新任务结束";
+        case LOG_UPLOAD_BLUETOOTH: return "翻页器正在使用，请先关闭蓝牙";
+        case LOG_UPLOAD_NO_MEMORY: return "内存不足，请稍后重试";
         case LOG_UPLOAD_WIFI: return "请先连接 Wi-Fi";
         case LOG_UPLOAD_SERVER: return "上传服务暂不可用，请稍后重试";
         case LOG_UPLOAD_LIMIT: return "上传过于频繁，请稍后重试";
@@ -1420,8 +1425,7 @@ static app_redraw_t upload_close(void) {
 static app_redraw_t upload_touch(int x, int y) {
     if (y < 190 || ui_rect_hit(s_upload_no, x, y)) return upload_close();
     if (s_upload.state == LOG_UPLOAD_IDLE && ui_rect_hit(s_upload_yes, x, y)) {
-        if (log_upload_start()) s_upload = log_upload_view();
-        else s_upload.state = LOG_UPLOAD_BUSY;
+        s_upload.state = log_upload_start();
         return APP_REDRAW_PAGE;
     }
     if (s_upload.state == LOG_UPLOAD_ASK_4G && ui_rect_hit(s_upload_4g, x, y)) {

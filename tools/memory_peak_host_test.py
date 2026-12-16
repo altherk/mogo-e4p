@@ -126,6 +126,19 @@ for name in ("connection_begin", "connection_lost", "connection_poll"):
 for name in ("wifi_transfer_service_poll", "wifi_transfer_recover_stuck_sta"):
     SOURCE += function(name, ROOT / "components/wifi_transfer/wifi_transfer.c") + "\n"
 SOURCE += r'''
+#include "network_policy.h"
+#define ESP_ERR_INVALID_STATE 0x103
+#define pdMS_TO_TICKS(x) (x)
+static bool cancel_upload;
+static int64_t poll_at;
+static bool cancelled(void) { return cancel_upload; }
+static void vTaskDelay(unsigned ms) {
+    now += ms * 1000;
+    if (now >= poll_at) wifi_transfer_service_poll();
+}
+'''
+SOURCE += function("wait_upload_peak", ROOT / "main/services/log_upload.c") + "\n"
+SOURCE += r'''
 static void wifi_association_test(void) {
     const int64_t initial = now / 1000;
     connection_begin(&s_connection, initial);
@@ -140,14 +153,27 @@ static void wifi_association_test(void) {
     wifi_transfer_service_poll();
     assert(s_association_peak && connect_calls == 1);
     assert(memory_peak_is_busy(memory_peak_try_begin(MEMORY_PEAK_READER, &other)));
+    // 模拟拿到 IP 后 500 毫秒才轮询；旧版单次申请必然被拒绝。
+    // Simulate the next owner poll 500 ms after IP readiness; one-shot admission fails here.
     s_connection.online = true;
-    wifi_transfer_service_poll();
-    assert(!s_association_peak && memory_peak_try_begin(MEMORY_PEAK_READER, &other) == ESP_OK);
+    assert(memory_peak_try_begin(MEMORY_PEAK_LOG_UPLOAD, &other) == MEMORY_PEAK_BUSY_OWNER_BASE + MEMORY_PEAK_WIFI_CONNECT);
+    poll_at = now + 500000;
+    assert(wait_upload_peak(NETWORK_BEARER_WIFI, &other) == ESP_OK && now == poll_at);
+    assert(!s_association_peak && other && connect_calls == 1);
+    memory_peak_finish(other);
+    assert(memory_peak_try_begin(MEMORY_PEAK_READER, &other) == ESP_OK);
+    assert(memory_peak_is_busy(wait_upload_peak(NETWORK_BEARER_WIFI, &blocking)) && !blocking && now == poll_at);
     memory_peak_finish(other);
     connection_lost(&s_connection, now / 1000);
     now += 1000000;
     wifi_transfer_service_poll();
     assert(s_association_peak && connect_calls == 2);
+    const int64_t start = now;
+    cancel_upload = true;
+    assert(wait_upload_peak(NETWORK_BEARER_WIFI, &other) == ESP_ERR_INVALID_STATE && now == start);
+    cancel_upload = false;
+    assert(memory_peak_is_busy(wait_upload_peak(NETWORK_BEARER_WIFI, &other)) && now == start + 2000000);
+    assert(s_association_peak && !other && connect_calls == 2);
     now += 30000000;
     disconnect_result = ESP_FAIL;
     wifi_transfer_service_poll();
@@ -255,7 +281,7 @@ with tempfile.TemporaryDirectory(prefix="memory-peak-") as folder:
     (work / "test.c").write_text(SOURCE)
     binary = work / "test"
     subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-pthread", "-g",
-                    "-fsanitize=address,undefined", "-Icomponents/memory_peak/include", "-I" + folder,
+                    "-fsanitize=address,undefined", "-Icomponents/memory_peak/include", "-Imain/services", "-I" + folder,
                     str(work / "test.c"), "components/memory_peak/memory_peak.c", "-o", str(binary)],
                    cwd=ROOT, check=True, timeout=10)
     subprocess.run([str(binary)], check=True, timeout=10)

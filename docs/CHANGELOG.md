@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 修复 Wi-Fi 刚连上时上传系统日志可能误报资源占用的问题，并区分传书、蓝牙、内存不足等提示。/ Fixed a false busy message just after Wi-Fi connects and distinguished transfer, Bluetooth and memory issues during log uploads.
+
 - 在「设置 → 系统 → 日志调试」中可确认上传系统日志并获取排障编号。使用 4G 时会再次询问，不会清空本地日志。/ Confirm an upload in Settings → System → Log Debug to get a support code. Cellular requires separate consent; local logs are retained.
 
 - 阅读正文时，短点按允许手指移动最多 40 像素，减少轻微滑动造成的漏翻页。/ Short taps in the reader now allow up to 40 pixels of finger movement to reduce missed page turns.

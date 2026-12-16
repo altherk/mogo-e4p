@@ -159,7 +159,7 @@ static log_upload_view_t mock_upload;
 static int starts, approvals;
 bool log_upload_last(char code[10]){assert(!g_in_render);code[0]=0;return false;}
 bool log_upload_quiesce(unsigned ms){assert(!g_in_render && !ms);return true;}
-bool log_upload_start(void){assert(!g_in_render);starts++;mock_upload.state=LOG_UPLOAD_PREPARING;return true;}
+log_upload_state_t log_upload_start(void){assert(!g_in_render);starts++;mock_upload.state=LOG_UPLOAD_PREPARING;return mock_upload.state;}
 log_upload_view_t log_upload_view(void){assert(!g_in_render);return mock_upload;}
 void log_upload_allow_cellular(void){assert(!g_in_render);approvals++;}
 static network_route_t network_service_route(void){assert(!g_in_render);return NETWORK_ROUTE_AUTO;}
@@ -183,6 +183,9 @@ static void paint_check(void) {
 }
 
 int main(void) {
+    assert(strstr(upload_label(LOG_UPLOAD_USB),"USB") && strstr(upload_label(LOG_UPLOAD_TRANSFER),"传书"));
+    assert(strstr(upload_label(LOG_UPLOAD_BLUETOOTH),"蓝牙") && strstr(upload_label(LOG_UPLOAD_OTA),"更新"));
+    assert(strstr(upload_label(LOG_UPLOAD_NO_MEMORY),"内存不足"));
     // 1. TF 未挂载态：纯绘制、点击清空给出提示且不触发确认或清空调用。
     // 1. Unmounted SD state: pure paint, tapping Clear shows notice without arming confirm.
     g_live_status = (system_log_status_t){.enabled = false, .sd_ready = false};
