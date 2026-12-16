@@ -53,6 +53,10 @@
  * User revision 2026-11-10: retain horizontal/vertical taps and add nine independently assigned body regions; the translucent editor activates only successfully saved drafts and removes the footer hint.
  * 用户2026-11-23实屏反馈：九宫格隐藏页眉后，首行轻点延伸到屏顶，即使状态栏仍显示；下拉仍归快捷栏。隐藏页脚后，末行延伸到屏底。
  * Device feedback, 2026-11-23: with the header hidden, top-row taps reach the screen edge even over a visible status bar; a pull still opens quick settings. Hiding the footer extends the last row to the bottom.
+ * 冻结修订（2026-12-16）：为适配不同字号与纸面反差，阅读线日间深浅分五档，虚线和点线各自保存大小与密度。
+ * 保留旧版默认外观；夜间仍跟随正文纯白，不覆盖日间深浅。仅改变绘制，不重新分页。
+ * Frozen revision (2026-12-16): accommodate font sizes and paper contrast with five daytime tones and independent
+ * dash/dot dimensions and densities. Preserve legacy defaults, white night ink and pagination; never overwrite day tone at night.
  * 用户同日修订：阅读线新增实线和跟随正文开关，缩短到实际文字范围；默认保留铺满正文区域。
  * Same-day user revision: add solid guides and a text-follow switch for actual text spans; retain full-body spans by default.
  * 用户 2026-10-17 修订：移除按键控制的两套推荐设置，新增中键双击动作，默认不操作；绑定后单击等待 340ms 双击窗口。
@@ -2633,11 +2637,12 @@ static void draw_weight_settings(uint8_t *fb) {
 }
 
 static void draw_rule_settings(uint8_t *fb) {
-    const int top = 580;
+    const int style = app_settings_book_reading_line();
+    const int top = reader_rule_top(style);
     draw_sheet(fb, top, "阅读线");
     draw_sheet_back(fb, top);
-    reader_typography_rule_paint(fb,app_settings_book_reading_line(),
-        app_settings_book_reading_line_follow_text(),app_settings_book_reading_line_offset());
+    reader_typography_rule_paint(fb, style, app_settings_book_reading_line_follow_text(),
+        app_settings_book_reading_line_offset(), app_settings_guide_levels(), reader_night_active());
 }
 
 // 底部返回按钮移除后拉开滑杆和缩进控件间距；标题样式已提升至排版主面板。
@@ -7432,38 +7437,51 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
 #endif
     }
     if (s_reader_panel == READER_PANEL_RULE_SETTINGS) {
-        if (y < 580 || ui_rect_hit(reader_sheet_back_rect(580), x, y)) {
+        int style = app_settings_book_reading_line();
+        int top = reader_rule_top(style);
+        if (y < top || ui_rect_hit(reader_sheet_back_rect(top), x, y)) {
             s_reader_panel = READER_PANEL_FONT_SETTINGS;
             return APP_REDRAW_PAGE;
         }
         for (int i = 0; i < 4; ++i) {
-            if (!ui_rect_hit(rule_style_rect(i), x, y)) continue;
+            if (!ui_rect_hit(rule_style_rect(style, i), x, y)) continue;
+            if (i == style) return APP_REDRAW_NONE;
+            invalidate_prep();
             app_settings_set_book_reading_line((uint8_t)i);
             book_layout_set_reading_line((unsigned)i);
+            return APP_REDRAW_PAGE;
+        }
+        if (!style) return APP_REDRAW_NONE;
+        book_guide_field_t field;
+        int level = reader_rule_level_hit(style, reader_night_active(), x, y, &field);
+        if (level >= 0) {
+            if (app_settings_guide_levels().level[field] == level) return APP_REDRAW_NONE;
+            if (!app_settings_set_guide_level(field, level)) {
+                copy_text(s_reader_notice, sizeof(s_reader_notice), "设置未保存，请重试");
+                s_reader_notice_until = ctx->now_ms + 2000;
+                return APP_REDRAW_PAGE;
+            }
             invalidate_prep();
+            book_layout_set_guide_levels(app_settings_guide_levels());
             return APP_REDRAW_PAGE;
         }
         if (ui_rect_hit(s_rule_follow, x, y)) {
             bool follow = !app_settings_book_reading_line_follow_text();
+            invalidate_prep();
             app_settings_set_book_reading_line_follow_text(follow);
             book_layout_set_reading_line_follow_text(follow);
-            invalidate_prep();
             return APP_REDRAW_PAGE;
         }
-        if (app_settings_book_reading_line()) {
-            int offset = app_settings_book_reading_line_offset();
-            if (ui_rect_hit(s_rule_offset_up, x, y)) offset -= 2;
-            else if (ui_rect_hit(s_rule_offset_reset, x, y)) offset = 0;
-            else if (ui_rect_hit(s_rule_offset_down, x, y)) offset += 2;
-            else return APP_REDRAW_NONE;
-            if (offset < -8) offset = -8;
-            if (offset > 8) offset = 8;
-            app_settings_set_book_reading_line_offset((int8_t)offset);
-            book_layout_set_reading_line_offset(offset);
-            invalidate_prep();
-            return APP_REDRAW_PAGE;
-        }
-        return APP_REDRAW_NONE;
+        int offset = app_settings_book_reading_line_offset();
+        if (ui_rect_hit(s_rule_offset_up, x, y)) offset -= 2;
+        else if (ui_rect_hit(s_rule_offset_reset, x, y)) offset = 0;
+        else if (ui_rect_hit(s_rule_offset_down, x, y)) offset += 2;
+        else return APP_REDRAW_NONE;
+        if (offset < -8 || offset > 8 || offset == app_settings_book_reading_line_offset()) return APP_REDRAW_NONE;
+        invalidate_prep();
+        app_settings_set_book_reading_line_offset((int8_t)offset);
+        book_layout_set_reading_line_offset(offset);
+        return APP_REDRAW_PAGE;
     }
     if (s_reader_panel == READER_PANEL_FONT_PICKER) {
         const int top = reader_font_picker_top();
@@ -7661,6 +7679,7 @@ static void reader_preset_preview_layout(const reader_preset_t *preset) {
     book_layout_set_vertical(app_settings_book_vertical());
     book_layout_set_book_styles(app_settings_book_styles());
     book_layout_set_text_ink(app_settings_book_text_ink());
+    book_layout_set_guide_levels(app_settings_guide_levels());
     book_layout_set_reading_line(app_settings_book_reading_line());
     book_layout_set_reading_line_follow_text(app_settings_book_reading_line_follow_text());
     book_layout_set_reading_line_offset(app_settings_book_reading_line_offset());
@@ -8301,6 +8320,7 @@ static void on_enter(app_ctx_t* ctx) {
     book_layout_set_typography(((int)app_settings_book_tracking() + APP_BOOK_TRACK_MIN));
     book_layout_set_first_line_indent(app_settings_book_indent());
     book_layout_set_first_line_indent_adjust(app_settings_book_indent_adjust());
+    book_layout_set_guide_levels(app_settings_guide_levels());
     book_layout_set_reading_line(app_settings_book_reading_line());
     book_layout_set_reading_line_follow_text(app_settings_book_reading_line_follow_text());
     book_layout_set_reading_line_offset(app_settings_book_reading_line_offset());

@@ -24,7 +24,7 @@
 #endif
 
 #define READER_PRESETS_MAGIC UINT32_C(0x4D475031) /* "MGP1" */
-#define READER_PRESETS_VERSION UINT32_C(1)
+#define READER_PRESETS_VERSION UINT32_C(2)
 #define READER_PRESETS_MAX_FILE_BYTES (32u * 1024u)
 
 #define READER_PRESET_PX_MIN 18
@@ -74,6 +74,7 @@ typedef struct __attribute__((packed)) {
     uint16_t name_len;
     uint16_t font_len;
     uint16_t bg_len;
+    book_guide_t guide;
 } preset_disk_slot_t;
 
 /* ---- 工具函数 / Internal helpers ---- */
@@ -236,6 +237,7 @@ void reader_preset_sanitize(reader_preset_t *preset) {
 
     if (preset->reading_line > 3) preset->reading_line = 0;
     preset->reading_line_follow = preset->reading_line_follow ? 1 : 0;
+    preset->guide = book_guide_normalize(preset->guide);
     preset->reading_line_offset = clamp_reading_line_offset(preset->reading_line_offset);
 
     preset->hide_images = preset->hide_images ? 1 : 0;
@@ -286,6 +288,7 @@ void reader_preset_capture_current(reader_preset_t *out, const char *name) {
     out->title_size = app_settings_book_title_size();
     out->reading_line = app_settings_book_reading_line();
     out->reading_line_follow = app_settings_book_reading_line_follow_text() ? 1 : 0;
+    out->guide = app_settings_guide_levels();
     out->reading_line_offset = app_settings_book_reading_line_offset();
     out->hide_images = app_settings_reader_hide_images() ? 1 : 0;
     out->statusbar = app_settings_reader_statusbar() ? 1 : 0;
@@ -327,6 +330,7 @@ bool reader_preset_matches_current(const reader_preset_t *preset) {
     if (preset->title_size != current.title_size) return false;
     if (preset->reading_line != current.reading_line) return false;
     if (preset->reading_line_follow != current.reading_line_follow) return false;
+    if (memcmp(preset->guide.level, current.guide.level, sizeof(current.guide.level))) return false;
     if (preset->reading_line_offset != current.reading_line_offset) return false;
     if (preset->hide_images != current.hide_images) return false;
     if (preset->statusbar != current.statusbar) return false;
@@ -389,7 +393,7 @@ static esp_err_t read_file_into(const char *path, reader_preset_store_t *out) {
         err = ESP_ERR_INVALID_STATE;
     } else if (hdr.magic != READER_PRESETS_MAGIC) {
         err = ESP_ERR_INVALID_STATE;
-    } else if (hdr.version != READER_PRESETS_VERSION) {
+    } else if (hdr.version != 1 && hdr.version != READER_PRESETS_VERSION) {
         err = ESP_ERR_NOT_SUPPORTED;
     } else if (hdr.slot_count != READER_PRESET_SLOTS ||
                (uint64_t)sizeof(hdr) + (uint64_t)hdr.payload_bytes != (uint64_t)st.st_size) {
@@ -402,10 +406,12 @@ static esp_err_t read_file_into(const char *path, reader_preset_store_t *out) {
     size_t consumed = 0;
 
     for (unsigned i = 0; err == ESP_OK && i < READER_PRESET_SLOTS; ++i) {
-        preset_disk_slot_t d;
-        if (fread(&d, 1, sizeof(d), f) != sizeof(d)) { err = ESP_ERR_INVALID_STATE; break; }
-        crc = crc32_update(crc, &d, sizeof(d));
-        consumed += sizeof(d);
+        // v1 字符串紧跟旧定长头；仅对实际读取的字节验算 CRC。/ V1 strings follow the shorter header; checksum only bytes on disk.
+        preset_disk_slot_t d = {.guide = BOOK_GUIDE_DEFAULT};
+        const size_t bytes = hdr.version == 1 ? offsetof(preset_disk_slot_t, guide) : sizeof(d);
+        if (fread(&d, 1, bytes, f) != bytes) { err = ESP_ERR_INVALID_STATE; break; }
+        crc = crc32_update(crc, &d, bytes);
+        consumed += bytes;
         if (d.name_len >= READER_PRESET_NAME_MAX ||
             d.font_len >= READER_PRESET_FONT_PATH_MAX ||
             d.bg_len >= READER_PRESET_BG_PATH_MAX) {
@@ -432,6 +438,7 @@ static esp_err_t read_file_into(const char *path, reader_preset_store_t *out) {
         p->book_styles = d.book_styles;
         p->title_style = d.title_style;
         p->title_size = d.title_size;
+        p->guide = d.guide;
         p->reading_line = d.reading_line;
         p->reading_line_follow = d.reading_line_follow;
         p->reading_line_offset = d.reading_line_offset;
@@ -505,6 +512,7 @@ static esp_err_t write_binary_file(const char *path, const reader_preset_store_t
             d->book_styles = p->book_styles;
             d->title_style = p->title_style;
             d->title_size = p->title_size;
+            d->guide = p->guide;
             d->reading_line = p->reading_line;
             d->reading_line_follow = p->reading_line_follow;
             d->reading_line_offset = p->reading_line_offset;

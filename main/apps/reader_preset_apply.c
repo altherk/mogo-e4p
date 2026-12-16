@@ -51,8 +51,10 @@ reader_preset_apply_result_t reader_preset_apply(reader_preset_t *target,size_t 
     reader_preset_sanitize(target);
 
     if (night) {
-        result.night_locked=target->antialias!=previous.antialias || target->hide_images!=previous.hide_images ||
+        result.night_locked=target->guide.level[BOOK_GUIDE_INK]!=previous.guide.level[BOOK_GUIDE_INK] ||
+                            target->antialias!=previous.antialias || target->hide_images!=previous.hide_images ||
                             strcmp(target->background_path,previous.background_path)!=0;
+        target->guide.level[BOOK_GUIDE_INK]=previous.guide.level[BOOK_GUIDE_INK];
         target->antialias=previous.antialias;
         target->hide_images=previous.hide_images;
         memcpy(target->background_path,previous.background_path,sizeof(target->background_path));

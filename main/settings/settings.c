@@ -278,6 +278,11 @@ bool app_settings_set_quick_layout(const app_quick_layout_t *layout) {
 #define NVS_KEY_BOOK_RULE "bk_rule"
 #define NVS_KEY_BOOK_RULE_TEXT "bk_rule_text"
 #define NVS_KEY_BOOK_RULE_OFFSET "bk_rule_y"
+#define NVS_KEY_GUIDE_INK "bk_rule_ink"
+#define NVS_KEY_DASH_LENGTH "bk_dash_len"
+#define NVS_KEY_DASH_DENSITY "bk_dash_den"
+#define NVS_KEY_DOT_SIZE "bk_dot_size"
+#define NVS_KEY_DOT_DENSITY "bk_dot_den"
 #define NVS_KEY_SHELF_STYLE "shelf_ui"
 #define NVS_KEY_SHELF_TITLES "shelf_titles"
 #define NVS_KEY_SHELF_PROGRESS "shelf_progress"
@@ -505,6 +510,11 @@ static uint8_t book_title_size_snap(unsigned px) {
 }
 static uint8_t s_book_tracking = -APP_BOOK_TRACK_MIN, s_book_reading_line, s_book_rule_offset = 4;
 static bool s_book_reading_line_follow_text;
+static book_guide_t s_guide = BOOK_GUIDE_DEFAULT;
+static const book_guide_t s_guide_defaults = BOOK_GUIDE_DEFAULT;
+static const char *const s_guide_keys[BOOK_GUIDE_FIELDS] = {
+    NVS_KEY_GUIDE_INK, NVS_KEY_DASH_LENGTH, NVS_KEY_DASH_DENSITY, NVS_KEY_DOT_SIZE, NVS_KEY_DOT_DENSITY
+};
 static uint8_t s_book_indent = 2;
 static uint8_t s_book_indent_adjust = 20;
 // 默认无操作 5 分钟自动锁屏。
@@ -956,6 +966,12 @@ void app_settings_init(void) {
         s_frontlight_cct = fl_cct > 100 ? 100 : fl_cct;
     }
     s_book_tracking = -APP_BOOK_TRACK_MIN;
+    s_guide = s_guide_defaults;
+    for (int i = 0; i < BOOK_GUIDE_FIELDS; ++i) {
+        uint8_t level;
+        if (nvs_get_u8(h, s_guide_keys[i], &level) == ESP_OK && level < BOOK_GUIDE_LEVELS)
+            s_guide.level[i] = level;
+    }
     uint8_t tracking = 2, reading_line = 0, rule_offset = 4, indent = 2, indent_adjust = 20;
     if (nvs_get_u8(h, NVS_KEY_BOOK_TRACK, &tracking) == ESP_OK) {
         if(tracking<=4)s_book_tracking=(uint8_t)((int)tracking*2-4-APP_BOOK_TRACK_MIN);
@@ -2087,6 +2103,18 @@ void app_settings_set_book_indent_adjust(int8_t px) {
     s_book_indent_adjust = (uint8_t)(px >= -20 ? px + 20 : 100 - px);
     nvs_put_u8(NVS_KEY_BOOK_INDENT_ADJUST, s_book_indent_adjust);
 }
+book_guide_t app_settings_guide_levels(void) { return s_guide; }
+bool app_settings_set_guide_level(book_guide_field_t field, unsigned level) {
+    if ((unsigned)field >= BOOK_GUIDE_FIELDS || level >= BOOK_GUIDE_LEVELS) return false;
+    if (s_guide.level[field] == level) return true;
+    nvs_handle_t h;
+    if (settings_write_open(&h) != ESP_OK) return false;
+    esp_err_t err = nvs_set_u8(h, s_guide_keys[field], (uint8_t)level);
+    if (err == ESP_OK) err = nvs_commit(h);
+    settings_write_close(h);
+    if (err == ESP_OK) s_guide.level[field] = (uint8_t)level;
+    return err == ESP_OK;
+}
 uint8_t app_settings_book_reading_line(void) { return s_book_reading_line; }
 void app_settings_set_book_reading_line(uint8_t style) {
     if (style > 3 || style == s_book_reading_line) return;
@@ -2223,6 +2251,7 @@ void reader_preset_preview_settings(const reader_preset_t *preset) {
     s_book_weight = preset_weight_legacy(preset->weight_fine);
     s_book_tracking = preset->tracking;
     s_book_indent_adjust = preset_indent_encoded(preset->indent_adjust);
+    s_guide = preset->guide;
     s_book_rule_offset = preset_line_offset_encoded(preset->reading_line_offset);
     s_reader_chrome_visible[0] = preset->chrome_visible[0] != 0;
     s_reader_chrome_visible[1] = preset->chrome_visible[1] != 0;
@@ -2266,6 +2295,10 @@ reader_preset_commit_result_t reader_preset_commit_settings(const reader_preset_
           .boot_default = (legacy_weight - 2) * APP_BOOK_WEIGHT_SUBSTEPS + APP_BOOK_WEIGHT_FINE_MAX },
         { .key = NVS_KEY_BOOK_TRACK, .after = 192 + preset->tracking, .boot_default = 192 - APP_BOOK_TRACK_MIN },
         { .key = NVS_KEY_BOOK_INDENT_ADJUST, .after = preset_indent_encoded(preset->indent_adjust), .boot_default = 20 },
+#define PRESET_GUIDE(i) { .key = s_guide_keys[i], .after = preset->guide.level[i], .boot_default = s_guide_defaults.level[i] }
+        PRESET_GUIDE(BOOK_GUIDE_INK), PRESET_GUIDE(BOOK_GUIDE_DASH_LENGTH), PRESET_GUIDE(BOOK_GUIDE_DASH_DENSITY),
+        PRESET_GUIDE(BOOK_GUIDE_DOT_SIZE), PRESET_GUIDE(BOOK_GUIDE_DOT_DENSITY),
+#undef PRESET_GUIDE
         { .key = NVS_KEY_BOOK_RULE_OFFSET, .after = preset_line_offset_encoded(preset->reading_line_offset), .boot_default = 4 },
         { .key = NVS_KEY_CHROME_VISIBLE, .after = preset->chrome_visible[0] | (preset->chrome_visible[1] << 1) },
         { .key = s_reader_chrome_names[0], .after = preset->chrome_items[0][0], .boot_default = s_reader_chrome_defaults[0] },
@@ -2288,7 +2321,7 @@ reader_preset_commit_result_t reader_preset_commit_settings(const reader_preset_
     // Compare with NVS, not RAM. Only omit missing keys whose boot value still matches after updating compatibility keys.
     size_t nv = 0, ns = 0;
     for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
-        if (night && (!strcmp(values[i].key, NVS_KEY_BOOK_AA) ||
+        if (night && (!strcmp(values[i].key, NVS_KEY_GUIDE_INK) || !strcmp(values[i].key, NVS_KEY_BOOK_AA) ||
                       !strcmp(values[i].key, NVS_KEY_HIDE_IMAGES))) continue;
         esp_err_t err = nvs_get_u8(h, values[i].key, &values[i].stored);
         if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) goto done;
@@ -2770,6 +2803,7 @@ static unsigned backup_version(const settings_backup_v1_t *backup) {
     if (c == '+') return 62;
     if (c == ',') return 63;
     if (c == '-') return 64;
+    if (c == '.') return 65;
     // W 追加 v32 信息栏高度；X 追加 v33 首页布局；Y 追加 v34 进度条显隐；Z 追加 v35 书内样式。
     // W appends v32 bar heights; X appends v33 Home regions; Y appends v34 progress visibility; Z appends v35 book styles.
     // a/b/c/d追加禁触、票根背景、日历子样式与九宫格；e允许时钟，f在阅读线低两位保存样式、bit2保存跟随正文，无新尾块。
@@ -2986,7 +3020,7 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     // v42：追加移动网络开关及业务路由；v43 追加页眉页脚独立显隐。
     // V42 appends cellular and business-route settings; V43 appends independent chrome visibility.
     // v50 仅备份目录显示偏好，不恢复书籍文件布局。/ V50 backs up folder preferences, never file placement.
-    memcpy(backup.magic, portable_format ? "PICOSET-" : "PICOSETl", sizeof(backup.magic));
+    memcpy(backup.magic, portable_format ? "PICOSET." : "PICOSETl", sizeof(backup.magic));
     uint8_t *f = backup.flags;
     f[BK_SLEEP] = s_sleep;
     f[BK_PICKUP] = s_pickup_wake;
@@ -3274,6 +3308,11 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
         const uint8_t pair[2] = {value, (uint8_t)~value};
         ok = fwrite(pair, 1, sizeof(pair), file) == sizeof(pair);
     }
+    // v65 按固定顺序追加五对档位与反码。/ V65 appends five level/complement pairs in wire order.
+    for (int i = 0; ok && portable_format && i < BOOK_GUIDE_FIELDS; ++i) {
+        const uint8_t pair[2] = {s_guide.level[i], (uint8_t)~s_guide.level[i]};
+        ok = fwrite(pair, 1, sizeof(pair), file) == sizeof(pair);
+    }
     esp_err_t failure = ESP_FAIL;
     if (ok && portable_format) {
         esp_err_t journal = app_reading_journal_backup_write(file);
@@ -3390,6 +3429,8 @@ static bool restore_boot_default(const restore_setting_t *item) {
         }
         return omit_empty_text(key, item->str);
     }
+    for (int i = 0; i < BOOK_GUIDE_FIELDS; ++i)
+        if (!strcmp(key, s_guide_keys[i])) return item->u8 == s_guide_defaults.level[i];
     static const struct { const char *key; uint8_t value; } defaults[] = {
         {NVS_KEY_TOUCH_DISABLED,0}, {NVS_KEY_HOLD_ACTION,APP_READER_KEY_HOME}, {NVS_KEY_DOUBLE_ACTION,APP_READER_KEY_NONE},
         {NVS_KEY_SLEEP,APP_SLEEP_DEEP}, {NVS_KEY_SHUTDOWN_MODE,APP_SHUTDOWN_LIGHT}, {NVS_KEY_AUTO_LOCK,5},
@@ -3696,6 +3737,13 @@ esp_err_t app_settings_backup_restore(void) {
     uint8_t reading_style[2] = {0, 0xFF};
     if (ok && version >= 64) ok = fread(reading_style, 1, sizeof(reading_style), file) == sizeof(reading_style) &&
         (reading_style[0] ^ reading_style[1]) == 255 && reading_style[0] < APP_HOME_READING_STYLE_COUNT;
+    book_guide_t guide = BOOK_GUIDE_DEFAULT;
+    for (int i = 0; ok && version >= 65 && i < BOOK_GUIDE_FIELDS; ++i) {
+        uint8_t pair[2];
+        ok = fread(pair, 1, sizeof(pair), file) == sizeof(pair) && pair[0] < BOOK_GUIDE_LEVELS &&
+             (pair[0] ^ pair[1]) == 255;
+        if (ok) guide.level[i] = pair[0];
+    }
     bool needs_volume = false;
     long user_data_position = -1;
     if (ok && version >= 48) {
@@ -3894,6 +3942,8 @@ esp_err_t app_settings_backup_restore(void) {
     if (err == ESP_OK && version >= 60) err = PLAN_U8("stats_style", stats_style[0]);
     if (err == ESP_OK && version >= 62) err = PLAN_U8(NVS_KEY_BOOK_TEXT_INK, ink[0]);
     if (err == ESP_OK && version >= 63) err = PLAN_U8(NVS_KEY_AUTO_TURN, auto_turn[0]);
+    for (int i = 0; err == ESP_OK && version >= 65 && i < BOOK_GUIDE_FIELDS; ++i)
+        err = PLAN_U8(s_guide_keys[i], guide.level[i]);
     if (err == ESP_OK && version >= 64) err = PLAN_U8("reading_style", reading_style[0]);
     if (err == ESP_OK && version >= 61) err = PLAN_U8(NVS_KEY_LOCK_ART_FAST, art_fast[0]);
     if (err == ESP_OK && version >= 61) err = PLAN_U8(NVS_KEY_OFF_ART_FAST, art_fast[2]);
@@ -3969,6 +4019,7 @@ esp_err_t app_settings_backup_restore(void) {
     if (version >= 60) app_home_stats_style_apply(stats_style[0]);
     if (version >= 62) s_book_text_ink = ink[0] != 0;
     if (version >= 63) s_reader_auto_turn_sec = auto_turn[0];
+    if (version >= 65) s_guide = guide;
     if (version >= 64) app_home_reading_style_apply(reading_style[0]);
     if (version >= 61) {
         s_lock_art_fast = art_fast[0];

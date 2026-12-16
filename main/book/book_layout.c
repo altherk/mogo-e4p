@@ -122,6 +122,7 @@ static int s_tracking_px;
 static unsigned s_first_line_indent_em = 2;
 static int s_first_line_indent_adjust_px;
 static unsigned s_reading_line;
+static book_guide_t s_guide = BOOK_GUIDE_DEFAULT;
 static int s_reading_line_offset;
 static bool s_reading_line_follow_text;
 static bool s_reading_line_monochrome;
@@ -242,17 +243,36 @@ static void draw_reading_guide(uint8_t *fb, EpdRect area, reading_guide_span_t s
         if (span.end < end) end = span.end;
     }
     if (start >= end) return;
-    int dash = s_reading_line == 1 ? 15 : s_reading_line == 2 ? 2 : end - start;
-    int period = s_reading_line == 1 ? 24 : s_reading_line == 2 ? 13 : end - start;
+    const bool dots = s_reading_line == 2;
+    const book_guide_field_t size = dots ? BOOK_GUIDE_DOT_SIZE : BOOK_GUIDE_DASH_LENGTH;
+    const book_guide_field_t density = dots ? BOOK_GUIDE_DOT_DENSITY : BOOK_GUIDE_DASH_DENSITY;
+    const int dash = s_reading_line == 3 ? end - start : book_guide_value(size, s_guide.level[size]);
+    const int period = dash + book_guide_value(density, s_guide.level[density]);
     // 夜间反色前与正文同为纯黑，避免灰线在差分翻页中先于文字显形。
     // Match black body ink before night inversion so gray guides cannot appear ahead of text during differential turns.
-    const uint8_t gray = s_reading_line_monochrome ? 0x00 : 0x30;
+    const uint8_t gray = s_reading_line_monochrome ? 0x00 : book_guide_value(BOOK_GUIDE_INK, s_guide.level[BOOK_GUIDE_INK]);
     // 裁短范围仍沿用正文原点的虚实相位。/ Clipped guides retain the body's dash phase.
     int pos = s_reading_line == 3 ? start : origin + (start - origin) / period * period;
     for (; pos < end; pos += period) {
         int first = pos < start ? start : pos;
         int last = pos + dash < end ? pos + dash : end;
         if (first >= last) continue;
+        if (dots && dash > 2) {
+            // 沿短轴逐行裁切圆点，端点不越过跟随范围。/ Clip each dot scanline to the text span, including partial end dots.
+            static const uint8_t inset[7][6] = {
+                [3] = {1,0,1}, [4] = {1,0,0,1}, [5] = {1,0,0,0,1}, [6] = {2,1,0,0,1,2}
+            };
+            for (int i = 0; i < dash; ++i) {
+                int trim = inset[dash][i];
+                int a = first > pos + trim ? first : pos + trim;
+                int b = last < pos + dash - trim ? last : pos + dash - trim;
+                if (b <= a) continue;
+                EpdRect strip = span.vertical ? (EpdRect){area.x + i, a, 1, b - a}
+                                              : (EpdRect){a, area.y + i, b - a, 1};
+                epd_fill_rect(strip, gray, fb);
+            }
+            continue;
+        }
         EpdRect segment = area;
         if (span.vertical) { segment.y = first; segment.height = last - first; }
         else { segment.x = first; segment.width = last - first; }
@@ -471,6 +491,7 @@ void book_layout_set_first_line_indent_adjust(int px) {
 void book_layout_set_reading_line(unsigned style) {
     s_reading_line = style <= 3 ? style : 0;
 }
+void book_layout_set_guide_levels(book_guide_t guide) { s_guide = book_guide_normalize(guide); }
 void book_layout_set_reading_line_follow_text(bool enabled) { s_reading_line_follow_text = enabled; }
 void book_layout_set_reading_line_monochrome(bool enabled) { s_reading_line_monochrome = enabled; }
 void book_layout_set_reading_line_offset(int offset_px) {
@@ -3223,15 +3244,24 @@ static esp_err_t draw_native_instruction(void *ctx,const re_page_t *page,const r
     EpdRect r={d->x+c->box.x,d->y+c->box.y,c->box.w,c->box.h};
     // 导读线在对应文字之前绘制，偏移或底部裁切不会抹掉文字。
     // Paint the guide before its text so offsets and clamps cannot erase glyphs.
+    const int thickness = s_reading_line == 2 ? book_guide_value(BOOK_GUIDE_DOT_SIZE, s_guide.level[BOOK_GUIDE_DOT_SIZE]) : 2;
     if (vertical) {
-        r.x+=s_reading_line_offset;
-        if (r.x<d->x+c->baseline) r.x=d->x+c->baseline;
-        if (r.x>d->x+s_rect.width-2) r.x=d->x+s_rect.width-2;
-        if (r.x<d->x+c->baseline) return ESP_OK;
+        // 先限制原有的两像素锚点，再扩展圆点；窄列靠右时不可整列消失。
+        // Clamp the original two-pixel anchor before expanding dots so narrow rightmost columns keep their guide.
+        if (s_rect.width < thickness) return ESP_OK;
+        r.x += s_reading_line_offset;
+        if (r.x < d->x + c->baseline) r.x = d->x + c->baseline;
+        if (r.x > d->x + s_rect.width - 2) r.x = d->x + s_rect.width - 2;
+        if (r.x < d->x + c->baseline) return ESP_OK;
+        r.x -= (thickness - 2) / 2;
+        if (r.x < d->x) r.x = d->x;
+        if (r.x > d->x + s_rect.width - thickness) r.x = d->x + s_rect.width - thickness;
     } else {
-        r.y+=s_reading_line_offset;
-        if (r.y<d->y) r.y=d->y;
-        if (r.y>d->y+s_rect.height-2) r.y=d->y+s_rect.height-2;
+        if (s_rect.height < thickness) return ESP_OK;
+        // 增大圆点时从原线顶边向下扩展，避免挤入字底。/ Grow from the original top edge away from descenders.
+        r.y += s_reading_line_offset;
+        if (r.y < d->y) r.y = d->y;
+        if (r.y > d->y + s_rect.height - thickness) r.y = d->y + s_rect.height - thickness;
     }
     const int origin=vertical?d->y:d->x;
     draw_reading_guide(d->fb,r,(reading_guide_span_t){origin+(int)c->offset,origin+(int)c->length,vertical});

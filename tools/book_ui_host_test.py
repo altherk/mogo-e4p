@@ -476,6 +476,9 @@ static int app_settings_book_tracking(void){return 15;}
 static int app_settings_book_indent(void){return 2;}
 static int app_settings_book_indent_adjust(void){return 0;}
 static int app_settings_book_reading_line(void){return 0;}
+#include "book_reading_line.h"
+static book_guide_t app_settings_guide_levels(void){return (book_guide_t)BOOK_GUIDE_DEFAULT;}
+static void book_layout_set_guide_levels(book_guide_t levels){(void)levels;}
 static bool app_settings_book_reading_line_follow_text(void){return false;}
 static int app_settings_book_reading_line_offset(void){return 0;}
 static bool app_settings_reader_statusbar(void){return test_reader_statusbar;}

@@ -177,52 +177,135 @@ void reader_typography_weight_paint(uint8_t *fb,int weight) {
     ttf_font_select(prior_slot);
 }
 
-const EpdRect s_rule_follow = {36, 924, 612, 112};
-const EpdRect s_rule_offset_up = {36, 1092, 190, 88};
-const EpdRect s_rule_offset_reset = {246, 1092, 192, 88};
-const EpdRect s_rule_offset_down = {458, 1092, 190, 88};
+/* ---- 阅读线 / Reading guides ---- */
 
-EpdRect rule_style_rect(int index) {
-    return (EpdRect){36 + index * 156, 788, 144, 120};
+const EpdRect s_rule_follow = {36, 978, 612, 108};
+const EpdRect s_rule_offset_up = {204, 1106, 136, 80};
+const EpdRect s_rule_offset_reset = {350, 1106, 152, 80};
+const EpdRect s_rule_offset_down = {512, 1106, 136, 80};
+
+int reader_rule_top(int style) {
+    return !style ? 970 : style == 3 ? 634 : 450;
 }
 
-void reader_typography_rule_paint(uint8_t *fb,int selected,bool follow,int line_offset) {
-    reader_panel_text(fb, 42, 741, 21, "选择样式", EPD_DRAW_ALIGN_LEFT, false);
+EpdRect rule_style_rect(int style, int index) {
+    return (EpdRect){36 + index * 156, reader_rule_top(style) + 110, 144, 110};
+}
+
+static EpdRect rule_level_rect(int row, int level) {
+    return (EpdRect){204 + level * 90, 690 + row * 92, 84, 88};
+}
+
+static book_guide_field_t rule_field(int style, int row) {
+    if (style == 3 || !row) return BOOK_GUIDE_INK;
+    if (style == 2) return row == 1 ? BOOK_GUIDE_DOT_SIZE : BOOK_GUIDE_DOT_DENSITY;
+    return row == 1 ? BOOK_GUIDE_DASH_LENGTH : BOOK_GUIDE_DASH_DENSITY;
+}
+
+int reader_rule_level_hit(int style, bool night, int x, int y, book_guide_field_t *field) {
+    if (!style) return -1;
+    for (int row = style == 3 ? 2 : 0; row < 3; ++row) {
+        book_guide_field_t candidate = rule_field(style, row);
+        if (night && candidate == BOOK_GUIDE_INK) continue;
+        for (int level = 0; level < BOOK_GUIDE_LEVELS; ++level) {
+            if (!ui_rect_hit(rule_level_rect(row, level), x, y)) continue;
+            *field = candidate;
+            return level;
+        }
+    }
+    return -1;
+}
+
+static void rule_label(uint8_t *fb, int y, const char *label, const char *value) {
+    ui_text_box(fb, (EpdRect){36, y+3, 156, 44}, 26, label, EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){36, y+48, 156, 36}, 21, value, EPD_DRAW_ALIGN_LEFT, false);
+}
+
+static void rule_level_sample(uint8_t *fb, EpdRect r, book_guide_field_t field, int level, bool active) {
+    int cx = r.x + r.width/2, cy = r.y + r.height/2;
+    r.y += 10;
+    r.height -= 20;
+    const int value = book_guide_value(field, level);
+    if (field == BOOK_GUIDE_INK) {
+        // 色样必须保留正文灰阶，不走控件三色映射。/ Preserve body grays instead of the three-tone control palette.
+        if (active) ui_draw_control_frame(fb, r, 13, UI_GRAY_BLACK);
+        ui_fill_round_rect_raw(fb, (EpdRect){r.x+7,r.y+7,r.width-14,r.height-14}, 8, value);
+        if (active) ui_draw_icon(fb, cx, cy, 32, UI_ICON_CHECK, value >= 0x90 ? UI_GRAY_BLACK : UI_GRAY_WHITE);
+        return;
+    }
+    if (active) ui_fill_round_rect(fb, r, 13, UI_GRAY_BLACK);
+    else ui_draw_round_rect(fb, r, 13, UI_GRAY_BLACK);
+    uint8_t ink = active ? UI_GRAY_WHITE : UI_GRAY_BLACK;
+    if (field == BOOK_GUIDE_DASH_LENGTH) {
+        ui_fill_rect_fast((EpdRect){cx-value, cy-2, 2*value, 4}, ink, fb);
+    } else if (field == BOOK_GUIDE_DOT_SIZE) {
+        epd_fill_circle(cx, cy, value, ink, fb);
+    } else {
+        for (int j = 0; j < level + 2; ++j) {
+            int x = cx - 28 + j * 56 / (level + 1);
+            if (field == BOOK_GUIDE_DOT_DENSITY) epd_fill_circle(x, cy, 2, ink, fb);
+            else ui_fill_rect_fast((EpdRect){x-4, cy-2, 8, 4}, ink, fb);
+        }
+    }
+}
+
+void reader_typography_rule_paint(uint8_t *fb, int selected, bool follow, int line_offset, book_guide_t guide, bool night) {
     static const char *const names[] = {"无", "虚线", "点线", "实线"};
     for (int i = 0; i < 4; ++i) {
-        EpdRect card = rule_style_rect(i);
+        EpdRect card = rule_style_rect(selected, i);
         bool active = selected == i;
-        ui_fill_round_rect(fb, card, 20, UI_GRAY_WHITE);
         ui_draw_control_frame(fb, card, 20, UI_GRAY_BLACK);
         if (active) {
             ui_draw_control_frame(fb, (EpdRect){card.x+2, card.y+2, card.width-4, card.height-4}, 18, UI_GRAY_BLACK);
-            epd_fill_circle(card.x+card.width-20, card.y+36, 11, UI_GRAY_BLACK, fb);
-            ui_draw_icon(fb, card.x+card.width-20, card.y+36, 18, UI_ICON_CHECK, UI_GRAY_WHITE);
+            epd_fill_circle(card.x+card.width-21, card.y+25, 12, UI_GRAY_BLACK, fb);
+            ui_draw_icon(fb, card.x+card.width-21, card.y+25, 19, UI_ICON_CHECK, UI_GRAY_WHITE);
         }
-        ui_text_box(fb, (EpdRect){card.x+8, card.y+10, card.width-48, 54}, 24, names[i], EPD_DRAW_ALIGN_CENTER, false);
-        if (i) {
+        ui_text_box(fb, (EpdRect){card.x+12,card.y+10,card.width-46,48}, 26, names[i], EPD_DRAW_ALIGN_CENTER, false);
+        if (i == 2) {
+            for (int j = 0; j < 8; ++j) epd_fill_circle(card.x+26+13*j, card.y+79, 2, UI_GRAY_BLACK, fb);
+        } else if (i) {
             int start = card.x + 25, end = card.x + card.width - 25;
-            int span = i == 1 ? 12 : i == 2 ? 3 : end - start;
-            int step = i == 1 ? 20 : i == 2 ? 13 : end - start;
+            int span = i == 1 ? 12 : end - start, step = i == 1 ? 20 : end - start;
             for (int x = start; x < end; x += step)
-                ui_fill_rect_fast((EpdRect){x, card.y + 83, x + span <= end ? span : end - x, 2}, UI_GRAY_BLACK, fb);
-        } else ui_text_box(fb, (EpdRect){card.x+8, card.y+64, card.width-16, 46}, 17, "不显示", EPD_DRAW_ALIGN_CENTER, false);
+                ui_fill_rect_fast((EpdRect){x, card.y+78, x + span <= end ? span : end - x, 3}, UI_GRAY_BLACK, fb);
+        } else ui_text_box(fb, (EpdRect){card.x+8,card.y+60,card.width-16,38}, 19, "不显示", EPD_DRAW_ALIGN_CENTER, false);
     }
-    ui_text_box(fb, (EpdRect){s_rule_follow.x+20, s_rule_follow.y+6, 480, 46}, 27, "跟随正文", EPD_DRAW_ALIGN_LEFT, false);
-    ui_text_box(fb, (EpdRect){s_rule_follow.x+20, s_rule_follow.y+58, 480, 44}, 19,
+    if (!selected) return;
+    static const char *const labels[] = {"线条深浅", "短横长度", "虚线密度", "圆点大小", "点线密度"};
+    static const char *const tones[] = {"很浅", "浅灰", "中灰", "深灰", "纯黑"};
+    static const char *const densities[] = {"很疏", "较疏", "适中", "较密", "很密"};
+    for (int row = selected == 3 ? 2 : 0; row < 3; ++row) {
+        book_guide_field_t field = rule_field(selected, row);
+        int y = rule_level_rect(row, 0).y, level = guide.level[field];
+        if (field == BOOK_GUIDE_INK && night) {
+            rule_label(fb, y, labels[field], "夜间纯白");
+            ui_draw_icon(fb, 606, y+44, 34, UI_ICON_LOCK, UI_GRAY_BLACK);
+            continue;
+        }
+        char pixels[16];
+        snprintf(pixels, sizeof(pixels), "%d px", book_guide_value(field, level));
+        const char *value = field == BOOK_GUIDE_INK ? tones[level] :
+            field == BOOK_GUIDE_DASH_LENGTH || field == BOOK_GUIDE_DOT_SIZE ? pixels : densities[level];
+        rule_label(fb, y, labels[field], value);
+        for (int i = 0; i < BOOK_GUIDE_LEVELS; ++i)
+            rule_level_sample(fb, rule_level_rect(row, i), field, i, i == level);
+    }
+    ui_hairline(fb, s_rule_follow.y, 36, 612, 0xa0);
+    ui_text_box(fb, (EpdRect){36, s_rule_follow.y+8, 480, 46}, 27, "跟随正文", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){36, s_rule_follow.y+56, 480, 42}, 20,
                 follow ? "仅显示在文字下方" : "沿正文区域铺满整行", EPD_DRAW_ALIGN_LEFT, false);
-    ui_reader_settings_switch(fb, (EpdRect){558, s_rule_follow.y+36, 69, 39}, follow);
-    ui_hairline(fb, s_rule_follow.y+s_rule_follow.height-1, 56, 572, 0xa0);
-    char offset[36];
-    snprintf(offset, sizeof(offset), ui_tr("上下位置  %+d"), line_offset);
-    ui_text_box(fb, (EpdRect){42, 1042, 600, 42}, 21, selected ? offset : "选择样式后可调整位置", EPD_DRAW_ALIGN_LEFT, false);
+    ui_reader_settings_switch(fb, (EpdRect){573, s_rule_follow.y+33, 75, 42}, follow);
+    ui_hairline(fb, s_rule_follow.y+s_rule_follow.height-1, 36, 612, 0xa0);
+    char offset[16];
+    snprintf(offset, sizeof(offset), "%+d px", line_offset);
+    rule_label(fb, s_rule_offset_up.y-4, "上下位置", line_offset ? offset : "居中");
     const EpdRect controls[] = {s_rule_offset_up, s_rule_offset_reset, s_rule_offset_down};
-    const char *const labels[] = {"上移 2px", "恢复居中", "下移 2px"};
+    const char *const moves[] = {"上移 2px", "恢复居中", "下移 2px"};
     for (int i = 0; i < 3; ++i) {
-        ui_fill_round_rect(fb, controls[i], 20, selected ? 0xe0 : 0xf0);
-        ui_draw_control_frame(fb, controls[i], 20, selected ? 0x60 : 0xa0);
+        ui_fill_round_rect_raw(fb, controls[i], 16, 0xe0);
+        ui_draw_round_rect(fb, controls[i], 16, UI_GRAY_BLACK);
         ui_text_box(fb, (EpdRect){controls[i].x+8, controls[i].y+8, controls[i].width-16, controls[i].height-16},
-                    22, labels[i], EPD_DRAW_ALIGN_CENTER, false);
+                    22, moves[i], EPD_DRAW_ALIGN_CENTER, false);
     }
 }
 

@@ -93,6 +93,8 @@ int main(void) {
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_NONE && s_reader_tools_toggle);
     ctx.target=-1;s_landscape_notice_open=true;landscape_confirmed=true;
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && !s_landscape_notice_open && !landscape_confirmed && ctx.target==-1);
+    s_reader_panel=READER_PANEL_RULE_SETTINGS;
+    assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_FONT_SETTINGS);
     s_reader_panel=READER_PANEL_BOOK_DISPLAY;
     assert(expect_back(&ctx,true)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_FONT_SETTINGS);
     ctx.target=-1;s_reader_panel=READER_PANEL_TAP_GRID;s_grid.picker=true;

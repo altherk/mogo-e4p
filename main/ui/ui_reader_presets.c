@@ -276,6 +276,13 @@ static void draw_mini_page(uint8_t *fb, EpdRect page, const reader_preset_t *p, 
     int stroke = p->weight_fine >= 8 ? 3 : p->weight_fine <= -8 ? 1 : 2;
     uint8_t ink = p->weight_fine >= 8 ? UI_GRAY_BLACK : 0x30;
 
+    // 迷你书页按比例缩小线段和间隔，最少保留一像素。/ Scale marks and gaps to the miniature with a one-pixel minimum.
+    const book_guide_t guide = book_guide_normalize(p->guide);
+    const book_guide_field_t size = p->reading_line == 2 ? BOOK_GUIDE_DOT_SIZE : BOOK_GUIDE_DASH_LENGTH;
+    const book_guide_field_t density = p->reading_line == 2 ? BOOK_GUIDE_DOT_DENSITY : BOOK_GUIDE_DASH_DENSITY;
+    const int mark = (book_guide_value(size, guide.level[size]) + 2) / 3;
+    const int gap = (book_guide_value(density, guide.level[density]) + 2) / 3;
+    const uint8_t tone = book_guide_value(BOOK_GUIDE_INK, guide.level[BOOK_GUIDE_INK]);
     if (p->vertical_text) {
         // 竖排正文：从右向左排列纵列，列距随行距变化。/ Vertical body columns from right to left.
         int col_step = 5 + (int)(p->line_spacing > 100 ? p->line_spacing - 100 : 0) * 4 / 50;
@@ -289,9 +296,9 @@ static void draw_mini_page(uint8_t *fb, EpdRect page, const reader_preset_t *p, 
                                   col == 0 ? UI_GRAY_BLACK : ink, fb);
             }
             if (p->reading_line > 0 && cx - 2 >= bx) {
-                if (p->reading_line == 1) draw_dashed_vline(fb, cx - 2, by, bh, 4, 3, 1, 0x80);
-                else if (p->reading_line == 2) draw_dashed_vline(fb, cx - 2, by, bh, 1, 3, 1, 0x80);
-                else ui_fill_rect_fast((EpdRect){cx - 2, by, 1, bh}, 0x80, fb);
+                int gy = by + (p->reading_line_follow ? top_pad : 0);
+                int gh = p->reading_line_follow ? col_h : bh;
+                draw_dashed_vline(fb, cx - 2, gy, gh, p->reading_line == 3 ? gh : mark, gap, 1, tone);
             }
         }
         return;
@@ -345,9 +352,7 @@ static void draw_mini_page(uint8_t *fb, EpdRect page, const reader_preset_t *p, 
             int gy = ly + stroke + 1;
             int gx = p->reading_line_follow ? (bx + indent_px) : bx;
             int gw = p->reading_line_follow ? lw : bw;
-            if (p->reading_line == 1) draw_dashed_hline(fb, gx, gy, gw, 5, 3, 1, 0x80);
-            else if (p->reading_line == 2) draw_dashed_hline(fb, gx, gy, gw, 1, 3, 1, 0x80);
-            else ui_fill_rect_fast((EpdRect){gx, gy, gw, 1}, 0x80, fb);
+            draw_dashed_hline(fb, gx, gy, gw, p->reading_line == 3 ? gw : mark, gap, 1, tone);
         }
     }
 }

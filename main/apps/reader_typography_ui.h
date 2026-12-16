@@ -46,8 +46,14 @@ void reader_weight_value(char *out,size_t size,int steps);
 EpdRect reader_weight_rect(int index);
 int reader_weight_step(int x,int y);
 void reader_typography_weight_paint(uint8_t *fb,int weight);
-EpdRect rule_style_rect(int index);
-void reader_typography_rule_paint(uint8_t *fb,int selected,bool follow,int line_offset);
+/// 根据当前样式收起无关调节行。/ Collapse irrelevant rows for the active style.
+int reader_rule_top(int style);
+/// 当前抽屉中的样式选项。/ Style option within the current sheet.
+EpdRect rule_style_rect(int style, int index);
+/// 命中时返回 0..4 并输出参数，否则返回 -1。/ Return a level and field on hit, or -1.
+int reader_rule_level_hit(int style, bool night, int x, int y, book_guide_field_t *field);
+/// 绘制当前样式及可用档位。/ Paint active style and available levels.
+void reader_typography_rule_paint(uint8_t *fb, int selected, bool follow, int line_offset, book_guide_t guide, bool night);
 EpdRect indent_choice_rect(int index);
 EpdRect indent_adjust_rect(int index);
 int indent_adjust_hit(int x, int y);

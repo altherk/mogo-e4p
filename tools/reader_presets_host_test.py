@@ -56,6 +56,9 @@ static bool s_book_vertical = false;
 static bool s_book_styles = true, s_book_text_ink = true;
 static uint8_t s_book_title_style = APP_BOOK_TITLE_STYLE_DEFAULT;
 static uint8_t s_book_title_size = APP_BOOK_TITLE_SIZE_DEFAULT;
+static book_guide_t s_guide = BOOK_GUIDE_DEFAULT;
+book_guide_t app_settings_guide_levels(void) { return s_guide; }
+bool app_settings_set_guide_level(book_guide_field_t field, unsigned level) { s_guide.level[field]=level;return true; }
 static uint8_t s_book_reading_line = 0;
 static bool s_book_reading_line_follow_text = false;
 static uint8_t s_book_rule_offset = 4;
@@ -291,6 +294,7 @@ void test_nvs(void) {
     reader_preset_capture_current(&previous, NULL);
     reader_preset_t target = previous;
     target.book_px = 50;
+    target.guide = (book_guide_t){{2,4,1,3,0}};
     target.antialias = previous.antialias == APP_BOOK_AA_OFF ? APP_BOOK_AA_WEAK : APP_BOOK_AA_OFF;
     strcpy(target.font_path, "/candidate.ttf");
     strcpy(target.background_path, APP_BOOK_BACKGROUND_BUILTIN_DOTS);
@@ -311,6 +315,7 @@ void test_nvs(void) {
     assert(reader_preset_commit_settings(&target, false) == READER_PRESET_COMMIT_UNCERTAIN);
     assert(reader_preset_commit_settings(&target, false) == READER_PRESET_COMMIT_OK);
     assert(entry(NVS_KEY_BOOK_PX)->value == target.book_px && entry(NVS_KEY_BOOK_AA)->value == target.antialias);
+    for (int i=0;i<BOOK_GUIDE_FIELDS;++i) assert(entry(s_guide_keys[i])->value == target.guide.level[i]);
     assert(!strcmp(entry(NVS_KEY_FONT)->str, target.font_path));
     assert(!strcmp(entry(NVS_KEY_BOOK_BACKGROUND)->str, target.background_path));
     const unsigned saved_writes = writes;
@@ -319,6 +324,7 @@ void test_nvs(void) {
     // RAM 与预设完全一致，仍修复存储中落后的解锁项，不触碰夜间锁定项。
     // Repair stale on-disk unlocked settings even when RAM matches; preserve locked Night keys.
     assert(nvs_set_u8(1, NVS_KEY_BOOK_PX, 41) == ESP_OK);
+    assert(nvs_set_u8(1, NVS_KEY_GUIDE_INK, 4) == ESP_OK);
     assert(nvs_set_u8(1, NVS_KEY_BOOK_AA, previous.antialias) == ESP_OK);
     assert(nvs_set_u8(1, NVS_KEY_HIDE_IMAGES, !target.hide_images) == ESP_OK);
     assert(nvs_set_str(1, NVS_KEY_BOOK_BACKGROUND, previous.background_path) == ESP_OK);
@@ -326,6 +332,7 @@ void test_nvs(void) {
     assert(reader_preset_commit_settings(&target, true) == READER_PRESET_COMMIT_OK);
     assert(entry(NVS_KEY_BOOK_PX)->value == target.book_px);
     assert(entry(NVS_KEY_BOOK_AA)->value == previous.antialias);
+    assert(entry(NVS_KEY_GUIDE_INK)->value == 4);
     assert(entry(NVS_KEY_HIDE_IMAGES)->value == !target.hide_images);
     assert(!strcmp(entry(NVS_KEY_BOOK_BACKGROUND)->str, previous.background_path));
     reader_preset_preview_settings(&previous);
@@ -340,7 +347,9 @@ def settings_fixture():
     names = re.search(r"static const char \*s_reader_chrome_names\[\] = \{[^}]+\};", settings)[0]
     defaults = re.search(r"static const uint8_t s_reader_chrome_defaults\[6\] = \{[^}]+\};", settings)[0]
     keys = "\n".join(line for line in settings.splitlines() if re.match(r'#define NVS_KEY_\w+ "', line))
-    return "\n".join((SETTINGS_STUB_C, NVS_STUB_C, keys, names, defaults, block, NVS_TEST_C))
+    guides = settings[settings.index("static const book_guide_t s_guide_defaults"):]
+    guides = guides[:guides.index("};") + 2]
+    return "\n".join((SETTINGS_STUB_C, NVS_STUB_C, keys, names, defaults, guides, block, NVS_TEST_C))
 
 
 UI_STUB_C = r'''
@@ -406,6 +415,7 @@ TEST_MAIN = r'''
 #include "ui_reader_presets.h"
 
 extern unsigned test_ui_draw_calls(void);
+extern void test_legacy_guide_slot(void);
 extern const char *test_ui_text_box_value(void);
 extern void test_ui_reset_draws(void);
 extern void test_default_nvs(void);
@@ -452,6 +462,7 @@ int main(void) {
     assert(reader_preset_store_load(&store) == ESP_OK);
     assert(reader_preset_used_count(&store) == 0);
     assert(reader_preset_find_matching_current(&store) == -1);
+    test_legacy_guide_slot();
 
     // 2) 配置一套丰富排版参数并捕获到槽位 0（无自定义名 -> 默认命名）。
     app_settings_set_font_path("/sdcard/fonts/Songti.ttf");
@@ -475,6 +486,8 @@ int main(void) {
     app_settings_set_book_reading_line(1);
     app_settings_set_book_reading_line_follow_text(true);
     app_settings_set_book_reading_line_offset(-4);
+    assert(app_settings_set_guide_level(BOOK_GUIDE_DOT_SIZE, 4));
+    assert(app_settings_set_guide_level(BOOK_GUIDE_DASH_DENSITY, 0));
     app_settings_set_book_background_path(APP_BOOK_BACKGROUND_BUILTIN_GRID);
     app_settings_set_reader_hide_images(true);
     app_settings_set_reader_statusbar(false);
@@ -493,6 +506,9 @@ int main(void) {
     assert(reader_preset_matches_current(&store.slots[0]));
     assert(reader_preset_find_matching_current(&store) == 0);
 
+    assert(app_settings_set_guide_level(BOOK_GUIDE_DOT_SIZE, 2));
+    assert(!reader_preset_matches_current(&store.slots[0]));
+    assert(app_settings_set_guide_level(BOOK_GUIDE_DOT_SIZE, 4));
     assert(store.slots[0].text_ink && app_settings_set_book_text_ink(false));
     assert(!reader_preset_matches_current(&store.slots[0]));
     // 3) 另一套竖排自定义图片背景样式存入槽位 3 并自定义中文名。
@@ -527,6 +543,8 @@ int main(void) {
     assert(reloaded.slots[0].tracking == 18 && reloaded.slots[0].indent == 2 && reloaded.slots[0].indent_adjust == -6);
     assert(reloaded.slots[0].book_styles == 0 && reloaded.slots[0].title_style == APP_BOOK_TITLE_STYLE_EMBLEM);
     assert(reloaded.slots[0].title_size == 60 && reloaded.slots[0].reading_line == 1);
+    assert(reloaded.slots[0].guide.level[BOOK_GUIDE_DOT_SIZE] == 4);
+    assert(reloaded.slots[0].guide.level[BOOK_GUIDE_DASH_DENSITY] == 0);
     assert(reloaded.slots[0].reading_line_follow == 1 && reloaded.slots[0].reading_line_offset == -4);
     assert(!strcmp(reloaded.slots[0].background_path, APP_BOOK_BACKGROUND_BUILTIN_GRID));
     assert(reloaded.slots[0].hide_images == 1 && reloaded.slots[0].statusbar == 0);
@@ -729,6 +747,26 @@ int preset_test_rename(const char *, const char *);
 #define fopen preset_test_fopen
 #define rename preset_test_rename
 #include "main/settings/reader_presets.c"
+#include <assert.h>
+void test_legacy_guide_slot(void) {
+    // v1 的名称紧接定长头，读取时不得当成新参数。/ V1 names follow the fixed header, not the new levels.
+    enum { old_bytes = 41 };
+    _Static_assert(offsetof(preset_disk_slot_t, guide) == old_bytes, "v1 wire size");
+    uint8_t payload[old_bytes * READER_PRESET_SLOTS + 3] = {0};
+    preset_disk_slot_t slot = {.used=1, .reading_line=2, .name_len=3};
+    memcpy(payload, &slot, old_bytes);
+    memcpy(payload + old_bytes, "old", 3);
+    preset_file_header_t header = {READER_PRESETS_MAGIC,1,READER_PRESET_SLOTS,sizeof(payload),crc32_update(0,payload,sizeof(payload))};
+    assert(ensure_parent_dir()==ESP_OK);
+    FILE *f=fopen(READER_PRESETS_PATH,"wb");
+    assert(f && fwrite(&header,sizeof(header),1,f)==1 && fwrite(payload,sizeof(payload),1,f)==1 && !fclose(f));
+    reader_preset_store_t legacy;
+    reader_preset_store_init(&legacy);
+    const book_guide_t defaults=BOOK_GUIDE_DEFAULT;
+    assert(reader_preset_store_load(&legacy)==ESP_OK && !strcmp(legacy.slots[0].name,"old"));
+    assert(!memcmp(legacy.slots[0].guide.level,defaults.level,BOOK_GUIDE_FIELDS));
+    assert(!remove(READER_PRESETS_PATH));
+}
 '''
 
 APP_STUB_C = r'''
@@ -1026,9 +1064,11 @@ void test_apply_presets(void) {
     // 夜间只应用不受锁定的字段。/ Night mode applies only unlocked fields.
     reset_app(&previous, false);
     is_night = true;
+    s_presets_store.slots[0].guide.level[BOOK_GUIDE_INK]=(previous.guide.level[BOOK_GUIDE_INK]+1)%5;
     assert(apply_reader_preset_now(&ctx, 0) == APP_REDRAW_PAGE);
     assert(app_settings_book_px() == 60 && commits == 1 && saves == 2);
     assert(app_settings_book_antialias() == previous.antialias && !app_settings_reader_hide_images());
+    assert(app_settings_guide_levels().level[BOOK_GUIDE_INK]==previous.guide.level[BOOK_GUIDE_INK]);
     assert(!strcmp(app_settings_book_background_path(), previous.background_path) && backgrounds_prepared == 0);
     assert(s_presets_store.slots[0].hide_images && !s_presets_store.slots[0].background_path[0]);
 

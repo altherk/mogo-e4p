@@ -380,6 +380,8 @@ static int durable_power_double_lock=-1, pending_power_double_lock=-1;
 static bool power_double_lock_write_fails;
 static int durable_shelf_progress=-1, pending_shelf_progress=-1;
 static int durable_ink=-1, pending_ink=-1;
+static int durable_guide[BOOK_GUIDE_FIELDS]={-1,-1,-1,-1,-1}, pending_guide[BOOK_GUIDE_FIELDS];
+#define GUIDE_TAIL_BYTES (2 * BOOK_GUIDE_FIELDS)
 static int durable_auto_turn=-1, pending_auto_turn=-1;
 static int durable_art_fast[2]={-1,-1}, pending_art_fast[2];
 static int durable_vol_rev=-1, pending_vol_rev=-1;
@@ -389,6 +391,7 @@ esp_err_t backup_nvs_open(const char *ns, int mode, nvs_handle_t *h) {
     if (missing_profile && mode==NVS_READONLY) return ESP_ERR_NVS_NOT_FOUND;
     pending_setup=pending_gestures=pending_theme_bg=pending_vol_rev=pending_land_tip=pending_power_double_lock=pending_shelf_progress=-1;
     pending_ink=-1;
+    for(int i=0;i<BOOK_GUIDE_FIELDS;++i) pending_guide[i]=-1;
     pending_auto_turn=-1;
     pending_art_fast[0]=pending_art_fast[1]=-1;
     assert(!strcmp(ns, "read_pico"));
@@ -415,6 +418,10 @@ esp_err_t backup_nvs_get_u8(nvs_handle_t h, const char *key, uint8_t *value) {
     for (int off=0;off<2;++off) if (!strcmp(key,off?NVS_KEY_OFF_ART_FAST:NVS_KEY_LOCK_ART_FAST)) {
         if (durable_art_fast[off]<0) return ESP_ERR_NVS_NOT_FOUND;
         *value=(uint8_t)durable_art_fast[off]; return ESP_OK;
+    }
+    for(int i=0;i<BOOK_GUIDE_FIELDS;++i) if(!strcmp(key,s_guide_keys[i])) {
+        if(durable_guide[i]<0)return ESP_ERR_NVS_NOT_FOUND;
+        *value=durable_guide[i];return ESP_OK;
     }
     if (!strcmp(key,NVS_KEY_BOOK_TEXT_INK)) { if (durable_ink<0)return ESP_ERR_NVS_NOT_FOUND; *value=durable_ink;return ESP_OK; }
     if (!strcmp(key,NVS_KEY_AUTO_TURN)) { if (durable_auto_turn<0)return ESP_ERR_NVS_NOT_FOUND; *value=(uint8_t)durable_auto_turn;return ESP_OK; }
@@ -481,6 +488,7 @@ esp_err_t backup_nvs_set_u8(nvs_handle_t h, const char *key, uint8_t value) {
     for (int off=0;off<2;++off) if (!strcmp(key,off?NVS_KEY_OFF_ART_FAST:NVS_KEY_LOCK_ART_FAST)) {
         pending_art_fast[off]=value; return ESP_OK;
     }
+    for(int i=0;i<BOOK_GUIDE_FIELDS;++i) if(!strcmp(key,s_guide_keys[i])) {pending_guide[i]=value;return ESP_OK;}
     if (!strcmp(key,NVS_KEY_BOOK_TEXT_INK)) { pending_ink=value;return ESP_OK; }
     if (!strcmp(key,NVS_KEY_AUTO_TURN)) { pending_auto_turn=value;return ESP_OK; }
     if (!strcmp(key,NVS_KEY_GESTURES)) { pending_gestures=value;return ESP_OK; }
@@ -565,6 +573,7 @@ esp_err_t backup_nvs_set_str(nvs_handle_t h,const char *key,const char *value) {
 }
 esp_err_t backup_nvs_commit(nvs_handle_t h) {
     esp_err_t err = nvs_commit(h);
+    for(int i=0;i<BOOK_GUIDE_FIELDS;++i) if(err==ESP_OK && pending_guide[i]>=0) durable_guide[i]=pending_guide[i];
     if (err == ESP_OK && pending_ink>=0) durable_ink=pending_ink;
     if (err == ESP_OK && pending_auto_turn>=0) durable_auto_turn=pending_auto_turn;
     if (err == ESP_OK && pending_gestures>=0) durable_gestures=pending_gestures;
@@ -730,12 +739,44 @@ static void test_reader_progress_bar(void) {
     assert(app_settings_reader_progress_bar());
 }
 
+static void test_guide_levels(void) {
+    const book_guide_t defaults=BOOK_GUIDE_DEFAULT, custom={{4,1,0,3,4}};
+    durable_guide[0]=255;
+    app_settings_init();
+    assert(!memcmp(s_guide.level,defaults.level,BOOK_GUIDE_FIELDS));
+    assert(!app_settings_set_guide_level(BOOK_GUIDE_FIELDS,0));
+    assert(!app_settings_set_guide_level(BOOK_GUIDE_INK,5));
+    commit_fails=true;
+    assert(!app_settings_set_guide_level(BOOK_GUIDE_INK,4) && app_settings_guide_levels().level[0]==3);
+    commit_fails=false;
+    for(int i=0;i<BOOK_GUIDE_FIELDS;++i) assert(app_settings_set_guide_level(i,custom.level[i]));
+    app_settings_init();
+    assert(!memcmp(s_guide.level,custom.level,BOOK_GUIDE_FIELDS));
+    assert((app_settings_backup_save)()==ESP_OK);
+    for(int i=0;i<BOOK_GUIDE_FIELDS;++i) assert(app_settings_set_guide_level(i,defaults.level[i]));
+    FILE *file=fopen(BACKUP_FILE,"r+b");
+    const long pos=journal_offset-GUIDE_TAIL_BYTES;
+    assert(file&&pos>0&&!fseek(file,pos,SEEK_SET)&&fputc(5,file)==5&&fputc(250,file)==250&&!fclose(file));
+    int commits=commit_count;
+    assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE && commit_count==commits);
+    file=fopen(BACKUP_FILE,"r+b");
+    assert(file&&!fseek(file,pos,SEEK_SET)&&fputc(4,file)==4&&fputc(251,file)==251&&!fclose(file));
+    assert(app_settings_backup_restore()==ESP_OK);
+    app_settings_init();
+    assert(!memcmp(s_guide.level,custom.level,BOOK_GUIDE_FIELDS));
+    assert(app_settings_backup_save()==ESP_OK && app_settings_set_guide_level(BOOK_GUIDE_DOT_SIZE,1));
+    assert(app_settings_backup_restore()==ESP_OK && app_settings_guide_levels().level[BOOK_GUIDE_DOT_SIZE]==1);
+    for(int i=0;i<BOOK_GUIDE_FIELDS;++i) durable_guide[i]=-1;
+    app_settings_init();
+    puts("PASS: reading guide defaults, NVS, v65 levels, corrupt range and legacy restore");
+}
+
 static void test_book_text_ink(void) {
     durable_ink=-1;app_settings_init();assert(app_settings_book_text_ink());
     commit_fails=true;assert(!app_settings_set_book_text_ink(false)&&app_settings_book_text_ink());commit_fails=false;
     assert(app_settings_set_book_text_ink(false));app_settings_init();assert(!app_settings_book_text_ink());
     assert((app_settings_backup_save)()==ESP_OK && app_settings_set_book_text_ink(true));
-    FILE *file=fopen(BACKUP_FILE,"r+b");const long pos=journal_offset-5;
+    FILE *file=fopen(BACKUP_FILE,"r+b");const long pos=journal_offset-GUIDE_TAIL_BYTES-5;
     assert(file&&pos>0&&!fseek(file,pos,SEEK_SET)&&fputc(0,file)==0&&!fclose(file));
     int commits=commit_count;
     assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE && commit_count==commits && app_settings_book_text_ink());
@@ -771,7 +812,7 @@ static void test_reader_auto_turn_and_swipe(void) {
     assert((app_settings_backup_save)()==ESP_OK);
     assert(app_settings_set_reader_auto_turn_sec(30));
     assert(app_settings_set_reader_tap_config(APP_READER_TAP_HORIZONTAL,s_reader_tap_defaults));
-    FILE *file=fopen(BACKUP_FILE,"r+b");const long pos=journal_offset-3;
+    FILE *file=fopen(BACKUP_FILE,"r+b");const long pos=journal_offset-GUIDE_TAIL_BYTES-3;
     assert(file&&pos>0&&!fseek(file,pos,SEEK_SET)&&fputc(0,file)==0&&!fclose(file));
     int commits=commit_count;
     assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE && commit_count==commits &&
@@ -784,7 +825,7 @@ static void test_reader_auto_turn_and_swipe(void) {
     assert(app_home_set_reading_style(APP_HOME_READING_STYLE_LAYERED));
     assert((app_settings_backup_save)()==ESP_OK);
     assert(app_home_set_reading_style(APP_HOME_READING_STYLE_EDITORIAL));
-    file=fopen(BACKUP_FILE,"r+b");const long rpos=journal_offset-1;
+    file=fopen(BACKUP_FILE,"r+b");const long rpos=journal_offset-GUIDE_TAIL_BYTES-1;
     assert(file&&rpos>0&&!fseek(file,rpos,SEEK_SET)&&fputc(0,file)==0&&!fclose(file));
     commits=commit_count;
     assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE && commit_count==commits &&
@@ -2133,7 +2174,7 @@ static void test_portable_backup(void) {
     assert(app_settings_set_key_binding(APP_KEY_UP,APP_KEY_HOLD,APP_READER_KEY_NONE));
     int commits = commit_count;
     unsigned records = history_restores;
-    const long v58_end = journal_offset - 12;
+    const long v58_end = journal_offset - GUIDE_TAIL_BYTES - 12;
     const long v57_end = v58_end - 2;
     const long v56_end = v57_end - 2;
     const long v55_end = v56_end - (long)sizeof(settings_backup_quick_t);
@@ -2241,7 +2282,7 @@ static void test_portable_backup(void) {
     FILE *file;
     for (char version_magic='w'; version_magic>='u'; --version_magic) {
         const long source_end = version_magic=='w' ? journal_offset : (version_magic=='v' ? v58_end : v57_end);
-        const long target_end = source_end - (version_magic=='w' ? 12 : 2);
+        const long target_end = source_end - (version_magic=='w' ? 12 + GUIDE_TAIL_BYTES : 2);
         file = fopen(BACKUP_FILE, "r+b");
         settings_backup_v1_t legacy_header;
         uint8_t legacy_ext[7];
@@ -2328,7 +2369,7 @@ static void test_wallpaper_refresh_preferences(void) {
     assert(app_settings_wallpaper_fast(false,1)&&app_settings_wallpaper_fast(true,APP_OFF_SYSTEM));
     assert(!app_settings_wallpaper_fast(true,APP_OFF_CUSTOM)&&!app_settings_wallpaper_fast(false,4));
     assert((app_settings_backup_save)()==ESP_OK);
-    const long modes=journal_offset-10;
+    const long modes=journal_offset-GUIDE_TAIL_BYTES-10;
     assert(app_settings_set_wallpaper_fast(false,1,false)&&app_settings_set_wallpaper_fast(true,APP_OFF_SYSTEM,false));
     FILE *file=fopen(BACKUP_FILE,"r+b");
     assert(file&&modes>=0&&!fseek(file,modes+1,SEEK_SET)&&fputc(0,file)==0&&!fclose(file));
@@ -2366,7 +2407,7 @@ static void test_cover_wallpaper_backup(void) {
     assert((app_settings_backup_save)() == ESP_OK);
     FILE *file=fopen(BACKUP_FILE,"rb");settings_backup_v1_t header;
     assert(file && fread(&header,1,sizeof(header),file)==sizeof(header) && fclose(file)==0);
-    assert(!memcmp(header.magic,"PICOSET-",8) && header.flags[BK_LOCK]==APP_LOCK_STYLE_BOOK_COVER);
+    assert(!memcmp(header.magic,"PICOSET.",8) && header.flags[BK_LOCK]==APP_LOCK_STYLE_BOOK_COVER);
     app_settings_set_lock_style(APP_LOCK_STYLE_CLOCK);
     assert(app_settings_shutdown_wallpaper()->style==APP_OFF_BOOK_COVER);
     off.style=APP_OFF_SYSTEM;
@@ -2403,7 +2444,7 @@ static void test_cover_wallpaper_backup(void) {
     assert((app_settings_backup_save)() == ESP_OK);
     file=fopen(BACKUP_FILE,"rb");
     assert(file && fread(&header,1,sizeof(header),file)==sizeof(header) && fclose(file)==0);
-    assert(!memcmp(header.magic,"PICOSET-",8) && header.flags[BK_LOCK]==(APP_LOCK_STYLE_CLOCK|64));
+    assert(!memcmp(header.magic,"PICOSET.",8) && header.flags[BK_LOCK]==(APP_LOCK_STYLE_CLOCK|64));
     assert(app_home_set_stats_style(0));
     assert(app_settings_set_theme_bg_raw((2u << 5) | 0u));
     off.cover_crop=0;
@@ -3694,6 +3735,7 @@ int main(void) {
     assert(commit_count==commits_before_bad_shutdown&&wifi_imports==imports_before_bad_shutdown&&
            app_settings_shutdown_style()==APP_SHUTDOWN_STAGED);
     test_book_styles();
+    test_guide_levels();
     test_book_text_ink();
     test_reader_auto_turn_and_swipe();
     test_reader_progress_bar();

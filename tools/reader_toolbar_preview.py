@@ -84,6 +84,12 @@ static const mock_highlight_view_t *reader_annotations_view(void){return NULL;}
 #define book_highlights_t mock_highlight_view_t
 static bool book_is_epub_comic(void){return false;}
 static unsigned guide_style;
+static book_guide_t levels=BOOK_GUIDE_DEFAULT;
+static book_guide_t app_settings_guide_levels(void){return levels;}
+static bool app_settings_set_guide_level(book_guide_field_t field,unsigned level){levels.level[field]=level;return true;}
+static bool guide_night;
+static char s_reader_notice[128];
+static int64_t s_reader_notice_until;
 static bool guide_follow;
 static unsigned guide_invalidations;
 static unsigned app_settings_book_reading_line(void){return guide_style;}
@@ -110,7 +116,7 @@ static bool reader_auto_turn_active(void){return false;}
 static uint8_t app_settings_reader_auto_turn_sec(void){return 10;}
 
 static bool app_settings_reader_statusbar(void){return true;}
-static bool reader_night_active(void){return false;}
+static bool reader_night_active(void){return guide_night;}
 static bool reader_images_hidden(void){return false;}
 static bool app_settings_book_vertical(void){return false;}
 static bool app_settings_book_styles(void){return true;}
@@ -148,8 +154,8 @@ static const char *ui_reader_bg_settings_summary(char *buf,size_t cap){snprintf(
     code += 'static reader_panel_t s_reader_panel;\n'
     code += 'static bool reader_presets_has_saved(void){return false;}\n'
     code += 'static void ui_reader_presets_draw_entry(uint8_t *fb,int top,bool has_saved_presets){(void)fb;(void)top;(void)has_saved_presets;}\n'
-    for name in ('s_rule_follow', 's_rule_offset_up', 's_rule_offset_reset', 's_rule_offset_down'):
-        code += re.search(r'^const EpdRect ' + name + r' = .*;', TYPOGRAPHY.read_text(), re.M)[0] + '\n'
+    typography = TYPOGRAPHY.read_text()
+    code += typography[typography.index('const EpdRect s_rule_follow'):typography.index('EpdRect indent_choice_rect')]
     for name in ('s_font_card', 's_weight_card', 's_title_style_card', 's_layout_card', 's_book_display_card', 's_rule_card', 's_antialias_card'):
         code += re.search(r'^#define ' + name + r' .*', TYPOGRAPHY.with_suffix('.h').read_text(), re.M)[0] + '\n'
     for name in ('draw_reader_tool_icon','reader_controls_chapter_bar_title','reader_controls_chapter_bar_paint','reader_controls_toolbar_paint'):
@@ -157,8 +163,8 @@ static const char *ui_reader_bg_settings_summary(char *buf,size_t cap){snprintf(
     code += re.search(r'typedef struct \{[^}]*\} reader_typography_t;', TYPOGRAPHY.with_suffix('.h').read_text(), re.S)[0] + '\n'
     typography_names = ('reader_ui_extra','reader_font_top','reader_font_card','reader_slider_rect',
                         'reader_panel_text_vc','reader_panel_text','draw_pill_slider','draw_reader_size_slider',
-                        'draw_reading_font_name','draw_font_pair','reader_weight_value','rule_style_rect',
-                        'reader_typography_paint','reader_typography_rule_paint', 'reader_weight_rect',
+                        'draw_reading_font_name','draw_font_pair','reader_weight_value',
+                        'reader_typography_paint', 'reader_weight_rect',
                         'reader_typography_weight_paint','indent_choice_rect','indent_adjust_rect',
                         'reader_typography_indent_paint','reader_typography_indent_nudge_paint')
     for name in ('reader_tools_area', 'tool_rect', 'reader_chapter_bar_rect', 'reader_chapter_jump_rect',
@@ -166,7 +172,7 @@ static const char *ui_reader_bg_settings_summary(char *buf,size_t cap){snprintf(
                  'reader_more_rows', 'reader_more_top', 'reader_more_rect', 'reader_ui_extra', 'reader_font_top',
                  'reader_font_card', 'reader_slider_rect', 'reader_panel_text_vc', 'reader_panel_text', 'draw_sheet', 'reader_sheet_back_rect', 'draw_sheet_back',
                  'draw_pill_slider', 'draw_reader_size_slider', 'draw_reading_font_name', 'draw_font_pair', 'reader_weight_value',
-                 'reader_typography_paint', 'draw_font_settings', 'rule_style_rect', 'reader_typography_rule_paint',
+                 'reader_typography_paint', 'draw_font_settings',
                  'draw_rule_settings', 'reader_weight_rect','reader_typography_weight_paint','draw_weight_settings',
                  'indent_choice_rect','indent_adjust_rect','reader_typography_indent_paint','reader_typography_indent_nudge_paint',
                  'draw_reader_more', 'reading_setting_rect',
@@ -215,7 +221,7 @@ static void app_font_end_lock(const app_lock_font_t *saved){(void)saved;}
     actions = host.function('reader_panel_action', BOOK)
     first = actions.index('    if (s_reader_panel == READER_PANEL_RULE_SETTINGS) {')
     last = actions.index('    if (s_reader_panel == READER_PANEL_FONT_PICKER)', first)
-    code += 'static app_redraw_t guide_action(int x,int y){\n' + actions[first:last] + 'return APP_REDRAW_NONE;\n}\n'
+    code += 'static app_redraw_t guide_action(int x,int y){struct {int64_t now_ms;} time={0},*ctx=&time;\n' + actions[first:last] + 'return APP_REDRAW_NONE;\n}\n'
     code += r'''
 static void background(uint8_t *fb){
  memset(fb,255,684*1216/2);
@@ -272,6 +278,58 @@ static void body_guides(uint8_t *fb,const char *output){
  }
  free(reference);book_layout_free();book_layout_set_vertical(false);
 }
+static void guide_levels(uint8_t *fb,const char *output){
+ const size_t bytes=684*1216/2;
+ EpdRect body={36,86,612,1040};
+ const char text[]="雨停以后，山里渐渐安静下来。\n我推开窗，看见一小片云沿着山脊，\n慢慢地往西走。\n屋檐还在滴水，一滴一滴地落进\n窗下那只白色的小杯子里。";
+ book_layout_set_first_line_indent(0);book_layout_set_spacing(170,0);
+ book_layout_set_reading_line_offset(0);book_layout_set_reading_line_follow_text(false);
+ for(int vertical=0;vertical<2;++vertical){
+  book_layout_set_vertical(vertical);
+  assert(book_layout_build_plain("A",1,body,36,0,false,NULL));
+  uint32_t gen=book_layout_generation();
+  for(int style=1;style<=3;++style)for(int level=0;level<5;++level){
+   book_guide_t values={{level,level,level,level,level}};
+   book_layout_set_reading_line(style);book_layout_set_guide_levels(values);
+   memset(fb,255,bytes);book_layout_draw_page(fb,0,body,36);
+   assert(book_layout_generation()==gen);
+   // 在字形以外量测沿轴墨迹、留白和圆点直径。/ Measure runs, gaps and dot diameters past the glyph.
+   int length=style==1?5*(level+1):level+2;
+   const int gap=style==1?(int[]){25,16,9,6,3}[level]:(int[]){23,16,11,7,4}[level];
+   int thick=0,first=-1;
+   for(int cross=0;cross<(vertical?body.width:body.height);++cross){
+    bool hit=false;
+    for(int along=100;along<400;++along){
+     int x=body.x+(vertical?cross:along),y=body.y+(vertical?along:cross);
+     int p=ui_read_pixel(fb,x,y);
+     if(p!=15){assert(p==12-level*3);hit=true;}
+    }
+    if(hit){if(first<0)first=cross;++thick;}
+   }
+   if(thick!=(style==2?length:2))fprintf(stderr,"Guide width mismatch: vertical=%d style=%d level=%d first=%d thickness=%d\n",vertical,style,level,first,thick);
+   assert(thick==(style==2?length:2));
+   for(int along=100;along<400;++along){
+    int cross=first+thick/2;
+    int p=ui_read_pixel(fb,body.x+(vertical?cross:along),body.y+(vertical?along:cross));
+    assert(p==((style==3||along%(length+gap)<length)?12-level*3:15));
+   }
+  }
+ }
+ book_layout_set_vertical(false);book_layout_set_reading_line_follow_text(true);
+ book_layout_set_spacing(145,25);
+ assert(book_layout_build_plain(text,strlen(text),body,44,0,false,NULL));
+ font_scale=100;guide_offset=0;guide_follow=true;s_reader_panel=READER_PANEL_RULE_SETTINGS;
+ for(guide_style=1;guide_style<=3;++guide_style){
+  levels=(book_guide_t){{guide_style==2?4:2,2,2,3,4}};
+  book_layout_set_reading_line(guide_style);book_layout_set_guide_levels(levels);
+  memset(fb,255,bytes);book_layout_draw_page(fb,0,body,44);
+  ui_text_fixed_vc(fb,36,42,23,"山间来信",EPD_DRAW_ALIGN_LEFT,false);
+  ui_text_fixed_vc(fb,648,42,23,"42 / 186",EPD_DRAW_ALIGN_RIGHT,false);
+  draw_reader_panel(fb);
+  char path[1024];snprintf(path,sizeof(path),"%s/guide-panel-%u.raw",output,guide_style);save(path,fb);
+ }
+ book_layout_free();book_layout_set_guide_levels((book_guide_t)BOOK_GUIDE_DEFAULT);
+}
 static void guide_text_ink(uint8_t *fb){
  const char text[]="pgjy\npgjy";EpdRect body={48,176,588,160};
  uint8_t *reference=malloc(684*1216/2);assert(reference);
@@ -325,6 +383,7 @@ static void night_guide_ink(uint8_t *fb){
  const size_t bytes=684*1216/2;
  uint8_t *reference=malloc(bytes),*prefetch=malloc(bytes);assert(reference&&prefetch);
  ttf_set_antialias(false);book_layout_set_reading_line_monochrome(true);
+ book_layout_set_guide_levels((book_guide_t){{0,4,4,4,4}});
  book_layout_set_reading_line_offset(0);
  for(unsigned vertical=0;vertical<2;++vertical){
   book_layout_set_vertical(vertical);assert(book_layout_build_plain(text,strlen(text),body,36,0,false,NULL));
@@ -393,28 +452,46 @@ int main(int argc,char **argv){
  for(font_scale=100;font_scale<=200;font_scale+=50)for(guide_style=0;guide_style<4;++guide_style)for(unsigned follow=0;follow<2;++follow){
   guide_follow=follow;s_reader_panel=READER_PANEL_RULE_SETTINGS;
   background(fb);draw_reader_panel(fb);
-  const EpdRect dash=rule_style_rect(1);
-  for(int x=0;x<40;++x)assert(ui_read_pixel(fb,dash.x+25+x,dash.y+83)==(x%20<12?0:15));
+  const EpdRect dash=rule_style_rect(guide_style,1);
+  for(int x=0;x<40;++x)assert(ui_read_pixel(fb,dash.x+25+x,dash.y+79)==(x%20<12?0:15));
   char path[1024];snprintf(path,sizeof(path),"%s/guides-%u-%u-%u.raw",argv[1],guide_style,follow,font_scale);save(path,fb);
  }
- s_reader_panel=READER_PANEL_RULE_SETTINGS;
+ s_reader_panel=READER_PANEL_RULE_SETTINGS;guide_style=3;
  for(unsigned style=0;style<4;++style){
-  EpdRect card=rule_style_rect(style);
+  EpdRect card=rule_style_rect(guide_style,style);
   assert(guide_action(card.x+card.width/2,card.y+card.height/2)==APP_REDRAW_PAGE&&guide_style==style);
+  assert(guide_action(600,reader_rule_top(style)+54)==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_RULE_SETTINGS);
  }
  bool prior=guide_follow;
- assert(guide_action(600,980)==APP_REDRAW_PAGE&&guide_follow!=prior);
- assert(guide_action(56,950)==APP_REDRAW_PAGE&&guide_follow==prior);
+ assert(guide_action(600,1010)==APP_REDRAW_PAGE&&guide_follow!=prior);
+ assert(guide_action(56,1050)==APP_REDRAW_PAGE&&guide_follow==prior);
  unsigned before=guide_invalidations;
- assert(guide_action(650,1050)==APP_REDRAW_NONE&&guide_invalidations==before);
- assert(guide_action(60,1130)==APP_REDRAW_PAGE&&guide_offset==-2);
- assert(guide_action(300,1130)==APP_REDRAW_PAGE&&guide_offset==0);
- assert(guide_action(500,1130)==APP_REDRAW_PAGE&&guide_offset==2);
+ assert(guide_action(650,1096)==APP_REDRAW_NONE&&guide_invalidations==before);
+ assert(guide_action(260,1130)==APP_REDRAW_PAGE&&guide_offset==-2);
+ assert(guide_action(400,1130)==APP_REDRAW_PAGE&&guide_offset==0);
+ assert(guide_action(580,1130)==APP_REDRAW_PAGE&&guide_offset==2);
+ for(int style=1;style<=3;++style){
+  guide_style=style;
+  for(int row=style==3?2:0;row<3;++row)for(int i=0;i<5;++i){
+   EpdRect cell=rule_level_rect(row,i);
+   int field=style==3||!row?0:row+(style==2?2:0);
+   book_guide_t expected=levels;bool changed=expected.level[field]!=i;expected.level[field]=i;
+   before=guide_invalidations;
+   assert(guide_action(cell.x+42,cell.y+42)==(changed?APP_REDRAW_PAGE:APP_REDRAW_NONE));
+   assert(guide_invalidations==before+changed&&!memcmp(&levels,&expected,sizeof(levels)));
+  }
+ }
+ guide_style=2;guide_night=true;
+ assert(guide_action(220,710)==APP_REDRAW_NONE&&levels.level[0]==4);
+ assert(guide_action(220,800)==APP_REDRAW_PAGE&&levels.level[3]==0);
+ guide_night=false;
  guide_style=0;before=guide_invalidations;
- assert(guide_action(60,1130)==APP_REDRAW_NONE&&guide_offset==2&&guide_invalidations==before);
- EpdRect back=reader_sheet_back_rect(580);
+ assert(guide_action(156,1200)==APP_REDRAW_NONE&&guide_offset==2&&guide_invalidations==before);
+ EpdRect back=reader_sheet_back_rect(reader_rule_top(guide_style));
  assert(guide_action(back.x+1,back.y+1)==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_FONT_SETTINGS);
+ levels=(book_guide_t)BOOK_GUIDE_DEFAULT;book_layout_set_guide_levels(levels);
  body_guides(fb,argv[1]);
+ guide_levels(fb,argv[1]);
  guide_text_ink(fb);
  body_antialias(fb,argv[1]);
  night_guide_ink(fb);
@@ -474,7 +551,7 @@ static inline tinfl_status tinfl_decompress(tinfl_decompressor *s,const unsigned
             draw.text((x,22),label,font=font,fill='#222222')
             canvas.paste(Image.open(output/f'{name}-100.png').resize((342,608)),(x,68))
         canvas.save(output/'overview.png')
-        panels=[('guides-3-0-100','实线 · 铺满整行'),('guides-3-1-100','实线 · 跟随正文'),('guides-1-1-200','跟随正文 · 200%字号')]
+        panels=[('guide-panel-1','虚线 · 中灰'),('guide-panel-2','点线 · 纯黑'),('guide-panel-3','实线 · 中灰')]
         canvas=Image.new('RGB',(3*342+4*24,716),'#ededeb');draw=ImageDraw.Draw(canvas)
         for index,(name,label) in enumerate(panels):
             x=24+index*366

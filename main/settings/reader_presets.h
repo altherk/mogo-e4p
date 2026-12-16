@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "../book/book_reading_line.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -51,6 +52,7 @@ typedef struct {
     uint8_t title_size;                               ///< 章节题头字号 36..78 / Chapter heading size
     uint8_t reading_line;                             ///< 阅读线样式 0..3 / Reading line style
     uint8_t reading_line_follow;                      ///< 阅读线跟随正文 / Limit guide to text span
+    book_guide_t guide;                               ///< 阅读线五档参数 / Reading guide levels
     int8_t reading_line_offset;                       ///< 阅读线上下偏移 -8..+8（步长 2） / Guide vertical offset
     uint8_t hide_images;                              ///< 隐藏插图开关 / Skip inline illustrations
     uint8_t statusbar;                                ///< 顶部状态栏显隐 / Status bar visibility

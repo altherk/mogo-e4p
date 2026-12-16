@@ -13,6 +13,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "../book/book_reading_line.h"
 #include "../services/network_policy.h"
 #include "../app/app_quick_items.h"
 
@@ -530,6 +531,10 @@ void app_settings_set_book_reading_line_follow_text(bool enabled);
 /// 阅读线相对默认位置 -8..+8 像素，2 像素一步，默认 0。/ Guide offset in 2 px steps.
 int8_t app_settings_book_reading_line_offset(void);
 void app_settings_set_book_reading_line_offset(int8_t offset_px);
+/// 获取日间墨色及虚线、点线的独立档位。/ Get daytime ink and independent dash/dot levels.
+book_guide_t app_settings_guide_levels(void);
+/// 保存单档，失败不更改运行值。/ Persist a single level, keeping live state intact on failure.
+bool app_settings_set_guide_level(book_guide_field_t field, unsigned level);
 /// 存储行高倍率 100..200，显示额外行距 0..100%。/ Store 100..200% pitch; display 0..100% extra leading.
 uint8_t app_settings_book_line_spacing(void);
 void app_settings_set_book_line_spacing(uint8_t percent);

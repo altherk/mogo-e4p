@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include "epdiy.h"
 #include "html_text.h"
+#include "book_reading_line.h"
 #include "../reader_engine/re_xpointer_wire.h"
 #if defined(ESP_PLATFORM) || defined(READER_NATIVE_TEXT_HOST)
 /// 启用会话内储备；关闭前须释放布局。/ Enable per-session reserve; release the layout before disabling it.
@@ -148,6 +149,8 @@ void book_layout_set_first_line_indent_adjust(int px);
 void book_layout_set_reading_line(unsigned style);
 /// 开启后只覆盖每行/列的文字范围；默认铺满正文区域。/ Limit guides to text spans; default is the full body span.
 void book_layout_set_reading_line_follow_text(bool enabled);
+/// 仅影响绘制；先使预绘失效。/ Paint only; invalidate prefetch first.
+void book_layout_set_guide_levels(book_guide_t guide);
 /// 反色前让阅读线与正文同为纯黑；切换前调用方须使预绘失效。/ Match black text before inversion; caller must invalidate prefetch before changing.
 void book_layout_set_reading_line_monochrome(bool enabled);
 /// 阅读线相对默认位置上下移动 -8..+8 像素；负值上移。/ Move guide -8..+8 px; negative is up.
