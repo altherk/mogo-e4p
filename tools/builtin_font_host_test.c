@@ -41,7 +41,7 @@ static void check_raster(void) {
     assert(ready());
     stbtt_fontinfo oracle={0};
     assert(stbtt_InitFont(&oracle,raw,0));
-    assert(oracle.numGlyphs==1689 && oracle.numGlyphs==s_font.numGlyphs);
+    assert(oracle.numGlyphs==1694 && oracle.numGlyphs==s_font.numGlyphs);
     const int sizes[]={12,32,72};
     size_t rendered=0;
     const unsigned before_boxes=atomic_load(&test_inflates);

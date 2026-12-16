@@ -41,7 +41,7 @@ def fixtures():
     # Wi-Fi 掩模与固定 SVG 重新同步，单独校验；其余旧图标保留独立基线。
     # Pin the regenerated Wi-Fi mask separately from the otherwise unchanged legacy icons.
     mask_bytes = 72 * 36
-    assert len(raw) == 56 * mask_bytes
+    assert len(raw) == 57 * mask_bytes
     assert hashlib.sha256(raw[7 * mask_bytes:8 * mask_bytes]).hexdigest() == '08e7b9df7d2b9c73e712896cb913d579e9f466575962f9d874480172ff4eb709'
     unchanged = raw[:7 * mask_bytes] + raw[8 * mask_bytes:51 * mask_bytes]
     assert hashlib.sha256(unchanged).hexdigest() == '8d11eda5d5a076c0b29161cc2625a08a7c8e4d3b6765b53dfb31fd07f998c658'
@@ -54,6 +54,8 @@ def fixtures():
     )
     for index, digest in enumerate(settings_hashes, start=53):
         assert hashlib.sha256(raw[index * mask_bytes:(index + 1) * mask_bytes]).hexdigest() == digest
+    # 单独固定书架删除图标的 SVG 栅格结果。/ Pin the shelf trash SVG raster independently.
+    assert hashlib.sha256(raw[56 * mask_bytes:]).hexdigest() == 'f6f7df315b2dbe28930def9751a1db7a314aec79bc93030bcdc10f263f82959f'
     result = array('reference_icons', 'uint8_t', raw)
     digits = ROOT / 'main/assets/calendar_digits.h'
     widths, offsets, data = [values(digits, n) for n in (

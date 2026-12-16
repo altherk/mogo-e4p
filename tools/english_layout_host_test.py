@@ -72,6 +72,7 @@ static void observe(int x,int y,int px,const char *s,enum EpdFontFlags align){
 #define READER_CHAPTER_SCRUBBER_TOP (READER_BAR_TOP - READER_CHAPTER_BAR_GAP - READER_CHAPTER_SCRUBBER_HEIGHT)
 #define READER_TOOL_ICON_PX 40
 static bool marked,s_shelf_selecting,chapter_title_on;
+static char s_initials[17],s_query[65];
 static bool s_chapter_scrubber_open,s_chapter_scrubber_presented;
 static int s_pressed_control=-1;
 typedef struct {bool active,sliced;unsigned current,total;} reader_controls_chapter_progress_t;
@@ -108,8 +109,8 @@ int main(int argc,char **argv){
         }
         if(font_percent%50==0){snprintf(path,sizeof(path),"%s/files-en-%u.raw",argv[1],font_percent);save(path,fb);}
         ui_clear_page(fb);check_line(120,true);
-        for(int i=0;i<4;++i)draw_shelf_header_button(fb,shelf_header_action_rect(i),i);
-        assert(group_n==3);
+        for(int i=0;i<3;++i)draw_shelf_header_button(fb,shelf_header_action_rect(i),i);
+        assert(group_n==2);
         int normal=0;
         for(int i=0;i<2;++i){marked=i;chapter_title_on=i!=0;check_line(1179,true);draw_reader_toolbar(fb);assert(group_n==5);
             if(!i)normal=group_px;else assert(group_px==normal);}

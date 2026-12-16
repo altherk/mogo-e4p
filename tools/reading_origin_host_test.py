@@ -82,7 +82,8 @@ enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_BACKGROUND};
 static void ui_reader_bg_sheet_close(void){}
 static struct {struct {char path[32];} book;} s_reader_session;
 static bool s_reader_return_home;static int s_reader_panel,s_reader_slider,s_stats_activity_ms;
-static bool s_reader_tools_toggle;
+static bool s_reader_tools_toggle,s_chapter_scrubber_open;
+static void reader_chapter_scrubber_reset(void){s_chapter_scrubber_open=false;}
 static struct {bool pending;} s_reader_tap;
 // 合并后的提取函数不再读 s_reader_tap；引用一次避免 -Wunused。
 // The extracted functions no longer read s_reader_tap; reference it once against -Wunused.
@@ -122,8 +123,8 @@ int main(void){app_ctx_t ctx={0};consume_s_reader_tap();
  assert(s_reader_panel==READER_PANEL_TOOLS&&s_reader_tools_toggle);
  s_reader_panel=2;s_reader_tools_toggle=false;toggle_reader_tools_panel();
  assert(s_reader_panel==READER_PANEL_TOOLS&&!s_reader_tools_toggle);
- s_reader_panel=READER_PANEL_TOOLS;s_reader_tools_toggle=false;toggle_reader_tools_panel();
- assert(s_reader_panel==READER_PANEL_NONE&&s_reader_tools_toggle);
+ s_reader_panel=READER_PANEL_TOOLS;s_reader_tools_toggle=false;s_chapter_scrubber_open=true;toggle_reader_tools_panel();
+ assert(s_reader_panel==READER_PANEL_NONE&&s_reader_tools_toggle&&!s_chapter_scrubber_open);
  int points=0,layouts=0,reading_slots=0;
  for(unsigned a=0;a<4;++a)for(unsigned b=0;b<4;++b){
   if(a==b&&a!=APP_HOME_WIDGET_EMPTY)continue;

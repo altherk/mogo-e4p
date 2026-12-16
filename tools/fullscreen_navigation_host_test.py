@@ -9,6 +9,7 @@ BOOK = ROOT / 'main/apps/app_book.c'
 unit = '''
 #include <assert.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 typedef struct { int target; } app_ctx_t;
 typedef enum { APP_REDRAW_NONE, APP_REDRAW_AREA, APP_REDRAW_PAGE } app_redraw_t;
