@@ -75,6 +75,7 @@ bool tud_mounted(void);
 void tud_disconnect(void);
 bool book_cover_jobs_quiesce(unsigned timeout_ms);
 void book_lock_collage_invalidate(void);
+bool log_upload_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool font_download_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool theme_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool weather_bg_quiesce(unsigned timeout_ms){assert(timeout_ms==2000);return true;}

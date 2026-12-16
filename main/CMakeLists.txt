@@ -124,6 +124,8 @@ idf_component_register(
         "diagnostics/lock_sleep_trace.c"
         "diagnostics/system_log_core.c"
         "diagnostics/system_log.c"
+        "diagnostics/log_snapshot.c"
+        "services/log_upload.c"
         "display/display_main_waveform.c"
         "display/display_reader_waveform.c"
         "display/display_normalize.c"

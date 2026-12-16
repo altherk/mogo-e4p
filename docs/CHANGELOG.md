@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 在「设置 → 系统 → 日志调试」中可确认上传系统日志并获取排障编号。使用 4G 时会再次询问，不会清空本地日志。/ Confirm an upload in Settings → System → Log Debug to get a support code. Cellular requires separate consent; local logs are retained.
+
 - 阅读正文时，短点按允许手指移动最多 40 像素，减少轻微滑动造成的漏翻页。/ Short taps in the reader now allow up to 40 pixels of finger movement to reduce missed page turns.
 
 - 阅读悬浮跳章栏中间区新增章内进度跳转：多页章节与超长切片章显示当前章内页码/百分比及底部细进度线，点击中间区原地向上展开为章内进度条（保留底栏与当前横竖屏方向，支持拖动局刷预览、松手/点轨/±1微调即刻翻正文、原页刻度与「回第N页／回原位」还原，边缘返回先收起进度条）；同步优化目录页进度跳转滑杆为合并快刷预览、扩大轨道命中区与松手全覆盖定稿清残影。/ Add in-place intra-chapter progress jump in the floating chapter bar center: multi-page and sliced chapters show page/percent progress with a thin bottom line and expand in place into a chapter scrubber (keeping the bottom toolbar and current orientation, with local-only drag preview, immediate body turn on release/track-tap/±1 step, origin tick and return-to-origin button, and two-step edge Back); also optimize the TOC progress-jump slider with coalesced fast preview, wider track hit area, and full-coverage settle on release.

@@ -15,6 +15,8 @@ S31 的 Wi-Fi 管理帧和 NT26 DMA 共用片内 RAM。产品配置沿用原厂�
 
 日期对时、天气和联网 OTA 通过 `network_service` 租约使用选定承载。租约存续期间快捷栏不能关闭对应无线；本地传书仍只使用 Wi-Fi。进入浅睡、锁屏或关机前先停止移动模块，唤醒后按用户开关恢复，避免 P14 共享电源轨在模组任务仍运行时被板级睡眠流程切断。
 
+系统日志只在「设置 → 系统 → 日志调试」逐次确认后上传。自动模式先申请 `NETWORK_USE_LOG_WIFI`，申请和等待均不自动回退。只有单独确认流量后才可申请 `NETWORK_USE_LOG_CELLULAR`，强制路由不跨承载。HTTPS 绑定租约网卡，校验服务器证书，不跟随重定向，仅向 `https://mogo.mantake.shop/api/v2/diagnostic-logs` 发送 `sys.log.1` 和 `sys.log` 的脱敏快照（含书名、路径，不含电量日志文件）。无后台补传，不改变联网设置。/ Explicit consent is required for each upload. Auto tries Wi-Fi first. Neither lease acquisition nor readiness may silently fall back to cellular. A separate prompt authorizes one cellular transfer and forced routes stay pinned. The worker binds to the leased interface, verifies HTTPS and never follows redirects or retries in the background.
+
 主动刷新天气、点击「通过网络对时」或手动检查和确认下载更新，可按业务联网方式临时连接已保存的 Wi-Fi，或在确认有模组时临时启动关闭的 4G；后台任务不因此获得启动已关闭 4G 的权限。临时会话共用承载、内存及蓝牙准入，不改开关或路由设置；最后一个租约归还后关闭，取消和失败也走相同回收路径。/ Explicit forecast refresh, manual network time sync, manual update checks and confirmed downloads may connect to saved Wi-Fi or start switched-off cellular with a confirmed modem, using the configured route. Background work does not gain permission to start switched-off cellular. Temporary sessions share bearer, memory and Bluetooth admission, preserve switch and route settings, and stop after the last lease, including on cancellation or failure.
 
 手动对时在后台等待无线就绪和 SNTP，设置页仅显示状态并在 UI 任务写入、回读内部时钟；只有完整交接成功才更新「上次对时」。/ Manual time sync waits for connectivity and SNTP in a worker. Settings shows the result and the UI task writes and reads back the internal clock; only successful handoff updates the last-sync record.

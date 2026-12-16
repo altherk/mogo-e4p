@@ -42,6 +42,7 @@ static int test_rename(const char *a, const char *b);
 #undef fsync
 #undef fclose
 #undef rename
+#include "log_snapshot.c"
 
 static size_t test_fwrite(const void *p, size_t s, size_t n, FILE *f) {
     return s_fault == 1 ? 0 : fwrite(p, s, n, f);
@@ -271,7 +272,26 @@ static void test_rtc_blackbox(void) {
     assert(boot_rst == 11 && prev.reset_reason == 4 && prev.phase == 15);
 }
 
+static bool never_stop(void){return false;}
+static bool always_stop(void){return true;}
+static bool write_snapshot(void *f,const unsigned char *p,size_t n){return fwrite(p,1,n,f)==n;}
+static void test_snapshot(void){
+    unsigned char buffer[1024];
+    FILE *f=fopen("backup.log","wb");assert(f);
+    fputs("---- +2ms [DIAG/PREV_PANIC] pc=0x01234567 path=/books/测试.epub\n---- +3ms Authorization: *** leak\n",f);fclose(f);
+    f=fopen("active.log","wb");assert(f);
+    fputs("---- +4ms WiFi ssid=My Home\n---- +5ms 192.168.0.123 00:12:34:56:78:90 fe80::ac https://x/y?key=secret\n",f);
+    fputs("---- +6ms wifi:connected with MyNetwork, aid=1\n---- +7ms {\"accessToken\":\"topsecret\"}\n",f);fclose(f);
+    FILE *out=tmpfile();size_t n;assert(out);
+    assert(!log_snapshot_write("backup.log","active.log",buffer,sizeof(buffer),write_snapshot,out,always_stop,&n));
+    assert(log_snapshot_write("backup.log","active.log",buffer,sizeof(buffer),write_snapshot,out,never_stop,&n));
+    char result[1024]={0};rewind(out);assert(n<sizeof(result)&&fread(result,1,n,out)==n);fclose(out);
+    assert(strstr(result,"0x01234567 path=/books/测试.epub") && strstr(result,"+2ms")<strstr(result,"+5ms"));
+    assert(!strstr(result,"leak")&&!strstr(result,"Home")&&!strstr(result,"192.168")&&!strstr(result,"fe80"));
+    assert(!strstr(result,"00:12")&&!strstr(result,"secret")&&!strstr(result,"MyNetwork"));
+}
 int main(void) {
+    test_snapshot();
     test_ring();
     test_crit_ring();
     test_formatting_and_redaction();

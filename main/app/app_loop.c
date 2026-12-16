@@ -97,6 +97,7 @@
 #include "weather_service.h"
 #include "home_components.h"
 #include "ota_auto.h"
+#include "log_upload.h"
 #include "ui_kit.h"
 #include "ui_menu.h"
 #include "ui_nav.h"
@@ -1075,7 +1076,7 @@ void app_loop_run(const app_loop_config_t* config) {
             // Background sync is a system service like app_media_poll or the font retry, with its
             // guards inside time_service; idle gating stays upstream: no touch, no recent input,
             // pages holding the PMU, USB or an online update.
-            app_time_service_poll(!app_weather_busy() && !touch.touched && ctx.now_ms - last_input_ms >= 10000 &&
+            app_time_service_poll(!log_upload_busy() && !app_weather_busy() && !touch.touched && ctx.now_ms - last_input_ms >= 10000 &&
                 !current->holds_pmu && !usb_storage_active() && !pico_online_busy() && !ble_pt_connected());
         }
         bool selected_from_menu = false;
@@ -1509,7 +1510,7 @@ void app_loop_run(const app_loop_config_t* config) {
         wifi_transfer_status_t transfer;
         wifi_transfer_get_status(&transfer);
         const bool transfer_busy = transfer.state != WIFI_TRANSFER_STOPPED && !transfer.network_only;
-        bool idle_blocked = usb_storage_active() || transfer_busy || pico_online_busy() || current == &app_transfer ||
+        bool idle_blocked = log_upload_busy() || usb_storage_active() || transfer_busy || pico_online_busy() || current == &app_transfer ||
             current->holds_pmu || power_dialog_open || touch.touched ||
             ctx.request_app || ctx.request_menu || ctx.request_return;
         if (idle_blocked || requested_idle != idle_minutes) last_input_ms = ctx.now_ms;

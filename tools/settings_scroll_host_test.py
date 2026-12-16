@@ -75,7 +75,9 @@ typedef enum {APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE,APP_REDRAW_FULL} a
 typedef enum {APP_HORIZONTAL_DEFAULT,APP_HORIZONTAL_LOCAL,APP_HORIZONTAL_TABS,APP_HORIZONTAL_BLOCK} app_horizontal_zone_t;
 enum {SETTINGS_MAIN,SETTINGS_UPGRADE,SETTINGS_SHELF_STYLE,
       SETTINGS_SYSTEM_FONT,SETTINGS_READING_BG,SETTINGS_AVATAR,SETTINGS_TEXT_EDIT,SETTINGS_PIN_ENTRY,
-      SETTINGS_MEMORY,SETTINGS_LOCK_STYLE};
+      SETTINGS_MEMORY,SETTINGS_LOCK_STYLE,SETTINGS_POWER_LOG};
+static bool s_upload_open;
+static const EpdRect s_upload_area={50,450,584,120};
 enum EpdDrawMode {MODE_GC16,MODE_GL16,MODE_DU};
 #include "ui_nav_layout.h"
 #define UI_LOCK_WIDTH 684
@@ -203,6 +205,9 @@ int main(void){
   assert(pushed.y==218&&pushed.y+pushed.height==UI_NAV_REFRESH_END);
   assert(!settings_present(&ctx,APP_REDRAW_AREA)&&pushes==before+1);
  }
+ s_page=SETTINGS_POWER_LOG;s_upload_open=true;
+ assert(settings_present(&ctx,APP_REDRAW_AREA)&&pushed.y==450&&pushed.height==120);
+ s_upload_open=false;
  s_page=SETTINGS_UPGRADE;assert(settings_present(&ctx,APP_REDRAW_AREA)&&pushed.y==468&&pushed.height==64);
  assert(!settings_present(&ctx,APP_REDRAW_NONE));
  s_page=SETTINGS_LOCK_STYLE;wallpaper_preview_open=true;

@@ -94,6 +94,8 @@ settings = (root / "main/apps/app_device_settings.c").read_text()
 first = settings.index("if (s_page == SETTINGS_MAIN_REFRESH) {")
 last = settings.index("if (s_page == SETTINGS_SYSTEM_CONTRAST) {", first)
 labels += re.findall(r'"([^"\n]*)"', settings[first:last])
+# 直传确认与隐私提示必须在未装阅读字体时可见。/ Consent text must work without a user font.
+labels += re.findall(r'"([^"\n]*)"', settings[settings.index('static void upload_reset('):settings.index('static void charge_current_render(')])
 # 共用键盘必须始终使用系统字形；退格图案由线段绘制。
 # Shared keys must always use system glyphs; backspace is drawn with lines.
 keyboard=(root/'main/ui/ui_keyboard.c').read_text()

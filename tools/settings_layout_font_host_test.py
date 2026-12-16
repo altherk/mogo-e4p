@@ -89,6 +89,7 @@ static int64_t s_batt_calibration_next_ms;
 typedef struct{bool enabled,applied,save_error;uint8_t sampled_bins,trusted_bins,total_bins;}device_power_batt_calibration_status_t;
 static device_power_batt_calibration_status_t s_batt_calibration_status;
 static void device_power_get_batt_calibration(device_power_batt_calibration_status_t *out){memset(out,0,sizeof(*out));out->total_bins=21;}
+static void upload_reset(void){}
 static bool s_syslog_clear_confirm;
 static int64_t s_syslog_next_ms;
 typedef struct{bool enabled,sd_ready;uint32_t current_bytes,backup_bytes,written_lines,dropped_lines,dropped_critical,io_errors;}system_log_status_t;

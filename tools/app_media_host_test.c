@@ -54,6 +54,7 @@ void reader_prefetch_invalidate(void) { event('X'); }
 void ui_avatar_invalidate(void) { event('A'); }
 bool home_library_quiesce(unsigned timeout){assert(timeout==0);return true;}
 bool book_cover_jobs_quiesce(unsigned timeout_ms) { assert(timeout_ms == 0); event('Q'); return quiesce_ok; }
+bool log_upload_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool font_download_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool theme_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool weather_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}

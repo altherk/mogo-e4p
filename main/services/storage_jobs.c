@@ -7,6 +7,7 @@
  */
 #include "storage_jobs.h"
 #include "font_download.h"
+#include "log_upload.h"
 #include "theme_bg_service.h"
 #include "weather_bg_service.h"
 #include "cloudzao_service.h"
@@ -20,6 +21,7 @@ bool storage_jobs_quiesce(unsigned timeout_ms) {
 #ifdef CONFIG_MOGO_CLOUDZAO_TRANSFER
     if (!cloudzao_quiesce(timeout_ms)) return false;
 #endif
+    if (!log_upload_quiesce(timeout_ms)) return false;
     return font_download_quiesce(timeout_ms) && theme_bg_quiesce(timeout_ms) &&
         weather_bg_quiesce(timeout_ms) &&
         shutdown_wallpaper_quiesce(timeout_ms) && lock_images_quiesce(timeout_ms) &&

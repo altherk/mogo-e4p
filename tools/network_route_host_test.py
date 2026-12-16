@@ -349,6 +349,19 @@ int main(void) {
     cloudzao_borrows_only_connected_sta();
     manual_weather_cellular();
     network_lease_t lease;
+    // 日志 Wi-Fi 不隐式改走 4G。/ Log Wi-Fi must not implicitly switch to cellular.
+    reset(NETWORK_ROUTE_AUTO, NETWORK_AUTO_CELLULAR_FIRST);
+    configured=false;
+    assert(network_service_acquire(NETWORK_USE_LOG_WIFI,&lease)!=ESP_OK && !cell_starts);
+    configured=true;
+    assert(network_service_acquire(NETWORK_USE_LOG_WIFI,&lease)==ESP_OK);
+    wifi.state=WIFI_TRANSFER_ERROR;wifi.network_ready=false;
+    assert(!network_service_wait_ready(&lease,1000) && !cell_starts);
+    network_service_release(&lease);
+    reset(NETWORK_ROUTE_WIFI,NETWORK_AUTO_WIFI_FIRST);
+    assert(network_service_acquire(NETWORK_USE_LOG_CELLULAR,&lease)!=ESP_OK && !cell_starts);
+    reset(NETWORK_ROUTE_CELLULAR,NETWORK_AUTO_WIFI_FIRST);
+    assert(network_service_acquire(NETWORK_USE_LOG_WIFI,&lease)!=ESP_OK && !wifi_starts);
     reset(NETWORK_ROUTE_CELLULAR, NETWORK_AUTO_WIFI_FIRST);
     ble_conflict = MEMORY_PEAK_CONFLICT;
     assert(network_service_set_enabled(NETWORK_BEARER_CELLULAR, true) == MEMORY_PEAK_CONFLICT);

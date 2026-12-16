@@ -134,6 +134,7 @@
 #include "memory_inventory.h"
 #include "board_crashlog.h"
 #include "system_log.h"
+#include "log_upload.h"
 
 static void fit_value(char *value, int width);
 static void settings_prepare_profile(void);
@@ -145,8 +146,18 @@ static int64_t s_syslog_next_ms;
 static char s_power_log_mac[sizeof("00:00:00:00:00:00")];
 
 static const EpdRect s_syslog_toggle_rect = {36, 244, 612, 114};
-static const EpdRect s_syslog_clear_rect = {36, 452, 612, 78};
-static const EpdRect s_battlog_toggle_rect = {36, 632, 612, 114};
+static const EpdRect s_syslog_upload_rect = {36, 452, 612, 78};
+static const EpdRect s_syslog_clear_rect = {36, 530, 612, 78};
+static const EpdRect s_battlog_toggle_rect = {36, 710, 612, 114};
+static const EpdRect s_upload_yes = {36, 822, 612, 78};
+static const EpdRect s_upload_4g = {36, 666, 612, 78};
+static const EpdRect s_upload_no = {36, 938, 612, 78};
+static const EpdRect s_upload_area = {50, 450, 584, 120};
+static bool s_upload_open;
+static char s_last_code[10];
+static const char *s_upload_route;
+static log_upload_view_t s_upload;
+static int64_t s_upload_painted_ms;
 // 主页刷新模式只列出普通与水波纹；快刷已撤下，旧设置加载时回落普通。
 // Main-page refresh lists ordinary and water only; fast was retired and stored values fall back to ordinary.
 static const app_main_refresh_mode_t s_main_refresh_choices[] = {
@@ -1323,7 +1334,123 @@ static const char *charge_current_label(unsigned current) {
     return "暂不可用";
 }
 
+/* ---- 系统日志直传 / Diagnostic upload ---- */
+static void upload_reset(void) {
+    s_upload_open = false;
+    s_upload = (log_upload_view_t){0};
+    (void)log_upload_last(s_last_code);
+}
+
+static const char *upload_label(log_upload_state_t phase) {
+    switch (phase) {
+        case LOG_UPLOAD_IDLE: return "上传至 mogo 官网";
+        case LOG_UPLOAD_PREPARING: return "正在准备日志";
+        case LOG_UPLOAD_CONNECTING: return "正在连接网络";
+        case LOG_UPLOAD_ASK_4G: return "使用 4G 上传？";
+        case LOG_UPLOAD_SENDING: return "正在上传";
+        case LOG_UPLOAD_DONE: return "上传成功";
+        case LOG_UPLOAD_CANCELLED: return "已取消上传";
+        case LOG_UPLOAD_NO_CARD: return "请检查 TF 卡和日志文件";
+        case LOG_UPLOAD_NO_SPACE: return "空间不足，无法准备上传";
+        case LOG_UPLOAD_BUSY: return "资源占用，请结束其他业务后重试";
+        case LOG_UPLOAD_WIFI: return "请先连接 Wi-Fi";
+        case LOG_UPLOAD_SERVER: return "上传服务暂不可用，请稍后重试";
+        case LOG_UPLOAD_LIMIT: return "上传过于频繁，请稍后重试";
+        case LOG_UPLOAD_INVALID: return "日志校验失败，请重新上传";
+        default: return "上传失败，请检查网络后重试";
+    }
+}
+
+static void upload_text(uint8_t *fb, int y, int px, const char *text) {
+    ui_text_box(fb, (EpdRect){50, y, 584, 58}, px, text, EPD_DRAW_ALIGN_CENTER, false);
+}
+
+static void upload_progress(uint8_t *fb) {
+    char text[80];
+    unsigned percent = s_upload.size ? (unsigned)((uint64_t)s_upload.sent * 100 / s_upload.size) : 0;
+    ui_fill_rect_fast(s_upload_area, UI_GRAY_WHITE, fb);
+    ui_fill_rect_fast((EpdRect){62, 466, 560, 14}, UI_GRAY_BLACK, fb);
+    ui_fill_rect_fast((EpdRect){64, 468, 556, 10}, UI_GRAY_WHITE, fb);
+    if (percent) ui_fill_rect_fast((EpdRect){64, 468, (int)(556 * percent / 100), 10}, UI_GRAY_BLACK, fb);
+    snprintf(text, sizeof(text), "%u%%    %.2f / %.2f MB", percent,
+             s_upload.sent / 1048576.0, s_upload.size / 1048576.0);
+    upload_text(fb, 500, 26, text);
+}
+
+static void upload_render(uint8_t *fb) {
+    back_header(fb, "上传系统日志");
+    const log_upload_state_t state = s_upload.state;
+    upload_text(fb, 228, 32, upload_label(state));
+    char size[40];
+    if (s_upload.size >= 1048576) snprintf(size, sizeof(size), "%.2f MB", s_upload.size / 1048576.0);
+    else snprintf(size, sizeof(size), "%lu KB", (unsigned long)((s_upload.size + 1023) / 1024));
+    if (state == LOG_UPLOAD_IDLE) {
+        ios_card(fb, (EpdRect){36, 310, 612, 280}, SETTINGS_IOS_CARD_RADIUS);
+        settings_pair(fb, (EpdRect){62, 316, 560, 64}, 23, "日志大小", 23, size);
+        settings_pair(fb, (EpdRect){62, 384, 560, 64}, 23, "固件版本", 23, esp_app_get_description()->version);
+        settings_pair(fb, (EpdRect){62, 452, 560, 64}, 23, "联网方式", 23, s_upload_route);
+        settings_pair(fb, (EpdRect){62, 520, 560, 64}, 23, "保存期限", 23, "30 天");
+        upload_text(fb, 604, 21, "用于排障，可能包含运行信息、书名和路径");
+        upload_text(fb, 662, 21, "上传前遮盖已知密码、令牌及网络标识");
+        upload_text(fb, 720, 21, "仅超级管理员可查看，到期自动删除");
+        ios_pill_button(fb, s_upload_yes, "确认上传", true);
+    } else if (state == LOG_UPLOAD_ASK_4G) {
+        upload_text(fb, 392, 38, size);
+        upload_text(fb, 510, 24, "将消耗移动流量，是否继续？");
+        ios_pill_button(fb, s_upload_4g, "允许本次使用 4G", true);
+    } else if (state == LOG_UPLOAD_DONE) {
+        upload_text(fb, 356, 24, "请将编号发送给协助排查的人员");
+        ios_card(fb, (EpdRect){36, 460, 612, 150}, SETTINGS_IOS_CARD_RADIUS);
+        upload_text(fb, 506, 46, s_upload.code);
+        upload_text(fb, 660, 22, "官网保留 30 天，本地日志仍保留");
+    } else if (state == LOG_UPLOAD_SENDING) {
+        upload_progress(fb);
+        upload_text(fb, 610, 23, "请保持网络连接");
+    }
+    ios_pill_button(fb, s_upload_no, state >= LOG_UPLOAD_DONE ? "完成" : "取消", false);
+    ui_nav_draw(fb, 3);
+}
+
+static app_redraw_t upload_close(void) {
+    if (!log_upload_quiesce(0)) return APP_REDRAW_NONE;
+    upload_reset();
+    return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t upload_touch(int x, int y) {
+    if (y < 190 || ui_rect_hit(s_upload_no, x, y)) return upload_close();
+    if (s_upload.state == LOG_UPLOAD_IDLE && ui_rect_hit(s_upload_yes, x, y)) {
+        if (log_upload_start()) s_upload = log_upload_view();
+        else s_upload.state = LOG_UPLOAD_BUSY;
+        return APP_REDRAW_PAGE;
+    }
+    if (s_upload.state == LOG_UPLOAD_ASK_4G && ui_rect_hit(s_upload_4g, x, y)) {
+        log_upload_allow_cellular();
+        return APP_REDRAW_NONE;
+    }
+    return APP_REDRAW_NONE;
+}
+
+static app_redraw_t upload_tick(app_ctx_t *ctx) {
+    if (s_upload.state == LOG_UPLOAD_IDLE || s_upload.state >= LOG_UPLOAD_DONE) return APP_REDRAW_NONE;
+    log_upload_view_t next = log_upload_view();
+    if (next.state != s_upload.state) {
+        s_upload = next;
+        s_upload_painted_ms = ctx->now_ms;
+        return APP_REDRAW_PAGE;
+    }
+    if (next.state == LOG_UPLOAD_SENDING && ctx->now_ms - s_upload_painted_ms >= 1200 &&
+        next.sent > s_upload.sent && (next.sent == next.size || next.sent - s_upload.sent >= next.size / 20)) {
+        s_upload = next;
+        s_upload_painted_ms = ctx->now_ms;
+        upload_progress(ctx->fb);
+        return APP_REDRAW_AREA;
+    }
+    return APP_REDRAW_NONE;
+}
+
 static void power_log_enter(int64_t now_ms) {
+    upload_reset();
     s_syslog_clear_confirm = false;
     s_notice[0] = 0;
     system_log_refresh_sizes();
@@ -1341,9 +1468,10 @@ static void power_log_enter(int64_t now_ms) {
 }
 
 static void power_log_render(uint8_t *fb) {
+    if (s_upload_open) { upload_render(fb); return; }
     back_header(fb, "日志调试");
     ios_section_label(fb, 206, "系统日志");
-    const int sys_card_h = s_syslog_toggle_rect.height + 94 + s_syslog_clear_rect.height;
+    const int sys_card_h = s_syslog_toggle_rect.height + 94 + s_syslog_upload_rect.height + s_syslog_clear_rect.height;
     ios_card(fb, (EpdRect){36, s_syslog_toggle_rect.y, 612, sys_card_h}, SETTINGS_IOS_CARD_RADIUS);
     ui_text_box(fb, (EpdRect){62, s_syslog_toggle_rect.y + 12, 468, 46}, 26, "写入系统日志", EPD_DRAW_ALIGN_LEFT, false);
     ui_text_box(fb, (EpdRect){62, s_syslog_toggle_rect.y + 60, 468, 40}, 19, "记录重启、刷新与字体异常", EPD_DRAW_ALIGN_LEFT, false);
@@ -1375,23 +1503,26 @@ static void power_log_render(uint8_t *fb) {
     } else {
         ui_text_box(fb, (EpdRect){62, info_y + 50, 560, 32}, 20, "/logs/sys.log · 上限 8 MB", EPD_DRAW_ALIGN_LEFT, false);
     }
+    ios_divider(fb, s_syslog_upload_rect.y, 62, 560);
+    ui_text_box(fb, (EpdRect){62, s_syslog_upload_rect.y + 10, 560, 58}, 25, "上传系统日志", EPD_DRAW_ALIGN_CENTER, false);
     ios_divider(fb, s_syslog_clear_rect.y, 62, 560);
     ui_text_box(fb, (EpdRect){62, s_syslog_clear_rect.y + 10, 560, s_syslog_clear_rect.height - 20},
                 24, s_syslog_clear_confirm ? "再次点击确认清空" : "清空系统日志", EPD_DRAW_ALIGN_CENTER, false);
 
     if (s_notice[0])
-        ui_text_box(fb, (EpdRect){50, 544, 584, 36}, 21, s_notice, EPD_DRAW_ALIGN_LEFT, false);
+        ui_text_box(fb, (EpdRect){50, 622, 584, 36}, 21, s_notice, EPD_DRAW_ALIGN_LEFT, false);
 
-    ios_section_label(fb, 594, "电量日志");
+    ios_section_label(fb, 672, "电量日志");
     ios_card(fb, s_battlog_toggle_rect, SETTINGS_IOS_CARD_RADIUS);
     ui_text_box(fb, (EpdRect){62, s_battlog_toggle_rect.y + 12, 468, 46}, 26, "写入 batt.log", EPD_DRAW_ALIGN_LEFT, false);
     ui_text_box(fb, (EpdRect){62, s_battlog_toggle_rect.y + 60, 468, 40}, 19, "每分钟记录电压与充电状态", EPD_DRAW_ALIGN_LEFT, false);
     ios_toggle_track(fb, (EpdRect){546, s_battlog_toggle_rect.y + 35, 76, 44}, app_settings_batt_log());
 
-    ios_section_label(fb, 774, "设备标识");
-    ios_card(fb, (EpdRect){36, 812, 612, 80}, SETTINGS_IOS_CARD_RADIUS);
-    settings_pair(fb, (EpdRect){62, 818, 560, 68}, 24, "Wi-Fi MAC", 21,
+    ios_section_label(fb, 852, "设备标识");
+    ios_card(fb, (EpdRect){36, 890, 612, 80}, SETTINGS_IOS_CARD_RADIUS);
+    settings_pair(fb, (EpdRect){62, 896, 560, 68}, 24, "Wi-Fi MAC", 21,
                   s_power_log_mac[0] ? s_power_log_mac : ui_tr("暂不可用"));
+    if (s_last_code[0]) settings_pair(fb, (EpdRect){62, 980, 560, 68}, 22, "最近上传编号", 24, s_last_code);
     ui_nav_draw(fb, 3);
 }
 
@@ -1402,6 +1533,20 @@ static app_redraw_t power_log_touch(int x, int y) {
         app_settings_set_sys_log(!app_settings_sys_log());
         system_log_refresh_sizes();
         system_log_get_status(&s_syslog_ui);
+        return APP_REDRAW_PAGE;
+    }
+    if (ui_rect_hit(s_syslog_upload_rect, x, y)) {
+        s_syslog_clear_confirm = false;
+        s_notice[0] = 0;
+        const uint32_t bytes = s_syslog_ui.current_bytes + s_syslog_ui.backup_bytes;
+        if (!s_syslog_ui.sd_ready || !bytes) {
+            snprintf(s_notice, sizeof(s_notice), "%s", ui_tr(!s_syslog_ui.sd_ready ? "TF 卡未挂载" : "暂无系统日志，请先开启记录"));
+        } else {
+            s_upload = (log_upload_view_t){.size = bytes};
+            s_upload_open = true;
+            network_route_t route = network_service_route();
+            s_upload_route = route == NETWORK_ROUTE_CELLULAR ? "4G" : route == NETWORK_ROUTE_WIFI ? "Wi-Fi" : "Wi-Fi 优先";
+        }
         return APP_REDRAW_PAGE;
     }
     if (ui_rect_hit(s_syslog_clear_rect, x, y)) {
@@ -2607,6 +2752,7 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
     }
     if (s_page == SETTINGS_BLUETOOTH && !(ctx->touch && ctx->touch->touched) &&
         settings_bluetooth_tick(ctx->now_ms)) return APP_REDRAW_PAGE;
+    if (s_page == SETTINGS_POWER_LOG && s_upload_open) return upload_tick(ctx);
     if (s_page == SETTINGS_POWER_LOG && !(ctx->touch && ctx->touch->touched) &&
         ctx->now_ms >= s_syslog_next_ms) {
         s_syslog_next_ms = ctx->now_ms + 2000;
@@ -2766,6 +2912,16 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     if (config_inputs_blocked(ctx->now_ms - ev->hold_ms)) return APP_REDRAW_NONE;
     if (s_page == SETTINGS_CONFIG && s_recovery >= RECOVERY_CONFIRM) return recovery_gesture(ctx, ev);
     if (s_page == SETTINGS_QUICK_BAR) return quick_settings_gesture(ctx, ev);
+    if (s_page == SETTINGS_POWER_LOG && s_upload_open) {
+        if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
+        int tab = ui_nav_hit(ev->x0, ev->y0);
+        if (tab >= 0) {
+            if (upload_close() == APP_REDRAW_NONE) return APP_REDRAW_NONE;
+            ui_nav_request(ctx, tab);
+            return APP_REDRAW_PAGE;
+        }
+        return upload_touch(ev->x0, ev->y0);
+    }
     if (s_page == SETTINGS_LOCK_STYLE) {
         if (ev->type==UI_GESTURE_TAP) {
             int tab=ui_nav_hit(ev->x0,ev->y0);
@@ -3364,6 +3520,10 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
 }
 
 static app_redraw_t settings_navigate(app_ctx_t *ctx, bool home) {
+    if (s_page == SETTINGS_POWER_LOG && s_upload_open) {
+        const app_redraw_t closed = upload_close();
+        if (!home || closed == APP_REDRAW_NONE) return closed;
+    }
     if (s_page == SETTINGS_CONFIG && s_recovery >= RECOVERY_CONFIRM) {
         const bool automatic = s_recovery_automatic;
         const app_redraw_t redraw = recovery_dismiss(ctx);
@@ -3435,6 +3595,8 @@ static app_redraw_t on_key(app_ctx_t *ctx, int key) {
     return settings_navigate(ctx, key == 1);
 }
 static void settings_exit(app_ctx_t *ctx) {
+    (void)log_upload_quiesce(0);
+    s_upload_open = false;
     s_tab_present_pending = false;
     s_tab_switch_water = false;
     s_recovery = RECOVERY_IDLE;
@@ -3450,6 +3612,8 @@ static void settings_exit(app_ctx_t *ctx) {
     (void)ctx; ui_keyboard_end(); pico_online_cancel_join(); settings_bluetooth_close();
 }
 static void on_before_lock(app_ctx_t *ctx) {
+    (void)log_upload_quiesce(0);
+    s_upload_open = false;
     recovery_interrupt();
     s_tab_present_pending = false;
     s_tab_switch_water = false;
@@ -3467,6 +3631,8 @@ static void on_before_lock(app_ctx_t *ctx) {
 }
 static bool no_menu_handle(app_ctx_t *ctx) { (void)ctx; return false; }
 static void settings_media_lost(app_ctx_t *ctx) {
+    (void)log_upload_quiesce(0);
+    s_upload_open = false;
     recovery_interrupt();
     s_tab_present_pending = false;
     s_tab_switch_water = false;
@@ -3537,6 +3703,10 @@ static bool recovery_present(app_ctx_t *ctx, app_redraw_t redraw) {
 }
 
 static bool settings_present(app_ctx_t *ctx, app_redraw_t redraw) {
+    if (redraw == APP_REDRAW_AREA && s_page == SETTINGS_POWER_LOG && s_upload_open) {
+        guard_draw_result(ctx->hl, display_refresh_area(ctx->hl, DISPLAY_REFRESH_FEEDBACK, s_upload_area, DISPLAY_REFRESH_DEFAULT));
+        return true;
+    }
     if (redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL) {
         s_tab_present_pending = false;
         s_tab_switch_water = false;

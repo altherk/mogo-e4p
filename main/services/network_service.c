@@ -669,6 +669,11 @@ esp_err_t network_service_acquire(network_use_t use, network_lease_t *lease) {
     if (use == NETWORK_USE_WEATHER_BACKGROUND) return acquire_bearer(NETWORK_BEARER_NONE, use, lease);
     network_status_t status;
     network_service_get_status(&status);
+    // 直传必须在 UI 重新确认后才能换承载。/ Only a new UI confirmation may switch an upload bearer.
+    if (use == NETWORK_USE_LOG_WIFI) return status.route == NETWORK_ROUTE_CELLULAR ? ESP_ERR_NOT_FOUND
+        : acquire_bearer(NETWORK_BEARER_WIFI, use, lease);
+    if (use == NETWORK_USE_LOG_CELLULAR) return status.route == NETWORK_ROUTE_WIFI ? ESP_ERR_NOT_FOUND
+        : acquire_bearer(NETWORK_BEARER_CELLULAR, use, lease);
     network_bearer_t first = resolve_ready_bearer(&status);
     if (first == NETWORK_BEARER_NONE) {
         first = status.route == NETWORK_ROUTE_CELLULAR ||
@@ -750,6 +755,7 @@ bool network_service_wait_ready_cancelable(network_lease_t *lease, uint32_t time
         if (!failed && esp_timer_get_time() >= deadline) break;
         // AUTO may use the other bearer after a terminal registration or
         // connection error. Forced routes intentionally fail closed.
+        if (lease->use == NETWORK_USE_LOG_WIFI || lease->use == NETWORK_USE_LOG_CELLULAR) break;
         if (s_route != NETWORK_ROUTE_AUTO || attempt != 0 || (cancelled && cancelled())) break;
         const network_bearer_t fallback = lease->bearer == NETWORK_BEARER_WIFI
             ? NETWORK_BEARER_CELLULAR : NETWORK_BEARER_WIFI;

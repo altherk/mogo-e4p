@@ -57,6 +57,7 @@ static bool buzzer, acc_on, transfer_ok = true, cellular_ok = true, ota;
 static bool cover_ok = true, avatar_ok = true;
 static bool home_library_quiesce(unsigned ms){assert(ms==2000);return true;}
 static bool book_cover_jobs_quiesce(unsigned ms) { assert(ms == 2000); return cover_ok; }
+bool log_upload_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool font_download_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool theme_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool weather_bg_quiesce(unsigned timeout_ms){assert(timeout_ms==2000);return true;}

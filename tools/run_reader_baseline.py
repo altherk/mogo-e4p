@@ -134,6 +134,7 @@ SUITES = {
     "battery_log_task": [sys.executable, "tools/battery_log_task_host_test.py"],
     "system_log": [sys.executable, "tools/system_log_host_test.py"],
     "system_log_ui": [sys.executable, "tools/system_log_ui_host_test.py"],
+    "log_upload": [sys.executable, "tools/log_upload_host_test.py"],
     "analyze_syslog": [sys.executable, "tools/analyze_syslog_host_test.py"],
     "battery_filter": [sys.executable, "tools/test_pmu_soc_filter.py"],
     "battery_calibration": [sys.executable, "tools/battery_calibration_host_test.py"],

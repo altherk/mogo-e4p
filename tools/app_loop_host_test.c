@@ -1818,6 +1818,8 @@ const char *ble_pt_enable_block_reason(void) { return NULL; }
 // Scheduler regressions link the actual lifecycle service; dedicated lifecycle tests control failure combinations.
 bool network_service_pause_for_sleep(void) { return true; }
 void network_service_resume_after_sleep(void) {}
+bool log_upload_busy(void){return false;}
+bool log_upload_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool font_download_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool theme_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}
 bool weather_bg_quiesce(unsigned timeout_ms){(void)timeout_ms;return true;}

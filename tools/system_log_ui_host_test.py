@@ -19,6 +19,8 @@ unit = r'''
 #include <string.h>
 
 #include "system_log.h"
+#include "log_upload.h"
+#include "network_policy.h"
 #include "ui_locale.h"
 #include "ui_nav_layout.h"
 
@@ -39,10 +41,8 @@ static system_log_status_t s_syslog_ui;
 static bool s_syslog_clear_confirm;
 static int64_t s_syslog_next_ms;
 static char s_power_log_mac[sizeof("00:00:00:00:00:00")];
-static const EpdRect s_syslog_toggle_rect = {36, 244, 612, 114};
-static const EpdRect s_syslog_clear_rect = {36, 452, 612, 78};
-static const EpdRect s_battlog_toggle_rect = {36, 632, 612, 114};
-
+#define APP_REDRAW_AREA 2
+typedef struct {int64_t now_ms; uint8_t *fb;} app_ctx_t;
 static bool g_sys_log_on;
 static bool g_batt_log_on;
 static bool g_clear_ok = true;
@@ -152,6 +152,23 @@ static bool ui_rect_hit(EpdRect r, int x, int y) {
 '''
 
 source = ROOT / "main/apps/app_device_settings.c"
+src = source.read_text()
+unit += src[src.index("static const EpdRect s_syslog_toggle_rect"):src.index("// 主页刷新模式只列出")]
+unit += r'''
+static log_upload_view_t mock_upload;
+static int starts, approvals;
+bool log_upload_last(char code[10]){assert(!g_in_render);code[0]=0;return false;}
+bool log_upload_quiesce(unsigned ms){assert(!g_in_render && !ms);return true;}
+bool log_upload_start(void){assert(!g_in_render);starts++;mock_upload.state=LOG_UPLOAD_PREPARING;return true;}
+log_upload_view_t log_upload_view(void){assert(!g_in_render);return mock_upload;}
+void log_upload_allow_cellular(void){assert(!g_in_render);approvals++;}
+static network_route_t network_service_route(void){assert(!g_in_render);return NETWORK_ROUTE_AUTO;}
+static struct {const char *version;} desc={"1.3.4"};
+#define esp_app_get_description() (&desc)
+static void ios_pill_button(uint8_t *fb,EpdRect r,const char *s,bool primary){(void)fb;(void)primary;record_top_box(r);append_text(s);}
+static void ui_fill_rect_fast(EpdRect r,int c,uint8_t *fb){(void)c;(void)fb;assert(r.width>0&&r.y>=450&&r.y+r.height<=570);}
+'''
+unit += src[src.index("static void upload_reset("):src.index("static void power_log_enter(")]
 for name in ("power_log_enter", "power_log_render", "power_log_touch"):
     unit += function(name, source) + "\n"
 
@@ -179,10 +196,18 @@ int main(void) {
     assert(strstr(g_painted, "TF 卡未挂载"));
     assert(strstr(g_painted, "清空系统日志"));
 
-    assert(power_log_touch(100, 480) == APP_REDRAW_PAGE);
+    assert(power_log_touch(100, 560) == APP_REDRAW_PAGE);
     assert(!s_syslog_clear_confirm && g_clear_calls == 0 && strstr(s_notice, "TF 卡未挂载"));
     paint_check();
     assert(strstr(g_painted, "TF 卡未挂载"));
+
+    // 关闭记录不妨碍上传历史文件；空日志和退出确认都不启动任务。
+    // Historical logs remain eligible while disabled; empty logs and dismissal never start a job.
+    s_syslog_ui=(system_log_status_t){.sd_ready=true};
+    assert(power_log_touch(100,480)==APP_REDRAW_PAGE && !s_upload_open && !starts && strstr(s_notice,"暂无系统日志"));
+    s_syslog_ui.backup_bytes=4096;
+    assert(power_log_touch(100,480)==APP_REDRAW_PAGE && s_upload_open && !starts && !g_sys_log_on);
+    assert(upload_touch(100,960)==APP_REDRAW_PAGE && !s_upload_open && !starts && !g_sys_log_on);
 
     // 2. 开启系统日志、KB 显示与丢行告警显示。
     // 2. Toggle system log on, verify KB stats and drop/IO warning display.
@@ -208,27 +233,42 @@ int main(void) {
     assert(strstr(g_painted, "日志占用 2.5 MB · 已写 321 行"));
     assert(strstr(g_painted, "/logs/sys.log · 上限 8 MB"));
 
+    // 上传与移动流量分开确认，局刷进度。/ Separate upload and cellular consent, partial progress paint.
+    assert(power_log_touch(100,480)==APP_REDRAW_PAGE && s_upload_open && !starts);
+    paint_check();assert(strstr(g_painted,"确认上传"));
+    assert(upload_touch(100,850)==APP_REDRAW_PAGE && starts==1 && !approvals);
+    app_ctx_t ctx={.now_ms=1000};
+    mock_upload=(log_upload_view_t){.state=LOG_UPLOAD_ASK_4G,.size=200};
+    assert(upload_tick(&ctx)==APP_REDRAW_PAGE);paint_check();
+    assert(upload_touch(100,850)==APP_REDRAW_NONE && !approvals);
+    assert(upload_touch(100,690)==APP_REDRAW_NONE && approvals==1);
+    mock_upload.state=LOG_UPLOAD_SENDING;assert(upload_tick(&ctx)==APP_REDRAW_PAGE);
+    mock_upload.sent=120;assert(upload_tick(&ctx)==APP_REDRAW_NONE);
+    ctx.now_ms+=2000;assert(upload_tick(&ctx)==APP_REDRAW_AREA);
+    mock_upload.state=LOG_UPLOAD_DONE;strcpy(mock_upload.code,"K7M2-9X4P");
+    assert(upload_tick(&ctx)==APP_REDRAW_PAGE);paint_check();assert(strstr(g_painted,"K7M2-9X4P"));
+    assert(upload_touch(100,960)==APP_REDRAW_PAGE && !s_upload_open);
     // 4. 清空系统日志二次确认：点外取消，连续两次点击才执行清空。
     // 4. Two-tap clear confirmation: outside tap cancels; second tap clears.
-    assert(power_log_touch(100, 480) == APP_REDRAW_PAGE && s_syslog_clear_confirm && g_clear_calls == 0);
+    assert(power_log_touch(100, 560) == APP_REDRAW_PAGE && s_syslog_clear_confirm && g_clear_calls == 0);
     paint_check();
     assert(strstr(g_painted, "再次点击确认清空"));
-    assert(power_log_touch(10, 480) == APP_REDRAW_PAGE && !s_syslog_clear_confirm && g_clear_calls == 0);
+    assert(power_log_touch(10, 560) == APP_REDRAW_PAGE && !s_syslog_clear_confirm && g_clear_calls == 0);
 
-    assert(power_log_touch(100, 480) == APP_REDRAW_PAGE && s_syslog_clear_confirm);
-    assert(power_log_touch(100, 480) == APP_REDRAW_PAGE && !s_syslog_clear_confirm && g_clear_calls == 1);
+    assert(power_log_touch(100, 560) == APP_REDRAW_PAGE && s_syslog_clear_confirm);
+    assert(power_log_touch(100, 560) == APP_REDRAW_PAGE && !s_syslog_clear_confirm && g_clear_calls == 1);
     assert(strstr(s_notice, "系统日志已清空") && s_syslog_ui.current_bytes == 0 && s_syslog_ui.written_lines == 0);
 
     // 5. 清空失败反馈。/ 5. Clear failure feedback.
     g_clear_ok = false;
-    assert(power_log_touch(100, 480) == APP_REDRAW_PAGE && s_syslog_clear_confirm);
-    assert(power_log_touch(100, 480) == APP_REDRAW_PAGE && !s_syslog_clear_confirm && g_clear_calls == 2);
+    assert(power_log_touch(100, 560) == APP_REDRAW_PAGE && s_syslog_clear_confirm);
+    assert(power_log_touch(100, 560) == APP_REDRAW_PAGE && !s_syslog_clear_confirm && g_clear_calls == 2);
     assert(strstr(s_notice, "清空失败，请检查 TF 卡"));
 
     // 6. 电量校准日志开关独立且会取消系统日志清空确认。
     // 6. Battery log toggle is independent and cancels system-log clear confirmation.
-    assert(power_log_touch(100, 480) == APP_REDRAW_PAGE && s_syslog_clear_confirm);
-    assert(power_log_touch(100, 680) == APP_REDRAW_PAGE && !s_syslog_clear_confirm);
+    assert(power_log_touch(100, 560) == APP_REDRAW_PAGE && s_syslog_clear_confirm);
+    assert(power_log_touch(100, 760) == APP_REDRAW_PAGE && !s_syslog_clear_confirm);
     assert(g_batt_log_on && g_batt_toggles == 1 && g_sys_log_on);
     assert(power_log_touch(100, 950) == APP_REDRAW_NONE);
 
@@ -257,6 +297,7 @@ with tempfile.TemporaryDirectory(prefix="system-log-ui-") as folder:
             "-std=c11", "-Wall", "-Wextra", "-Werror",
             "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
             "-I" + str(ROOT / "main/diagnostics"),
+            "-I" + str(ROOT / "main/services"),
             "-I" + str(ROOT / "main/ui"),
             str(source_c), "-o", str(binary),
         ],

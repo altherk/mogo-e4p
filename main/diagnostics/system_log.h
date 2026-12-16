@@ -79,6 +79,10 @@ bool system_log_flush(uint32_t timeout_ms);
 /// Clear TF log files and reset counters; never call from render().
 bool system_log_clear(void);
 
+/// 仅在上传任务中调用；锁住轮转生成临时副本。/ Upload worker only; serialize snapshot creation with rotation.
+bool system_log_snapshot(bool (*cancelled)(void), unsigned char *buffer, size_t capacity,
+                         size_t *written, unsigned char digest[32]);
+
 /// 主动刷新一次 TF 日志文件大小缓存（仅在设置页 on_enter/on_touch/on_tick 或 HTTP 请求时调用）。
 /// Refresh cached TF log sizes via stat (call outside render()).
 void system_log_refresh_sizes(void);

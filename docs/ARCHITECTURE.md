@@ -126,6 +126,8 @@ After frontlight fades to dark and radios stop, board sleep cuts the P14 Bluetoo
 网络承载由 `main/services/network_service` 统一管理，日期、天气与 OTA 通过租约使用用户选择的 Wi-Fi、4G 或自动路由；租约期间不能关闭对应无线。`main/services/cellular` 负责运行时 NT26 探测、固定内置 SIM、注册/IP 就绪及休眠交接；未检测到模块时隐藏移动网络入口，固件与 OTA 身份不拆分。见 [NETWORK.md](development/guides/NETWORK.md)。
 `main/services/network_service` owns Wi-Fi/cellular/Auto routing and radio-protecting leases for time, weather and OTA. `main/services/cellular` owns runtime NT26 detection, internal-SIM configuration, registration/IP readiness and sleep handoff. Hide mobile controls when hardware is absent and retain one firmware/OTA identity.
 
+[日志上传服务](../main/services/log_upload.c)只接受设置页的单次确认。`system_log` 在写卡互斥区内按旧到新分块生成脱敏副本并同步计算 SHA-256，退出互斥区再联网。服务负责承载租约、HTTPS、回执和清理；页面只展示状态、确认或取消，存储交接通过 `storage_jobs` 有界等待。/ Single-use consent starts the upload worker. The log writer serializes snapshot creation and incremental hashing, not networking. The worker owns the bearer, HTTPS, receipt and cleanup; storage handoff waits via `storage_jobs`.
+
 ### 自有组件入口 / First-party Component Entries
 
 | 路径 / Path | 职责 / Role |

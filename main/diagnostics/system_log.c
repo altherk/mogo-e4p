@@ -6,6 +6,10 @@
  * English: Runtime system-log service: PSRAM dual rings, transparent vprintf tee, RTC black-box dump and single-task safe TF writer.
  */
 #include "system_log.h"
+#include "log_snapshot.h"
+#include "psa/crypto.h"
+#include <sys/stat.h>
+#include <errno.h>
 #include "system_log_core.h"
 
 #include <stdarg.h>
@@ -356,6 +360,7 @@ static bool syslog_storage_callback(bool available, uint32_t timeout_ms) {
     if (xSemaphoreTake(s_io_mutex, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) return false;
     s_io_available = available;
     if (available) {
+        (void)remove(LOG_UPLOAD_TMP);
         s_file.header_needed = true;
         syslog_file_stat(SYSLOG_PATH, SYSLOG_BACKUP_PATH, &s_file.current_bytes, &s_file.backup_bytes);
     } else {
@@ -566,6 +571,7 @@ void system_log_init(bool enabled) {
     board_sd_set_sys_log_storage_cb(syslog_storage_callback);
     s_io_available = board_sd_is_mounted();
     if (s_io_available) {
+        (void)remove(LOG_UPLOAD_TMP);
         syslog_file_stat(SYSLOG_PATH, SYSLOG_BACKUP_PATH, &s_file.current_bytes, &s_file.backup_bytes);
         publish_file_sizes_locked_io();
     }
@@ -732,6 +738,40 @@ bool system_log_flush(uint32_t timeout_ms) {
         if (!s_io_available || esp_timer_get_time() >= deadline) return false;
         vTaskDelay(pdMS_TO_TICKS(5));
     }
+}
+
+typedef struct {
+    FILE *file;
+    psa_hash_operation_t hash;
+} snapshot_writer_t;
+
+// 每批写卡字节直接参与摘要，不再回读整份快照。/ Hash each written batch without a second read pass.
+static bool snapshot_append(void *ctx, const unsigned char *data, size_t size) {
+    snapshot_writer_t *writer = ctx;
+    return fwrite(data, 1, size, writer->file) == size &&
+           psa_hash_update(&writer->hash, data, size) == PSA_SUCCESS;
+}
+
+bool system_log_snapshot(bool (*cancelled)(void), unsigned char *buffer, size_t capacity,
+                         size_t *written, unsigned char digest[32]) {
+    if (!s_io_mutex || psa_crypto_init() != PSA_SUCCESS || !system_log_flush(1500) || cancelled() ||
+        xSemaphoreTake(s_io_mutex, pdMS_TO_TICKS(1000)) != pdTRUE) return false;
+    snapshot_writer_t writer = {.hash = PSA_HASH_OPERATION_INIT};
+    bool ok = false;
+    if (s_io_available && !cancelled() && (mkdir(LOG_UPLOAD_DIR, 0755) == 0 || errno == EEXIST) &&
+        psa_hash_setup(&writer.hash, PSA_ALG_SHA_256) == PSA_SUCCESS) {
+        writer.file = fopen(LOG_UPLOAD_TMP, "wb");
+        if (writer.file) {
+            ok = log_snapshot_write(SYSLOG_BACKUP_PATH, SYSLOG_PATH, buffer, capacity, snapshot_append,
+                                    &writer, cancelled, written);
+            if (fclose(writer.file) != 0) ok = false;
+        }
+    }
+    xSemaphoreGive(s_io_mutex);
+    size_t length = 0;
+    ok = ok && psa_hash_finish(&writer.hash, digest, 32, &length) == PSA_SUCCESS && length == 32;
+    psa_hash_abort(&writer.hash);
+    return ok;
 }
 
 bool system_log_clear(void) {
