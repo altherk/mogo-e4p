@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 阅读票根使用透明背景锁屏时，和透明书封一样先在当前页面上合成，再清屏一次并显示，减少底字残影。/ Transparent reading tickets now refresh like transparent covers: compose over the current page, then clear once and redraw to reduce text ghosting.
+
 - 修复 Wi-Fi 刚连上时上传系统日志可能误报资源占用的问题，并区分传书、蓝牙、内存不足等提示。/ Fixed a false busy message just after Wi-Fi connects and distinguished transfer, Bluetooth and memory issues during log uploads.
 
 - 在「设置 → 系统 → 日志调试」中可确认上传系统日志并获取排障编号。使用 4G 时会再次询问，不会清空本地日志。/ Confirm an upload in Settings → System → Log Debug to get a support code. Cellular requires separate consent; local logs are retained.
