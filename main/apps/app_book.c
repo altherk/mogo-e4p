@@ -223,6 +223,8 @@
  * User revision 2026-10-21: the tools toggle returns to a band GL16 differential. GC16 was only
  * needed while erasing the solid progress bar left an outline; dirty-mask dilation now re-drives
  * the neighbouring rows/columns, so the full-pixel pass is no longer required.
+ * 冻结修订（2026-12-16）：为容纳指腹轻微滑移，仅阅读正文可放宽短点按至 40 px；长按、滑动和其他界面保持原阈值。
+ * Frozen revision (2026-12-16): allow 40 px of finger drift for short reader body taps only. Keep long-press, swipe and other UI thresholds unchanged.
  */
 #include "../ui/ui_locale.h"
 #include "../app/app_screenshot.h"
@@ -9418,6 +9420,10 @@ static bool menu_handle_enabled(app_ctx_t* ctx) {
     // All book views use product navigation; the legacy menu must never steal the right pager.
     return false;
 }
+static uint16_t reader_short_tap_slop(const app_ctx_t *ctx) {
+    (void)ctx;
+    return app_book_reader_body_visible() && app_settings_reader_tap_mode() != APP_READER_TAP_SWIPE ? 40 : 0;
+}
 static bool share_top_edge_tap(const app_ctx_t *ctx) {
     (void)ctx;
     return app_book_reader_body_visible() && !s_chrome_visible[0] &&
@@ -9953,6 +9959,7 @@ const app_desc_t app_book = {
     .on_before_lock = before_lock, .on_lock_persist = lock_persist, .on_main_key = shelf_main_key,
     .on_deferred_press = cancel_auto_resume, .gesture_long_drag = dictionary_long_drag,
     .gesture_capture_drag = book_gesture_capture_drag,
+    .gesture_short_tap_slop = reader_short_tap_slop,
     .share_top_edge_tap = share_top_edge_tap,
     .screen_touch_disabled = screen_touch_disabled,
     .on_gesture = gesture_event, .on_key = on_key, .on_key_long = on_key_long,

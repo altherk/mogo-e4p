@@ -93,7 +93,9 @@ static app_redraw_t on_gesture(app_ctx_t *c, const ui_gesture_event_t *e) {
     return answer;
 }
 
-static const app_desc_t page = { .on_gesture = on_gesture };
+static uint16_t tap_slop;
+static uint16_t short_tap_slop(const app_ctx_t *c) { assert(c->pressed); return tap_slop; }
+static const app_desc_t page = { .on_gesture = on_gesture, .gesture_short_tap_slop = short_tap_slop };
 static const app_desc_t no_gesture_page = {0};
 
 void app_present(app_ctx_t *c, const app_desc_t *app, app_redraw_t redraw) {
@@ -209,6 +211,41 @@ static void gestures(void) {
     feed(true, 50, 70, 1, 6000);
     feed(true, 50, 70, 1, 5999);
     assert(event.type == UI_GESTURE_CANCEL && !gesture.active);
+}
+
+static void short_taps(void) {
+    reset();
+    // 两次漏翻的起点、末点和抬手时刻；容差只在起手时采样。
+    // Replay both missed taps' origins, final samples and release times. Latch slop at press only.
+    const int samples[][6] = {{136,778,160,786,132,146}, {99,914,72,899,118,125}};
+    for (unsigned i = 0; i < 2; ++i) {
+        const int *p = samples[i];
+        for (int wide = 0; wide <= 1; ++wide) {
+            tap_slop = wide ? 40 : 0;
+            feed(true,p[0],p[1],1,0);
+            tap_slop = 0;
+            feed(true,p[2],p[3],1,p[4]);
+            feed(false,0,0,0,p[5]);
+            assert(event.type == (wide ? UI_GESTURE_TAP : UI_GESTURE_CANCEL));
+            assert(event.x0 == p[0] && event.y0 == p[1]);
+        }
+    }
+    tap_slop = 40;
+    feed(true,100,200,1,0); feed(true,132,224,1,100); feed(false,0,0,0,499);
+    assert(event.type == UI_GESTURE_TAP);
+    feed(true,100,200,1,0); feed(true,132,225,1,100); feed(true,100,200,1,110); feed(false,0,0,0,120);
+    assert(event.type == UI_GESTURE_CANCEL);
+    feed(true,100,200,1,0); feed(true,130,200,1,100); feed(false,0,0,0,500);
+    assert(event.type == UI_GESTURE_CANCEL);
+    feed(true,100,200,1,0); feed(true,130,200,1,100); feed(true,130,200,1,500);
+    assert(event.type == UI_GESTURE_MOVE);
+    feed(false,0,0,0,520); assert(event.type == UI_GESTURE_CANCEL);
+    feed(true,100,200,1,0); feed(true,124,200,1,500); assert(event.type == UI_GESTURE_LONG_PRESS);
+    feed(false,0,0,0,520); assert(event.type == UI_GESTURE_CANCEL);
+    feed(true,100,200,1,0); feed(true,220,200,1,100); feed(false,0,0,0,120);
+    assert(event.type == UI_GESTURE_SWIPE_R);
+    feed(true,100,200,1,0); feed(true,130,200,2,100); assert(event.type == UI_GESTURE_CANCEL);
+    tap_slop = 0;
 }
 
 static void ownership_and_cancel(void) {
@@ -422,7 +459,7 @@ int main(void) {
     early_root_drag();
     captured_drag();
     touch_filter_cases();
-    snapshots(); gestures(); ownership_and_cancel(); event_trace();
+    snapshots(); gestures(); short_taps(); ownership_and_cancel(); event_trace();
 #if CONFIG_TOUCH_DIAG
     app_input_diag_counts_t counts = app_input_diag_counts();
     app_input_diag_counts_t again = app_input_diag_counts();

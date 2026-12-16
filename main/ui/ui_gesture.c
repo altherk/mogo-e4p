@@ -5,6 +5,8 @@
  * English: Single-finger gesture state machine; pages interpret and draw events.
  * 冻结：翻页不画按下态；普通手势沿用 ui_kit.h 阈值，短拖取消以免误翻；配置独立纵拖容差的列表可提前跟手。显式捕获的连续控件正常抬手不取消。
  * Frozen: No press decoration for turns; ordinary gestures use ui_kit.h thresholds and cancel short drags to avoid mis-turns. Lists with an explicit vertical slop may start tracking earlier. An explicitly captured continuous control receives normal release.
+ * 冻结修订（2026-12-16）：为容纳指腹轻微滑移，仅阅读正文可放宽短点按至 40 px；长按、滑动和其他界面保持原阈值。
+ * Frozen revision (2026-12-16): allow 40 px of finger drift for short reader body taps only. Keep long-press, swipe and other UI thresholds unchanged.
  */
 #include "ui_gesture.h"
 #include "ui_kit.h"
@@ -59,8 +61,13 @@ bool ui_gesture_feed_drag(ui_gesture_t *g, const app_ctx_t *ctx, ui_gesture_even
     // Once an opted-in list claims a vertical drag, retain it through lift even if the finger veers sideways.
     if (g->vertical_slop_px && ay > g->vertical_slop_px && ay > ax) g->vertical_claim = true;
     // 容差使用二维距离，移回起点也不恢复轻点资格。/ Slop uses two-dimensional distance; returning to the origin never restores tap eligibility.
+    const int64_t distance_sq = (int64_t)dx * dx + (int64_t)dy * dy;
     if ((g->vertical_slop_px && g->vertical_claim) ||
-        (int64_t)dx * dx + (int64_t)dy * dy > (int64_t)UI_TOUCH_SLOP_PX * UI_TOUCH_SLOP_PX) g->moved = true;
+        distance_sq > (int64_t)UI_TOUCH_SLOP_PX * UI_TOUCH_SLOP_PX) g->moved = true;
+    // 长按仍按原容差判定；越界或达到长按时限即永久撤销本次短点按扩展。
+    // Keep the original long-press slop. Revoke the extension for this contact on overshoot or timeout.
+    if (g->short_tap_slop_px && (ctx->now_ms - g->t0_ms >= UI_LONG_PRESS_MS ||
+        distance_sq > (int64_t)g->short_tap_slop_px * g->short_tap_slop_px)) g->short_tap_slop_px = 0;
     if (ctx->released || !touch->touched) {
         ui_gesture_type_t type = UI_GESTURE_CANCEL;
         if (ctx->released && ((g->vertical_slop_px && g->vertical_claim) || (g->long_fired && g->long_drag)))
@@ -68,7 +75,7 @@ bool ui_gesture_feed_drag(ui_gesture_t *g, const app_ctx_t *ctx, ui_gesture_even
         else if (ctx->released && !g->long_fired) {
             if (ax >= UI_SWIPE_MIN_PX && ax > ay) type = dx < 0 ? UI_GESTURE_SWIPE_L : UI_GESTURE_SWIPE_R;
             else if (ay >= UI_SWIPE_MIN_PX && ay > ax) type = dy < 0 ? UI_GESTURE_SWIPE_U : UI_GESTURE_SWIPE_D;
-            else if (!g->moved) type = UI_GESTURE_TAP;
+            else if (!g->moved || g->short_tap_slop_px) type = UI_GESTURE_TAP;
         }
         bool result = emit(g, type, ctx->now_ms, out);
         ui_gesture_reset(g);
@@ -78,7 +85,8 @@ bool ui_gesture_feed_drag(ui_gesture_t *g, const app_ctx_t *ctx, ui_gesture_even
         g->long_fired = true;
         return emit(g, UI_GESTURE_LONG_PRESS, ctx->now_ms, out);
     }
-    if (g->moved && (!g->long_fired || g->long_drag)) return emit(g, UI_GESTURE_MOVE, ctx->now_ms, out);
+    if (g->moved && !g->short_tap_slop_px && (!g->long_fired || g->long_drag))
+        return emit(g, UI_GESTURE_MOVE, ctx->now_ms, out);
     return false;
 }
 

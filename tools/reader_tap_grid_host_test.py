@@ -155,7 +155,7 @@ void ui_reader_tap_picker_draw(uint8_t *fb,unsigned slot,const char *const choic
 # 编入真实的输入与绘制实现；只替换画笔及设置后端。/ Compile the real input and paint logic, stubbing only canvas and settings.
 unit += "\nstatic struct {" + CONTROLS.read_text().split("/* ---- 按键动作选择",1)[0].split("static struct {",1)[1] + "\n"
 unit += function('reader_sheet_back_rect',BOOK)+'\n'
-for name in ('app_book_reader_body_visible','share_top_edge_tap','reader_footer_height','reader_area','reader_chapter_bar_rect','reader_chapter_scrubber_rect','reader_chapter_float_rect','reader_chapter_scrubber_reset','reader_grid_tap_area','reader_tap_grid_action','reader_turn_settings_action','toggle_reader_tools_panel','reader_key_action','reader_grid_dispatch','reader_swipe_vector_dir','reader_swipe_turn_for_dir'):
+for name in ('app_book_reader_body_visible','reader_short_tap_slop','share_top_edge_tap','reader_footer_height','reader_area','reader_chapter_bar_rect','reader_chapter_scrubber_rect','reader_chapter_float_rect','reader_chapter_scrubber_reset','reader_grid_tap_area','reader_tap_grid_action','reader_turn_settings_action','toggle_reader_tools_panel','reader_key_action','reader_grid_dispatch','reader_swipe_vector_dir','reader_swipe_turn_for_dir'):
     unit += function(name,BOOK)+'\n'
 unit += r'''
 static app_redraw_t reader_panel_action(app_ctx_t *ctx,uint16_t x,uint16_t y){
@@ -178,6 +178,12 @@ static void test_reader_edges(app_ctx_t *ctx){
  const int widths[]={684,1216},left[]={0,24,0,96,12,96},right[]={0,24,96,0,96,12};
  unsigned checks=0;
  image_slots=false;link_at=-1;s_dictionary_selection.active=false;
+ s_reader_panel=READER_PANEL_NONE;
+ configured_mode=APP_READER_TAP_SWIPE;assert(reader_short_tap_slop(ctx)==0);
+ configured_mode=APP_READER_TAP_GRID;assert(reader_short_tap_slop(ctx)==40);
+ s_reader_panel=READER_PANEL_TOOLS;assert(reader_short_tap_slop(ctx)==0);s_reader_panel=READER_PANEL_NONE;
+ s_dictionary_selection.active=true;assert(reader_short_tap_slop(ctx)==0);s_dictionary_selection.active=false;
+ s_view=SHELF;assert(reader_short_tap_slop(ctx)==0);s_view=READING;
  for(unsigned orientation=0;orientation<2;++orientation)for(unsigned margin=0;margin<6;++margin)for(unsigned bars=0;bars<8;++bars)
  for(unsigned progress=0;progress<2;++progress){
   s_reader_progress_bar=progress;
@@ -194,7 +200,7 @@ static void test_reader_edges(app_ctx_t *ctx){
     int projected=x<body.x?body.x:(x>=body.x+body.width?body.x+body.width-1:x);
     int expected=book_reader_tap_direction(body,projected,y,mode==APP_READER_TAP_VERTICAL,rtl);
     if(mode==APP_READER_TAP_GRID){int cell=book_reader_grid_hit(body,projected,y);expected=configured[cell]==APP_READER_KEY_PREV?-1:1;}
-    s_reader_panel=READER_PANEL_NONE;turns=0;
+    s_reader_panel=READER_PANEL_NONE;turns=0;assert(reader_short_tap_slop(ctx)==40);
     assert(reading_tap(ctx,x,y)==APP_REDRAW_PAGE&&turns==1&&last_direction==expected);++checks;
    }
    const int outside[][2]={{screen_width,y},{65535,y},{0,body.y-1},{screen_width-1,body.y+body.height}};

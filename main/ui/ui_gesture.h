@@ -7,6 +7,8 @@
  *
  * 冻结：翻页无按下反馈，普通手势阈值来自 ui_kit.h；短拖取消仅用于普通手势，显式纵拖或捕获的连续控件需区分抬手与取消。
  * Frozen: Ordinary turns have no press feedback and use ui_kit.h thresholds. Explicit vertical drags and captured continuous controls distinguish lift from cancellation.
+ * 冻结修订（2026-12-16）：为容纳指腹轻微滑移，仅阅读正文可放宽短点按至 40 px；长按、滑动和其他界面保持原阈值。
+ * Frozen revision (2026-12-16): allow 40 px of finger drift for short reader body taps only. Keep long-press, swipe and other UI thresholds unchanged.
  */
 #pragma once
 #include "app.h"
@@ -38,6 +40,7 @@ typedef struct {
     int64_t t0_ms; ///< 起始时刻 / Start time
     int64_t last_ms; ///< 最近时刻，倒退时取消 / Last time, cancel on clock regression
     bool moved; ///< 曾超出容差 / Has exceeded movement slop
+    uint16_t short_tap_slop_px; ///< 仍有效的短点按扩展半径，零为无扩展 / Remaining short-tap allowance; zero disables the extension
     bool long_drag; ///< 接触起点固定的长拖能力 / Long-drag option captured at press
     bool captured_drag; ///< 本次接触归连续横向控件 / Contact belongs to a continuous horizontal control
     uint8_t horizontal_owner; ///< 输入层在按下时锁定；识别器本身不解释 / Origin owner, opaque to the recognizer

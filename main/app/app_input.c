@@ -233,6 +233,8 @@ void app_input_dispatch_gesture_frame(app_ctx_t* ctx, const app_desc_t* current,
         }
 #endif
         if (event.type == UI_GESTURE_PRESS) {
+            if (new_press && !capture && !vertical_slop && current->gesture_short_tap_slop)
+                gesture->short_tap_slop_px = current->gesture_short_tap_slop(ctx);
             owner = gesture->captured_drag ? ROUTE_PAGE : horizontal_owner(ctx, current, event.x0, event.y0);
             gesture->orientation = (uint8_t)display_orientation_get();
             gesture->horizontal_owner = owner;

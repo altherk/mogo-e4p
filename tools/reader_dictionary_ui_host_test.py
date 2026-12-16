@@ -180,8 +180,8 @@ for name in ('reader_view_selection_handle', 'reader_view_selection_bounds', 'di
 # 只借用页面的真实适配层；手势和查词状态机作为独立翻译单元编译。
 # Borrow the real page adapters; compile the selection and lookup state machine as its own translation unit.
 adapter = BOOK.read_text().split("static reader_selection_ui_t s_selection_ui =", 1)[1].split(
-    "static app_redraw_t gesture_event(", 1)[0]
-unit += "static reader_selection_ui_t s_selection_ui =" + adapter
+    "static app_redraw_t dictionary_tick(", 1)[0]
+unit += "static reader_selection_ui_t s_selection_ui =" + adapter + function("dictionary_tick", BOOK) + "\n"
 
 unit += r'''
 static uint8_t fb[684*1216/2];static app_touch_t touch;

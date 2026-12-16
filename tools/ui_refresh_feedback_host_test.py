@@ -30,7 +30,8 @@ static bool reader_orientation_sync(void){return false;}
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {void *hl;uint8_t *fb;int64_t now_ms;unsigned leaf;void *request_app;bool user_activity,request_menu;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_DONE,APP_REDRAW_AREA,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
-enum {SHELF,MANAGE,READING,READER_PANEL_NONE,TOC,EDIT,SEARCH,CATEGORIES,HIGHLIGHT_NOTE,READER_PANEL_FONT_PICKER,READER_PANEL_BACKGROUND,PRESET_RENAME,READER_PANEL_TYPOGRAPHY_PRESETS,UI_HL_MENU_NONE=0};
+enum {SHELF,MANAGE,READING,READER_PANEL_NONE,TOC,EDIT,SEARCH,CATEGORIES,HIGHLIGHT_NOTE,READER_PANEL_FONT_PICKER,READER_PANEL_BACKGROUND,PRESET_RENAME,READER_PANEL_TYPOGRAPHY_PRESETS,BULK,UI_HL_MENU_NONE=0};
+#define BOOK_BULK_ROWS 7
 static void ui_reader_bg_sheet_close(void){}
 enum EpdDrawMode {MODE_GL16,MODE_DU,MODE_GC16};
 enum EpdDrawError {EPD_DRAW_SUCCESS,EPD_DRAW_ERROR,EPD_DRAW_INVALID_CROP,EPD_DRAW_NO_PHASES_AVAILABLE};
@@ -58,6 +59,11 @@ static void reader_excerpt_reposition(void){s_excerpt_forward=false;}
 static bool s_shelf_key_paint_pending;
 static app_redraw_t shelf_key_paint(app_ctx_t *ctx){(void)ctx;return APP_REDRAW_NONE;}
 static bool reader_indent_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
+// 正文反馈测试不打开目录或章内进度条。/ Body feedback cases keep TOC and chapter scrubbers closed.
+static bool s_toc_partial_pending,s_chapter_scrubber_open,s_chapter_scrubber_presented;
+static void reader_chapter_scrubber_reset(void){s_chapter_scrubber_open=s_chapter_scrubber_presented=false;}
+static bool reader_chapter_scrubber_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
+static bool toc_jump_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static bool reader_slider_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static bool reader_presets_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static bool s_font_picker_page_pending, picker_scale;
@@ -370,10 +376,11 @@ int main(void){
  assert(paint_control(&ctx,shelf_import_rect())==APP_REDRAW_AREA);
  assert(test_button_draws==2&&test_body_draws==body_before);
  test_style=APP_SHELF_STYLE_NOTEPAD;
- for(int action=1;action<=3;++action){
-   EpdRect button=action==1?shelf_import_rect():shelf_header_action_rect(action);
+ const int header_controls[]={114,115,120};
+ for(int action=0;action<3;++action){
+   EpdRect button=shelf_header_action_rect(action);
    unsigned before=pushes;
-   assert(press_control(&ctx,action==1?115:118+action,button)==APP_REDRAW_AREA);
+   assert(press_control(&ctx,header_controls[action],button)==APP_REDRAW_AREA);
    assert(present(&ctx,APP_REDRAW_AREA)&&pushes==before+1&&route==DIFF&&pushed_mode==MODE_DU);
    assert(trace_wave[trace_count-1]==E0470_FOLLOW_WAVEFORM&&!memcmp(&pushed_area,&button,sizeof(button)));
    assert(!s_shelf_feedback_pending&&!s_du_count&&test_body_draws==body_before);
