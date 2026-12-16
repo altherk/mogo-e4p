@@ -3,7 +3,7 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
-## 未发布 / Unreleased
+## v1.3.5 · 2026-12-16
 
 - 阅读票根使用透明背景锁屏时，和透明书封一样先在当前页面上合成，再清屏一次并显示，减少底字残影。/ Transparent reading tickets now refresh like transparent covers: compose over the current page, then clear once and redraw to reduce text ghosting.
 

@@ -98,6 +98,9 @@ static int s_shelf_key_delta,s_shelf_key_pressed,s_px,s_view,s_reader_panel;
 static unsigned s_stats_last_ms,s_stats_activity_ms,s_session_read_ms,s_session_turns,s_turns;
 static size_t s_selected_toc,s_jump_offset;
 static size_t s_toc_current;
+static enum {BOOK_TOC_TAB_CHAPTERS,BOOK_TOC_TAB_BOOKMARKS} s_toc_tab;
+static bool s_toc_partial_pending,chapter_scrubber_open;
+static void reader_chapter_scrubber_reset(void){chapter_scrubber_open=false;}
 static void book_toc_clear(void){}
 static reader_dims_ctx_t s_reader_dims_ctx;
 static const char *s_text;
@@ -476,7 +479,9 @@ int main(void){
         display_orientation=DISPLAY_ORIENTATION_RIGHT;
         s_orientation=(reader_orientation_t){.automatic=true,.locked=DISPLAY_ORIENTATION_RIGHT,.candidate=2,.since_ms=500};
         auto_turn_active=true;
+        s_toc_tab=BOOK_TOC_TAB_BOOKMARKS;s_toc_partial_pending=chapter_scrubber_open=true;
         s_orientation_retry_ms=900;s_checkpoint.frame_ms=900;free_book();
+        assert(s_toc_tab==BOOK_TOC_TAB_CHAPTERS&&!s_toc_partial_pending&&!chapter_scrubber_open);
         assert(!auto_turn_active);
         assert(display_orientation==DISPLAY_ORIENTATION_PORTRAIT&&!s_orientation.automatic);
         assert(s_orientation.locked==DISPLAY_ORIENTATION_PORTRAIT&&!s_orientation.candidate&&!s_orientation.since_ms&&!s_orientation_retry_ms);

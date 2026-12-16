@@ -365,7 +365,13 @@ static void unlock_draw(void){assert(test_draw_locked);test_draw_locked=false;}
 static bool app_font_activate_system(void){assert(test_draw_locked);test_system_face=true;return true;}
 static bool app_font_activate_reading(void){assert(test_draw_locked);test_system_face=false;return true;}
 static bool s_toc_jump_open,s_toc_jump_drag;
-static int s_toc_jump_percent;
+static int s_toc_jump_percent,s_toc_jump_shown;
+enum {TOC_JUMP_REFRESH_DIFF};
+static app_redraw_t toc_jump_feedback(app_ctx_t *ctx,uint8_t mode){
+    assert(ctx&&mode==TOC_JUMP_REFRESH_DIFF&&s_toc_jump_shown==s_toc_jump_percent);
+    return APP_REDRAW_AREA;
+}
+static void reader_chapter_scrubber_reset(void){}
 static void toc_jump_update_preview(void){}
 typedef enum {READER_PANEL_NONE,READER_PANEL_TOOLS,READER_PANEL_NOTE,READER_PANEL_BACKGROUND,READER_PANEL_TYPOGRAPHY_PRESETS} reader_panel_t;
 static void ui_reader_bg_sheet_close(void){}

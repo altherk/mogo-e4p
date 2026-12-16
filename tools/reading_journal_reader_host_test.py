@@ -78,6 +78,8 @@ static void lock_draw(void){}
 static void invalidate_prep(void){}
 static void dictionary_cancel(void){}
 static unsigned bg_sheet_closes;
+static bool chapter_scrubber_open;
+static void reader_chapter_scrubber_reset(void){chapter_scrubber_open=false;}
 static void ui_reader_bg_sheet_close(void){++bg_sheet_closes;}
 static int s_orientation;
 static void reader_orientation_cancel(int *state){(void)state;}
@@ -111,9 +113,9 @@ int main(void){
     // Pre-present before_lock settles memory and publishes the live snapshot with zero writes/polls; lock_persist commits and syncs revision.
     unsigned polls_before=polls;
     s_reader_panel=READER_PANEL_BACKGROUND;
-    auto_turn_active=true;
+    auto_turn_active=chapter_scrubber_open=true;
     before_lock(&ctx);
-    assert(!auto_turn_active);
+    assert(!auto_turn_active&&!chapter_scrubber_open);
     assert(s_reader_panel==READER_PANEL_NONE&&bg_sheet_closes==1);
     assert(journal_ms==4000&&!saves&&!flushes&&!latest&&polls==polls_before&&!ticket_seconds&&!s_stats_last_ms);
     assert(overlay_calls==1&&!overlay_saved_after);

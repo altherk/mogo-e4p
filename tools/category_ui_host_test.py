@@ -25,7 +25,7 @@ def adapter():
         'enum { UI_NOTEPAD_ROWS = 10, UI_NOTEPAD_INK_STEPS = 3 };\n'
         'void ui_notepad_line(uint8_t *,int,bool,bool,bool,bool,const char *,const char *,unsigned);')
     code = notepad + checkpoint_types() + r'''
-typedef enum { SHELF, MANAGE, BULK, CATEGORIES, EDIT, SEARCH, HIGHLIGHT_NOTE, PRESET_RENAME, OPENING } book_view_t;
+typedef enum { SHELF, MANAGE, BULK, CATEGORIES, EDIT, SEARCH, HIGHLIGHT_NOTE, PRESET_RENAME, OPENING, TOC } book_view_t;
 typedef book_shelf_entry_t shelf_entry_t;
 static book_category_ui_t s_category_ui;
 static book_shelf_categories_t s_shelf_categories;
@@ -131,7 +131,7 @@ static void category_begin(app_ctx_t *,bool,bool);
 static void category_start_books(app_ctx_t *,uint32_t,bool);
 static void category_close(app_ctx_t *);
 enum { MODE_DU=1, MODE_GL16=5 };
-enum { DISPLAY_REFRESH_DEFAULT, DISPLAY_REFRESH_FEEDBACK, DISPLAY_REFRESH_DETAIL, DISPLAY_REFRESH_SETTLE };
+enum { DISPLAY_REFRESH_DEFAULT, DISPLAY_REFRESH_FEEDBACK, DISPLAY_REFRESH_DETAIL, DISPLAY_REFRESH_SETTLE, DISPLAY_REFRESH_MAIN_SCROLL };
 static EpdRect s_area;
 static int s_mode,s_du_count;
 static unsigned s_shelf_author_rows;
@@ -160,6 +160,10 @@ static bool fail_ink,in_ink_group,fail_authors;
 static bool display_present_begin(void){assert(!in_ink_group);in_ink_group=true;return true;}
 static void display_present_end(bool held){assert(held&&in_ink_group);in_ink_group=false;}
 static int input_intent;
+static void render(app_ctx_t *,uint8_t *);
+static bool s_toc_partial_pending,s_chapter_scrubber_dragging;
+static bool reader_chapter_scrubber_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
+static bool toc_jump_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static bool reader_indent_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static bool reader_slider_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
 static bool reader_presets_present(app_ctx_t *ctx,app_redraw_t redraw){(void)ctx;(void)redraw;return false;}
@@ -302,7 +306,6 @@ static bool app_settings_main_fast_refresh(void){return shelf_fast;}
 static void display_main_transition_gray_bands(const EpdRect *r,int n){assert(n==1&&r->y==(s_shelf_selecting?272:192));}
 static void unlock_draw(void){}
 static void lock_draw(void){}
-static void render(app_ctx_t *,uint8_t *);
 static bool fast_cover_matches(int row,EpdRect r){(void)row;(void)r;return false;}
 static void draw_shelf_guard(uint8_t *fb,EpdRect r,int row){(void)row;ui_draw_acrylic_guard(fb,r);}
 static int leaves(void){int rows=shelf_rows();return s_visible_count?1+(s_visible_count-1)/rows:1;}
@@ -383,7 +386,10 @@ static bool s_toolbar;
 // The category fixture stays out of the reader; fail if it reaches a reader-only route.
 static bool s_landscape_notice_open;
 static app_redraw_t reader_landscape_notice_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev){(void)ctx;(void)ev;assert(false);return APP_REDRAW_NONE;}
-static EpdRect reader_chapter_bar_rect(void){assert(false);return (EpdRect){0};}
+static app_redraw_t reader_chapter_scrubber_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev,bool *handled){
+    (void)ctx;(void)ev;*handled=false;return APP_REDRAW_NONE;
+}
+static EpdRect reader_chapter_float_rect(void){assert(false);return (EpdRect){0};}
 static int s_reader_panel;
 static int s_reader_slider=-1;
 static int64_t s_stats_activity_ms;
