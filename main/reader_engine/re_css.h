@@ -95,6 +95,9 @@ uint32_t re_css_family_key(const char *name, size_t len);
 esp_err_t re_css_compute(re_arena_t *arena, const re_css_t *css, const re_dom_t *dom,
                          const re_css_prefs_t *prefs, re_css_styles_t **out);
 const re_style_t *re_css_style(const re_css_styles_t *styles, uint32_t node);
+/// 仅普通正文的起始段使用阅读器缩进替代段首空白；零缩进也有效。
+/// Only fresh prose paragraphs replace leading blanks with reader indentation, including zero.
+bool re_css_reader_indent(const re_css_styles_t *styles, const re_dom_t *dom, uint32_t node);
 uint32_t re_css_unique_styles(const re_css_styles_t *styles);
 const re_css_prefs_t *re_css_prefs(const re_css_styles_t *styles);
 /// 用户装饰应用到的唯一语义标题，找不到则为 0。/ The sole semantic heading selected for decoration, or zero.

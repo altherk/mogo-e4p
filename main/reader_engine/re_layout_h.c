@@ -39,7 +39,7 @@ typedef struct {
     uint32_t node;
     int outer_x, outer_w, x, w, start, last_margin, first_indent;
     int border[4];
-    bool first_line, prose;
+    bool first_line, prose, trim_indent;
 } box_t;
 typedef struct {
     const re_dom_t *dom;
@@ -492,6 +492,7 @@ static void wrap(layout_t *l,bool finish) {
 }
 static void inline_item(layout_t *l,inline_t item) {
     if(l->err!=ESP_OK)return;
+    if(item.kind!=I_PAD)box(l)->trim_indent=false;
     if(l->space_pending){
         if(l->count && l->count<LINE_LIMIT)l->line[l->count++]=l->space;
         l->space_pending=false;
@@ -514,7 +515,8 @@ static void text(layout_t *l,uint32_t id,uint32_t link,int rise){
     bool plain=pref->plain_text;
     const bool uniform=plain && l->g->uniform_plain && !n->parent;
     uint32_t warmed=l->m && l->m->warm_bounds ? 0 : n->text_len;
-    for(uint32_t off=0;off<n->text_len&&l->err==ESP_OK;){
+    const uint32_t start=box(l)->trim_indent && box(l)->first_line?re_indent_start(p,n->text_len,ws):0;
+    for(uint32_t off=start;off<n->text_len&&l->err==ESP_OK;){
         uint32_t cp;unsigned step=re_utf8_read_nonzero(p+off,n->text_len-off,&cp);
         if(!step){failure(l,ESP_ERR_INVALID_RESPONSE);return;}
         if(uniform && re_plain_skip(cp,&l->plain_in_line)){off+=step;continue;}
@@ -883,6 +885,7 @@ static void block(layout_t *l,uint32_t id,uint32_t link,unsigned depth){
     int margin[4],padding[4];
     box_t *b=&l->stack[l->depth];
     *b=(box_t){.style=s,.node=id,.first_line=!continued};
+    b->trim_indent=!l->view && re_css_reader_indent(l->styles,l->dom,id);
     for(unsigned i=0;i<4;++i){
         margin[i]=clamp(dim(val(s,RE_CSS_MARGIN_T+i),size,parent->w,0),-MAX_GAP,MAX_GAP);
         padding[i]=clamp(dim(val(s,RE_CSS_PADDING_T+i),size,parent->w,0),0,parent->w/3);

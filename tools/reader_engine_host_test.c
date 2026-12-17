@@ -1149,6 +1149,58 @@ static bool fixed_ink(void *ctx,const re_style_t *style,uint32_t cp,int edges[2]
     edges[0]=closer?5:0;edges[1]=closer?7:10;
     return true;
 }
+// 只在段首去掉文字缩进，跨标签保留坐标，段中与特殊段落不动。
+// Trim only leading prose indentation across tags, keeping source offsets, interior spaces and special blocks.
+static void prose_indent(void) {
+    static const char html[]="<body><p style='text-indent:4em'><span id=pad> \t&nbsp;　</span>"
+        "<b id=body>　甲　乙</b><br><span id=br>　丙</span></p><p id=second>　　丁</p>"
+        "<p id=center style='text-align:center'>　中</p><p id=right style='text-align:right'>　右</p>"
+        "<div class=poem><p id=verse>　诗</p></div><p id=pre style='white-space:pre-wrap'>　留</p>"
+        "<blockquote><p id=quote>　引</p></blockquote><p><span id=fixed style='white-space:pre'>　格</span></p></body>";
+    re_arena_t a,b;init(&a);init(&b);
+    re_dom_t *d=NULL;re_css_styles_t *s=NULL;
+    assert(parse(&a,html,sizeof(html)-1,RE_FRAGMENT_HTML_UTF8,1,&d)==ESP_OK);
+    const re_layout_geometry_t g={.width=600,.height=600,.left=7,.top=11};
+    geometry_test_t *seen=calloc(1,sizeof(*seen));assert(seen);
+    for(int indent=0;indent<=32;indent+=32)for(int vertical=0;vertical<2;++vertical){
+        re_css_prefs_t prefs={.book_style=true,.reader_margins=true,.font_px=16,.force_indent=true,
+                              .paragraph_indent=RE_CSS_LENGTH(indent,RE_CSS_PX)};
+        reset(&b);assert(re_css_compute(&b,NULL,d,&prefs,&s)==ESP_OK);
+        memset(seen,0,sizeof(*seen));
+        assert((vertical?re_layout_v(d,s,0,&g,NULL,page_capture,seen):
+                re_layout_h(d,s,0,NULL,&g,NULL,page_capture,seen))==ESP_OK && seen->pages==1);
+        assert(!find_cmd(seen,RE_PAINT_TEXT_RUN,node(d,anchor(d,"pad"))->first_child,NULL));
+        const char *ids[]={"body","second","br","center","right","verse","pre","quote","fixed"};
+        for(unsigned i=0;i<sizeof(ids)/sizeof(*ids);++i){
+            uint32_t leaf=node(d,anchor(d,ids[i]))->first_child;
+            const re_paint_cmd_t *c=find_cmd(seen,RE_PAINT_TEXT_RUN,leaf,NULL);assert(c);
+            assert(c->offset==(i==0?3u:i==1?6u:0u));
+            assert(c->length==node(d,leaf)->text_len-c->offset);
+            if(i<3)assert((vertical?c->box.y-g.top:c->box.x-g.left)==(i==2?0:indent));
+            if(!i){
+                re_xp_target_t target=re_xpointer_resolve(d,0,&seen->position[0]);
+                assert(target.match==RE_XP_EXACT && target.node==leaf && target.offset==3);
+            }
+        }
+    }
+    // 切片开头的续段不是新段，既不删空格也不重新缩进。
+    // A continued paragraph at a slice boundary retains its spaces and never re-indents.
+    reset(&b);reset(&a);d=re_dom_create(&a);
+    uint32_t p,leaf;
+    assert(d && re_dom_add_element(d,0,RE_TAG_P,NULL,0,RE_NODE_CONTINUED,0,&p)==ESP_OK);
+    assert(re_dom_add_text(d,p,"　续",6,0,&leaf)==ESP_OK && re_dom_seal(d)==ESP_OK);
+    re_css_prefs_t prefs={.font_px=16,.force_indent=true,.paragraph_indent=RE_CSS_LENGTH(32,RE_CSS_PX)};
+    assert(re_css_compute(&b,NULL,d,&prefs,&s)==ESP_OK);
+    for(int vertical=0;vertical<2;++vertical){
+        memset(seen,0,sizeof(*seen));
+        assert((vertical?re_layout_v(d,s,0,&g,NULL,page_capture,seen):
+                re_layout_h(d,s,0,NULL,&g,NULL,page_capture,seen))==ESP_OK);
+        const re_paint_cmd_t *c=find_cmd(seen,RE_PAINT_TEXT_RUN,leaf,NULL);
+        assert(c && !c->offset && c->length==6 && (vertical?c->box.y==g.top:c->box.x==g.left));
+    }
+    free(seen);reset(&b);reset(&a);assert(!blocks);
+    puts("PASS: horizontal/vertical prose indentation replaces authored blanks without moving source coordinates");
+}
 static void body_closers(void) {
     // 连标跨节点；回退、只裁白、微收字距和借用真实右边距分别覆盖。
     // Exercise retreat, side bearings, tracking and real margin slack across adjacent text nodes.
@@ -2803,5 +2855,5 @@ static void note_superscript_and_hits(void) {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
-    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); reader_margins(); typographic_em_lengths(); css_shorthands_and_borders(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); classic_headings(); horizontal_boxes(); body_closers(); body_last_line(); justify_mixed_without_spaces(); inline_bg_auto_margin_and_mixed_justify(); table_grid(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages(); note_superscript_and_hits();
+    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); reader_margins(); typographic_em_lengths(); css_shorthands_and_borders(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); classic_headings(); horizontal_boxes(); prose_indent(); body_closers(); body_last_line(); justify_mixed_without_spaces(); inline_bg_auto_margin_and_mixed_justify(); table_grid(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages(); note_superscript_and_hits();
 }

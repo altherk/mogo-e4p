@@ -570,18 +570,30 @@ static bool artwork_only(const re_dom_t *dom,const re_node_t *n) {
     }
     return found;
 }
+static bool prose_path(const re_css_styles_t *styles,const re_dom_t *dom,uint32_t id,const int32_t *v) {
+    if (!prose_box(dom,id,v)) return false;
+    for (uint32_t p=re_dom_node(dom,id)->parent;p;p=re_dom_node(dom,p)->parent) {
+        unsigned tag=re_dom_node(dom,p)->tag;
+        if (tag==RE_TAG_BODY || tag==RE_TAG_HTML) break;
+        if (!prose_box(dom,p,re_css_style(styles,p)->value)) return false;
+    }
+    return true;
+}
+bool re_css_reader_indent(const re_css_styles_t *styles,const re_dom_t *dom,uint32_t id) {
+    const re_node_t *n=re_dom_node(dom,id);
+    if (!styles || !styles->prefs.force_indent || !n || n->tag!=RE_TAG_P ||
+        (n->flags&(RE_NODE_CONTINUED|RE_NODE_PROJECTED_PARAGRAPH))) return false;
+    const re_style_t *s=re_css_style(styles,id);
+    return s && s->value[RE_CSS_TEXT_ALIGN]!=RE_CSS_CENTER && s->value[RE_CSS_TEXT_ALIGN]!=RE_CSS_END &&
+        prose_path(styles,dom,id,s->value) && !artwork_only(dom,n);
+}
 static void reader_insets(const re_css_styles_t *styles,const re_dom_t *dom,uint32_t id,int32_t *v) {
     const re_node_t *n=re_dom_node(dom,id);
     if (n->tag==RE_TAG_HTML || n->tag==RE_TAG_BODY) {
         v[RE_CSS_MARGIN_T]=v[RE_CSS_MARGIN_B]=v[RE_CSS_PADDING_T]=v[RE_CSS_PADDING_B]=PX(0);
     } else {
         if (v[RE_CSS_MARGIN_L]==PX(0) && v[RE_CSS_MARGIN_R]==PX(0) && !v[RE_CSS_PADDING_L] && !v[RE_CSS_PADDING_R]) return;
-        if (!prose_box(dom,id,v) || artwork_only(dom,n)) return;
-        for (uint32_t p=n->parent;p;p=re_dom_node(dom,p)->parent) {
-            unsigned tag=re_dom_node(dom,p)->tag;
-            if (tag==RE_TAG_BODY || tag==RE_TAG_HTML) break;
-            if (!prose_box(dom,p,re_css_style(styles,p)->value)) return;
-        }
+        if (!prose_path(styles,dom,id,v) || artwork_only(dom,n)) return;
     }
     v[RE_CSS_MARGIN_L]=v[RE_CSS_MARGIN_R]=v[RE_CSS_PADDING_L]=v[RE_CSS_PADDING_R]=PX(0);
 }

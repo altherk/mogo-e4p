@@ -7,6 +7,7 @@
 #pragma once
 #include "re_footnote.h"
 #include "re_paint.h"
+#include "re_utf8_scalar.h"
 
 typedef struct {
     uint16_t width, height; ///< 目标视口，页面或脚注弹层 / Target viewport for full pages or a popup
@@ -21,6 +22,23 @@ typedef struct {
     re_arena_bank_t *replay_bank; ///< 只供有界重放借用 / Admitted bank for bounded replay only
     int16_t art_x; ///< 相对正文原点的插图带左沿 / Art-band left edge, relative to the body origin
 } re_layout_geometry_t;
+/// 原生正文和兼容段共用的印刷空白，不含换行。/ Printed indentation shared by native and projected prose, excluding line breaks.
+static inline bool re_indent_blank(uint32_t cp) {
+    return cp==' ' || cp=='\t' || cp==0xa0 || cp==0x1680 || (cp>=0x2000 && cp<=0x200b) ||
+           cp==0x202f || cp==0x205f || cp==0x2060 || cp==0x3000 || cp==0xfeff;
+}
+/// 仅跳过可折叠段首的空白，保留文本叶及其字节坐标。/ Skip collapsible paragraph prefixes without rewriting leaves or byte offsets.
+static inline uint32_t re_indent_start(const char *text,uint32_t len,int ws) {
+    if (ws!=RE_CSS_WS_NORMAL && ws!=RE_CSS_WS_NOWRAP) return 0;
+    uint32_t off=0;
+    while (off<len) {
+        uint32_t cp;
+        size_t size=re_utf8_read_nonzero(text+off,len-off,&cp);
+        if (!size || !(re_indent_blank(cp) || cp=='\r' || cp=='\n' || cp=='\f')) break;
+        off+=(uint32_t)size;
+    }
+    return off;
+}
 /// 只在物理段首跳过空白，不吞掉自动折行后的空格；状态跨文本叶保留。
 /// Skip blanks only at physical paragraph starts, never after soft wraps; carry state across leaves.
 static inline bool re_plain_skip(uint32_t cp, bool *in_line) {

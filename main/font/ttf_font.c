@@ -1735,15 +1735,23 @@ uint32_t ttf_font_draw_failures(void) {
     return s_draw_glyph_failures;
 }
 
+// 全角空格保留字体指定的正步进；缺字或零宽时按当前字身留白，不借用缺字框的宽度。
+// Keep a positive U+3000 advance, falling back to one em rather than the .notdef width.
+static int metric_advance_px(uint32_t codepoint, int gid, int pixel_height, float scale) {
+    int advance = 0, lsb = 0;
+    stbtt_GetGlyphHMetrics(&font_info, gid, &advance, &lsb);
+    int px = (int)lroundf(advance * scale);
+    if (codepoint == 0x3000 && (!gid || px <= 0)) return ttf_em_px(pixel_height);
+    return px;
+}
+
 // 轮廓读取或光栅化失败时，仍从常驻 hmtx 读取步进宽度占位，避免整行后续已缓存字符向左塌缩。
 // When outline reading or rasterization fails, still advance by the resident hmtx width so later cached glyphs do not collapse left.
 static int fallback_advance_px(uint32_t codepoint, int pixel_height) {
     if (!font_ready) return 0;
-    int advance = 0, lsb = 0;
     int gid = stbtt_FindGlyphIndex(&font_info, (int)codepoint);
-    stbtt_GetGlyphHMetrics(&font_info, gid, &advance, &lsb);
     float scale = stbtt_ScaleForPixelHeight(&font_info, (float)pixel_height);
-    int px = (int)lroundf(advance * scale);
+    int px = metric_advance_px(codepoint, gid, pixel_height, scale);
     return px > 0 ? px : 0;
 }
 
@@ -1773,14 +1781,15 @@ static glyph_entry_t* rasterize_glyph(uint32_t codepoint, int pixel_height) {
     float scale = stbtt_ScaleForPixelHeight(&font_info, (float)pixel_height);
     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     int width = 0, height = 0;
-    int advance = 0, lsb = 0;
-    int advance_px = 0;
+    // 全角空格只缓存步进，不绘制字体的缺字框或可见空格标记。
+    // Cache only the U+3000 advance, never a missing-glyph box or visible space marker.
+    int advance_px = metric_advance_px(codepoint, gid, pixel_height, scale);
     // 空包围盒且零字宽只对空白/格式字符成立。正文出现这种结果时先丢掉“已打包”记忆和
     // 4KB 块缓存重取一次轮廓；仍然如此就不进缓存，免得把一次坏读取永久钉在页面上。
     // An empty box with no advance only makes sense for blanks and format characters. On real
     // text, drop the packed memo and the 4 KB block cache and read the outline once more; if it
     // is still empty, leave it out of the cache so one bad read cannot pin the page.
-    for (int attempt = 0; attempt < 2; ++attempt) {
+    for (int attempt = 0; codepoint != 0x3000 && attempt < 2; ++attempt) {
         if (!pack_glyph_tree(gid, NULL)) {
             note_glyph_failure(codepoint, gid, pixel_height, TTF_FONT_FAIL_READ);
             return NULL;
@@ -1791,8 +1800,6 @@ static glyph_entry_t* rasterize_glyph(uint32_t codepoint, int pixel_height) {
         height = y1 - y0;
         if (width < 0) width = 0;
         if (height < 0) height = 0;
-        stbtt_GetGlyphHMetrics(&font_info, gid, &advance, &lsb);
-        advance_px = (int)lroundf(advance * scale);
         if (width || height || advance_px || blank_glyph_cp(codepoint)) {
             if (attempt) note_glyph_failure(codepoint, gid, pixel_height, TTF_FONT_FAIL_RETRY_OK);
             break;
@@ -1974,6 +1981,7 @@ static void warm_text_io(int pixel_height, const char* text, const char* end, bo
     while (cursor < end && *cursor != '\0' && seen < TTF_GATHER_MAX) {
         uint32_t cp = decode_utf8(&cursor);
         if (cp == 0) break;
+        if (cp == 0x3000) continue;
         bool dup = false;
         for (int i = 0; i < seen; i++) {
             if (cps[i] == cp) {
@@ -2016,10 +2024,8 @@ static int measure_width(int pixel_height, const char* text) {
             width += glyph->advance_x;
         } else {
             // 排版只需字宽；实际绘制时才读取轮廓并生成位图。/ Layout needs advances only; drawing loads outlines and rasterizes.
-            int advance = 0, lsb = 0;
             int gid = stbtt_FindGlyphIndex(&font_info, (int)cp);
-            stbtt_GetGlyphHMetrics(&font_info, gid, &advance, &lsb);
-            width += (int)lroundf(advance * scale);
+            width += metric_advance_px(cp, gid, pixel_height, scale);
         }
     }
     return width;
@@ -2823,6 +2829,11 @@ static ttf_bbox_entry_t *bbox_slot(unsigned gid) {
 static bool measure_glyph_box(uint32_t codepoint, int pixel_height, int* top_out, int* under_out, int *edges,
                               const uint8_t *root_delta) {
     if (!font_ready) return false;
+    if (codepoint == 0x3000) {
+        if (edges) edges[0] = edges[1] = 0;
+        *top_out = *under_out = 0;
+        return true;
+    }
     const glyph_entry_t *cached = cache_lookup(codepoint, pixel_height);
     if (!cached && cff_outline) cached = get_glyph(codepoint, pixel_height);
     if (cached) {
@@ -2994,6 +3005,7 @@ bool ttf_warm_bounds_px(int pixel_height, const uint32_t *codepoints, size_t cou
     pixel_height = clamp_px(pixel_height);
     unsigned n = 0;
     for (unsigned i = 0; i < count; ++i) {
+        if (codepoints[i] == 0x3000) continue;
         int gid = stbtt_FindGlyphIndex(&font_info, (int)codepoints[i]);
         if (gid <= 0 || gid >= num_glyphs || bbox_slot((unsigned)gid)->gid >= 0) continue;
         if (variable && cache_lookup(codepoints[i], pixel_height)) continue;
@@ -3030,7 +3042,7 @@ bool ttf_warm_bounds_leaf_px(int pixel_height, const char *text, size_t bytes) {
     const char *p = work->text;
     while (*p) {
         const uint32_t cp = decode_utf8(&p);
-        if (cp <= 0x7f) continue;
+        if (cp <= 0x7f || cp == 0x3000) continue;
         int gid = stbtt_FindGlyphIndex(&font_info, (int)cp);
         if (gid <= 0 || gid >= num_glyphs || bbox_slot((unsigned)gid)->gid >= 0) continue;
         if (n == BOUNDS_SCALARS) return false;
@@ -3093,6 +3105,7 @@ int ttf_text_left_bearing_px(int pixel_height, const char* text) {
     pixel_height = clamp_px(pixel_height);
     const char *cursor = text;
     uint32_t cp = decode_utf8(&cursor);
+    if (cp == 0x3000) return 0;
     const glyph_entry_t *glyph = cache_lookup(cp, pixel_height);
     if (glyph) return glyph->left;
     int advance, lsb;

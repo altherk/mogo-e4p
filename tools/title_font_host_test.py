@@ -51,9 +51,11 @@ with tempfile.TemporaryDirectory(dir=ROOT / 'build') as folder:
                     delta = struct.unpack_from('>h', font, delta_o + s * 2)[0]
                     ro = struct.unpack_from('>H', font, range_o + s * 2)[0]
                     pct_gid = ((0x25 + delta) & 0xffff) if ro == 0 else struct.unpack_from('>H', font, range_o + s * 2 + ro + (0x25 - sc) * 2)[0]
-                    break
-            if pct_gid:
-                break
+                # 让测试字体缺少全角空格，保留相邻标点，并使缺字框明显窄于字身。
+                # Omit U+3000 but keep adjacent punctuation; give .notdef a distinctly narrower advance.
+                if sc == 0x3000 and ec > sc and not struct.unpack_from('>H', font, range_o + s * 2)[0]:
+                    struct.pack_into('>H', blank_pct, start_o + s * 2, sc + 1)
+    struct.pack_into('>H', blank_pct, tables[b'hmtx'][0], 500)
     assert pct_gid > 0
     loca_off = tables[b'loca'][0]
     if loca_fmt == 1:
@@ -232,6 +234,24 @@ static void check_weak_antialias(void){
  assert(ttf_text_width_px(px,sample)==width);ttf_set_antialias(true);
  puts("PASS: horizontal/vertical Weak AA shares the 50% black threshold with Off, retains grays and preserves advances");
 }
+static void check_ideographic_space(int advance){
+ const int px=44;int above,below,edges[2];
+ const char *indent="　　";
+ ttf_measure_line_px(px,indent,&above,&below);
+ assert(!above&&!below&&!ttf_horizontal_ink_px(px,0x3000,edges));
+ assert(!ttf_text_left_bearing_px(px,indent)&&ttf_text_width_px(px,indent)==2*advance);
+ uint32_t failures=ttf_font_draw_failures();painted=0;record_coverage=true;
+ ttf_draw_text_px(pixels,20,70,px,"　",EPD_DRAW_ALIGN_LEFT,0,15);
+ ttf_draw_text_px_vertical(pixels,120,20,px,indent,2,0,15);
+ assert(!painted&&ttf_font_draw_failures()==failures);
+ assert(ttf_vertical_text_height_px(px,indent,2)==2*advance+2);
+ assert(ttf_text_width_px(px,indent)==2*advance);
+ // 缩进之后的正文必须与单独在目标位置绘制时一致。/ Text after indentation must match drawing at the target pen.
+ memset(pixels,15,sizeof(pixels));ttf_draw_text_px_spaced(pixels,20,70,px,"　　字",2,0,15);
+ uint8_t expected[sizeof(pixels)];memcpy(expected,pixels,sizeof(pixels));memset(pixels,15,sizeof(pixels));
+ ttf_draw_text_px(pixels,20+2*(advance+2),70,px,"字",EPD_DRAW_ALIGN_LEFT,0,15);
+ assert(painted&&!memcmp(expected,pixels,sizeof(pixels)));
+}
 static void check_packed_builtin(const char *file){
  const char *sample="字体 Aa 12",*column="字体A。";
  const int sizes[]={18,28,35};
@@ -287,11 +307,17 @@ int main(int argc,char **argv){
  if(argc==3 && !strcmp(argv[1],"--check-blank-percent")) {
   assert(ttf_font_open(argv[2])==ESP_OK && !ttf_font_is_builtin());
   assert(ttf_font_has_text("85 ") && !ttf_font_has_text("85%") && !ttf_font_has_text("%"));
+  assert(!ttf_font_slot_has_text(0,"　")&&ttf_font_slot_has_text(0,"、。"));
+  check_ideographic_space(ttf_em_px(44));
+  // 真正缺字仍显示提示框。/ Real missing characters still paint the fallback box.
+  painted=0;ttf_draw_text_px(pixels,20,70,44,"\xf4\x8f\xbf\xbf",EPD_DRAW_ALIGN_LEFT,0,15);
+  assert(painted);puts("PASS: missing U+3000 keeps blank em cells without hiding other missing glyphs");
   ttf_font_unload();puts("PASS: ttf_font_has_text rejects blank-outline '%' while preserving spaces");return 0;
  }
  assert(argc==3&&ttf_get_antialias());const char *text="字体设置";unsigned widths[2];
  for(int face=0;face<2;++face){
   assert(ttf_font_open(argv[face+1])==ESP_OK&&ttf_font_ready()&&!ttf_font_is_builtin());
+  check_ideographic_space(ttf_text_width_px(44,"一"));
   assert(ttf_font_has_text(text)&&!ttf_font_has_text("\xf4\x8f\xbf\xbf"));
   unsigned initial_opens=opens;size_t resident=live;unsigned old_height=0;
   ui_text_set_system_font(!face);ui_text_set_system_scale(!face);

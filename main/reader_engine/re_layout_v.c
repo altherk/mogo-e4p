@@ -66,7 +66,7 @@ static int column_bottom(const vertical_t *l){
     return l->geo->height-l->geo->bottom-(l->heading?HEADING_END:0);
 }
 static int column_top(const vertical_t *l) {
-    return l->geo->top+(l->heading?HEADING_END:0)+((l->plain || l->projected) && l->first_column?l->indent:0);
+    return l->geo->top+(l->heading?HEADING_END:0)+(l->first_column?l->indent:0);
 }
 static void paint_column(vertical_t *l,unsigned take){
     unsigned n=take;
@@ -178,7 +178,8 @@ static void body_text(vertical_t *l,uint32_t id,uint32_t link){
     int px=font(l,id),ws=vprop(l,id,RE_CSS_WHITE_SPACE);
     bool preserve=ws==RE_CSS_WS_PRE || ws==RE_CSS_WS_PRE_WRAP;
     const bool uniform=l->plain && l->geo->uniform_plain && !node(l,id)->parent;
-    for(uint32_t at=0;at<len&&l->err==ESP_OK;){
+    const bool leading=l->first_column && !l->n && !l->plain && !l->projected;
+    for(uint32_t at=leading?re_indent_start(text,len,ws):0;at<len&&l->err==ESP_OK;){
         uint32_t cp;unsigned bytes=re_utf8_read_nonzero(text+at,len-at,&cp);
         if(!bytes){fail(l,ESP_ERR_INVALID_RESPONSE);return;}
         if(uniform && re_plain_skip(cp,&l->plain_in_line)){at+=bytes;continue;}
@@ -272,19 +273,20 @@ static void walk(vertical_t *l,uint32_t id,uint32_t link,unsigned depth){
     if(n->tag==RE_TAG_A&&(re_dom_attr(l->dom,id,"href")||re_dom_attr(l->dom,id,"filepos")))link=id;
     if(n->tag==RE_TAG_TEXT){body_text(l,id,link);return;}
     if(n->tag==RE_TAG_IMG||n->tag==RE_TAG_IMAGE){picture(l,id,link);return;}
-    if(n->tag==RE_TAG_BR){flush(l);return;}
+    if(n->tag==RE_TAG_BR){flush(l);if(!l->plain&&!l->projected)l->first_column=false;return;}
     bool block=display!=RE_CSS_INLINE&&display!=RE_CSS_INLINE_BLOCK;
     if(block)flush(l);
     if(vprop(l,id,RE_CSS_BREAK_BEFORE)==RE_CSS_BREAK_ALWAYS && l->count)send(l,true);
     bool projected=(n->flags&RE_NODE_PROJECTED_PARAGRAPH)!=0;
+    const bool prose=block && re_css_reader_indent(l->styles,l->dom,id);
     int old_indent=l->indent,old_align=l->align;
     bool old_projected=l->projected;
-    if(projected){
+    if(projected || prose){
         const int px=font(l,id),h=l->geo->height-l->geo->top-l->geo->bottom;
-        l->projected=l->first_column=true;
+        l->projected=projected;l->first_column=true;
         l->align=vprop(l,id,RE_CSS_TEXT_ALIGN);
         l->indent=max(0,min(h-4,re_css_pixels(vprop(l,id,RE_CSS_TEXT_INDENT),px,px,h,0)));
-        l->pending=max(0,re_css_pixels(vprop(l,id,RE_CSS_MARGIN_T),px,px,l->geo->width,0));
+        if(projected)l->pending=max(0,re_css_pixels(vprop(l,id,RE_CSS_MARGIN_T),px,px,l->geo->width,0));
     }
     const bool heading=id==re_css_heading(l->styles) && l->geo->width-l->geo->left-l->geo->right>=48 &&
         l->geo->height-l->geo->top-l->geo->bottom>=36;
@@ -298,9 +300,9 @@ static void walk(vertical_t *l,uint32_t id,uint32_t link,unsigned depth){
         l->heading_box=NULL;l->heading=0;l->align=old_align;
     }
     if(plain_title){l->indent=old_indent;l->first_column=true;l->pending=l->gap;}
-    if(projected){
+    if(projected || prose){
         l->indent=old_indent;l->align=old_align;l->projected=old_projected;
-        l->first_column=false;l->pending=0;
+        l->first_column=false;if(projected)l->pending=0;
     }
     if(vprop(l,id,RE_CSS_BREAK_AFTER)==RE_CSS_BREAK_ALWAYS && l->count)send(l,true);
 }

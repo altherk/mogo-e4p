@@ -668,9 +668,7 @@ static size_t visible_start(size_t off, size_t limit) {
         uint32_t cp;
         size_t n = re_utf8_read_nonzero(s_text + off, limit - off, &cp);
         if (!n) break;
-        if (cp == ' ' || cp == '\t' || cp == 0xa0 || cp == 0x1680 ||
-            (cp >= 0x2000 && cp <= 0x200b) || cp == 0x202f || cp == 0x205f ||
-            cp == 0x2060 || cp == 0x3000 || cp == 0xfeff) {
+        if (re_indent_blank(cp)) {
             off += n; continue;
         }
         break;
@@ -1599,7 +1597,8 @@ static void native_markup_options(native_markup_metrics_t *metrics,EpdRect rect,
     metrics->fonts=(reader_native_fonts_t){.tracking=(int8_t)s_tracking_px,.stroke=(int8_t)ttf_get_stroke_adjust_fine(),
         .antialias=ttf_get_antialias()};
     if (s_book_styles) memcpy(metrics->fonts.family,s_native_faces,sizeof(s_native_faces));
-    int indent=(int)s_first_line_indent_em*ttf_text_width_px(px,"　")+s_first_line_indent_adjust_px;
+    int indent=s_first_line_indent_em?(int)s_first_line_indent_em*ttf_text_width_px(px,"　")+s_first_line_indent_adjust_px:0;
+    if (indent<0) indent=0;
     *options=(re_chapter_options_t){
         .style={.font_px=(uint16_t)px,.line_percent=(uint16_t)s_line_percent,.book_style=s_book_styles,.reader_margins=true,
             .body_em=s_vertical?0:line_em_for(px),.body_ascent=ttf_em_ascender_px(px),.margin_right=s_right_slack,

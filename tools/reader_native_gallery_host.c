@@ -757,11 +757,11 @@ static void product_book_style_typography(void) {
         "p.c{text-align:center;text-indent:0}"
         "p.r{text-align:right;text-indent:0}"
         "</style></head><body>"
-        "<p>远方的海潮在冬夜里缓慢拍打石堤，港湾里的灯火映在平静的水面上显得格外清晰。</p>"
+        "<p>　　远方的海潮在冬夜里缓慢拍打石堤，港湾里的灯火映在平静的水面上显得格外清晰。</p>"
         "<p>第二段用于检验段距与缩进微调。</p>"
         "<p class='c'>居中</p><p class='r'>落款</p>"
         "</body></html>";
-    static const char legacy[]="远方的海潮在冬夜里缓慢拍打石堤，港湾里的灯火映在平静的水面上显得格外清晰。\n"
+    static const char legacy[]="　　远方的海潮在冬夜里缓慢拍打石堤，港湾里的灯火映在平静的水面上显得格外清晰。\n"
         "第二段用于检验段距与缩进微调。\n居中\n落款";
     static html_slice_block_t blocks[4];
     for (size_t k=0,start=0;k<4;++k) {
@@ -786,7 +786,7 @@ static void product_book_style_typography(void) {
     assert(book_layout_build_doc(&doc,0,&content,rect,px) && book_layout_uses_native(0));
     const int tight_line=first_line_gap(rect,px);
     size_t count=0;const book_layout_glyph_t *g=book_layout_glyphs(0,&count);
-    assert(g && count>10 && g[0].x==rect.x+em+8);
+    assert(g && count>10 && g[0].start==6 && g[0].x==rect.x+em+8);
     int p1_last_y=0, p2_y=0, c_x=0, c_w=0, r_x=0, r_end=0;
     for (size_t i=0;i<count;++i) {
         if (g[i].start<p2_off) p1_last_y=g[i].y;
@@ -827,6 +827,16 @@ static void product_book_style_typography(void) {
     assert(loose_line>tight_line+15);
     assert(loose_gap-loose_line > tight_gap-tight_line+15);
     assert(c_x2==c_x && c_w2==c_w);
+
+    // 无缩进时不叠加旧微调；两个空格不占字格，首字仍按原位置往返。
+    // Zero indent ignores prior fine tuning; the first visible glyph still round-trips past both blanks.
+    book_layout_set_first_line_indent(0);book_layout_set_first_line_indent_adjust(8);
+    assert(book_layout_build_doc(&doc,0,&content,rect,px) && book_layout_uses_native(0));
+    first_line_gap(rect,px);
+    g=book_layout_glyphs(0,&count);
+    assert(g && count>10 && g[0].start==6 && g[0].x==rect.x);
+    re_xpointer_t xp;size_t restored=0;
+    assert(book_layout_native_position(6,0,&xp) && book_layout_native_resolve(&xp,0,&restored) && restored==6);
 
     book_layout_set_book_styles(true);book_layout_set_spacing(150,50);
     book_layout_set_first_line_indent(2);book_layout_set_first_line_indent_adjust(0);
