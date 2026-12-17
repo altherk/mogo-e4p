@@ -6,6 +6,7 @@
  * English: Multi-month reading statistics, book catalog, daily summaries, seven-day streak and binary codecs.
  */
 #include "reading_journal_model.h"
+#include "../time/device_zone.h"
 #include "esp_heap_caps.h"
 #include <stdlib.h>
 #include <string.h>
@@ -126,8 +127,8 @@ bool reading_stats_date_from_serial(int32_t serial, reading_journal_date_t *out)
 bool reading_journal_date(int64_t utc_ms, reading_journal_date_t *out) {
     if (!out) return false;
     memset(out, 0, sizeof(*out));
-    if (utc_ms < INT64_C(1704067200000) || utc_ms >= INT64_C(4102416000000) - 8 * 3600000) return false;
-    int32_t serial = (int32_t)((utc_ms / 1000 + 8 * 3600) / 86400);
+    if (utc_ms < INT64_C(1704067200000) || utc_ms >= INT64_C(4102444800000)) return false;
+    int32_t serial = (int32_t)(device_local_seconds(utc_ms / 1000) / 86400);
     return reading_stats_date_from_serial(serial, out);
 }
 

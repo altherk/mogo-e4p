@@ -8,6 +8,7 @@
  *          coordinate index (.readpico/highlights/<hash>.bin) and human-readable UTF-8 TXT export.
  */
 #include "book_highlight_store.h"
+#include "../time/device_zone.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -645,9 +646,9 @@ static esp_err_t write_txt_export(const book_highlights_t *list) {
 
         char time_str[64] = {0};
         if (e->created_at > 0) {
-            time_t ts = (time_t)e->created_at;
+            time_t ts = device_local_seconds(e->created_at);
             struct tm tm_val;
-            if (localtime_r(&ts, &tm_val)) {
+            if (gmtime_r(&ts, &tm_val)) {
                 snprintf(time_str, sizeof(time_str), "%04d-%02d-%02d %02d:%02d",
                          tm_val.tm_year + 1900, tm_val.tm_mon + 1, tm_val.tm_mday,
                          tm_val.tm_hour, tm_val.tm_min);

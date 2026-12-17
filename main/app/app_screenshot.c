@@ -3,6 +3,7 @@
  * English: Screenshot PNG encoding, directory/filename allocation, and non-blocking top toast underlay save/restore.
  */
 #include "app_screenshot.h"
+#include "../time/device_zone.h"
 #include "image_png_encode.h"
 
 #include <ctype.h>
@@ -224,8 +225,9 @@ static unsigned highest_sequential_number(const char *dir) {
 
 static bool pick_output_path(const char *dir, char *out, size_t cap) {
     time_t now = time(NULL);
+    time_t civil = device_local_seconds(now);
     struct tm local;
-    bool clock_valid = now > 0 && localtime_r(&now, &local) != NULL && (local.tm_year + 1900) >= 2024;
+    bool clock_valid = now >= 1704067200 && gmtime_r(&civil, &local) != NULL && (local.tm_year + 1900) >= 2024;
     if (clock_valid) {
         char base[48];
         snprintf(base, sizeof(base), "screenshot_%04d%02d%02d_%02d%02d%02d",

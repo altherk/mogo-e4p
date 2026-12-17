@@ -163,6 +163,7 @@ idf_component_register(
         "ui/ui_lock_clock.c"
         "ui/ui_lock_style.c"
         "time/calendar.c"
+        "time/device_zone.c"
         "ui/ui_calendar.c"
         "settings/settings.c"
         "settings/reader_presets.c"

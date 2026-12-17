@@ -110,5 +110,5 @@ int main(void){
 '''
 with tempfile.TemporaryDirectory(prefix='lock-clock-') as folder:
  work=Path(folder);env,compiler=toolchain(work);(work/'test.c').write_text(UNIT)
- subprocess.run(compiler+['-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',str(work/'test.c'),'-o',str(work/'test')],env=env,check=True)
+ subprocess.run(compiler+['-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-include',str(ROOT/'main/time/device_zone.h'),str(ROOT/'main/time/device_zone.c'),str(work/'test.c'),'-o',str(work/'test')],env=env,check=True)
  subprocess.run([str(work/'test')],env=env,check=True)

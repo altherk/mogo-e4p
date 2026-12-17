@@ -25,6 +25,7 @@
  */
 
 #include "settings.h"
+#include "../time/device_zone.h"
 #include "wallpaper_rotation.h"
 #include "reader_presets.h"
 #include "home_components.h"
@@ -183,6 +184,7 @@ bool app_settings_set_quick_layout(const app_quick_layout_t *layout) {
 #define NVS_KEY_MAIN_REFRESH "main_mode"
 #define NVS_KEY_AUTO_LOCK "idle_lock"
 #define NVS_KEY_POWER_DBL_LOCK "pwr_dbl_lock"
+#define NVS_KEY_ZONE "time_zone"
 #define NVS_KEY_AUTO_TIME "auto_time"
 #define NVS_KEY_AUTO_OTA "auto_ota"
 #define NVS_KEY_CELLULAR "cell_en"
@@ -662,6 +664,7 @@ static void rotation_load(nvs_handle_t h) {
 wallpaper_rotation_t app_settings_rotation(void) { return s_rotation; }
 
 void app_settings_init(void) {
+    device_zone_apply(ZONE_BEIJING);
     s_rotation = WALL_ROTATION_DEFAULT;
     s_lock_art_fast = s_off_art_fast = 0;
     s_power_double_lock = false;
@@ -728,6 +731,7 @@ void app_settings_init(void) {
     if (nvs_get_u8(h, NVS_KEY_AUTO_LOCK, &raw) == ESP_OK && (raw == 0 || raw == 1 || raw == 5 || raw == 10))
         s_auto_lock_minutes = raw;
     s_power_double_lock = nvs_get_u8(h, NVS_KEY_POWER_DBL_LOCK, &raw) == ESP_OK && raw == 1;
+    if (nvs_get_u8(h, NVS_KEY_ZONE, &raw) == ESP_OK) device_zone_apply(raw);
     if (nvs_get_u8(h, NVS_KEY_AUTO_TIME, &raw) == ESP_OK) s_auto_time_sync = raw != 0;
     else s_auto_time_sync = true;
     s_auto_ota = nvs_get_u8(h, NVS_KEY_AUTO_OTA, &raw) != ESP_OK || raw != 0;
@@ -1276,6 +1280,18 @@ void app_settings_set_network_auto_priority(network_auto_priority_t priority) {
     s_network_priority = priority;
     nvs_put_u8(NVS_KEY_NETWORK_PRIORITY, (uint8_t)priority);
 }
+bool app_settings_set_zone(uint8_t id) {
+    if (!device_zone_valid(id)) return false;
+    if (id == device_zone_current()) return true;
+    nvs_handle_t h;
+    if (settings_write_open(&h) != ESP_OK) return false;
+    esp_err_t err = nvs_set_u8(h, NVS_KEY_ZONE, id);
+    if (err == ESP_OK) err = nvs_commit(h);
+    settings_write_close(h);
+    if (err == ESP_OK) device_zone_apply(id);
+    return err == ESP_OK;
+}
+
 void app_settings_set_auto_time_sync(bool on) {
     if (s_auto_time_sync == on) return;
     s_auto_time_sync = on;
@@ -2886,6 +2902,7 @@ static unsigned backup_version(const settings_backup_v1_t *backup) {
     if (c == '-') return 64;
     if (c == '.') return 65;
     if (c == '/') return 66;
+    if (c == ':') return 67;
     // W 追加 v32 信息栏高度；X 追加 v33 首页布局；Y 追加 v34 进度条显隐；Z 追加 v35 书内样式。
     // W appends v32 bar heights; X appends v33 Home regions; Y appends v34 progress visibility; Z appends v35 book styles.
     // a/b/c/d追加禁触、票根背景、日历子样式与九宫格；e允许时钟，f在阅读线低两位保存样式、bit2保存跟随正文，无新尾块。
@@ -3102,7 +3119,7 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     // v42：追加移动网络开关及业务路由；v43 追加页眉页脚独立显隐。
     // V42 appends cellular and business-route settings; V43 appends independent chrome visibility.
     // v50 仅备份目录显示偏好，不恢复书籍文件布局。/ V50 backs up folder preferences, never file placement.
-    memcpy(backup.magic, portable_format ? "PICOSET/" : "PICOSETl", sizeof(backup.magic));
+    memcpy(backup.magic, portable_format ? "PICOSET:" : "PICOSETl", sizeof(backup.magic));
     uint8_t *f = backup.flags;
     f[BK_SLEEP] = s_sleep;
     f[BK_PICKUP] = s_pickup_wake;
@@ -3396,6 +3413,12 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
         const uint8_t pair[2] = {s_guide.level[i], (uint8_t)~s_guide.level[i]};
         ok = fwrite(pair, 1, sizeof(pair), file) == sizeof(pair);
     }
+    // v67：时区编号和反码，不携带系统时钟。/ V67: zone ID and complement, never the clock.
+    if (ok && portable_format) {
+        const uint8_t zone = device_zone_current();
+        const uint8_t pair[2] = {zone, (uint8_t)~zone};
+        ok = fwrite(pair, 1, sizeof(pair), file) == sizeof(pair);
+    }
     esp_err_t failure = ESP_FAIL;
     if (ok && portable_format) {
         esp_err_t journal = app_reading_journal_backup_write(file);
@@ -3533,7 +3556,7 @@ static bool restore_boot_default(const restore_setting_t *item) {
         {NVS_KEY_BOOK_AA,1}, {NVS_KEY_BOOK_RULE,0}, {NVS_KEY_BOOK_RULE_TEXT,0}, {NVS_KEY_BOOK_RULE_OFFSET,4},
         {NVS_KEY_BOOK_LINE,BOOK_READER_LINE_DEFAULT}, {NVS_KEY_BOOK_MARGIN,24}, {NVS_KEY_BOOK_MARGIN_T,0}, {NVS_KEY_BOOK_MARGIN_B,0},
         {NVS_KEY_BOOK_PARA,50}, {NVS_KEY_SHELF_STYLE,2}, {NVS_KEY_GESTURES,GESTURES_DEFAULT}, {NVS_KEY_BOOKMARK_MODE,APP_BOOKMARK_MODE_FIT},
-        {NVS_KEY_AUTO_TIME,1}, {NVS_KEY_AUTO_OTA,1}, {NVS_KEY_SHELF_TITLES,0}, {NVS_KEY_SHELF_PROGRESS,SHELF_PROGRESS_DEFAULT},
+        {NVS_KEY_ZONE,ZONE_BEIJING}, {NVS_KEY_AUTO_TIME,1}, {NVS_KEY_AUTO_OTA,1}, {NVS_KEY_SHELF_TITLES,0}, {NVS_KEY_SHELF_PROGRESS,SHELF_PROGRESS_DEFAULT},
         {NVS_KEY_FRONTLIGHT_ON,0}, {NVS_KEY_FRONTLIGHT_BRI,40}, {NVS_KEY_FRONTLIGHT_CCT,50},
         {NVS_KEY_THEME_BG,0}
     };
@@ -3828,6 +3851,9 @@ esp_err_t app_settings_backup_restore(void) {
              (pair[0] ^ pair[1]) == 255;
         if (ok) guide.level[i] = pair[0];
     }
+    uint8_t zone[2] = {0};
+    if (ok && version >= 67) ok = fread(zone, 1, sizeof(zone), file) == sizeof(zone) &&
+        (zone[0] ^ zone[1]) == 255 && device_zone_valid(zone[0]);
     bool needs_volume = false;
     long user_data_position = -1;
     if (ok && version >= 48) {
@@ -4021,6 +4047,7 @@ esp_err_t app_settings_backup_restore(void) {
     if (err == ESP_OK) err = PLAN_U8(NVS_KEY_BOOK_MARGIN_B, margins.bottom);
     BACKUP_SET_U8(NVS_KEY_BOOK_PARA, BK_PARAGRAPH);
     BACKUP_SET_U8(NVS_KEY_SHELF_STYLE, BK_SHELF);
+    if (err == ESP_OK && version >= 67) err = PLAN_U8(NVS_KEY_ZONE, zone[0]);
     if (err == ESP_OK && version >= 52) err = PLAN_U8(NVS_KEY_GESTURES, gestures[0]);
     if (err == ESP_OK && version >= 55) err = PLAN_U8(NVS_KEY_THEME_BG, theme_bg[0]);
     if (err == ESP_OK && version >= 57) err = PLAN_U8(NVS_KEY_POWER_DBL_LOCK, power_double_lock[0]);
@@ -4107,6 +4134,7 @@ esp_err_t app_settings_backup_restore(void) {
     if (version >= 60) app_home_stats_style_apply(stats_style[0]);
     if (version >= 62) s_book_text_ink = ink[0] != 0;
     if (version >= 63) s_reader_auto_turn_sec = auto_turn[0];
+    if (version >= 67) device_zone_apply(zone[0]);
     if (version >= 65) s_guide = guide;
     if (version >= 64) app_home_reading_style_apply(reading_style[0]);
     if (version >= 61) {

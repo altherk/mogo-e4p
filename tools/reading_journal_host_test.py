@@ -522,6 +522,24 @@ static void test_midnight_positions(const char *book) {
     }
 }
 
+// 开罗从前一日 23:59:59 跳到 01:00:00，不重分既有记录。/ Cairo skips midnight without rebucketing history.
+static void test_zone_change(const char *book) {
+    clear_test_card();
+    device_zone_apply(28);
+    clock_ms = INT64_C(1776981599000);
+    app_reading_journal_record(book, "统计", 2048, 1, 0, 0, 30);
+    clock_ms += 1100;
+    app_reading_journal_record(book, "统计", 2048, 1, 400, 1, 30);
+    assert(s_today.day == 24 && app_reading_journal_flush());
+    device_zone_apply(16);
+    app_reading_journal_poll();
+    assert(s_today.day == 23);
+    const reading_journal_record_t *a = reading_stats_month_at(&s_model.active, 23, 0);
+    const reading_journal_record_t *b = reading_stats_month_at(&s_model.active, 24, 0);
+    assert(a && b && a->milliseconds == 300 && b->milliseconds == 100);
+    device_zone_apply(ZONE_BEIJING);
+}
+
 static void test_capacity_and_month_pages(void) {
     reading_journal_model_t m = {0};
     reading_journal_date_t d = make_date(2026, 12, 5);
@@ -555,6 +573,7 @@ int main(int argc, char **argv) {
     test_restore_overlapping_streak(argv[1], argv[2]);
     test_legacy_streak_break_before_window();
     test_midnight_positions(argv[1]);
+    test_zone_change(argv[1]);
     test_capacity_and_month_pages();
     reset_service();
     return 0;
@@ -588,7 +607,7 @@ def main():
             f'-DREADING_STATS_ROOT="{stats_dir}"',
             f'-DREADING_JOURNAL_LEGACY_STORAGE="{legacy_prefix}"',
             f'-DREADING_STATS_BOOKS_DIR="{books_root}"',
-            str(src), "-o", str(exe)
+            str(ROOT / "main/time/device_zone.c"), str(src), "-o", str(exe)
         ], env=env, check=True)
         subprocess.run([str(exe), str(book_file), f"{legacy_prefix}-0.bin", str(books_root)], env=env, check=True)
 

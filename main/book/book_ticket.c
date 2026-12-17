@@ -10,6 +10,7 @@
  * User revision: lock entry selects the system face; truncation must measure the actual UI face and size.
  */
 #include "../ui/ui_locale.h"
+#include "../time/device_zone.h"
 #include "book_ticket.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,7 +64,7 @@ static uint32_t local_day(void) {
         if (pmu && pmu->time_synced && pmu->unix_sec >= 1704067200) now = pmu->unix_sec;
     }
     if (now < 1704067200) return 0;
-    return (uint32_t)((now + 8 * 3600) / 86400);
+    return (uint32_t)(device_local_seconds(now) / 86400);
 }
 static void stats_load(ticket_stats_t *out) {
     memset(out, 0, sizeof(*out));

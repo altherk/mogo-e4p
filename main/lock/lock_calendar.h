@@ -4,7 +4,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
-/// 使用当前北京时间绘制所选日历；时间无效时绘制校准提示。/ Draw the chosen face for Beijing time, or a clock-calibration prompt.
+/// 使用当前设备本地时间绘制所选日历；时间无效时绘制校准提示。/ Draw the chosen face for local time, or a clock-calibration prompt.
 bool lock_calendar_draw(uint8_t *framebuffer);
 /// 绘制独立日历版式，不修改待机选择或待机帧身份。/ Draw an independent calendar face without changing standby settings or frame identity.
 bool lock_calendar_draw_variant(uint8_t *framebuffer, bool month);

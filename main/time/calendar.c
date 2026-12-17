@@ -5,6 +5,7 @@
  * English: Read-only offline calendar and cultural folk information; no network or device mutations.
  */
 #include "calendar.h"
+#include "device_zone.h"
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -46,8 +47,8 @@ int calendar_solar_term_for_date(int year,int month,int day) {
     return (raw+22)%24;
 }
 int calendar_solar_term_from_utc(int64_t ms) {
-    if(ms<INT64_C(1704067200000)||ms>=INT64_C(4102416000000))return -1;
-    time_t civil=(time_t)(ms/1000+8*3600);struct tm tm={0};
+    if(ms<INT64_C(1704067200000)||ms>=INT64_C(4102444800000))return -1;
+    time_t civil=(time_t)device_local_seconds(ms/1000);struct tm tm={0};
     if(!gmtime_r(&civil,&tm))return -1;
     return calendar_solar_term_for_date(tm.tm_year+1900,tm.tm_mon+1,tm.tm_mday);
 }
@@ -105,8 +106,8 @@ bool calendar_date(int year,int month,int day,calendar_date_t *out) {
 }
 bool calendar_from_utc(int64_t ms,calendar_date_t *out) {
     if(out)memset(out,0,sizeof(*out));
-    if(ms<INT64_C(1704067200000)||ms>=INT64_C(4102416000000))return false;
-    time_t civil=(time_t)(ms/1000+8*3600);struct tm tm={0};
+    if(ms<INT64_C(1704067200000)||ms>=INT64_C(4102444800000))return false;
+    time_t civil=(time_t)device_local_seconds(ms/1000);struct tm tm={0};
     return gmtime_r(&civil,&tm)&&calendar_date(tm.tm_year+1900,tm.tm_mon+1,tm.tm_mday,out);
 }
 void calendar_lunar_text(const calendar_date_t *d,bool short_label,char *out,unsigned capacity) {

@@ -25,7 +25,7 @@ def main():
         work=Path(folder); oracle=work/'oracle.json'; library=work/'calendar.so'
         subprocess.run(['node',str(ROOT/'tools/generate_calendar_data.cjs'),'--check','--oracle',str(oracle)],check=True)
         env, compiler = toolchain(work)
-        subprocess.run(compiler+['-std=c11','-D_POSIX_C_SOURCE=200809L','-Wall','-Wextra','-Werror','-shared','-fPIC','-I'+str(ROOT/'main'),str(ROOT/'main/time/calendar.c'),'-o',str(library)],env=env,check=True)
+        subprocess.run(compiler+['-std=c11','-D_POSIX_C_SOURCE=200809L','-Wall','-Wextra','-Werror','-shared','-fPIC','-I'+str(ROOT/'main'),str(ROOT / "main/time/device_zone.c"), str(ROOT/'main/time/calendar.c'),'-o',str(library)],env=env,check=True)
         lib=c.CDLL(str(library));lib.calendar_date.argtypes=[c.c_int,c.c_int,c.c_int,c.POINTER(Date)];lib.calendar_date.restype=c.c_bool
         lib.calendar_from_utc.argtypes=[c.c_int64,c.POINTER(Date)];lib.calendar_from_utc.restype=c.c_bool
         lib.calendar_term.argtypes=[c.c_int,c.c_int,c.c_int,c.POINTER(c.c_int)];lib.calendar_term.restype=c.c_char_p
@@ -48,6 +48,11 @@ def main():
         assert not lib.calendar_from_utc(0,c.byref(d)) and not d.year
         assert lib.calendar_from_utc(4102415999999,c.byref(d)) and (d.year,d.month,d.day)==(2099,12,31)
         assert not lib.calendar_from_utc(4102416000000,c.byref(d)) and not d.year
+        lib.device_zone_apply.argtypes=[c.c_uint8];lib.device_zone_apply.restype=None
+        lib.device_zone_apply(16)
+        assert lib.calendar_from_utc(utc(2027,1,1,4,59),c.byref(d)) and (d.year,d.month,d.day)==(2026,12,31)
+        assert lib.calendar_from_utc(utc(2027,1,1,5),c.byref(d)) and (d.year,d.month,d.day)==(2027,1,1)
+        lib.device_zone_apply(0)
         for month,names,days in [(11,('立冬','小雪'),(7,22)),(12,('大雪','冬至'),(7,22))]:
             for i in range(2):
                 value=c.c_int();assert lib.calendar_term(2026,month,i,c.byref(value)).decode()==names[i] and value.value==days[i]

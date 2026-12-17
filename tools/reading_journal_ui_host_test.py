@@ -41,6 +41,7 @@ void lock_pin_wipe(void *p,unsigned n){memset(p,0,n);}
 #undef UI_ICON_ANIMATE_CIRCLE_CHEVRON_LEFT
 #include <math.h>
 #include <time.h>
+#include "time/device_zone.h"
 #include "app.h"
 #include "esp_heap_caps.h"
 #include "ui_gesture.h"
@@ -450,7 +451,7 @@ def run(output):
                        ROOT / "main/diagnostics", ROOT / "main/display", ROOT / "main/settings",
                        ROOT / "main/app", ROOT / "main/services"):
             flags += ["-I" + str(folder)]
-        units = [work / "test.c", work / "assets.c"] + [
+        units = [work / "test.c", work / "assets.c", ROOT / "main/time/device_zone.c"] + [
             ROOT / "main/font" / name
             for name in ("ttf_font.c", "ttf_font_source.c", "ttf_block_cache.c",
                          "ttf_glyph_cache.c", "ui_font.c", "ui_hanzi.c")

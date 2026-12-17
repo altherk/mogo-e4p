@@ -8,6 +8,7 @@
  * User-approved 2026-11-17: one wallpaper entry with separate standby/shutdown tabs, selections and SD-cached shutdown art.
  */
 #include "../ui/ui_locale.h"
+#include "../time/device_zone.h"
 #include "ui_lock_style.h"
 #include "lock_style_images.h"
 #include "wallpaper_order.h"
@@ -340,13 +341,14 @@ static void validate_faces(void) {
     font = (font ^ app_settings_system_font_size()) * UINT64_C(1099511628211);
     font = (font ^ app_settings_system_contrast()) * UINT64_C(1099511628211);
     time_t utc = preview_time();
-    uint64_t day = utc >= 1704067200 ? (utc + 8 * 3600) / 86400 : 0;
+    uint64_t local = utc >= 1704067200 ? (uint64_t)device_local_seconds(utc) : 0;
+    uint64_t day = local / 86400;
     uint64_t progress = book_progress_revision();
     for (int i = 0; i < FACE_COUNT; ++i) {
         uint64_t data = i >= FACE_BOOK_COVER ? progress
                         : (i < 2 || i == 6)  ? (progress << 32) ^ day
                         : i < 4              ? day
-                        : i == 4             ? (utc >= 1704067200 ? (uint64_t)utc / 60 : 0)
+                        : i == 4             ? local / 60
                                              : book_lock_collage_preview_revision();
         if (i == 4) data = (data << 1) | app_settings_clock_landscape();
         uint64_t key = (font ^ data) * UINT64_C(1099511628211);
@@ -948,9 +950,9 @@ static void prepare_face(int face) {
         if (face < 4)
             ui_calendar_draw(canvas, valid ? &date : NULL, face == 3);
         else {
-            time_t china = utc + 8 * 3600;
+            time_t civil = device_local_seconds(utc);
             struct tm tm = { 0 };
-            gmtime_r(&china, &tm);
+            gmtime_r(&civil, &tm);
             ui_lock_clock_face_t clock = { .valid = valid,
                                            .hour = tm.tm_hour,
                                            .minute = tm.tm_min,

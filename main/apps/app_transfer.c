@@ -37,6 +37,7 @@
  * Navigation waits for an active upload; USB exit disconnects the host before local remount.
  */
 #include "../ui/ui_locale.h"
+#include "../time/device_zone.h"
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -800,9 +801,9 @@ static void draw_cloud_history_row(uint8_t *fb, int y, const cz_history_item_t *
 
     char size[20] = "—", stamp[28] = "时间未校准", meta[64];
     if (entry->file.size) cloud_bytes(size, sizeof(size), entry->file.size);
-    const time_t utc = entry->utc;
+    const time_t civil = device_local_seconds(entry->utc);
     struct tm local;
-    if (entry->utc && localtime_r(&utc, &local)) strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M", &local);
+    if (entry->utc && gmtime_r(&civil, &local)) strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M", &local);
     snprintf(meta, sizeof(meta), "%s · %s", stamp, size);
     ui_text_box(fb, (EpdRect){122, y + 57, 368, 37}, 18, meta, EPD_DRAW_ALIGN_LEFT, false);
 

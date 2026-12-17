@@ -146,7 +146,7 @@ typedef struct {
     unsigned books, days;
 } reading_journal_totals_t;
 
-/// 固定UTC+8，未对时或越界返回false；周一为0。/ Fixed UTC+8; reject unsynced/out-of-range time; Monday is zero.
+/// 按设备时区，未对时或越界返回false；周一为0。/ Device time zone; reject unsynced/out-of-range time; Monday is zero.
 bool reading_journal_date(int64_t utc_ms, reading_journal_date_t *out);
 /// 按民用日序号还原日期（2024-01-01..2099-12-31）。/ Convert a civil day serial back into calendar fields.
 bool reading_stats_date_from_serial(int32_t serial, reading_journal_date_t *out);

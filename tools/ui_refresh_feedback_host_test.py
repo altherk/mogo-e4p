@@ -949,6 +949,7 @@ with tempfile.TemporaryDirectory() as folder:
         source, binary = Path(folder) / (name + ".c"), Path(folder) / name
         source.write_text(unit)
         extras = [str(root / "main/ui/ui_image_dither.c")] if name == "image-bw" else []
+        if name == "status": extras = ["-include", str(root / "main/time/device_zone.h"), str(root / "main/time/device_zone.c")]
         subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                         "-fsanitize=address,undefined", "-g",
                         "-I" + str(root),

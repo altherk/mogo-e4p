@@ -16,6 +16,7 @@
  * User revision: keep only four icons and the selection marker in a 104-pixel footer, without labels, using a 0x90 gray divider.
  */
 #include "ui_nav.h"
+#include "../time/device_zone.h"
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -187,10 +188,10 @@ int64_t ui_nav_clock_minute(void) {
 static void clock_text(char *clock, size_t capacity) {
     time_t now = status_time();
     snprintf(clock,capacity,"--:--");
-    if (now > 1704067200) {
-        time_t china = now + 8 * 3600;
+    if (now >= 1704067200) {
+        time_t civil = device_local_seconds(now);
         struct tm date;
-        if (gmtime_r(&china, &date)) snprintf(clock, capacity, "%02d:%02d", date.tm_hour, date.tm_min);
+        if (gmtime_r(&civil, &date)) snprintf(clock, capacity, "%02d:%02d", date.tm_hour, date.tm_min);
     }
 }
 void ui_nav_clock_draw(uint8_t *fb) {
@@ -206,10 +207,10 @@ void ui_nav_date_text(char *date, size_t capacity) {
     // string stays empty and callers skip it.
     date[0] = 0;
     time_t now = status_time();
-    if (now <= 1704067200) return;
-    time_t china = now + 8 * 3600;
+    if (now < 1704067200) return;
+    time_t civil = device_local_seconds(now);
     struct tm day;
-    if (!gmtime_r(&china, &day)) return;
+    if (!gmtime_r(&civil, &day)) return;
     static const char *const weekdays[] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
     snprintf(date, capacity, "%02d-%02d %s", day.tm_mon + 1, day.tm_mday, weekdays[day.tm_wday % 7]);
 }

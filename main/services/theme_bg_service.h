@@ -116,8 +116,8 @@ uint32_t theme_bg_asset_generation(void);
 void theme_bg_get_catalog(theme_bg_catalog_view_t *out);
 bool theme_bg_get_pack_view(const char *pack_code, theme_bg_pack_view_t *out);
 
-/// 当前北京时间对应的节气序号（0..23）与本地日序；未对时返回 -1。
-/// Current Beijing solar term (0..23) and local day number; returns -1 if clock is unsynced.
+/// 当前设备本地时间对应的节气序号（0..23）与本地日序；未对时返回 -1。
+/// Current local solar term (0..23) and local day number; returns -1 if clock is unsynced.
 int theme_bg_current_calendar_term(void);
 int32_t theme_bg_current_local_day(void);
 

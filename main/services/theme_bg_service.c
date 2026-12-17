@@ -11,6 +11,7 @@
  * never alter user books or unrelated settings, and always hand off storage/network via quiesce.
  */
 #include "theme_bg_service.h"
+#include "../time/device_zone.h"
 #include "theme_bg_release.h"
 #include "../time/time_sync_policy.h"
 #include <arpa/inet.h>
@@ -1444,7 +1445,7 @@ int theme_bg_current_calendar_term(void) {
 int32_t theme_bg_current_local_day(void) {
     struct timeval tv;
     if (gettimeofday(&tv, NULL) != 0 || tv.tv_sec < 1704067200LL) return -1;
-    return (int32_t)((tv.tv_sec + 8LL * 3600LL) / 86400LL);
+    return (int32_t)(device_local_seconds(tv.tv_sec) / 86400LL);
 }
 
 void theme_bg_get_catalog(theme_bg_catalog_view_t *out) {

@@ -22,7 +22,7 @@ This page owns navigation, authority and scope, not per-task summaries. Use the 
 - [蓝牙翻页器设置](guides/BLUETOOTH.md)：状态卡、分页扫描、设备管理、行内学习与生命周期。/ Status cards, paged discovery, peer management, inline learning and lifecycle.
 - [显示刷新契约](designs/DISPLAY_REFRESH.md)：显示意图、波形出口与失败恢复。/ Refresh intents, waveform exits and failure recovery.
 - [简约时钟锁屏](guides/LOCK_CLOCK.md)：极简24小时制、浅睡分钟刷新、RTC与密码/定时关机边界。/ Minimal clock, light-sleep minute updates, RTC and PIN/shutdown boundaries.
-- [日历锁屏](guides/CALENDAR.md)：两款样式、北京时间、离线数据、v38备份和生成许可。/ Two faces, Beijing time, offline data, v38 backup and asset generation.
+- [日历锁屏](guides/CALENDAR.md)：两款样式、设备本地日期、离线数据、v38备份和生成许可。/ Two faces, device-local date, offline data, v38 backup and asset generation.
 - [壁纸](guides/LOCK_STYLE_PICKER.md)：待机和关机壁纸、书籍封面、异步图片加载、TF双槽及取消边界。/ Standby and shutdown art, book covers, asynchronous images, SD dual slots and cancellation boundaries.
 - [CloudZao 传输](guides/CLOUDZAO_TRANSFER.md)：直连收件、发版接入配置与 TF 交还。/ Direct reception, release configuration and TF handoff.
 - [组件与天气](guides/WEATHER.md)：首页布局、选城、网络生命周期与缓存。/ Home layout, city selection, networking and cache.

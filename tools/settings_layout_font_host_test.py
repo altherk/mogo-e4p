@@ -46,6 +46,9 @@ unit=r'''
 #include <stdio.h>
 #include <string.h>
 #include "ui_nav_layout.h"
+#include <time.h>
+static time_t s_time_minute;
+static time_t settings_now(void){return 1797441600;}
 typedef struct{int x,y,width,height;}EpdRect;
 typedef enum{APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE}app_redraw_t;
 typedef struct{int type,x0,y0;}ui_gesture_event_t;

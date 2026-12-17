@@ -88,6 +88,7 @@ SUITES = {
     "mobi": [sys.executable, "tools/test_book_mobi.py"],
     "azw3": [sys.executable, "tools/test_book_kf8.py"],
     "perf": [sys.executable, "tools/reader_perf_host_test.py"],
+    "timezone": [sys.executable, "tools/timezone_host_test.py"],
     "clock": [sys.executable, "tools/time_service_host_test.py"],
     "lock_clock": [sys.executable, "tools/lock_clock_host_test.py"],
     "lock_sleep_trace": [sys.executable, "tools/lock_sleep_trace_host_test.py"],

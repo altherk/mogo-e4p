@@ -33,7 +33,7 @@ The full-screen detail view offers three top tabs (**Calendar | Charts | Books**
 
 ## 统计口径 / Measurement
 
-- 日期固定使用 UTC+8，有效年份 2024–2099，未校准时显示提示，不虚构历史日期。/ Dates use fixed UTC+8 (2024–2099); invalid time displays a notice without inventing history.
+- 新记录按设备时区分日，切换时区不重新归类历史数据，有效年份 2024–2099，未校准时显示提示，不虚构历史日期。/ New dates use the device zone without rebucketing history (2024–2099); invalid time displays a notice without inventing history.
 - 成功开书才建立书目记录，成功翻页才增加翻页计数；书籍按完整路径与文件大小关联，分类移书/改名时跨所有历史月份同步迁移身份与路径。/ Successful opens/turns record rows; books are keyed by path plus file size and relocated across all stored months during category moves or renames.
 - **进度**：记录每本书每日首读起点与末次整数百分比（0–100%），展示为 `12%→25% (+13%)`（单日有阅读但不足 1% 显示 `<1%`，回翻不展示负增量）；单书总进度展示当前进度条与累计区间。/ Integer whole-book percentage (0–100%) records daily start/end spans (`12%→25% (+13%)`, `<1%` when under 1%, never negative on backward lookup).
 - **章节数**：保留每日每书不同到访章节数口径作为辅助统计展示。/ Distinct visited chapters per book/day are retained as a supplementary metric.

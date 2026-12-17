@@ -78,6 +78,7 @@
 #include "app_registry.h"
 #include "app_transfer_mode.h"
 #include "settings.h"
+#include "../time/device_zone.h"
 #include "nvs.h"
 #include "haptics.h"
 #include "lock_pin_flow.h"
@@ -165,7 +166,7 @@ static const app_main_refresh_mode_t s_main_refresh_choices[] = {
 };
 #define MAIN_REFRESH_CHOICE_COUNT ((int)(sizeof(s_main_refresh_choices) / sizeof(s_main_refresh_choices[0])))
 typedef enum { SETTINGS_MAIN, SETTINGS_WIFI, SETTINGS_NETWORK, SETTINGS_TIME,
-               SETTINGS_TIME_EDIT, SETTINGS_SHELF_STYLE, SETTINGS_SYSTEM_FONT,
+               SETTINGS_TIME_EDIT, SETTINGS_ZONE, SETTINGS_ZONE_CUSTOM, SETTINGS_SHELF_STYLE, SETTINGS_SYSTEM_FONT,
                SETTINGS_SYSTEM_SIZE, SETTINGS_SYSTEM_CONTRAST, SETTINGS_MAIN_REFRESH, SETTINGS_LOCK_STYLE,
                SETTINGS_READING_BG,
                SETTINGS_CONFIG, SETTINGS_UPGRADE, SETTINGS_BOOT,
@@ -317,6 +318,7 @@ enum {
 static const char *const s_tab_title[SETTINGS_TAB_COUNT] = {"连接", "显示", "个性", "系统"};
 static int s_font_page, s_wallpaper_page;
 static bool s_sync_pending, s_sync_waiting;
+static time_t s_time_minute;
 static bool s_font_sync_confirm;
 static char s_font_sync_path[TTF_FONT_PATH_MAX];
 static bool s_config_confirm;
@@ -683,8 +685,8 @@ static int days_in_month(int year, int month) {
     return days[month - 1];
 }
 
-// 公历日期转 UTC 天数；界面统一按北京时间 UTC+8 编辑。
-// Convert a Gregorian date to UTC days; the editor uses Beijing time (UTC+8).
+// 先计算本地民用日序，保存时再按时区反算 UTC。
+// Compute a local civil day first; resolve UTC at save time.
 static int64_t civil_days(int year, int month, int day) {
     year -= month <= 2;
     int era = year / 400;
@@ -694,12 +696,17 @@ static int64_t civil_days(int year, int month, int day) {
     return (int64_t)era * 146097 + doe - 719468;
 }
 
-static void time_open(void) {
+static time_t settings_now(void) {
     time_t now = time(NULL);
     if (now < 1704067200) {
         const pmu_snapshot_t *pmu = device_power_get();
         if (pmu && pmu->time_synced && pmu->unix_sec >= 1704067200) now = pmu->unix_sec;
     }
+    return now;
+}
+
+static void time_open(void) {
+    time_t now = settings_now();
     if (now < 1704067200) {
         char month[4] = "Jan"; int day = 1, year = 2024;
         if (sscanf(__DATE__, "%3s %d %d", month, &day, &year) != 3) {
@@ -710,7 +717,7 @@ static void time_open(void) {
         s_year = year; s_month = m; s_day = day; s_hour = s_minute = 0;
     } else {
         struct tm date;
-        time_t local = now + 8 * 3600;
+        time_t local = device_local_seconds(now);
         gmtime_r(&local, &date);
         s_year = date.tm_year + 1900; s_month = date.tm_mon + 1; s_day = date.tm_mday;
         s_hour = date.tm_hour; s_minute = date.tm_min;
@@ -720,6 +727,7 @@ static void time_open(void) {
 }
 
 static void time_adjust(int field, int step) {
+    s_notice[0] = 0;
     if (field == 0) s_year = s_year + step > 2099 ? 2024 : s_year + step < 2024 ? 2099 : s_year + step;
     if (field == 1) s_month = s_month + step > 12 ? 1 : s_month + step < 1 ? 12 : s_month + step;
     if (field == 2) s_day = s_day + step > days_in_month(s_year, s_month) ? 1 :
@@ -729,12 +737,22 @@ static void time_adjust(int field, int step) {
     if (s_day > days_in_month(s_year, s_month)) s_day = days_in_month(s_year, s_month);
 }
 
+static int64_t editor_civil(void) {
+    return civil_days(s_year, s_month, s_day) * 86400 + s_hour * 3600 + s_minute * 60;
+}
+
 static bool time_save(void) {
-    int64_t epoch = civil_days(s_year, s_month, s_day) * 86400 +
-                    s_hour * 3600 + s_minute * 60 - 8 * 3600;
-    if (epoch < 1704067200 || epoch > 4102444799LL) return false;
+    int64_t civil = editor_civil();
+    int64_t epoch;
+    if (!device_zone_to_utc(device_zone_current(), civil, &epoch) || epoch < 1704067200 || epoch > 4102444799LL) {
+        snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("此时间无效，请调整日期或时间"));
+        return false;
+    }
     struct timeval tv = {.tv_sec = (time_t)epoch, .tv_usec = 0};
-    if (settimeofday(&tv, NULL)) return false;
+    if (settimeofday(&tv, NULL)) {
+        snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("保存失败，请重试"));
+        return false;
+    }
     uint8_t payload[4] = {(uint8_t)epoch, (uint8_t)(epoch >> 8),
                           (uint8_t)(epoch >> 16), (uint8_t)(epoch >> 24)};
     esp_err_t err = device_power_cmd(PMU_CMD_TIME_SYNC, payload, sizeof(payload));
@@ -781,23 +799,24 @@ static void section(uint8_t *fb, int y, const char *title) {
 // 渲染与命中测试共用同一组坐标，避免"画在一处、点在别处"。
 // Painting and hit testing share these coordinates, so a control is never drawn where it cannot be tapped.
 enum {
-    TIME_ROW_AUTO_Y = 396,
-    TIME_ROW_WIFI_Y = 480,
-    TIME_ROW_MANUAL_Y = 564,
     TIME_ROW_HIT_H = 84,
-    TIME_LAST_LINE_Y = 674,
-    TIME_NOTICE_LINE_Y = 720,
+    TIME_ROW_ZONE_Y = 396,
+    TIME_ROW_AUTO_Y = TIME_ROW_ZONE_Y + TIME_ROW_HIT_H,
+    TIME_ROW_WIFI_Y = TIME_ROW_AUTO_Y + TIME_ROW_HIT_H,
+    TIME_ROW_MANUAL_Y = TIME_ROW_WIFI_Y + TIME_ROW_HIT_H,
+    TIME_LAST_LINE_Y = TIME_ROW_MANUAL_Y + TIME_ROW_HIT_H + 26,
+    TIME_NOTICE_LINE_Y = TIME_LAST_LINE_Y + 46,
 };
 
 // 上次对时按"多久以前"显示比记日期好读；从未对时和时钟无效另说。
 // The last sync reads better as an age than as a date; never-synced and an invalid clock differ.
 static void time_last_sync_text(char *out, size_t cap) {
     uint32_t last = app_settings_time_sync_last();
-    time_t now = time(NULL);
+    time_t now = settings_now();
     if (!last) { snprintf(out, cap, ui_tr("上次对时：从未")); return; }
     if (now < 1704067200) {
         struct tm tm;
-        time_t local = (time_t)last + 8 * 3600;
+        time_t local = device_local_seconds(last);
         if (gmtime_r(&local, &tm))
             snprintf(out, cap, ui_tr("上次对时：%04d-%02d-%02d %02d:%02d"),
                      tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min);
@@ -930,6 +949,183 @@ static void ios_pill_button(uint8_t *fb, EpdRect rect, const char *label, bool p
         ui_text_box(fb, (EpdRect){rect.x + 14, rect.y + 6, rect.width - 28, rect.height - 12},
                     25, label, EPD_DRAW_ALIGN_CENTER, false);
     }
+}
+
+/* ---- 时区与本地时间 / Zones and civil time ---- */
+
+// 城市顺序与 zone_data.inc 的持久化编号一致。/ Match the persisted order in zone_data.inc.
+static const struct { const char *city, *country; } zone_places[] = {
+    {"北京","中国"}, {"香港","中国"}, {"台北",""}, {"东京","日本"},
+    {"首尔","韩国"}, {"新加坡",""}, {"曼谷","泰国"}, {"新德里","印度"},
+    {"伦敦","英国"}, {"巴黎","法国"}, {"柏林","德国"}, {"罗马","意大利"},
+    {"马德里","西班牙"}, {"苏黎世","瑞士"}, {"雅典","希腊"}, {"莫斯科","俄罗斯"},
+    {"纽约","美国"}, {"芝加哥","美国"}, {"丹佛","美国"}, {"洛杉矶","美国"},
+    {"多伦多","加拿大"}, {"温哥华","加拿大"}, {"墨西哥城","墨西哥"}, {"圣保罗","巴西"},
+    {"悉尼","澳大利亚"}, {"阿德莱德","澳大利亚"}, {"珀斯","澳大利亚"}, {"奥克兰","新西兰"},
+    {"开罗","埃及"}, {"约翰内斯堡","南非"}, {"内罗毕","肯尼亚"}, {"协调世界时",""},
+};
+_Static_assert(sizeof(zone_places) / sizeof(zone_places[0]) == ZONE_CITIES, "zone labels");
+static const EpdRect zone_tabs = {36,204,612,70}, zone_custom = {36,970,612,94};
+static const EpdRect zone_sign = {221,418,401,64}, zone_minutes = {221,634,401,64};
+static const EpdRect zone_minus = {221,526,88,64}, zone_plus = {534,526,88,64};
+static const EpdRect zone_cancel = {36,841,294,78}, zone_save = {354,841,294,78};
+enum { ZONE_ROWS = 8, ZONE_LIST_Y = 300, ZONE_ROW_H = 80 };
+static unsigned s_region;
+static bool s_west;
+static int s_zone_magnitude;
+
+static void offset_text(char *out, size_t cap, int minutes) {
+    snprintf(out, cap, "UTC%c%02d:%02d", minutes < 0 ? '-' : '+', abs(minutes) / 60, abs(minutes) % 60);
+}
+
+static const char *zone_name(uint8_t id) {
+    return id < ZONE_CITIES ? zone_places[id].city : "自定义时区";
+}
+
+static void manual_zone_label(uint8_t *fb) {
+    uint8_t zone = device_zone_current();
+    int64_t civil = editor_civil();
+    int64_t utc;
+    char value[20] = "--:--";
+    if (device_zone_to_utc(zone, civil, &utc)) offset_text(value, sizeof(value), (int)((civil - utc) / 60));
+    settings_pair(fb, (EpdRect){50,206,584,34}, 20, zone_name(zone), 20, value);
+}
+
+static void time_card(uint8_t *fb, time_t now, int offset, const char *label) {
+    char stamp[40], value[20];
+    offset_text(value, sizeof(value), offset);
+    time_t civil = now + offset * 60;
+    struct tm tm;
+    bool valid = now >= 1704067200 && gmtime_r(&civil, &tm) &&
+                 strftime(stamp, sizeof(stamp), "%Y-%m-%d  %H:%M", &tm);
+    ios_card(fb, (EpdRect){36,206,612,124}, SETTINGS_IOS_CARD_RADIUS);
+    settings_pair(fb, (EpdRect){62,222,560,34}, 20, label, 21, value);
+    ui_text_box(fb, (EpdRect){62,260,560,56}, 36, valid ? stamp : "未设置", EPD_DRAW_ALIGN_LEFT, false);
+}
+
+static void zone_segments(uint8_t *fb, EpdRect r, const char *const labels[], int count, int selected) {
+    ui_fill_round_rect_raw(fb, r, 19, SETTINGS_IOS_TRACK_FILL);
+    ui_draw_round_rect_raw(fb, r, 19, SETTINGS_IOS_TRACK_EDGE);
+    int w = r.width / count, px = ui_text_effective_px(24);
+    for (int i = 0; i < count; ++i) {
+        int fit = ui_text_fit_px(px, w - 20, r.height - 20, labels[i]);
+        if (fit > 0 && fit < px) px = fit;
+    }
+    for (int i = 0; i < count; ++i) {
+        int cx = r.x + i*w + w/2, cy = r.y + r.height/2;
+        if (selected == i) {
+            EpdRect part = {r.x + i*w + 5, r.y + 5, w - 10, r.height - 10};
+            ui_fill_round_rect_raw(fb, part, 15, UI_GRAY_WHITE);
+            ui_draw_round_rect_raw(fb, part, 15, 0x20);
+            ui_draw_round_rect_raw(fb, ui_inset_rect(part, 1), 14, 0x40);
+            ui_text_title_bold_vc(fb, cx, cy, px, labels[i], NULL, EPD_DRAW_ALIGN_CENTER);
+        } else {
+            ui_text_title_ink_vc(fb, cx, cy, px, labels[i], NULL, EPD_DRAW_ALIGN_CENTER, 0, SETTINGS_IOS_TRACK_FILL >> 4);
+        }
+    }
+}
+
+static void zone_render(uint8_t *fb) {
+    static const char *const regions[] = {"亚洲", "欧洲", "美洲", "其他"};
+    uint8_t current = device_zone_current();
+    time_t now = settings_now();
+    back_header(fb, "时区");
+    zone_segments(fb, zone_tabs, regions, 4, s_region);
+    ios_card(fb, (EpdRect){36,ZONE_LIST_Y,612,ZONE_ROWS*ZONE_ROW_H}, SETTINGS_IOS_CARD_RADIUS);
+    for (int i = 0; i < ZONE_ROWS; ++i) {
+        int y = ZONE_LIST_Y + i * ZONE_ROW_H;
+        unsigned id = s_region * ZONE_ROWS + i;
+        if (i) ios_divider(fb, y, 62, 560);
+        char value[20];
+        if (now >= 1704067200) offset_text(value, sizeof(value), device_zone_minutes(id, now));
+        else strcpy(value, "--:--");
+        ui_text_box(fb, (EpdRect){62,y+8,178,64}, 26, zone_name(id), EPD_DRAW_ALIGN_LEFT, false);
+        ui_text_box(fb, (EpdRect){250,y+8,154,64}, 20, zone_places[id].country, EPD_DRAW_ALIGN_LEFT, false);
+        ui_text_box(fb, (EpdRect){410,y+8,158,64}, 22, value, EPD_DRAW_ALIGN_RIGHT, false);
+        if (current == id) ui_draw_icon(fb, 606, y+40, 28, UI_ICON_CHECK, UI_GRAY_BLACK);
+    }
+    ios_card(fb, zone_custom, SETTINGS_IOS_CARD_RADIUS);
+    char fixed[20];
+    bool custom = current >= ZONE_FIXED;
+    if (custom) offset_text(fixed, sizeof(fixed), device_zone_minutes(current, now));
+    settings_pair(fb, (EpdRect){62,980,custom ? 506 : 532,74}, 25, "自定义时区", 20, custom ? fixed : "固定 UTC 偏移");
+    if (custom) ui_draw_icon(fb, 590, 1017, 26, UI_ICON_CHECK, UI_GRAY_BLACK);
+    ui_draw_icon(fb, 618, 1017, 24, UI_ICON_CHEVRON_RIGHT, 0x70);
+    if (s_notice[0]) ui_text_box(fb, (EpdRect){50,1066,584,34}, 20, s_notice, EPD_DRAW_ALIGN_LEFT, false);
+}
+
+static int custom_offset(void) { return s_west ? -s_zone_magnitude : s_zone_magnitude; }
+
+static void custom_zone_render(uint8_t *fb) {
+    static const char *const signs[] = {"东区 (+)", "西区 (-)"};
+    static const char *const minutes[] = {"00", "15", "30", "45"};
+    back_header(fb, "自定义时区");
+    time_card(fb, settings_now(), custom_offset(), "调整后时间");
+    ios_section_label(fb, 358, "与 UTC 的时差");
+    ios_card(fb, (EpdRect){36,396,612,324}, SETTINGS_IOS_CARD_RADIUS);
+    ui_text_box(fb, (EpdRect){62,418,145,64}, 25, "方向", EPD_DRAW_ALIGN_LEFT, false);
+    zone_segments(fb, zone_sign, signs, 2, s_west);
+    ios_divider(fb, 504, 62, 560);
+    ui_text_box(fb, (EpdRect){62,526,145,64}, 25, "小时", EPD_DRAW_ALIGN_LEFT, false);
+    ios_card(fb, zone_minus, 17);
+    ios_card(fb, zone_plus, 17);
+    ui_text_box(fb, zone_minus, 30, "−", EPD_DRAW_ALIGN_CENTER, false);
+    ui_text_box(fb, zone_plus, 30, "+", EPD_DRAW_ALIGN_CENTER, false);
+    char hours[12];
+    snprintf(hours, sizeof(hours), "%02d", s_zone_magnitude / 60);
+    ui_text_box(fb, (EpdRect){310,526,224,64}, 33, hours, EPD_DRAW_ALIGN_CENTER, false);
+    ios_divider(fb, 612, 62, 560);
+    ui_text_box(fb, (EpdRect){62,634,145,64}, 25, "分钟", EPD_DRAW_ALIGN_LEFT, false);
+    zone_segments(fb, zone_minutes, minutes, 4, s_zone_magnitude % 60 / 15);
+    ui_text_box(fb, (EpdRect){50,740,584,52}, 21, "固定时差，不随夏令时变化。", EPD_DRAW_ALIGN_LEFT, false);
+    ios_pill_button(fb, zone_cancel, "取消", false);
+    ios_pill_button(fb, zone_save, "保存", true);
+    if (s_notice[0]) ui_text_box(fb, (EpdRect){50,950,584,54}, 22, s_notice, EPD_DRAW_ALIGN_LEFT, false);
+}
+
+static app_redraw_t time_page_back(void) {
+    s_notice[0] = 0;
+    s_page = s_page == SETTINGS_ZONE_CUSTOM ? SETTINGS_ZONE : SETTINGS_TIME;
+    return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t zone_commit(uint8_t id) {
+    if (app_settings_set_zone(id)) {
+        s_notice[0] = 0;
+        s_page = SETTINGS_TIME;
+    } else snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("保存失败，请重试"));
+    return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t zone_tap(int x, int y) {
+    if (y < 190) return time_page_back();
+    if (s_page == SETTINGS_ZONE) {
+        if (ui_rect_hit(zone_tabs, x, y)) {
+            s_region = (x - zone_tabs.x) * 4 / zone_tabs.width;
+        } else if (ui_rect_hit(zone_custom, x, y)) {
+            int offset = device_zone_minutes(device_zone_current(), settings_now());
+            s_west = offset < 0;
+            s_zone_magnitude = abs(offset);
+            s_page = SETTINGS_ZONE_CUSTOM;
+        } else if (ui_rect_hit((EpdRect){36,ZONE_LIST_Y,612,ZONE_ROWS*ZONE_ROW_H}, x, y)) {
+            return zone_commit(s_region * ZONE_ROWS + (y - ZONE_LIST_Y) / ZONE_ROW_H);
+        } else return APP_REDRAW_NONE;
+    } else {
+        if (ui_rect_hit(zone_cancel, x, y)) return time_page_back();
+        if (ui_rect_hit(zone_save, x, y)) return zone_commit(ZONE_FIXED + (custom_offset() - ZONE_MIN) / 15);
+        if (ui_rect_hit(zone_sign, x, y)) s_west = x >= zone_sign.x + zone_sign.width / 2;
+        else if (ui_rect_hit(zone_minus, x, y)) {
+            if (s_zone_magnitude >= 60) s_zone_magnitude -= 60;
+        } else if (ui_rect_hit(zone_plus, x, y)) s_zone_magnitude += 60;
+        else if (ui_rect_hit(zone_minutes, x, y)) {
+            int slot = (x - zone_minutes.x) * 4 / zone_minutes.width;
+            s_zone_magnitude = s_zone_magnitude / 60 * 60 + slot * 15;
+        } else return APP_REDRAW_NONE;
+        int limit = s_west ? -ZONE_MIN : ZONE_MAX;
+        if (s_zone_magnitude > limit) s_zone_magnitude = limit;
+    }
+    s_notice[0] = 0;
+    return APP_REDRAW_PAGE;
 }
 
 static void settings_draw_segmented_bar(uint8_t *fb, int active_tab) {
@@ -2014,7 +2210,7 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     }
     if (s_page == SETTINGS_TIME_EDIT) {
         back_header(fb, "手动设置时间");
-        ios_section_label(fb, 206, "北京时间 · UTC+8");
+        manual_zone_label(fb);
         ios_card(fb, (EpdRect){36, 246, 612, 390}, SETTINGS_IOS_CARD_RADIUS);
         static const char *const labels[] = {"年", "月", "日", "时", "分"};
         int values[] = {s_year, s_month, s_day, s_hour, s_minute};
@@ -2193,21 +2389,23 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
         ui_reader_bg_settings_render(fb);
         return;
     }
+    if (s_page == SETTINGS_ZONE || s_page == SETTINGS_ZONE_CUSTOM) {
+        if (s_page == SETTINGS_ZONE) zone_render(fb);
+        else custom_zone_render(fb);
+        ui_nav_draw(fb, 3);
+        return;
+    }
     if (s_page == SETTINGS_TIME) {
         back_header(fb, "日期与时间");
-        time_t now = time(NULL);
-        char shown[64] = "未设置";
-        if (now >= 1704067200) {
-            struct tm tm; time_t local = now + 8 * 3600;
-            if (gmtime_r(&local, &tm)) snprintf(shown, sizeof(shown), "%04d-%02d-%02d  %02d:%02d",
-                tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min);
-        }
-        ios_card(fb, (EpdRect){36, 206, 612, 124}, SETTINGS_IOS_CARD_RADIUS);
-        ui_text_box(fb, (EpdRect){62, 222, 560, 34}, 20, "当前时间 · 北京时间", EPD_DRAW_ALIGN_LEFT, false);
-        ui_text_box(fb, (EpdRect){62, 260, 560, 56}, 36, shown, EPD_DRAW_ALIGN_LEFT, false);
-
+        time_t now = settings_now();
+        uint8_t zone = device_zone_current();
+        time_card(fb, now, device_zone_minutes(zone, now), "当前时间");
         ios_section_label(fb, 358, "校准与设置");
-        ios_card(fb, (EpdRect){36, TIME_ROW_AUTO_Y, 612, 3 * TIME_ROW_HIT_H}, SETTINGS_IOS_CARD_RADIUS);
+        ios_card(fb, (EpdRect){36, TIME_ROW_ZONE_Y, 612, 4 * TIME_ROW_HIT_H}, SETTINGS_IOS_CARD_RADIUS);
+        settings_pair(fb, (EpdRect){62, TIME_ROW_ZONE_Y + 6, 532, TIME_ROW_HIT_H - 12},
+                      25, "时区", 22, zone_name(zone));
+        ui_draw_icon(fb, 618, TIME_ROW_ZONE_Y + TIME_ROW_HIT_H / 2, 24, UI_ICON_CHEVRON_RIGHT, 0x70);
+        ios_divider(fb, TIME_ROW_AUTO_Y, 62, 560);
         ui_text_box(fb, (EpdRect){62, TIME_ROW_AUTO_Y + 8, 468, TIME_ROW_HIT_H - 16},
                     25, "自动对时", EPD_DRAW_ALIGN_LEFT, false);
         ios_toggle_track(fb, (EpdRect){546, TIME_ROW_AUTO_Y + (TIME_ROW_HIT_H - 44) / 2, 76, 44},
@@ -2825,6 +3023,16 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         if (redraw == APP_REDRAW_AREA) draw_upgrade_progress_delta(ctx->fb);
         return redraw;
     }
+    // 查看时间或时区时跟随分钟刷新，编辑字段不自动跳动。
+    // Follow minute changes on clock and zone pages, never in editable fields.
+    if (s_page == SETTINGS_ZONE_CUSTOM || s_page == SETTINGS_ZONE ||
+        (s_page == SETTINGS_TIME && !s_sync_pending && !s_sync_waiting)) {
+        time_t minute = settings_now() / 60;
+        if (s_time_minute != minute) {
+            s_time_minute = minute;
+            return APP_REDRAW_PAGE;
+        }
+    }
     if (s_page != SETTINGS_TIME) {
         s_sync_pending = false;
         return APP_REDRAW_NONE;
@@ -3095,7 +3303,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
 
     if (s_page == SETTINGS_TIME_EDIT) {
-        if (ev->y0 < 190) { s_page = SETTINGS_TIME; return APP_REDRAW_PAGE; }
+        if (ev->y0 < 190) return time_page_back();
         if (ev->y0 >= 326 && ev->y0 < 576) {
             int field = (ev->x0 - 52) / 118;
             if (ev->x0 >= 52 && field >= 0 && field < 5 && (ev->x0 - 52) % 118 < 108) {
@@ -3106,7 +3314,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             }
         }
         if (ev->y0 >= 680 && ev->y0 < 758) { (void)time_save(); return APP_REDRAW_PAGE; }
-        if (ev->y0 >= 782 && ev->y0 < 860) { s_page = SETTINGS_TIME; return APP_REDRAW_PAGE; }
+        if (ev->y0 >= 782 && ev->y0 < 860) return time_page_back();
         return APP_REDRAW_NONE;
     }
     if (s_page == SETTINGS_MEMORY) {
@@ -3196,6 +3404,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         return APP_REDRAW_NONE;
     }
 
+    if (s_page == SETTINGS_ZONE || s_page == SETTINGS_ZONE_CUSTOM) return zone_tap(ev->x0, y);
     if (s_page != SETTINGS_MAIN && y < 190) { s_page = SETTINGS_MAIN; (void)wifi_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
     if (s_page == SETTINGS_LOCK_PIN) return APP_REDRAW_NONE;
     if (s_page == SETTINGS_GESTURES) {
@@ -3327,6 +3536,14 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     }
 
     if (s_page == SETTINGS_TIME) {
+        if (y >= TIME_ROW_ZONE_Y && y < TIME_ROW_AUTO_Y) {
+            if (s_sync_pending || s_sync_waiting) return APP_REDRAW_NONE;
+            uint8_t zone = device_zone_current();
+            s_region = zone < ZONE_CITIES ? zone / ZONE_ROWS : 0;
+            s_notice[0] = 0;
+            s_page = SETTINGS_ZONE;
+            return APP_REDRAW_PAGE;
+        }
         if (y >= TIME_ROW_AUTO_Y && y < TIME_ROW_AUTO_Y + TIME_ROW_HIT_H) {
             app_settings_set_auto_time_sync(!app_settings_auto_time_sync());
             s_notice[0] = 0;
@@ -3443,6 +3660,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
                 s_page = SETTINGS_BLUETOOTH; settings_bluetooth_open();
                 return APP_REDRAW_PAGE;
             }
+            s_time_minute = settings_now() / 60;
             s_page = SETTINGS_TIME;
             return APP_REDRAW_PAGE;
         }
@@ -3589,7 +3807,7 @@ static app_redraw_t settings_navigate(app_ctx_t *ctx, bool home) {
     if (s_page == SETTINGS_AVATAR) { s_page = SETTINGS_PROFILE; return APP_REDRAW_PAGE; }
     if (s_page == SETTINGS_TEXT_EDIT) { ui_keyboard_end(); s_page = s_editor_signature ? SETTINGS_MAIN : SETTINGS_PROFILE; return APP_REDRAW_PAGE; }
     if (s_page == SETTINGS_PROFILE) { s_page = SETTINGS_MAIN; (void)wifi_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
-    if (s_page == SETTINGS_TIME_EDIT) { s_page = SETTINGS_TIME; return APP_REDRAW_PAGE; }
+    if (s_page == SETTINGS_TIME_EDIT || s_page == SETTINGS_ZONE || s_page == SETTINGS_ZONE_CUSTOM) return time_page_back();
     if (s_page != SETTINGS_MAIN) { s_page = SETTINGS_MAIN; (void)wifi_transfer_get_saved_wifi(s_main_wifi,&s_main_wifi_saved); settings_prepare_profile(); return APP_REDRAW_PAGE; }
     ui_nav_request(ctx, 0);
     return APP_REDRAW_NONE;

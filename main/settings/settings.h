@@ -112,6 +112,8 @@ void app_settings_set_auto_lock_minutes(uint8_t minutes);
 bool app_settings_power_double_lock(void);
 /// 保存双击锁屏偏好；失败时保留旧值。/ Save the double-click preference, keeping the old value on failure.
 bool app_settings_set_power_double_lock(bool enabled);
+/// 持久化时区，提交失败不改变当前时区。/ Persist the zone without changing live state on failure.
+bool app_settings_set_zone(uint8_t id);
 /// 自动对时开关（默认开）。开机/唤醒后距上次成功对时超过阈值才联网校时，深睡期间不可能对时。
 /// Auto time sync, on by default. It goes online only when the last successful sync is older than
 /// the interval, and only while the host runs; deep sleep cannot reach the network at all.

@@ -444,7 +444,7 @@ with tempfile.TemporaryDirectory(prefix="theme-bg-test-") as directory:
         f"-I{tmp}", "-Imain", "-Imain/time", "-Imain/services", "-Imain/ui",
         "-Imanaged_components/espressif__cjson/cJSON",
         str(src),
-        str(ROOT / "main/time/calendar.c"),
+        str(ROOT / "main/time/device_zone.c"), str(ROOT / "main/time/calendar.c"),
         str(ROOT / "main/services/theme_bg_model.c"),
         str(ROOT / "main/ui/ui_image_dither.c"),
         str(ROOT / "main/ui/ui_header_bg.c"),

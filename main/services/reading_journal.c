@@ -6,6 +6,7 @@
  * English: TF-card multi-month reading statistics and per-book archive service with lossless KJR1/KJR2 migration, atomic saves and media handoff.
  */
 #include "reading_journal.h"
+#include "../time/device_zone.h"
 #include "book_file_path.h"
 #include "book_store.h"
 #include "device_power.h"
@@ -704,8 +705,12 @@ void app_reading_journal_record(const char *path, const char *title, uint32_t fi
         s_model.active.month != (uint32_t)(s_today.year * 100 + s_today.month)) return;
     if (milliseconds > 5000u) milliseconds = 0;
 
-    uint32_t local_ms = (uint32_t)((now + 8 * INT64_C(3600000)) % INT64_C(86400000));
-    uint32_t current = milliseconds > local_ms ? local_ms : milliseconds;
+    // 每笔至多五秒，只有跨分钟才可能换日；开罗等地进入夏令时会跳过零点。
+    // Events span at most five seconds. Compare dates across minute boundaries, including skipped midnights.
+    uint32_t current = milliseconds;
+    uint32_t elapsed = (uint32_t)(now % 60000);
+    if (elapsed < milliseconds && device_local_seconds((now - milliseconds) / 1000) / 86400 != s_today.serial)
+        current = elapsed;
     if (current < milliseconds) {
         reading_journal_date_t yesterday;
         if (reading_stats_date_from_serial(s_today.serial - 1, &yesterday)) {

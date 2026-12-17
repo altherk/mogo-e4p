@@ -8,12 +8,12 @@ Light-only standby keeps updating. Timed standby updates until its 10/30/60-minu
 
 ## 时间与刷新 / Time and refresh
 
-- 按北京时间（UTC+8）显示，支持2024–2099年的有效UTC时间。锁屏入口读取PCF8563 RTC，每30秒只读重取锚点，中间用单调计时外推；RTC失败时使用系统时间，两者无效时显示横线及「请先校准时间」。不联网、不校准系统或RTC。
+- 按设备时区显示（默认北京），支持2024–2099年的有效UTC时间。锁屏入口读取PCF8563 RTC，每30秒只读重取锚点，中间用单调计时外推；RTC失败时使用系统时间，两者无效时显示横线及「请先校准时间」。不联网、不校准系统或RTC。
 - 浅睡保留既有2秒定时轮询。分钟或电量/充电状态变化时仅重画时钟区域（竖屏384×672，横屏960×400，推屏时均用竖屏坐标），经统一 `DISPLAY_REFRESH_DETAIL` 灰阶出口同步推屏，完成后关闭EPD供电；分钟边界可延迟一个轮询间隔加采样与绘制时间。
 - 仅成功呈现才登记分钟身份；失败等待2秒后重试。显示出口仍执行原有供电检查与故障恢复，故障恢复可能整屏刷新。
 - 更新留在同一次浅睡等待中，保留原始关机截止点。刷新前仅恢复IOE方向与P14供电并等待80ms稳定，完成后先关闭EPD供电，再恢复IOE睡眠状态；IOE恢复失败不启动屏幕供电，等待2秒后重试。不恢复触摸、前光或网络。绘屏期间临时开启现有电源键快采，睡前等待在途读取结束并保留本轮事件；先处理用户唤醒，再处理到期和下一次更新。
 
-Beijing time comes from read-only RTC anchors, refreshed every thirty monotonic seconds, with the system clock as fallback. Existing two-second sleep polls detect minute/battery changes and update only the central area through the detail refresh policy. Successful presentation alone commits the identity; failures retry after two seconds. Each refresh restores the IOE directions/P14 rail and waits 80 ms before panel power-on, then powers the panel off and parks the IOE again. A failed IOE restore skips panel power-on and retries after two seconds. Updates retain the same shutdown deadline, sleeping touch/frontlight/radios and key input sampled during an awake display scan.
+Device-local time is derived from read-only UTC RTC anchors, refreshed every thirty monotonic seconds, with the system clock as fallback. Existing two-second sleep polls detect minute/battery changes and update only the central area through the detail refresh policy. Successful presentation alone commits the identity; failures retry after two seconds. Each refresh restores the IOE directions/P14 rail and waits 80 ms before panel power-on, then powers the panel off and parks the IOE again. A failed IOE restore skips panel power-on and retries after two seconds. Updates retain the same shutdown deadline, sleeping touch/frontlight/radios and key input sampled during an awake display scan.
 
 ## 密码与持久化 / PIN and persistence
 

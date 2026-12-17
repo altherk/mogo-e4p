@@ -170,8 +170,8 @@ size_t syslog_format_line(char *out, size_t cap, int64_t up_us, int64_t wall_sec
     const unsigned long long up_ms = (unsigned long long)(up_us / 1000);
     int prefix = 0;
     if (wall_sec >= 1704067200LL && wall_sec <= 4102444799LL) {
-        // 统一输出北京时间（UTC+8），与墨水屏界面显示一致，不依赖进程 TZ。
-        // Format in Beijing time (UTC+8) to match the device UI independently of process TZ.
+        // 统一输出北京时间（UTC+8），保持日志协议不随设备时区变化，不依赖进程 TZ。
+        // Format in Beijing time (UTC+8) for a stable log format independently of process TZ.
         const time_t bj = (time_t)(wall_sec + 8LL * 3600LL);
         struct tm tmv;
         if (gmtime_r(&bj, &tmv) != NULL) {

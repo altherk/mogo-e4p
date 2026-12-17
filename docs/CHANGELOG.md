@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 「日期与时间」可离线选择城市或自定义固定时差，支持夏令时自动切换和跨日预览。默认北京，历史阅读日期不变。/ Date and time now offers offline city zones with daylight saving or a fixed offset with date preview. Beijing remains the default; existing reading dates are unchanged.
+
 - 简约时钟新增横屏模式，时间单行显示，日期、星期和电量排在下方。原有竖屏仍为默认。/ Minimal clock adds a landscape layout with the date, weekday and battery below the time. Portrait remains the default.
 
 - 自定义待机壁纸可按锁屏次数或连续锁屏时长自动轮换，支持按文件名或随机排列，并预览接下来显示的图片。/ Custom standby wallpapers can rotate by lock count or elapsed lock time, with filename or shuffled order and an upcoming-image preview.

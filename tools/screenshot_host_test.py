@@ -308,7 +308,7 @@ def main() -> None:
                 "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-g",
                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
                 f"-I{work}", f"-I{ROOT / 'main/app'}", f"-I{ROOT / 'main/image'}",
-                str(harness_c), str(shot_c), str(ROOT / "main/image/image_png_encode.c"),
+                str(ROOT / "main/time/device_zone.c"), str(harness_c), str(shot_c), str(ROOT / "main/image/image_png_encode.c"),
                 "-lz", "-o", str(binary),
             ],
             env=env, check=True,
