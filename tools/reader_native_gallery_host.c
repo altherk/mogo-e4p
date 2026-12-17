@@ -6,6 +6,7 @@
  */
 #include "book/reader_native_draw.h"
 #include "book/book_layout.h"
+#include "book/book_epub.h"
 #include "book/book_font_size.h"
 #include "book/book_mobi_markup.h"
 #include "book/reader_chapter.h"
@@ -679,26 +680,38 @@ static void product_text_ink(void) {
     static const char html[]="<html><body style='color:#1a1a1a'><p>东<span style='color:#555'>海</span>"
         "<span style='color:#8c2e0b'>注</span></p></body></html>";
     static const char reverse[]="<html><body><p style='background-color:#111;color:#999'>东海注</p></body></html>";
+    static const char prose[]="<html><head><style>.chapter{color:#34434a}.chapter>p{text-align:justify}</style></head>"
+        "<body class='chapter'><p>东<span>海</span><span style='color:#555'>注</span></p></body></html>";
+    // 小字放在首位，避免竖排前一枚大字的下沿进入小字采样区。
+    // Put small text first so a preceding full-size vertical glyph cannot bleed into its sample.
+    static const char muted[]="<html><body><p style='color:#555'><small>东</small>海"
+        "<span style='color:#999'>注</span></p></body></html>";
+    enum { DAY, REVERSE, NO_STYLES, NIGHT };
+    static const struct {const char *source;int mode;unsigned tones[2][3];} cases[]={
+        {html,DAY,{{2,5,4},{0,2,1}}}, {reverse,REVERSE,{{0}}},
+        {prose,NO_STYLES,{{0}}}, {prose,NIGHT,{{0}}},
+        {prose,DAY,{{4,4,5},{0,0,2}}}, {muted,DAY,{{5,5,9},{2,0,6}}},
+    };
     static const char text[]="东海注";
     html_slice_block_t block={0,sizeof(text)-1};
     html_text_t content={.utf8=(char *)text,.len=sizeof(text)-1,.slice_blocks=&block,.count=1};
     const EpdRect rect={24,64,W-48,1060};
     book_layout_enable_selection(true);
-    for(int v=0;v<2;++v) for(int mode=0;mode<4;++mode) {
-        re_doc_t doc={.ops=&ops,.state=(void *)(mode==1?reverse:html),.format=RE_DOC_EPUB};
-        book_layout_set_vertical(v!=0);book_layout_set_book_styles(mode!=2);
-        book_layout_set_reading_line_monochrome(mode==3);
+    for(int v=0;v<2;++v) for(size_t i=0;i<sizeof(cases)/sizeof(*cases);++i) {
+        re_doc_t doc={.ops=&ops,.state=(void *)cases[i].source,.format=RE_DOC_EPUB};
+        book_layout_set_vertical(v!=0);book_layout_set_book_styles(cases[i].mode!=NO_STYLES);
+        book_layout_set_reading_line_monochrome(cases[i].mode==NIGHT);
         assert(book_layout_build_doc(&doc,0,&content,rect,60));
         uint32_t generation=book_layout_generation();
-        for(int on=0;on<2;++on) {
+        for(int pass=0;pass<3;++pass) {
+            int on=pass==1;
             book_layout_set_text_ink(on!=0);
             memset(frames[0],0xff,FRAME);book_layout_draw_page(frames[0],0,rect,60);
             assert(book_layout_generation()==generation && book_layout_page_count()==1);
-            if(!on) memcpy(frames[1],frames[0],FRAME);
-            if(mode!=0) {assert(!memcmp(frames[1],frames[0],FRAME));continue;}
+            if(!pass) memcpy(frames[1],frames[0],FRAME);
+            if(cases[i].mode!=DAY||pass==2) {assert(!memcmp(frames[1],frames[0],FRAME));continue;}
             size_t count=0;const book_layout_glyph_t *g=book_layout_glyphs(0,&count);
             assert(g&&count==3);
-            const unsigned want[2][3]={{2,5,4},{0,2,1}};
             for(size_t j=0;j<count;++j){
                 unsigned darkest=15;
                 // 取中间半格，排除竖排相邻字的出界笔画。/ Sample the central half-cell to exclude adjacent vertical overhang.
@@ -706,7 +719,7 @@ static void product_text_ink(void) {
                     for(int x=g[j].x+g[j].width/4;x<g[j].x+3*g[j].width/4;++x){
                         unsigned tone=product_tone(x,y);if(tone<darkest)darkest=tone;
                     }
-                assert(darkest==want[on][j]);
+                assert(darkest==cases[i].tones[on][j]);
             }
         }
         book_layout_free();
@@ -754,10 +767,11 @@ static int first_line_gap(const EpdRect rect, int px) {
 static void product_book_style_typography(void) {
     static const char html[]="<html><head><style>"
         "p{line-height:2.4;margin:30px 0;text-indent:4em}"
+        "p.a{text-indent:0}"
         "p.c{text-align:center;text-indent:0}"
         "p.r{text-align:right;text-indent:0}"
         "</style></head><body>"
-        "<p>　　远方的海潮在冬夜里缓慢拍打石堤，港湾里的灯火映在平静的水面上显得格外清晰。</p>"
+        "<p class='a'>　　远方的海潮在冬夜里缓慢拍打石堤，港湾里的灯火映在平静的水面上显得格外清晰。</p>"
         "<p>第二段用于检验段距与缩进微调。</p>"
         "<p class='c'>居中</p><p class='r'>落款</p>"
         "</body></html>";
@@ -778,19 +792,18 @@ static void product_book_style_typography(void) {
     book_layout_set_vertical(false);book_layout_set_reading_line(0);book_layout_set_native_heading(0,0);
     book_layout_enable_selection(true);book_layout_set_book_styles(true);
 
-    // 1. 开启书内样式时，行距、段距、首行缩进与缩进微调均对普通段落生效；居中与右对齐段落不被强加首行缩进。
-    // With book styles on, user line/paragraph spacing and indent+adjust override prose <p>, sparing centered/right blocks.
+    // 原书分别用全角空格和 CSS 缩进，阅读微调不覆盖两者。/ Preserve both printed and CSS indents despite reader adjustments.
     book_layout_set_spacing(110,0);
     book_layout_set_first_line_indent(1);
     book_layout_set_first_line_indent_adjust(8);
     assert(book_layout_build_doc(&doc,0,&content,rect,px) && book_layout_uses_native(0));
     const int tight_line=first_line_gap(rect,px);
     size_t count=0;const book_layout_glyph_t *g=book_layout_glyphs(0,&count);
-    assert(g && count>10 && g[0].start==6 && g[0].x==rect.x+em+8);
+    assert(g && count>10 && g[0].start==6 && g[0].x==rect.x+em*2);
     int p1_last_y=0, p2_y=0, c_x=0, c_w=0, r_x=0, r_end=0;
     for (size_t i=0;i<count;++i) {
         if (g[i].start<p2_off) p1_last_y=g[i].y;
-        else if (g[i].start==p2_off) { p2_y=g[i].y; assert(g[i].x==rect.x+em+8); }
+        else if (g[i].start==p2_off) { p2_y=g[i].y; assert(g[i].x==rect.x+ttf_em_px(px)*4); }
         else if (g[i].start>=c_off && g[i].start<r_off) {
             if (!c_x) c_x=g[i].x;
             c_w=g[i].x+g[i].width-c_x;
@@ -805,19 +818,18 @@ static void product_book_style_typography(void) {
     assert(centered_mid>=box_mid-2 && centered_mid<=box_mid+2);
     assert(r_end>=rect.x+rect.width-2 && r_end<=rect.x+rect.width+2);
 
-    // 2. 调大行距、段距，并改为 2 字缩进 + 0 微调，版面随之变化。
-    // Increasing line/paragraph spacing and changing indent+adjust updates the styled layout accordingly.
+    // 行距段距仍可调，原书缩进不变。/ Spacing still changes without moving the authored indent.
     book_layout_set_spacing(180,100);
     book_layout_set_first_line_indent(2);
     book_layout_set_first_line_indent_adjust(0);
     assert(book_layout_build_doc(&doc,0,&content,rect,px) && book_layout_uses_native(0));
     const int loose_line=first_line_gap(rect,px);
     g=book_layout_glyphs(0,&count);
-    assert(g && count>10 && g[0].x==rect.x+em*2);
+    assert(g && count>10 && g[0].start==6 && g[0].x==rect.x+em*2);
     int p1_last_y2=0, p2_y2=0, c_x2=0, c_w2=0;
     for (size_t i=0;i<count;++i) {
         if (g[i].start<p2_off) p1_last_y2=g[i].y;
-        else if (g[i].start==p2_off) { p2_y2=g[i].y; assert(g[i].x==rect.x+em*2); }
+        else if (g[i].start==p2_off) { p2_y2=g[i].y; assert(g[i].x==rect.x+ttf_em_px(px)*4); }
         else if (g[i].start>=c_off && g[i].start<r_off) {
             if (!c_x2) c_x2=g[i].x;
             c_w2=g[i].x+g[i].width-c_x2;
@@ -828,6 +840,23 @@ static void product_book_style_typography(void) {
     assert(loose_gap-loose_line > tight_gap-tight_line+15);
     assert(c_x2==c_x && c_w2==c_w);
 
+    // 竖排 CSS 缩进与全角空格使用相同的字身，而非字体栅格高度。
+    // Vertical CSS indents and fullwidth spaces use the same em, not the font raster height.
+    book_layout_set_vertical(true);
+    assert(book_layout_build_doc(&doc,0,&content,rect,px) && book_layout_uses_native(0));
+    first_line_gap(rect,px);
+    g=book_layout_glyphs(0,&count);
+    assert(g && count>10 && g[0].start==6 && g[0].y==rect.y+em*2);
+    size_t second=0;
+    while (second<count && g[second].start!=p2_off) ++second;
+    assert(second<count && g[second].y==rect.y+ttf_em_px(px)*4);
+    book_layout_set_vertical(false);
+    book_layout_set_book_styles(false);
+    book_layout_set_first_line_indent(1);book_layout_set_first_line_indent_adjust(8);
+    assert(book_layout_build_doc(&doc,0,&content,rect,px) && book_layout_uses_native(0));
+    first_line_gap(rect,px);
+    g=book_layout_glyphs(0,&count);
+    assert(g && count>10 && g[0].start==6 && g[0].x==rect.x+em+8);
     // 无缩进时不叠加旧微调；两个空格不占字格，首字仍按原位置往返。
     // Zero indent ignores prior fine tuning; the first visible glyph still round-trips past both blanks.
     book_layout_set_first_line_indent(0);book_layout_set_first_line_indent_adjust(8);
@@ -841,7 +870,7 @@ static void product_book_style_typography(void) {
     book_layout_set_book_styles(true);book_layout_set_spacing(150,50);
     book_layout_set_first_line_indent(2);book_layout_set_first_line_indent_adjust(0);
     book_layout_free();
-    puts("PASS: book styles allow user line/paragraph spacing and body indent overrides while keeping centered/right blocks intact");
+    puts("PASS: authored CSS and printed indentation survive reader spacing changes; uniform mode restores reader indentation");
 }
 
 static void product_markup(const char *dir) {
@@ -1288,7 +1317,7 @@ static void product_styled_legacy(const char *dir,const char *fixture) {
         save(dir,v?"legacy-styled-vertical":"legacy-styled-horizontal",frames[0]);
         const int from=v?rect.y:rect.x,to=from+(v?rect.height:rect.width);
         assert(abs(styled[1].from+styled[1].to-from-to)<=2 && abs(styled[2].to-to)<=2);
-        assert(styled[0].from==from && styled[3].from==from && styled[3].start==old.slice_blocks[3].start+3);
+        assert(styled[0].from==from && styled[3].from==from+2*ttf_em_px(px) && styled[3].start==old.slice_blocks[3].start);
         for (size_t page=0;page<book_layout_page_count();++page) {
             size_t offset=book_layout_page_start_offset(page);
             re_xpointer_t pos;
@@ -1300,14 +1329,14 @@ static void product_styled_legacy(const char *dir,const char *fixture) {
         assert(book_layout_build_doc(&doc,3,&old,rect,px) && book_layout_uses_native(0));
         measure_legacy_styled(&old,rect,px,v!=0,neutral);
         assert(neutral[0].from==from && neutral[1].from==from && neutral[2].from==from);
-        assert(styled[1].start==neutral[1].start && styled[2].start==neutral[2].start && styled[3].start==neutral[3].start);
+        assert(styled[1].start==neutral[1].start && styled[2].start==neutral[2].start && styled[3].start+3==neutral[3].start);
         const int em=ttf_em_px(px);
         assert(styled[1].cross-styled[0].cross-(neutral[1].cross-neutral[0].cross)==em);
         assert(styled[2].cross-styled[1].cross-(neutral[2].cross-neutral[1].cross)==em/2+em/4);
         book_layout_set_book_styles(true);book_layout_set_first_line_indent(1);
         assert(book_layout_build_doc(&doc,3,&old,rect,px) && book_layout_uses_native(0));
         measure_legacy_styled(&old,rect,px,v!=0,neutral);
-        assert(neutral[0].from>styled[0].from && neutral[3].from==neutral[0].from);
+        assert(neutral[0].from==styled[0].from && neutral[3].from==styled[3].from);
         assert(neutral[1].from==styled[1].from && neutral[2].from==styled[2].from);
         book_layout_set_first_line_indent(0);
         arena_denied=true;
@@ -1322,7 +1351,7 @@ static void product_styled_legacy(const char *dir,const char *fixture) {
     book_layout_set_first_line_indent(2);
     book_layout_free();html_text_free(&old);re_doc_close(&doc);
     assert(!psram);
-    puts("PASS: real EPUB legacy author alignment and summed margins use the native row/column layout; reader indent, exact old bytes and recovery after denial remain intact");
+    puts("PASS: real EPUB projected indents, alignment and margins use native rows/columns, preserving bytes and recovery after denial");
 }
 
 static bool pressure_projection_dimensions(void *ctx,int image,int *w,int *h) {
@@ -1619,6 +1648,18 @@ static void product_face(void){
     re_xpointer_t p;
     assert(book_layout_native_position(7,0,&p));
     memset(frames,0xff,sizeof(frames));book_layout_draw_page(frames[0],0,rect,36);
+    // 跨标签的同字体字串允许缩进换行，但保留空格或真实异字体字形仍须回退。
+    // A shared face may span collapsed indentation, never preserved spaces or a mismatched visible glyph.
+    const char *split[]={
+        "<p>Before <span style='font-family:ChapterFixture'>Wide</span>\n   <b style='font-family:ChapterFixture'>text</b> after.</p>",
+        "<p>Before <span style='font-family:ChapterFixture'>Wide</span><i style='white-space:pre'> </i><b style='font-family:ChapterFixture'>text</b> after.</p>",
+        "<p>Before <span style='font-family:ChapterFixture'>Wide </span>t<b style='font-family:ChapterFixture'>ext</b> after.</p>"};
+    for (unsigned i=0;i<3;++i) {
+        doc.state=(void *)split[i];
+        assert(book_layout_build_doc(&doc,0,&content,rect,36) && book_layout_uses_native(0));
+        assert(book_layout_native_position(7,0,&p)==(i==0));
+    }
+    doc.state=(void *)html;
     book_layout_set_native_face((unsigned)slot,0);
     assert(book_layout_build_doc(&doc,0,&content,rect,36) && book_layout_uses_native(0) &&
         book_layout_native_family((unsigned)slot) && !book_layout_native_position(7,0,&p));
@@ -6077,9 +6118,63 @@ static void oversized_spine_policy(const char *path,bool comic) {
     puts(comic?"PASS: oversized comic keeps old admission limit":"PASS: emergency spine admits and streams the oversized text entry");
 }
 
+// 每次直接打开末尾 CSS 规则命中的章节，强制整块申请失败，再次关书检查无残留。
+// Cold-open a chapter using a late CSS face, force contiguous allocation failure and check teardown on every pass.
+static void product_chunked_face(const char *fixture) {
+    extern size_t gallery_heap_limit, gallery_free;
+    const EpdRect rect={56,64,572,1060};
+    book_layout_set_book_styles(true);
+    // 整块、碎片原块、快速压缩和低水位 DEFLATE 应生成相同帧。
+    // Compare contiguous, fragmented raw, fast-packed and low-budget DEFLATE frames.
+    for(int pass=0;pass<4;++pass){
+        reader_session_t session={0};
+        assert(reader_session_open(&session,fixture)==ESP_OK);
+        book_epub_t *book=reader_session_document(&session)->state;
+        book_epub_set_fonts_enabled(book,true);
+        html_text_t text={0};
+        if(pass==2){
+            // 首次预算不足时不锁死槽位，同一会话恢复内存后必须能重新匹配。
+            // An initial budget miss must not prevent matching again in the same session.
+            gallery_free=4u*1024u*1024u;
+            assert(book_chapter_load_flow(0,&text)==ESP_OK && !book_epub_font_family(book,1));
+            html_text_free(&text);
+        }
+        gallery_free=(pass==2?7u:pass==3?5u:24u)*1024u*1024u;
+        if(pass)gallery_heap_limit=1024u*1024u;
+        assert(book_chapter_load_flow(0,&text)==ESP_OK);
+        gallery_heap_limit=SIZE_MAX;gallery_free=24u*1024u*1024u;
+        const char *name=book_epub_font_family(book,1);
+        assert(name && !strcmp(name,"LateFace") && ttf_font_slot_ready(1));
+        assert(reader_session_build_layout_at(&session,&text,0,rect,40) && book_layout_prepare_page(0));
+        uint8_t *frame=frames[pass!=0];
+        memset(frame,255,FRAME);book_layout_draw_page(frame,0,rect,40);
+        if(pass)assert(!memcmp(frames[0],frames[1],FRAME));
+        reader_session_release_layout(&session);html_text_free(&text);reader_session_close(&session);
+        assert(!ttf_font_slot_ready(1) && !psram);
+    }
+    // 字库子集不含这些符号；补形必须各有墨迹，且空、实心菱形不可退成相同的缺字框。
+    // The subset lacks these symbols. Require ink and distinguish hollow/solid diamonds from identical tofu.
+    const char *symbols[]={"◇","◆","─","━","═","✦","✧","Ⅰ","Ⅷ","Ⅸ"};
+    for(size_t i=0;i<sizeof(symbols)/sizeof(*symbols);++i){
+        uint8_t *frame=frames[i%2];memset(frame,255,FRAME);
+        int em=ttf_em_px(48);
+        assert(ttf_text_width_px(48,symbols[i])==em);
+        ttf_draw_text_px(frame,100,120,48,symbols[i],EPD_DRAW_ALIGN_LEFT,0,15);
+        size_t ink=0;
+        for(size_t k=0;k<FRAME;++k)ink+=frame[k]!=255;
+        assert(ink && (!i || memcmp(frames[0],frames[1],FRAME)));
+    }
+    ttf_font_chunks_t *incomplete=ttf_font_chunks_begin(8192,0);
+    uint8_t one[4096]={0,1,0,0};
+    assert(incomplete && ttf_font_chunks_push(incomplete,one,sizeof(one)));
+    assert(ttf_font_chunks_finish(incomplete,"incomplete")<0 && !ttf_font_slot_ready(1));
+    ttf_font_unload();
+}
+
 int main(int argc,char **argv){
     setvbuf(stdout,NULL,_IOLBF,0);
     assert((argc==2 || argc==3 || argc==4 || argc==61) && ttf_font_open_builtin()==ESP_OK);
+    if(argc==3 && !strcmp(argv[2],"chunked-face")){product_chunked_face(argv[1]);return 0;}
     if (argc==4) {
         const bool record=!strcmp(argv[2],"palm-record"),toc=!strcmp(argv[2],"palm-reject-toc");
         const bool admit=record || !strcmp(argv[2],"palm-identity");

@@ -196,13 +196,14 @@ def main():
         (work / 'host_heap.c').write_text('''#include <stdlib.h>
 #include <stdint.h>
 size_t gallery_heap_limit=SIZE_MAX;
+size_t gallery_free=24u*1024u*1024u;
 size_t gallery_heap_reject_malloc_size[2];
 size_t gallery_heap_reject_realloc_size;
 void *heap_caps_malloc(size_t n,int c){(void)c;return n!=gallery_heap_reject_malloc_size[0]&&n!=gallery_heap_reject_malloc_size[1]&&n<=gallery_heap_limit?malloc(n):NULL;}
 void *heap_caps_calloc(size_t n,size_t s,int c){(void)c;return !s||n<=gallery_heap_limit/s?calloc(n,s):NULL;}
 void *heap_caps_realloc(void *p,size_t n,int c){(void)c;return n!=gallery_heap_reject_realloc_size&&n<=gallery_heap_limit?realloc(p,n):NULL;}
 void heap_caps_free(void *p){free(p);}
-size_t heap_caps_get_free_size(int c){(void)c;return 24u*1024*1024;}
+size_t heap_caps_get_free_size(int c){(void)c;return gallery_free;}
 size_t heap_caps_get_largest_free_block(int c){return heap_caps_get_free_size(c);}
 ''')
         units = ['tools/reader_native_gallery_host.c', 'main/book/reader_native_draw.c',
@@ -217,7 +218,7 @@ size_t heap_caps_get_largest_free_block(int c){return heap_caps_get_free_size(c)
                  *[f'main/reader_engine/re_{name}.c' for name in ('arena', 'chapter', 'css', 'css_selector',
                     'css_values', 'doc', 'dom', 'footnote', 'html', 'html_entity', 'layout_h', 'layout_v',
                     'paint', 'position_map', 'nav_stack', 'xpointer', 'xpointer_wire', 'zip', 'font_obfuscation', 'woff1')], *[f'main/font/{name}.c' for name in
-                    ('ttf_font', 'ttf_font_source', 'ttf_block_cache', 'ttf_glyph_cache')]]
+                    ('ttf_font', 'ttf_font_chunks', 'ttf_font_source', 'ttf_block_cache', 'ttf_glyph_cache')]]
         gc = '-Wl,-dead_strip' if os.uname().sysname == 'Darwin' else '-Wl,--gc-sections'
         flags = ['cc', '-std=gnu11', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                  '-fno-omit-frame-pointer', '-DREADER_NATIVE_TEXT_HOST', '-ffunction-sections', '-fdata-sections', '-I' + str(work),
@@ -677,6 +678,18 @@ size_t heap_caps_get_largest_free_block(int c){return heap_caps_get_free_size(c)
                     book.writestr('flat.xhtml', text)
                 subprocess.run([str(exe), str(fixture), 'admitted-author' if authored else 'admitted-replay'], cwd=ROOT, check=True)
             return
+        # 独立字库加尾部填充跨过 4 MiB，不随仓库分发大测试字体。/ Pad a real face past 4 MiB without shipping a large fixture.
+        fixture = work / 'late-face.epub'
+        with zipfile.ZipFile(fixture, 'w', compression=zipfile.ZIP_DEFLATED) as book:
+            book.writestr('META-INF/container.xml', '<container><rootfiles><rootfile full-path="package.opf"/></rootfiles></container>')
+            book.writestr('package.opf', '<package><manifest><item id="body" href="body.xhtml" media-type="application/xhtml+xml"/>'
+                          '</manifest><spine><itemref idref="body"/></spine></package>')
+            book.writestr('body.xhtml', '<html><head><link rel="stylesheet" href="book.css"/></head><body>'
+                          '<p class="badge">A12 B34</p><p>◆　────　◇　────　◆</p></body></html>')
+            book.writestr('book.css', '@font-face{font-family:LateFace;src:url(face.ttf)}' +
+                          ''.join(f'.unused{i}{{text-align:left}}' for i in range(90)) + '.badge{font-family:LateFace}')
+            book.writestr('face.ttf', (ROOT / 'main/assets/clock-font/ChakraPetch-Bold.ttf').read_bytes() + bytes(4 * 1024 * 1024))
+        subprocess.run([str(exe), str(fixture), 'chunked-face'], cwd=ROOT, check=True)
         fixture = work / 'native-adapter.epub'
         with zipfile.ZipFile(fixture, 'w', compression=zipfile.ZIP_DEFLATED) as book:
             book.writestr('mimetype', 'application/epub+zip', compress_type=zipfile.ZIP_STORED)

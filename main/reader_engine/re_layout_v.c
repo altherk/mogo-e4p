@@ -178,7 +178,7 @@ static void body_text(vertical_t *l,uint32_t id,uint32_t link){
     int px=font(l,id),ws=vprop(l,id,RE_CSS_WHITE_SPACE);
     bool preserve=ws==RE_CSS_WS_PRE || ws==RE_CSS_WS_PRE_WRAP;
     const bool uniform=l->plain && l->geo->uniform_plain && !node(l,id)->parent;
-    const bool leading=l->first_column && !l->n && !l->plain && !l->projected;
+    const bool leading=l->first_column && !l->n && !l->plain && !l->projected && re_css_prefs(l->styles)->force_indent;
     for(uint32_t at=leading?re_indent_start(text,len,ws):0;at<len&&l->err==ESP_OK;){
         uint32_t cp;unsigned bytes=re_utf8_read_nonzero(text+at,len-at,&cp);
         if(!bytes){fail(l,ESP_ERR_INVALID_RESPONSE);return;}
@@ -278,12 +278,16 @@ static void walk(vertical_t *l,uint32_t id,uint32_t link,unsigned depth){
     if(block)flush(l);
     if(vprop(l,id,RE_CSS_BREAK_BEFORE)==RE_CSS_BREAK_ALWAYS && l->count)send(l,true);
     bool projected=(n->flags&RE_NODE_PROJECTED_PARAGRAPH)!=0;
-    const bool prose=block && re_css_reader_indent(l->styles,l->dom,id);
+    // 第一列可用原书缩进，但不吞原书段首空格；续片不重新缩进。
+    // Apply authored indents to the first column without stripping printed blanks or re-indenting continuations.
+    const re_css_prefs_t *prefs=re_css_prefs(l->styles);
+    const bool authored=display==RE_CSS_BLOCK && !l->plain && prefs->book_style && !prefs->force_indent;
+    const bool prose=authored || (block && re_css_reader_indent(l->styles,l->dom,id));
     int old_indent=l->indent,old_align=l->align;
     bool old_projected=l->projected;
     if(projected || prose){
         const int px=font(l,id),h=l->geo->height-l->geo->top-l->geo->bottom;
-        l->projected=projected;l->first_column=true;
+        l->projected=projected;l->first_column=!(n->flags&RE_NODE_CONTINUED);
         l->align=vprop(l,id,RE_CSS_TEXT_ALIGN);
         l->indent=max(0,min(h-4,re_css_pixels(vprop(l,id,RE_CSS_TEXT_INDENT),px,px,h,0)));
         if(projected)l->pending=max(0,re_css_pixels(vprop(l,id,RE_CSS_MARGIN_T),px,px,l->geo->width,0));

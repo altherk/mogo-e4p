@@ -222,11 +222,11 @@ static unsigned book_chapter_count(void){return 2;}
 static bool app_settings_reader_hide_images(void){return test_hide_images;}
 static uint8_t app_settings_reader_full_pages(void){return test_full_pages;}
 static int app_settings_reader_turn_effect(void){return test_effect;}
-enum {BOOK_KIND_TXT=0,BOOK_KIND_EPUB=1};
+typedef enum {BOOK_KIND_TXT,BOOK_KIND_EPUB,BOOK_KIND_MOBI} book_kind_t;
 static int test_kind=BOOK_KIND_EPUB;
 static int book_kind(void){return test_kind;}
 static unsigned saved_after_push,save_calls;
-static void save_progress(void){if(test_kind==BOOK_KIND_TXT)assert(joined_after_push==pushes);saved_after_push=pushes;++save_calls;}
+static void save_progress(void){if(test_kind!=BOOK_KIND_MOBI)assert(joined_after_push==pushes);saved_after_push=pushes;++save_calls;}
 static void reader_presets_reset_state(bool clear_cache){assert(!clear_cache);}
 static void track_ticket_stats_at(app_ctx_t *ctx,bool flush,unsigned chapter,int pct){(void)ctx;(void)flush;(void)chapter;(void)pct;}
 static void app_reading_journal_record(const char *path,const char *title,uint32_t size,unsigned chapter,uint32_t ms,uint32_t turns,int pct){
@@ -315,7 +315,7 @@ shelf += function("main/apps/app_book.c", "reader_font_picker_present") + "\n"
 for name in ("reader_controller_progress_turn", "reader_controller_progress_frame"):
     shelf += function(CONTROLLER.relative_to(root), name) + "\n"
 for name in ("reader_night_active", "reader_background_path", "reader_images_hidden", "app_book_reader_body_visible", "reader_checkpoint_visible", "reader_progress_note_turn", "reader_progress_note_frame",
-             "reader_status_prepare", "shelf_author_present", "present", "paint_reading", "reader_turn_chrome", "turn_page"):
+             "reader_status_prepare", "shelf_author_present", "reader_save_after_entry", "present", "paint_reading", "reader_turn_chrome", "turn_page"):
     shelf += function("main/apps/app_book.c", name) + "\n"
 shelf += function("main/apps/app_book.c", "normalize_hold_gray").replace("normalize_hold_gray(", "actual_normalize_hold_gray(") + "\n"
 shelf += r'''
@@ -444,13 +444,13 @@ int main(void){
  // 阅读翻页只有一次正文灰阶推屏；页脚、图片、水波纹与设置面板保持原路由；清残影改走整屏 GC16。
  // One grayscale body commit per text turn; footer, images, water and settings keep their routes, while cleanup uses whole-screen GC16.
  s_view=s_presented_view=READING;s_text="text";s_reader_panel=READER_PANEL_NONE;
- // 仅 TXT 首帧后写入一次；即使推屏报错也不能漏存。/ Save once after TXT entry, including failed output.
- for(int failed=0;failed<2;++failed){
-   test_kind=BOOK_KIND_TXT;s_reader_entry_full=true;test_push_error=failed;
+ // TXT/EPUB 首帧后仅写一次，即使推屏报错也不能漏存。/ Save once after TXT/EPUB entry, including failed output.
+ for(int epub=0;epub<2;++epub)for(int failed=0;failed<2;++failed){
+   test_kind=epub?BOOK_KIND_EPUB:BOOK_KIND_TXT;s_reader_entry_full=true;test_push_error=failed;
    unsigned before=pushes,writes=save_calls;
    assert(present(&ctx,APP_REDRAW_PAGE)&&saved_after_push==pushes&&pushes>before&&save_calls==writes+1);
    test_push_error=0;assert(present(&ctx,APP_REDRAW_PAGE)&&save_calls==writes+1);
-   test_kind=BOOK_KIND_EPUB;s_reader_entry_full=true;
+   test_kind=BOOK_KIND_MOBI;s_reader_entry_full=true;
    assert(present(&ctx,APP_REDRAW_PAGE)&&save_calls==writes+1);
  }
  s_area=reader_area();s_mode=MODE_GL16;s_reader_turn_pending=s_reader_footer_pending=true;

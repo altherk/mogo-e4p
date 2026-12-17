@@ -62,6 +62,7 @@ void *heap_caps_calloc(size_t n, size_t s, int caps) {
 }
 void *heap_caps_realloc(void *p, size_t n, int caps) {
     if (!p) return heap_caps_malloc(n, caps);
+    if (reject_boxes) { ++box_attempts; return NULL; }
     alloc_hdr_t *a = (alloc_hdr_t *)p - 1;
     size_t old = a->bytes;
     alloc_hdr_t *next = realloc(a, sizeof(*next) + n);
@@ -419,12 +420,54 @@ int main(int argc, char **argv) {
     assert(above2 == above1 && below2 == below1);
     check_all_memory_accounted();
 
+    // 模拟嵌字挤占后的正文槽。已有块改作字框，已清理的槽只重建字框，不再另建文件块。
+    // Under embedded-face pressure, trade the live block store for bounds or rebuild just bounds after a trim.
+    const size_t block_bytes = TTF_IO_SLOTS * TTF_IO_BLOCK, box_bytes = 80u * 1024u;
+    s_largest_psram = 896u * 1024u;
+    for (int trimmed = 0; trimmed < 2; ++trimmed) {
+        assert(ttf_font_open_stream(large_ttf) == ESP_OK);
+        if (trimmed) ttf_font_cache_clear_all();
+        const size_t live = s_live, calls = s_read_calls, bytes = s_read_bytes;
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int i = 0; i < N; ++i) {
+                if (i % BATCH == 0) assert(ttf_warm_bounds_px(78, codepoints+i, BATCH));
+                ttf_measure_line_px(78, chars[i], &above2, &below2);
+                assert(above2 == top[i] && below2 == bottom[i] && ttf_text_width_px(78, chars[i]) == advance[i]);
+            }
+            assert(s_read_calls == calls + N && s_read_bytes == bytes + N * 10);
+            assert(s_live == live + box_bytes - (trimmed ? 0 : block_bytes));
+            check_all_memory_accounted();
+        }
+        assert(ttf_font_cache_clear_all() == box_bytes + (trimmed ? 0 : TTF_IO_RUN_MAX * TTF_IO_BLOCK));
+        assert(!ttf_font_cache_clear_all());
+    }
+    // 缩容失败保留原块，清理后可重试。可变字体即使当前为默认字重也不能交出文件块。
+    // A failed shrink keeps the block store and retries only after trim. Variable faces retain blocks at any weight.
+    assert(ttf_font_open_stream(large_ttf) == ESP_OK);
+    const size_t intact = s_live;
+    reject_boxes = true;
+    assert(!ttf_warm_bounds_px(78, codepoints, BATCH));
+    reject_boxes = false;
+    assert(!ttf_warm_bounds_px(78, codepoints, BATCH) && box_attempts == 2);
+    ttf_measure_line_px(78, chars[0], &above2, &below2);
+    assert(above2 == top[0] && below2 == bottom[0] && s_live == intact);
+    check_all_memory_accounted();
+    ttf_font_cache_clear_all();
+    fail_header = true;
+    assert(!ttf_warm_bounds_px(78, codepoints+BATCH, BATCH) && ttf_font_needs_reload());
+    fail_header = false;
+    assert(ttf_font_retry_source() && ttf_warm_bounds_px(78, codepoints+BATCH, BATCH));
+    check_all_memory_accounted();
+    assert(ttf_font_open_stream(variable) == ESP_OK);
+    assert(!ttf_warm_bounds_px(78, codepoints, BATCH));
+
     // 两页分散字形再回翻：对照内存紧张与正常路径的实际读量和逐像素结果。
     // Turn over two scattered glyph sets and back; compare file I/O and pixels under both budgets.
     enum { PAGE = 128 };
     static uint8_t expected[PAGE * 2][96 * 96];
-    for (int ample = 0; ample <= 1; ++ample) {
-        s_largest_psram = ample ? 8u * 1024u * 1024u : 0;
+    const size_t budgets[] = {block_bytes - 1, block_bytes, 8u * 1024u * 1024u};
+    for (size_t mode = 0; mode < sizeof(budgets) / sizeof(budgets[0]); ++mode) {
+        s_largest_psram = budgets[mode];
         assert(ttf_font_open_stream(large_ttf) == ESP_OK);
         ttf_measure_line_px(78, chars[0], &above1, &below1);
         for (int turn = 0; turn < 3; ++turn) {
@@ -435,17 +478,17 @@ int main(int argc, char **argv) {
                 memset(s_fb, 255, 96 * 684);
                 ttf_draw_text_px(s_fb, 5, 79, 78, chars[i], EPD_DRAW_ALIGN_LEFT, 0, 15);
                 for (int y = 0; y < 96; ++y) {
-                    if (!ample && turn < 2) memcpy(expected[i] + y * 96, s_fb + y * 684, 96);
+                    if (!mode && turn < 2) memcpy(expected[i] + y * 96, s_fb + y * 684, 96);
                     else assert(!memcmp(expected[i] + y * 96, s_fb + y * 684, 96));
                 }
             }
             ttf_bench_stats_t stats;
             ttf_bench_end(&stats);
-            printf("stream draw ample=%d page=%d reads=%zu bytes=%zu hits=%u misses=%u\n",
-                   ample, turn, s_read_calls - calls, s_read_bytes - bytes, stats.hits, stats.misses);
-            if (ample && turn < 2) assert(s_read_bytes - bytes < PAGE * 1024);
-            if (ample && turn == 2) assert(stats.hits == PAGE && stats.misses == 0 && s_read_calls == calls);
-            if (!ample && turn == 2) assert(stats.misses > 0 && s_read_calls > calls);
+            printf("stream draw budget=%zu page=%d reads=%zu bytes=%zu hits=%u misses=%u\n",
+                   budgets[mode], turn, s_read_calls - calls, s_read_bytes - bytes, stats.hits, stats.misses);
+            if (mode && turn < 2) assert(s_read_bytes - bytes < PAGE * 1024);
+            if (mode == 2 && turn == 2) assert(stats.hits == PAGE && stats.misses == 0 && s_read_calls == calls);
+            if (mode != 2 && turn == 2) assert(stats.misses > 0 && s_read_calls > calls);
             check_all_memory_accounted();
         }
     }

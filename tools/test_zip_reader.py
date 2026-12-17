@@ -93,6 +93,16 @@ def main():
                 run("prefix", archive(data, method), expected=data)
         run("read", archive(payload, stream=True), expected=payload)
         run("read", archive(payload, comment=b"x" * 65535), expected=payload)
+        # 非对齐首块、交错的输入/输出边界和末尾短块；两份 CRC 同时损坏仍须拒绝。
+        # Exercise unaligned input, interleaved read/output boundaries and a short tail. Reject matching bad CRCs.
+        noisy = random.Random(42).randbytes(512 * 1024 + 73)
+        large = noisy + b"a" * (512 * 1024) + noisy[:12345]
+        packed = bytearray(archive(large))
+        run("read", packed, expected=large)
+        run("prefix", packed, expected=large[:257])
+        packed[14] ^= 1
+        packed[packed.rindex(b"PK\x01\x02") + 16] ^= 1
+        run("reject-extract", packed)
         run("read", archive(b"x" * (8 * 1024 * 1024)), expected=b"x" * (8 * 1024 * 1024))
         run("reject-extract", archive(b"x" * (8 * 1024 * 1024 + 1)))
         run("prefix", archive(b"x" * (8 * 1024 * 1024 + 1)), expected=b"x" * 257)

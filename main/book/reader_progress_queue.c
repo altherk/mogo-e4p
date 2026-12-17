@@ -155,8 +155,8 @@ bool reader_progress_write(const char *path, const book_progress_t *position, bo
         pending->value.byte_off != p.byte_off || pending->value.px != p.px || pending->value.pct != p.pct ||
         pending->value.has_position != p.has_position ||
         (p.has_position && memcmp(&pending->value.position,&p.position,sizeof(p.position)))) {
-        // 只有全新队列项的首次暂存（TXT 首帧）可核对持久化副本；换页、跳章和失败重试照常写。
-        // Only a fresh entry staged before its first save (TXT opening) may match disk. Changes and retries write normally.
+        // 只有全新队列项的首次暂存（TXT/EPUB 首帧）可核对持久化副本；换页、跳章和失败重试照常写。
+        // Only a fresh entry staged before its first save (TXT/EPUB opening) may match disk. Changes and retries write normally.
         pending->check_reopen = stage && !pending->dirty && !pending->progress_saved && !strcmp(path, s_latest_path);
         pending->value = p;
         pending->progress_saved = false;

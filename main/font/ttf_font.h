@@ -55,6 +55,12 @@ void ttf_font_slots_init(void);
 /// Load a TTF image into a free slot; returns the slot, or -1 when full or invalid.
 /// The engine takes ownership of data and frees it on failure or on slot close.
 int ttf_font_open_mem(uint8_t* data, size_t len, const char* label);
+/// 顺序写入有限大小的普通 TTF；finish 无论成功与否均接管所有分块，校验失败时传空标签取消。
+/// Feed a bounded plain TTF in order. Finish consumes all blocks even on failure; a null label cancels publication.
+typedef struct ttf_font_chunks ttf_font_chunks_t;
+ttf_font_chunks_t *ttf_font_chunks_begin(size_t bytes, size_t reserve);
+bool ttf_font_chunks_push(ttf_font_chunks_t *chunks, const uint8_t *data, size_t bytes);
+int ttf_font_chunks_finish(ttf_font_chunks_t *chunks, const char *label);
 /// 选定后续 ttf_* 调用作用在哪个槽；越界忽略。返回原槽号。
 /// Pick the slot later ttf_* calls act on; out-of-range is ignored. Returns the previous slot.
 int ttf_font_select(int slot);

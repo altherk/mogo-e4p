@@ -119,14 +119,20 @@ extern atomic_uint test_inflates;
 #endif
 typedef union {max_align_t align;size_t bytes;} allocation_t;
 static size_t live,peak,largest_free_block;
-static unsigned opens,active_fd,max_fd,painted,ui_scale=100;
-size_t heap_caps_get_largest_free_block(int caps){(void)caps;return largest_free_block;}
+static unsigned opens,active_fd,max_fd,painted,ui_scale=100,map_checks;
+size_t heap_caps_get_largest_free_block(int caps){(void)caps;++map_checks;return largest_free_block;}
 unsigned app_settings_system_font_size(void){return ui_scale;}
 uint8_t app_settings_system_contrast(void){return 100;}
 void *heap_caps_malloc(size_t n,int caps){(void)caps;allocation_t *p=malloc(sizeof(*p)+n);assert(p);p->bytes=n;live+=n;if(live>peak)peak=live;return p+1;}
 void *heap_caps_calloc(size_t n,size_t s,int caps){void *p=heap_caps_malloc(n*s,caps);memset(p,0,n*s);return p;}
 void heap_caps_free(void *p){if(!p)return;allocation_t *a=(allocation_t *)p-1;live-=a->bytes;free(a);}
 size_t heap_caps_get_allocated_size(void *p){assert(p);return ((allocation_t*)p-1)->bytes;}
+void *heap_caps_realloc(void *p,size_t n,int caps){
+ if(!p)return heap_caps_malloc(n,caps);
+ allocation_t *a=(allocation_t *)p-1;size_t old=a->bytes;
+ allocation_t *next=realloc(a,sizeof(*a)+n);if(!next)return NULL;
+ next->bytes=n;live=live-old+n;if(live>peak)peak=live;return next+1;
+}
 static const void *inventory_seen[4096];
 static unsigned inventory_count;
 static void inventory_count_allocation(void *context,const void *p){
@@ -509,10 +515,16 @@ int main(int argc,char **argv){
  for(unsigned round=0;round<20;++round){
   assert(ttf_font_open_builtin()==ESP_OK&&ttf_font_is_builtin()&&ttf_font_selected()==0);
   int slots[TTF_FONT_SLOTS-1];
+  unsigned checks=map_checks;
   for(unsigned i=0;i<TTF_FONT_SLOTS-1;++i){
    size_t bytes;uint8_t *data=owned_font_copy(argv[1],&bytes);slots[i]=ttf_font_open_mem(data,bytes,"embedded");
    assert(slots[i]==(int)i+1&&ttf_font_slot_ready(slots[i])&&ttf_font_selected()==0&&ttf_font_slot_has_text(slots[i],text));
   }
+  // 已驻留的字库无需申请整表副本和读卡块。/ Resident faces need neither table copies nor card blocks.
+  assert(map_checks==checks);
+#if CONFIG_READER_PERF && CONFIG_READER_MEMORY
+  reader_memory_stats_t resident={0};ttf_font_memory_stats(&resident);assert(!resident.font_blocks);
+#endif
   size_t before=live,bytes;uint8_t *overflow=owned_font_copy(argv[1],&bytes);
   assert(ttf_font_open_mem(overflow,bytes,"overflow")==-1&&live==before);
   ttf_font_select(slots[1]);ttf_font_unload();

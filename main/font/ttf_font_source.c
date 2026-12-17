@@ -21,6 +21,7 @@ bool ttf_font_source_read(ttf_font_source_t *source, uint32_t offset, void *dst,
 #if MOGO_PACKED_BUILTIN_TTF
     if (source->f_packed_builtin) return builtin_font_read(BUILTIN_FONT_READER,offset,dst,n);
 #endif
+    if (source->f_chunks) return source->f_chunks->read_range(source->f_chunks, offset, dst, n);
     if (source->f_mem != NULL) {
         if ((uint64_t)offset + n > source->f_mem_len) return false;
         memcpy(dst, source->f_mem + offset, n);
@@ -127,7 +128,15 @@ bool ttf_font_source_map_table(
     return true;
 }
 
+void ttf_chunk_image_free(ttf_chunk_image_t *image) {
+    if (!image) return;
+    for (size_t i=0; i<image->count; ++i) heap_caps_free(image->blocks[i]);
+    heap_caps_free(image);
+}
+
 void ttf_font_source_abandon(ttf_font_source_t *source) {
+    ttf_chunk_image_free(source->f_chunks);
+    source->f_chunks = NULL;
     if (source->f_fd >= 0) {
         close(source->f_fd);
         source->f_fd = -1;

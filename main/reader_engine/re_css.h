@@ -23,7 +23,9 @@ re_css_unit_t re_css_unit(re_css_len_t value);
 int re_css_pixels(re_css_len_t value, int em_px, int rem_px, int basis_px, int auto_px);
 
 typedef enum { RE_CSS_INLINE, RE_CSS_BLOCK, RE_CSS_NONE, RE_CSS_LIST_ITEM, RE_CSS_TABLE,
-               RE_CSS_TABLE_ROW, RE_CSS_TABLE_CELL, RE_CSS_TABLE_GROUP, RE_CSS_INLINE_BLOCK } re_css_display_t;
+               RE_CSS_TABLE_ROW, RE_CSS_TABLE_CELL, RE_CSS_TABLE_GROUP, RE_CSS_INLINE_BLOCK, RE_CSS_FLEX } re_css_display_t;
+enum { RE_FLEX_START, RE_FLEX_BETWEEN, RE_FLEX_AROUND, RE_FLEX_CENTER, RE_FLEX_END };
+enum { RE_FLEX_STRETCH, RE_FLEX_MIDDLE, RE_FLEX_TOP, RE_FLEX_BOTTOM };
 typedef enum { RE_CSS_START, RE_CSS_END, RE_CSS_CENTER, RE_CSS_JUSTIFY } re_css_align_t;
 typedef enum { RE_CSS_BASELINE, RE_CSS_MIDDLE, RE_CSS_TEXT_BOTTOM, RE_CSS_SUPER, RE_CSS_SUB, RE_CSS_TOP } re_css_valign_t;
 typedef enum { RE_CSS_WS_NORMAL, RE_CSS_WS_PRE, RE_CSS_WS_PRE_WRAP, RE_CSS_WS_NOWRAP, RE_CSS_WS_PRE_LINE } re_css_ws_t;
@@ -31,7 +33,7 @@ typedef enum { RE_CSS_BORDER_NONE, RE_CSS_SOLID, RE_CSS_DASHED, RE_CSS_DOTTED } 
 typedef enum { RE_CSS_LIST_NONE, RE_CSS_DISC, RE_CSS_DECIMAL, RE_CSS_CIRCLE, RE_CSS_SQUARE,
                RE_CSS_LOWER_ALPHA, RE_CSS_UPPER_ALPHA, RE_CSS_LOWER_ROMAN, RE_CSS_UPPER_ROMAN } re_css_marker_t;
 typedef enum { RE_CSS_BREAK_AUTO, RE_CSS_BREAK_ALWAYS, RE_CSS_BREAK_AVOID } re_css_break_t;
-typedef enum { RE_CSS_NO_FLOAT, RE_CSS_FLOAT_LEFT } re_css_float_t;
+typedef enum { RE_CSS_NO_FLOAT, RE_CSS_FLOAT_LEFT, RE_CSS_FLOAT_RIGHT } re_css_float_t;
 enum { RE_CSS_GRAY_TRANSPARENT = 16, RE_CSS_GRAY_CURRENT = 17 };
 enum { RE_CSS_UNDERLINE = 1, RE_CSS_STRIKE = 2 };
 
@@ -46,6 +48,7 @@ typedef enum {
     RE_CSS_BORDER_STYLE_T, RE_CSS_BORDER_STYLE_R, RE_CSS_BORDER_STYLE_B, RE_CSS_BORDER_STYLE_L,
     RE_CSS_BORDER_COLOR_T, RE_CSS_BORDER_COLOR_R, RE_CSS_BORDER_COLOR_B, RE_CSS_BORDER_COLOR_L,
     RE_CSS_BACKGROUND, RE_CSS_BREAK_BEFORE, RE_CSS_BREAK_AFTER, RE_CSS_BREAK_INSIDE, RE_CSS_FLOAT, RE_CSS_CLEAR,
+    RE_CSS_GAP, RE_CSS_JUSTIFY_CONTENT, RE_CSS_ALIGN_ITEMS, RE_CSS_FLEX_GROW, RE_CSS_FLEX_DIRECTION, RE_CSS_FLEX_WRAP,
     RE_CSS_PROP_COUNT
 } re_css_property_t;
 
@@ -66,6 +69,7 @@ typedef struct {
     uint16_t line_percent; ///< 用户行高倍率；0 保留默认/原书行高 / User line-height percentage; zero preserves normal/author values
     re_css_len_t paragraph_space, paragraph_indent; ///< 显式段距与首行缩进 / Explicit paragraph spacing and first-line indent
     uint16_t body_em, body_ascent; ///< 横排正文实际字身与基线；0 不启用 / Horizontal body em and baseline; zero em opts out
+    uint16_t vertical_indent_em; ///< 竖排仅按实际字身换算缩进，0 沿用默认度量 / Vertical em for indents only; zero uses default metrics
     uint16_t plain_line_px; ///< 纯文本固定行高；0 保留普通度量 / Fixed plain-text line pitch; zero uses normal metrics
     uint16_t margin_left, margin_right, margin_top, margin_bottom; ///< 版心边距（像素）/ Page content margins in pixels
     uint8_t heading_theme; ///< 0 跟随原书；1–5 为装饰题头 / 0 follows book, 1–5 request decorated headings
@@ -98,6 +102,8 @@ const re_style_t *re_css_style(const re_css_styles_t *styles, uint32_t node);
 /// 仅普通正文的起始段使用阅读器缩进替代段首空白；零缩进也有效。
 /// Only fresh prose paragraphs replace leading blanks with reader indentation, including zero.
 bool re_css_reader_indent(const re_css_styles_t *styles, const re_dom_t *dom, uint32_t node);
+/// 判断文本节点是否沿用普通正文段落的墨色，不改变计算样式。/ Identify text sharing plain prose ink without changing computed styles.
+bool re_css_prose_text(const re_css_styles_t *styles, const re_dom_t *dom, uint32_t node);
 uint32_t re_css_unique_styles(const re_css_styles_t *styles);
 const re_css_prefs_t *re_css_prefs(const re_css_styles_t *styles);
 /// 用户装饰应用到的唯一语义标题，找不到则为 0。/ The sole semantic heading selected for decoration, or zero.

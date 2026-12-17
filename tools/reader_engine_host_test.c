@@ -654,6 +654,29 @@ static void reader_margins(void) {
     }
     reset(&computed);reset(&rules);reset(&a);assert(!blocks);
 }
+static void prose_ink(void) {
+    // 同灰阶不代表同用途；普通段落与注释可能共用计算样式。
+    // Equal tones need not mean equal roles: prose and notes can share an interned style.
+    static const char html[]=
+        "<body style='color:#34434a'><section><div><p id=body>Text<span id=wrap>more</span>"
+        "<small id=small>small</small><span id=accent style='color:#555'>accent</span>"
+        "<a id=link href='#note'>ref</a></p></div><p id=note epub:type='footnote'>Note</p>"
+        "<div role='doc-endnote'><p id=end>End</p></div><p id=caption class='a caption'>Caption</p>"
+        "<figure><figcaption id=fig>Fig</figcaption></figure><h2 id=head>Title</h2>"
+        "<div style='border:1px solid'><p id=panel>Panel</p></div><p id=center style='text-align:center'>Mid</p>"
+        "<p id=tiny style='font-size:80%'>Tiny</p><div id=plain>Text</div></section></body>";
+    re_arena_t a,computed;init(&a);init(&computed);
+    re_dom_t *dom;assert(parse(&a,html,sizeof(html)-1,RE_FRAGMENT_HTML_UTF8,19,&dom)==ESP_OK);
+    re_css_styles_t *s=NULL;
+    assert(re_css_compute(&computed,NULL,dom,NULL,&s)==ESP_OK);
+    assert(re_css_style(s,anchor(dom,"body"))==re_css_style(s,anchor(dom,"note")));
+    const char *ids[]={"body","wrap","plain","small","accent","link","note","end","caption","fig","head","panel","center","tiny"};
+    for(size_t i=0;i<sizeof(ids)/sizeof(*ids);++i){
+        uint32_t leaf=node(dom,anchor(dom,ids[i]))->first_child;
+        assert(node(dom,leaf)->tag==RE_TAG_TEXT && re_css_prose_text(s,dom,leaf)==(i<3));
+    }
+    reset(&computed);reset(&a);assert(!blocks);
+}
 static void typographic_em_lengths(void) {
     // 正文字号是栅格高度，开启字身基准时 em/rem 缩进与盒尺寸按 body_em 等比换算，不改变字号本身。
     // With body_em active, em/rem indents and box lengths scale by body_em/font_px while font-size stays in raster px.
@@ -700,6 +723,12 @@ static void typographic_em_lengths(void) {
     prefs.body_em = 0; prefs.body_ascent = 0;
     assert(re_css_compute(&computed, css, dom, &prefs, &s) == ESP_OK);
     assert(re_css_pixels(prop(s, dom, "remp", RE_CSS_TEXT_INDENT), 50, 50, 0, 0) == 100);
+    // 竖排只缩放缩进，不连带压缩盒边距。/ Vertical indent scaling leaves box margins alone.
+    reset(&computed);
+    prefs.vertical_indent_em = 28;
+    assert(re_css_compute(&computed, css, dom, &prefs, &s) == ESP_OK);
+    assert(re_css_pixels(prop(s, dom, "remp", RE_CSS_TEXT_INDENT), 50, 50, 0, 0) == 70);
+    assert(re_css_pixels(prop(s, dom, "body", RE_CSS_MARGIN_T), 50, 50, 0, 0) == 50);
     reset(&computed); reset(&rules); reset(&a);
     assert(!blocks);
     puts("PASS: typographic body_em baseline for CSS em/rem indent and box lengths");
@@ -1183,20 +1212,43 @@ static void prose_indent(void) {
             }
         }
     }
+    // 书内样式下区分未声明、继承、显式清零和印刷空格，换行不重复缩进。
+    // Distinguish missing, inherited and zero indents from printed spaces; a line break never repeats the indent.
+    static const char authored[]="<body><p id=none>甲</p><div style='text-indent:2em'>"
+        "<p id=css>乙<br><span id=next>丙</span></p><p id=zero style='text-indent:0'>　　丁</p></div></body>";
+    reset(&b);reset(&a);
+    assert(parse(&a,authored,sizeof(authored)-1,RE_FRAGMENT_HTML_UTF8,1,&d)==ESP_OK);
+    re_css_prefs_t book={.font_px=16,.book_style=true,.reader_margins=true,.paragraph_indent=RE_CSS_LENGTH(48,RE_CSS_PX)};
+    assert(re_css_compute(&b,NULL,d,&book,&s)==ESP_OK);
+    for(int vertical=0;vertical<2;++vertical){
+        memset(seen,0,sizeof(*seen));
+        assert((vertical?re_layout_v(d,s,0,&g,NULL,page_capture,seen):
+                re_layout_h(d,s,0,NULL,&g,NULL,page_capture,seen))==ESP_OK && seen->pages==1);
+        const char *ids[]={"none","css","next","zero"};
+        for(unsigned i=0;i<sizeof(ids)/sizeof(*ids);++i){
+            uint32_t leaf=node(d,anchor(d,ids[i]))->first_child;
+            const re_paint_cmd_t *c=find_cmd(seen,RE_PAINT_TEXT_RUN,leaf,NULL);
+            assert(c && !c->offset && (vertical?c->box.y-g.top:c->box.x-g.left)==(i==1?32:0));
+        }
+    }
     // 切片开头的续段不是新段，既不删空格也不重新缩进。
     // A continued paragraph at a slice boundary retains its spaces and never re-indents.
     reset(&b);reset(&a);d=re_dom_create(&a);
     uint32_t p,leaf;
     assert(d && re_dom_add_element(d,0,RE_TAG_P,NULL,0,RE_NODE_CONTINUED,0,&p)==ESP_OK);
+    assert(re_dom_set_attr(d,p,"style",5,"text-indent:2em",15)==ESP_OK);
     assert(re_dom_add_text(d,p,"　续",6,0,&leaf)==ESP_OK && re_dom_seal(d)==ESP_OK);
     re_css_prefs_t prefs={.font_px=16,.force_indent=true,.paragraph_indent=RE_CSS_LENGTH(32,RE_CSS_PX)};
-    assert(re_css_compute(&b,NULL,d,&prefs,&s)==ESP_OK);
-    for(int vertical=0;vertical<2;++vertical){
-        memset(seen,0,sizeof(*seen));
-        assert((vertical?re_layout_v(d,s,0,&g,NULL,page_capture,seen):
-                re_layout_h(d,s,0,NULL,&g,NULL,page_capture,seen))==ESP_OK);
-        const re_paint_cmd_t *c=find_cmd(seen,RE_PAINT_TEXT_RUN,leaf,NULL);
-        assert(c && !c->offset && c->length==6 && (vertical?c->box.y==g.top:c->box.x==g.left));
+    for(int styled=0;styled<2;++styled){
+        reset(&b);
+        assert(re_css_compute(&b,NULL,d,styled?&book:&prefs,&s)==ESP_OK);
+        for(int vertical=0;vertical<2;++vertical){
+            memset(seen,0,sizeof(*seen));
+            assert((vertical?re_layout_v(d,s,0,&g,NULL,page_capture,seen):
+                    re_layout_h(d,s,0,NULL,&g,NULL,page_capture,seen))==ESP_OK);
+            const re_paint_cmd_t *c=find_cmd(seen,RE_PAINT_TEXT_RUN,leaf,NULL);
+            assert(c && !c->offset && c->length==6 && (vertical?c->box.y==g.top:c->box.x==g.left));
+        }
     }
     free(seen);reset(&b);reset(&a);assert(!blocks);
     puts("PASS: horizontal/vertical prose indentation replaces authored blanks without moving source coordinates");
@@ -1485,6 +1537,146 @@ static void horizontal_boxes(void) {
     puts("PASS: horizontal boxes, cover-before-title, ruby, inline image/baseline/hit, float, borders/background, margin collapse and note popup layout");
 }
 
+static void flex_rows(void){
+    static const char html[]="<body><div style='display:flex;justify-content:space-between;align-items:center;gap:.5em'>"
+        "<span id=a>A</span> <strong id=b style='font-size:32px'>B</strong></div>"
+        "<div style='display:flex;gap:.5em'><span id=c style='flex:1;background:#aaa'>C</span>"
+        "<span id=d style='flex:1;background:#aaa'>D</span><span style='flex:1'>E</span>"
+        "<span style='flex:1'>F</span><span id=g style='flex:1;background:#aaa'>G</span></div>"
+        "<div style='display:flex;padding:4px 0;border-top:1px solid'>"
+        "<div style='width:50%'><p id=h style='margin:0 0 4px'>H</p><p id=i style='margin:0'>I</p></div>"
+        "<div style='width:50%;border-left:1px solid;padding-left:6px'><p id=j style='margin:0'>J</p></div></div>"
+        "<div style='display:flex;flex-direction:column'><span id=k>K</span><span id=l>L</span></div>"
+        "<div style='display:flex;gap:100%'><span id=m>M</span><span id=n>N</span></div>"
+        "<div style='display:flex;justify-content:space-around'><span id=o>O</span><span id=p>P</span></div></body>";
+    re_arena_t a,b;init(&a);init(&b);re_dom_t *dom;
+    assert(parse(&a,html,sizeof(html)-1,RE_FRAGMENT_HTML_UTF8,5,&dom)==ESP_OK);
+    re_css_styles_t *styles=NULL;re_css_prefs_t prefs={.book_style=true,.font_px=16};
+    assert(re_css_compute(&b,NULL,dom,&prefs,&styles)==ESP_OK);
+    geometry_test_t *seen=calloc(1,sizeof(*seen));assert(seen);
+    re_layout_geometry_t g={.width=312,.height=110,.left=10,.right=10,.top=5,.bottom=5};
+    assert(re_layout_h(dom,styles,0,NULL,&g,NULL,page_capture,seen)==ESP_OK);
+    const char *ids[]={"a","b","c","d","g","h","i","j","k","l","m","n","o","p"};
+    re_rect_t r[14];unsigned pg[14];
+    for(unsigned i=0;i<14;++i){
+        unsigned at;uint32_t id=anchor(dom,ids[i]);bool fill=i>=2 && i<=4;
+        const re_paint_cmd_t *cmd=find_cmd(seen,fill?RE_PAINT_RECT_FILL:RE_PAINT_TEXT_RUN,fill?id:node(dom,id)->first_child,&at);
+        assert(cmd);r[i]=cmd->box;pg[i]=seen->page[at];
+    }
+    assert(r[0].x==10 && r[1].x+r[1].w==302 && r[0].y>r[1].y);
+    assert(r[2].w==52 && r[3].w==52 && r[3].x-r[2].x==60 && r[4].x+r[4].w==302);
+    assert(pg[5]>pg[4] && pg[5]==pg[6] && pg[6]==pg[7] && r[5].y==r[7].y && r[6].y>r[5].y && r[7].x==163);
+    for(unsigned i=8;i<=10;i+=2)assert(r[i].x==r[i+1].x && (pg[i]<pg[i+1] || r[i].y<r[i+1].y));
+    assert(r[12].x==79 && r[13].x==225 && r[12].y==r[13].y);
+    free(seen);reset(&a);reset(&b);assert(!blocks);
+    puts("PASS: flex row distribution, equal labels, atomic two-column paragraphs and source-order fallback");
+}
+
+static void narrow_dividers(void){
+    static const char html[]="<div style='display:table;margin:0 auto;width:30%'>"
+        "<span style='display:table-cell;width:40%;vertical-align:middle'><span id=l style='display:block;height:0;border-top:1px solid'></span></span>"
+        "<span id=g style='display:table-cell;width:20%;text-align:center'>◇</span>"
+        "<span style='display:table-cell;width:40%;vertical-align:middle'><span id=r style='display:block;height:0;border-top:1px solid'></span></span></div>"
+        "<div id=bar style='text-align:center'> ◆　────　◇　────　◆ </div>"
+        "<div id=prose style='text-align:center'>◆　────　文　────　◆</div>";
+    re_arena_t a,b;init(&a);init(&b);re_dom_t *d;
+    assert(parse(&a,html,sizeof(html)-1,RE_FRAGMENT_HTML_UTF8,5,&d)==ESP_OK);
+    re_css_styles_t *styles=NULL;
+    re_css_prefs_t prefs={.book_style=true,.font_px=18};
+    assert(re_css_compute(&b,NULL,d,&prefs,&styles)==ESP_OK);
+    re_layout_metrics_t m={.glyph=fixed_justify_glyph};
+    geometry_test_t *test=calloc(1,sizeof(*test));assert(test);
+    for(int width=114;width<=162;width+=24){
+        re_layout_geometry_t g={.width=width,.height=480};
+        memset(test,0,sizeof(*test));
+        assert(re_layout_h(d,styles,0,NULL,&g,&m,page_capture,test)==ESP_OK && test->pages==1);
+        const re_paint_cmd_t *left=find_cmd(test,RE_PAINT_LINE_RULE,anchor(d,"l"),NULL);
+        const re_paint_cmd_t *gem=find_cmd(test,RE_PAINT_TEXT_RUN,node(d,anchor(d,"g"))->first_child,NULL);
+        const re_paint_cmd_t *right=find_cmd(test,RE_PAINT_LINE_RULE,anchor(d,"r"),NULL);
+        assert(left && right && gem && abs(gem->box.x*2+gem->box.w-width)<=2);
+        assert(left->box.y==right->box.y && left->box.w==right->box.w && left->box.w>=4);
+        uint32_t bar=node(d,anchor(d,"bar"))->first_child,prose=node(d,anchor(d,"prose"))->first_child;
+        int base=-1,end=0,rows=0,last=-1;
+        unsigned offset=1;
+        for(unsigned j=0;j<test->used;++j){
+            const re_paint_cmd_t *c=&test->cmd[j];
+            if(c->kind!=RE_PAINT_TEXT_RUN)continue;
+            if(c->node==prose && c->baseline!=last){++rows;last=c->baseline;}
+            if(c->node!=bar)continue;
+            if(base<0)base=c->baseline;
+            assert(c->baseline==base && c->offset==offset && c->box.x==end);
+            end=c->box.x+c->box.w;offset+=c->length;
+        }
+        assert(offset==node(d,bar)->text_len-1 && end==width && rows>=2);
+    }
+    free(test);reset(&a);reset(&b);assert(!blocks);
+}
+
+// 不同符号、跨标签装饰、保留空白及行内卡片共享模拟字宽，不依赖样书资源。
+// Exercise varied split ornaments, preserved spaces and inline badges without a sample book or font.
+static void authored_rows(void){
+    static const char html[]=
+        "<div style='text-align:center'><span id=a>☆ </span><b>━━━ ✧ ━━━</b><span id=b> ☆</span></div>"
+        "<div style='text-align:center'><span id=c>✿　</span>★　✿　★　<span id=d>✿</span></div>"
+        "<div style='text-align:center;white-space:pre-wrap'><span id=e>✿　</span>★　✿　★　<span id=f>✿</span></div>"
+        "<div style='background:#eee;border:1px solid #888' id=panel>"
+        "<span id=key style='background:#ddd;border-bottom:1px solid #555'>K</span> "
+        "<span id=tag style='display:inline-block;float:right;background:#aaa;padding:0 3px'>XY</span></div>"
+        "<div><span id=prefix>中中</span><span id=badge style='display:inline-block;background:#ddd;padding:0 3px'>甲乙</span></div>";
+    re_arena_t a,b;init(&a);init(&b);re_dom_t *d;
+    assert(parse(&a,html,sizeof(html)-1,RE_FRAGMENT_HTML_UTF8,5,&d)==ESP_OK);
+    re_css_styles_t *styles=NULL;
+    re_css_prefs_t prefs={.book_style=true,.font_px=18};
+    assert(re_css_compute(&b,NULL,d,&prefs,&styles)==ESP_OK);
+    re_layout_metrics_t m={.glyph=fixed_justify_glyph};
+    geometry_test_t *test=calloc(1,sizeof(*test));assert(test);
+    for(int width=48;width<=96;width+=48){
+        re_layout_geometry_t g={.width=width,.height=640};
+        memset(test,0,sizeof(*test));
+        assert(re_layout_h(d,styles,0,NULL,&g,&m,page_capture,test)==ESP_OK && test->pages==1);
+        int baselines[6];
+        for(unsigned i=0;i<6;++i){
+            char id[]={(char)('a'+i),0};
+            const re_paint_cmd_t *t=find_cmd(test,RE_PAINT_TEXT_RUN,node(d,anchor(d,id))->first_child,NULL);
+            assert(t && t->box.x>=0 && t->box.x+t->box.w<=width);
+            baselines[i]=t->baseline;
+        }
+        assert((baselines[0]==baselines[1])==(width==96));
+        assert((baselines[2]==baselines[3])==(width==96));
+        assert(baselines[4]<baselines[5]);
+        const re_paint_cmd_t *panel=find_cmd(test,RE_PAINT_RECT_FILL,anchor(d,"panel"),NULL);
+        const re_paint_cmd_t *key=find_cmd(test,RE_PAINT_RECT_FILL,anchor(d,"key"),NULL);
+        const re_paint_cmd_t *rule=find_cmd(test,RE_PAINT_LINE_RULE,anchor(d,"key"),NULL);
+        assert(panel && key && rule && rule->box.w==key->box.w && rule->box.h==1);
+        assert(rule->box.y+1==key->box.y+key->box.h);
+        const re_paint_cmd_t *bg=find_cmd(test,RE_PAINT_RECT_FILL,anchor(d,"tag"),NULL);
+        const re_paint_cmd_t *xy=find_cmd(test,RE_PAINT_TEXT_RUN,node(d,anchor(d,"tag"))->first_child,NULL);
+        assert(bg && xy && bg->box.w==30 && bg->box.x+bg->box.w==width-1 && xy->box.x==bg->box.x+3);
+        const re_paint_cmd_t *prefix=find_cmd(test,RE_PAINT_TEXT_RUN,node(d,anchor(d,"prefix"))->first_child,NULL);
+        const re_paint_cmd_t *badge=find_cmd(test,RE_PAINT_RECT_FILL,anchor(d,"badge"),NULL);
+        const re_paint_cmd_t *pair=find_cmd(test,RE_PAINT_TEXT_RUN,node(d,anchor(d,"badge"))->first_child,NULL);
+        assert(prefix && badge && pair && badge->box.w==30 && pair->box.w==24);
+        assert((pair->baseline>prefix->baseline)==(width==48));
+    }
+    reset(&a);reset(&b);init(&a);init(&b);
+    static const char moved[]="<div>first</div><div id=frame style='border:1px solid'>"
+        "<div style='padding-top:14px'>next</div></div>";
+    assert(parse(&a,moved,sizeof(moved)-1,RE_FRAGMENT_HTML_UTF8,5,&d)==ESP_OK);
+    assert(re_css_compute(&b,NULL,d,&prefs,&styles)==ESP_OK);
+    re_layout_geometry_t g={.width=160,.height=54};
+    memset(test,0,sizeof(*test));
+    assert(re_layout_h(d,styles,0,NULL,&g,&m,page_capture,test)==ESP_OK && test->pages==2);
+    unsigned edges=0;
+    for(unsigned i=0;i<test->used;++i){
+        const re_paint_cmd_t *c=&test->cmd[i];
+        if(c->node!=anchor(d,"frame") || c->kind!=RE_PAINT_LINE_RULE || !c->box.h)continue;
+        assert(test->page[i]==1);
+        ++edges;
+    }
+    assert(edges==4);
+    free(test);reset(&a);reset(&b);assert(!blocks);
+}
+
 static void table_grid(void){
     static const char markup[] = "<html><body><p style='margin:0'>Before</p>"
         "<table id=good><caption>Summary</caption><tbody><tr><th id=a>标题甲</th><th id=b>Header B</th><th id=c>列丙</th></tr>"
@@ -1492,7 +1684,11 @@ static void table_grid(void){
         "<td id=e style='background:#eee'><b>Bold</b> with whitespace to wrap if needed.</td><td id=f>1</td></tr>"
         "<tr><td id=g>Final 1</td><td id=h>Final 2</td><td id=i3>Final 3</td></tr></tbody></table>"
         "<table id=wide><tr><td id=fallbackA>first fallback</td><td id=fallbackB>second fallback</td>"
-        "<td>C</td><td>D</td><td>E</td><td>F</td><td>G</td></tr></table></body></html>";
+        "<td>C</td><td>D</td><td>E</td><td>F</td><td>G</td></tr></table>"
+        "<div style='display:table;width:80%;margin:0 auto'>"
+        "<span style='display:table-cell;width:40%;vertical-align:middle'><span id=left style='display:block;height:0;border-top:1px solid'></span></span> "
+        "<span id=gem style='display:table-cell;width:20%;text-align:center'>◇</span> "
+        "<span style='display:table-cell;width:40%;vertical-align:middle'><span id=right style='display:block;height:0;border-top:1px solid'></span></span></div></body></html>";
     re_arena_t a,b;init(&a);init(&b);re_dom_t *d;
     assert(parse(&a,markup,sizeof(markup)-1,RE_FRAGMENT_HTML_UTF8,5,&d)==ESP_OK);
     re_css_styles_t *style=NULL;
@@ -1517,6 +1713,14 @@ static void table_grid(void){
     assert(find_cmd(test,RE_PAINT_LINE_RULE,anchor(d,"d"),NULL)->pattern==RE_CSS_DOTTED);
     assert(find_cmd(test,RE_PAINT_RECT_FILL,anchor(d,"e"),NULL)->box.h>=txt[3]->box.h);
     assert(txt[9]->box.x==txt[10]->box.x&&(pi[10]>pi[9]||txt[10]->box.y>txt[9]->box.y));
+    unsigned li,gi,ri;
+    const re_paint_cmd_t *left=find_cmd(test,RE_PAINT_LINE_RULE,anchor(d,"left"),&li);
+    const re_paint_cmd_t *gem=find_cmd(test,RE_PAINT_TEXT_RUN,node(d,anchor(d,"gem"))->first_child,&gi);
+    const re_paint_cmd_t *right=find_cmd(test,RE_PAINT_LINE_RULE,anchor(d,"right"),&ri);
+    assert(left && gem && right && test->page[li]==test->page[gi] && test->page[gi]==test->page[ri]);
+    assert(left->box.y==right->box.y && left->box.h==1 && abs(left->box.w-right->box.w)<=1);
+    assert(left->box.x+left->box.w<gem->box.x && gem->box.x+gem->box.w<right->box.x);
+    assert(abs(gem->box.x*2+gem->box.w-g.width)<=2 && left->box.y>=gem->box.y && left->box.y<=gem->box.y+gem->box.h);
     free(test);reset(&a);reset(&b);assert(!blocks);
     puts("PASS: three-column measured grid, row-atomic pagination, styled cells and seven-column card fallback");
 }
@@ -2855,5 +3059,5 @@ static void note_superscript_and_hits(void) {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
-    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); reader_margins(); typographic_em_lengths(); css_shorthands_and_borders(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); classic_headings(); horizontal_boxes(); prose_indent(); body_closers(); body_last_line(); justify_mixed_without_spaces(); inline_bg_auto_margin_and_mixed_justify(); table_grid(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages(); note_superscript_and_hits();
+    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); reader_margins(); prose_ink(); typographic_em_lengths(); css_shorthands_and_borders(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); classic_headings(); horizontal_boxes(); prose_indent(); body_closers(); body_last_line(); justify_mixed_without_spaces(); inline_bg_auto_margin_and_mixed_justify(); table_grid(); narrow_dividers(); authored_rows(); flex_rows(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages(); note_superscript_and_hits();
 }

@@ -5,6 +5,13 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 修复部分精排 EPUB 因标签间空白丢失整章样式的问题。横排恢复关键词底色、边框和行尾右侧标签，改善跨标签分隔线换行，补画缺失的四角星。/ Fixed chapter styles lost to whitespace between EPUB tags. Horizontal reading restores inline highlights, borders and trailing right labels, fits dividers across spans, and supplies missing four-point stars.
+- EPUB 打开时先显示正文，再保存进度；重开最近一本书且书位完全一致时不再重复写入。/ EPUB shows the first page before saving progress and skips rewriting an unchanged position when reopening the latest book.
+- 修复重开精排 EPUB 时部分内嵌字体回退的问题，补画字体缺少的菱形、横线和罗马数字，改善大字号下分隔线与符号的居中和换行，减少开书时大字体的重复压缩，以及使用大型静态正文字体时的分页读卡次数。/ Fixed embedded faces reverting on EPUB reopen. Added missing diamond, line and Roman numeral glyphs and improved divider alignment and wrapping at large font sizes. Reduced redundant font compression on open and card reads when paginating with large static body fonts.
+- EPUB 在内存充足时可加载一款超过 4 MiB、最大 8 MiB 的内嵌 TTF/OTF 字体。横排新增常见 Flex 双栏、两端对齐和等宽标签，放不下时按原文顺序显示。/ EPUB can load one embedded TTF/OTF over 4 MiB and up to 8 MiB when memory permits. Horizontal reading supports common Flex columns, spaced pairs and equal labels, falling back to source order when needed.
+
+- 优化「正文黑度优化」：浅底上的深灰正文显示为纯黑，图注、脚注等沿用原有加深幅度。/ Darker text now renders dark gray prose in black on light backgrounds while keeping the previous contrast boost for captions and notes.
+
 - 「日期与时间」可离线选择城市或自定义固定时差，支持夏令时自动切换和跨日预览。默认北京，历史阅读日期不变。/ Date and time now offers offline city zones with daylight saving or a fixed offset with date preview. Beijing remains the default; existing reading dates are unchanged.
 
 - 简约时钟新增横屏模式，时间单行显示，日期、星期和电量排在下方。原有竖屏仍为默认。/ Minimal clock adds a landscape layout with the date, weekday and battery below the time. Portrait remains the default.
@@ -13,7 +20,7 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 - 壁纸设置左侧预览、右侧选样式，下方只显示相关选项。点「更换图片」进入三图相册，滑动或点箭头循环翻页，点选应用、长按预览。/ Wallpaper settings now pair a preview with a style list and show only relevant options below. Choose Change image to browse three images at a time. Swipes and arrows wrap in both directions. Tap to apply or hold to preview.
 
-- 修复部分字体把全角空格显示为方框的问题。EPUB 普通正文横竖排均按设置缩进，不再叠加原书段首空格。/ Fixed fullwidth spaces appearing as boxes with some fonts. Horizontal and vertical EPUB prose now uses the selected indent without adding the book’s leading spaces.
+- 修复部分字体把全角空格显示为方框的问题。EPUB 横竖排开启「书内样式」时保留原书首行缩进和段首全角空格，关闭后才应用个人缩进和微调。/ Fixed fullwidth spaces appearing as boxes with some fonts. In both reading directions, EPUB preserves authored indentation and leading fullwidth spaces with Book Styles on, and uses reader indentation and fine tuning with it off.
 
 - 「排版 → 阅读线」新增五档深浅、虚线长短与密度、圆点大小与密度。/ Reading guides now offer five levels of daytime ink, dash length and spacing, and dot size and spacing.
 

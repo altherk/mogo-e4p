@@ -350,6 +350,7 @@ idf_component_register(
         "font/ttf_font.c"
         "font/ttf_font_preview.c"
         "font/ttf_font_source.c"
+        "font/ttf_font_chunks.c"
         "font/ttf_block_cache.c"
         "font/ttf_glyph_cache.c"
         "services/app_font_context.c"

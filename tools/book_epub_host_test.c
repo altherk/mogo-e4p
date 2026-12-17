@@ -25,6 +25,7 @@ static bool allow_book_faces, check_unwrapped;
 static char font_attempts[8][32];
 #ifdef MOGO_EPUB_TEST_HEAP_BUDGET
 size_t book_epub_test_free_bytes = 16u * 1024u * 1024u;
+size_t book_epub_test_largest = 16u * 1024u * 1024u;
 #endif
 int ttf_font_open_mem(uint8_t *data, size_t len, const char *label) {
     unsigned attempt = font_open_calls++;
@@ -155,6 +156,25 @@ static void font_review_regressions(book_epub_t* book, const char* path) {
                    !memcmp(text.strings + text.links[0].href, "#outside", strlen("#outside")));
         }
 #ifdef MOGO_EPUB_TEST_HEAP_BUDGET
+    } else if (strstr(path,"_large_face")) {
+        const size_t mib=1024u*1024u;
+        book_epub_test_free_bytes=10*mib-1;
+        assert(book_epub_load(book,0,&text)==ESP_OK && font_open_calls==1 && !strcmp(font_attempts[0],"Fallback"));
+        assert_block_slots(&text,0,"正文",(uint8_t[]){1},1);
+        html_text_free(&text);
+        book_epub_test_free_bytes=12*mib;
+        book_epub_test_largest=7*mib-1;
+        assert(book_epub_load(book,0,&text)==ESP_OK && font_open_calls==1);
+        html_text_free(&text);
+        book_epub_test_free_bytes=10*mib;
+        book_epub_test_largest=16*mib;
+        assert(book_epub_load(book,0,&text)==ESP_OK && font_open_calls==2 && !strcmp(font_attempts[1],"Pixel"));
+        assert_block_slots(&text,0,"正文",(uint8_t[]){2},1);
+        html_text_free(&text);
+        assert(book_epub_load(book,1,&text)==ESP_OK && font_open_calls==2);
+        html_text_free(&text);
+        book_epub_test_free_bytes=16*mib;
+        assert(book_epub_load(book,1,&text)==ESP_OK && font_open_calls==3 && !strcmp(font_attempts[2],"Later"));
     } else if (strstr(path, "_budget")) {
         bool gated = strstr(path, "_gated") != NULL;
         book_epub_test_free_bytes = 2600u * 1024u;

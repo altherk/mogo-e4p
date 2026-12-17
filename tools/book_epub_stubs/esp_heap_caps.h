@@ -24,8 +24,10 @@ static inline void heap_caps_free(void *p) { free(p); }
 /// left" checks still take their normal path.
 #ifdef MOGO_EPUB_TEST_HEAP_BUDGET
 extern size_t book_epub_test_free_bytes;
+extern size_t book_epub_test_largest;
 static inline size_t heap_caps_get_free_size(int caps) { (void)caps; return book_epub_test_free_bytes; }
+static inline size_t heap_caps_get_largest_free_block(int caps) { (void)caps; return book_epub_test_largest; }
 #else
 static inline size_t heap_caps_get_free_size(int caps) { (void)caps; return (size_t)16 * 1024 * 1024; }
-#endif
 static inline size_t heap_caps_get_largest_free_block(int caps) { (void)caps; return (size_t)16 * 1024 * 1024; }
+#endif

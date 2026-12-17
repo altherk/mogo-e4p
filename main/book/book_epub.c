@@ -23,6 +23,10 @@
  * Sliced body text may exceed the flat allocation limit; comics, whole-entry allocation and package metadata keep the old cap.
  * 原因：不再用旧整章分配预算拒绝可流式载入的文本，目录与图片内存合同不变。
  * Rationale: Do not reject streamable prose on the flat allocation budget; metadata and image memory policies do not change.
+ * 仅独立 TTF/OTF 可超过 4 MiB，最多一份、上限 8 MiB；连续 PSRAM 不足时允许普通 TTF 使用内存分块。
+ * Only one standalone TTF/OTF may exceed 4 MiB, up to 8 MiB; plain TTF may use RAM chunks under fragmentation.
+ * 原因：关书重开时连续内存变化不应让同一套字体丢失；分块仍须校验整条目、保留安全余量，不落盘。
+ * Rationale: Fragmentation on reopen should not lose a face. Chunks must retain whole-entry validation and reserves without disk writes.
  * 目录严格按 NAV、NCX、HTML、spine 的优先级，不用正文题头覆写原书条目，不过滤书前或书末。
  * TOC precedence is NAV, NCX, HTML, then spine; never overwrite authored entries with body headings or hide front/back matter.
  * 原因：有效作者目录定义可跳转的位置和层级；正文检测只作兜底。
@@ -2010,11 +2014,11 @@ esp_err_t book_epub_chapter_name(book_epub_t *book, size_t i, char *buf, size_t 
 }
 /* ---- 书内字体 / Embedded faces ---- */
 
-// 单个字体的字节上限。正文汉字字体常见几百 KB，两 MB 已属超大；再大就只可能是
-// 打包错误，不值得占着 PSRAM。
-// Per-face byte cap. A CJK body face is normally a few hundred KB and two MB is already
-// huge; anything larger is a packaging mistake and not worth the PSRAM.
+// 普通字体及 WOFF1 原件和展开结果仍限 4 MiB。完整单字库可在额外预算内直接使用 ZIP 输出。
+// Keep the 4 MiB cap for regular faces and both WOFF1 buffers. Large standalone fonts use ZIP output in place.
 #define EPUB_FACE_SIZE_MAX (4u * 1024u * 1024u)
+#define EPUB_LARGE_FACE_MAX (8u * 1024u * 1024u)
+_Static_assert(EPUB_LARGE_FACE_MAX <= RE_ZIP_OUTPUT_MAX, "font extraction exceeds ZIP budget");
 
 static bool font_entry_name(const char* name) {
     static const char* const exts[] = {".ttf", ".otf", ".ttc", ".otc", ".woff", ".woff2"};
@@ -2046,7 +2050,11 @@ static void face_add(book_epub_t* book, const char* family, const char* path, in
     if (method == RE_FONT_PROTECTED || (method == RE_FONT_IDPF && !book->font_keys.has_idpf) ||
         (method == RE_FONT_ADOBE && !book->font_keys.has_adobe)) return;
     size_t size = re_zip_entry_size(book->zip, zip_index);
-    if (size < 64 || size > EPUB_FACE_SIZE_MAX) return;
+    if (size < 64 || size > EPUB_LARGE_FACE_MAX) return;
+    if (size > EPUB_FACE_SIZE_MAX) {
+        const char *ext = strrchr(path, '.');
+        if (!ext || (strcasecmp(ext, ".ttf") && strcasecmp(ext, ".otf"))) return;
+    }
     for (size_t i = 0; i < book->face_count; ++i) {
         if (!strcasecmp(book->faces[i].family, family)) return;
     }
@@ -2095,19 +2103,51 @@ static void epub_scan_faces(book_epub_t* book) {
 // up as a worse face but as illustrations vanishing after a few page turns (diagnostics:
 // `no PSRAM for 393408 px (free 269720)`).
 #define EPUB_FACE_RESERVE (1600u * 1024u)
+#define EPUB_LARGE_FACE_RESERVE (3u * 1024u * 1024u)
 
-static bool epub_face_has_room(const epub_face_t* face, size_t free_bytes) {
-    if (face->size + EPUB_FACE_RESERVE <= free_bytes) return true;
-    ESP_LOGW(TAG, "face %s needs %u KB; PSRAM left is short of the reserve",
-             face->family, (unsigned)(face->size / 1024));
+// 大字库只占一槽；后续小字体也不得吃掉为分页、字形表和插图留下的空间。
+// Admit at most one large face. Preserve the higher layout, font-table and image reserve for later faces too.
+static bool epub_has_large_face(const book_epub_t* book) {
+    for (size_t i = 0; i < book->face_count; ++i)
+        if (book->faces[i].slot && book->faces[i].size > EPUB_FACE_SIZE_MAX) return true;
     return false;
+}
+
+static bool epub_face_contiguous(const epub_face_t *face, size_t available, bool large_resident) {
+    size_t reserve=face->size>EPUB_FACE_SIZE_MAX || large_resident ? EPUB_LARGE_FACE_RESERVE : EPUB_FACE_RESERVE;
+    return face->size+reserve<=available &&
+        face->size<=heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+}
+
+// 只给未混淆的大 TTF 尝试分块，保留解码、工作表与分页余量。不接受改名的 WOFF、集合或 CFF。
+// Chunk only plain large TTFs, keeping decoder, table and layout headroom. Reject renamed WOFF, collections and CFF.
+static bool epub_face_chunkable(const book_epub_t *book,const epub_face_t *face,size_t available) {
+    const char *ext=strrchr(face->path,'.');
+    return face->size>EPUB_FACE_SIZE_MAX && ext && !strcasecmp(ext,".ttf") &&
+        protection_at(book,face->zip_index)==RE_FONT_PLAIN && available>=EPUB_LARGE_FACE_RESERVE+2u*1024u*1024u;
+}
+
+static esp_err_t feed_font_chunk(void *ctx,const uint8_t *data,size_t n) {
+    return ttf_font_chunks_push(ctx,data,n)?ESP_OK:ESP_ERR_NO_MEM;
 }
 
 static void epub_load_face(book_epub_t* book, epub_face_t* face) {
     size_t size = face->size;
-    if (!epub_face_has_room(face, heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT))) return;
-    uint8_t* data = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (data == NULL) return;
+    bool large_resident = epub_has_large_face(book);
+    if (large_resident && size>EPUB_FACE_SIZE_MAX) return;
+    const size_t available=heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t* data = epub_face_contiguous(face,available,large_resident) ?
+        heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
+    if (!data) {
+        if (!epub_face_chunkable(book,face,available)) return;
+        ttf_font_chunks_t *chunks=ttf_font_chunks_begin(size,EPUB_LARGE_FACE_RESERVE+768u*1024u);
+        if (!chunks) return;
+        esp_err_t result=re_zip_extract_stream(book->zip,face->zip_index,feed_font_chunk,chunks);
+        int slot=ttf_font_chunks_finish(chunks,result==ESP_OK?face->family:NULL);
+        if (slot>0) face->slot=(uint8_t)slot;
+        else if (result==ESP_ERR_INVALID_CRC) face->failed=true;
+        return;
+    }
     esp_err_t err = re_zip_extract(book->zip, face->zip_index, data, size);
     if (err != ESP_OK) {
         heap_caps_free(data);
@@ -2119,15 +2159,22 @@ static void epub_load_face(book_epub_t* book, epub_face_t* face) {
         face->failed = true;
         return;
     }
+    // 扩展限额不适用于改名的压缩字体或集合。/ A renamed compressed face or collection cannot use the larger limit.
+    if (size > EPUB_FACE_SIZE_MAX && memcmp(data, "\0\1\0\0", 4) && memcmp(data, "OTTO", 4)) {
+        heap_caps_free(data);
+        face->failed = true;
+        return;
+    }
     if (!memcmp(data, "wOFF", 4)) {
+        size_t reserve = large_resident ? EPUB_LARGE_FACE_RESERVE : EPUB_FACE_RESERVE;
         size_t expanded;
         err = re_woff1_size(data, size, EPUB_FACE_SIZE_MAX, &expanded);
         uint8_t *sfnt = NULL;
         if (err == ESP_OK) {
             size_t available = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            if (available >= expanded + EPUB_FACE_RESERVE + RE_WOFF1_WORK_BUDGET)
+            if (available >= expanded + reserve + RE_WOFF1_WORK_BUDGET)
                 sfnt = heap_caps_malloc(expanded, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            err = sfnt ? re_woff1_unpack(data, size, sfnt, expanded, EPUB_FACE_RESERVE) : ESP_ERR_NO_MEM;
+            err = sfnt ? re_woff1_unpack(data, size, sfnt, expanded, reserve) : ESP_ERR_NO_MEM;
         }
         heap_caps_free(data);
         if (err != ESP_OK) {
@@ -2208,11 +2255,15 @@ static void epub_admit_faces(const epub_font_plan_t* plan, size_t resident) {
     while (resident < TTF_FONT_SLOTS - 1u) {
         size_t best = book->face_count;
         size_t free_bytes = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        bool large_resident = epub_has_large_face(book);
         unsigned original = unavailable;
         for (size_t i = 0; i < book->face_count; ++i) {
             const epub_face_t* face = &book->faces[i];
             if (face->slot || (unavailable & (1u << i)) || !epub_face_needed(plan, i, unavailable)) continue;
-            if (!epub_face_has_room(face, free_bytes)) {
+            if (large_resident && face->size>EPUB_FACE_SIZE_MAX) { unavailable|=1u<<i; continue; }
+            if (!epub_face_contiguous(face,free_bytes,large_resident) && !epub_face_chunkable(book,face,free_bytes)) {
+                ESP_LOGW(TAG, "face %s needs %u KB; PSRAM left is short of the reserve",
+                         face->family, (unsigned)(face->size / 1024));
                 unavailable |= 1u << i;
                 continue;
             }

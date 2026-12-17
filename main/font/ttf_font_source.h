@@ -14,7 +14,19 @@
 #define TTF_MAP_RESERVE (2560u * 1024u)
 #define TTF_MAP_MAX (5u * 1024u * 1024u)
 
+/// 分块字节源与解码工作区同一分配，块由源独占。/ Chunk image and decoder share one allocation; it exclusively owns each block.
+typedef struct ttf_chunk_image {
+    bool (*read_range)(struct ttf_chunk_image *, uint32_t, void *, size_t); ///< 原始字体偏移 / Original font offsets
+    uint32_t bytes, count; ///< 原始大小及已提交块数 / Original size and committed blocks
+    uint8_t *blocks[2048]; ///< 每块最多覆盖 4 KiB / Each block covers at most 4 KiB
+} ttf_chunk_image_t;
+/// 接管分块源，失败也释放。/ Take ownership of the chunk image, freeing it on failure too.
+int ttf_font_open_chunks(ttf_chunk_image_t *image, const char *label);
+/// 取消尚未交给字体槽的分块。/ Discard chunks not yet handed to a slot.
+void ttf_chunk_image_free(ttf_chunk_image_t *image);
+
 typedef struct {
+    ttf_chunk_image_t *f_chunks; ///< 按需解码的书内字体 / Embedded face decoded on demand
     int f_fd; ///< 文件描述符，关闭后为 -1 / File descriptor; -1 after close
     const uint8_t* f_mem; ///< 借用或自有的字体镜像 / Borrowed or owned font image
     uint32_t f_mem_len; ///< 镜像字节数 / Image bytes

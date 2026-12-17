@@ -355,7 +355,7 @@ static bool exact_outline(void) {
 static bool read_font_range(uint32_t offset, void *dst, size_t n, bool exact) {
     if (n == 0 || io_from_map(offset, n, dst)) return true;
     // 装载时直接读；分块预读只服务已就绪的流式字形。/ Load directly; block prefetch serves only ready stream faces.
-    if (font_mem != NULL || s_cur->f_source.f_packed_builtin || !font_ready) return io_read_raw(offset, dst, n);
+    if (font_mem != NULL || s_cur->f_source.f_chunks || s_cur->f_source.f_packed_builtin || !font_ready) return io_read_raw(offset, dst, n);
     if (font_fd < 0 || s_cur->f_failed_length || (uint64_t)offset + n > s_cur->f_file_size) return false;
     const ttf_block_source_t source = block_source();
     if (exact ? io_read_raw(offset, dst, n) :
@@ -1735,9 +1735,55 @@ uint32_t ttf_font_draw_failures(void) {
     return s_draw_glyph_failures;
 }
 
+static bool slot_glyph_has_outline(const ttf_slot_t *slot, int gid);
+
+// 少数字库给装饰符号分配了空轮廓。仅在缺字时补绘，保持一个源字符和一个字格。
+// Some faces map ornaments to empty outlines. Supply missing forms only, preserving a single source cell.
+static bool symbol_supported(uint32_t cp) {
+    return cp==0x25c6 || cp==0x25c7 || cp==0x2500 || cp==0x2501 || cp==0x2550 ||
+           cp==0x2726 || cp==0x2727 || (cp>=0x2160 && cp<=0x216b);
+}
+
+static bool symbol_needed(uint32_t cp, int gid) {
+    return symbol_supported(cp) && (!gid || !slot_glyph_has_outline(s_cur, gid));
+}
+
+static void symbol_bitmap(uint8_t *dst, int em, uint32_t cp) {
+    static const char *const roman[] = {"I","II","III","IV","V","VI","VII","VIII","IX","X","XI","XII"};
+    const char *letters = cp >= 0x2160 && cp <= 0x216b ? roman[cp-0x2160] : NULL;
+    const int count = letters ? (int)strlen(letters) : 0;
+    const int stroke = em/16 + 1;
+    for (int y=0; y<em; ++y) for (int x=0; x<em; ++x) {
+        const int dx = abs(2*x+1-em), dy = abs(2*y+1-em);
+        bool ink;
+        if (letters) {
+            const int i=x*count/em, mid=(2*i+1)*em/count;
+            const int span=em*3/(4*count), h=em*3/4;
+            const int u=2*x+1-mid, v=2*y+1-em;
+            const int slope=h ? v*span/h : 0;
+            if (letters[i]=='I') ink=abs(u)<=stroke || (dy>=h-2*stroke && abs(u)<=span && abs(u)<=em/3);
+            else if (letters[i]=='V') ink=abs(abs(u)-(span-slope)/2)<=stroke;
+            else ink=abs(abs(u)-abs(slope))<=stroke;
+            ink=ink && dy<=h;
+        } else if (cp==0x2500 || cp==0x2501) {
+            const int weight=cp==0x2500 ? stroke : 2*stroke;
+            ink=y>=(em-weight)/2 && y<(em-weight)/2+weight;
+        } else if (cp==0x2550) ink=dy>=stroke && dy<3*stroke;
+        else if (cp==0x2726 || cp==0x2727) {
+            const int edge=em*4/5-dx-dy-2*(dx<dy?dx:dy);
+            ink=edge>=0 && (cp==0x2726 || edge<3*stroke);
+        } else {
+            const int edge=em*4/5-dx-dy;
+            ink=edge>=0 && (cp==0x25c6 || edge<3*stroke);
+        }
+        dst[y*em+x]=ink ? 255 : 0;
+    }
+}
+
 // 全角空格保留字体指定的正步进；缺字或零宽时按当前字身留白，不借用缺字框的宽度。
 // Keep a positive U+3000 advance, falling back to one em rather than the .notdef width.
 static int metric_advance_px(uint32_t codepoint, int gid, int pixel_height, float scale) {
+    if (symbol_needed(codepoint, gid)) return ttf_em_px(pixel_height);
     int advance = 0, lsb = 0;
     stbtt_GetGlyphHMetrics(&font_info, gid, &advance, &lsb);
     int px = (int)lroundf(advance * scale);
@@ -1789,7 +1835,12 @@ static glyph_entry_t* rasterize_glyph(uint32_t codepoint, int pixel_height) {
     // An empty box with no advance only makes sense for blanks and format characters. On real
     // text, drop the packed memo and the 4 KB block cache and read the outline once more; if it
     // is still empty, leave it out of the cache so one bad read cannot pin the page.
-    for (int attempt = 0; codepoint != 0x3000 && attempt < 2; ++attempt) {
+    const bool symbol = symbol_needed(codepoint, gid);
+    if (symbol) {
+        width = height = advance_px;
+        y0 = -ttf_em_ascender_px(pixel_height);
+    }
+    for (int attempt = 0; !symbol && codepoint != 0x3000 && attempt < 2; ++attempt) {
         if (!pack_glyph_tree(gid, NULL)) {
             note_glyph_failure(codepoint, gid, pixel_height, TTF_FONT_FAIL_READ);
             return NULL;
@@ -1841,8 +1892,9 @@ static glyph_entry_t* rasterize_glyph(uint32_t codepoint, int pixel_height) {
             note_glyph_failure(codepoint, gid, pixel_height, TTF_FONT_FAIL_ALLOC);
             return NULL;
         }
-        stb_glyph_result_t raster = stb_glyph_make_bitmap(&font_info, gid, scale, x0, y0,
-                                                          width, height, entry->bitmap);
+        stb_glyph_result_t raster = STB_GLYPH_OK;
+        if (symbol) symbol_bitmap(entry->bitmap, width, codepoint);
+        else raster = stb_glyph_make_bitmap(&font_info, gid, scale, x0, y0, width, height, entry->bitmap);
         if (raster != STB_GLYPH_OK) {
             heap_caps_free(entry->bitmap);
             heap_caps_free(entry);
@@ -2294,7 +2346,7 @@ static esp_err_t load_opened_font_opts(bool allow_table_map, bool prepare_blocks
         open_diag_fail(TTF_OPEN_STAGE_STB_INIT_FAIL, 0, NULL, 0);
         io_unmap();
         heap_caps_free(file_loca);
-        heap_caps_free(font_data);
+        if (!font_data_borrowed) heap_caps_free(font_data);
         file_loca = NULL;
         font_data = NULL;
         abandon_font_source();
@@ -2345,8 +2397,10 @@ static esp_err_t load_opened_font_opts(bool allow_table_map, bool prepare_blocks
     return ESP_OK;
 }
 
-static esp_err_t load_opened_font(void) {
-    return load_opened_font_opts(true, true);
+static esp_err_t load_memory_font(void) {
+    // 内存镜像已可随机读取，不再复制 glyf/gvar 或分配读卡缓存；仍保留可写的字形工作区。
+    // Resident bytes already support random access. Skip glyf/gvar copies and card buffers, keeping writable glyph scratch.
+    return load_opened_font_opts(false, false);
 }
 
 /* ---- 字体槽 / Font slots ---- */
@@ -2507,9 +2561,10 @@ void ttf_font_close_embedded(void) {
     s_cur = &s_slots[keep];
 }
 
-int ttf_font_open_mem(uint8_t* data, size_t len, const char* label) {
+static int open_embedded(uint8_t *data, size_t len, ttf_chunk_image_t *image, const char *label) {
     ttf_font_slots_init();
-    if (data == NULL || len < 64) {
+    if ((!data && !image) || len < 64 || len > UINT32_MAX) {
+        ttf_chunk_image_free(image);
         if (data != NULL) heap_caps_free(data);
         return -1;
     }
@@ -2522,6 +2577,7 @@ int ttf_font_open_mem(uint8_t* data, size_t len, const char* label) {
         }
     }
     if (slot < 0) {
+        ttf_chunk_image_free(image);
         heap_caps_free(data);
         return -1;
     }
@@ -2532,12 +2588,14 @@ int ttf_font_open_mem(uint8_t* data, size_t len, const char* label) {
     font_fd = -1;
     font_mem = data;
     font_mem_len = (uint32_t)len;
-    font_mem_owned = true;
+    font_mem_owned = data != NULL;
+    s_cur->f_source.f_chunks = image;
+    s_cur->f_file_size = (uint32_t)len;
     if (label != NULL) {
         strlcpy(font_path, label, sizeof(font_path));
     }
 
-    esp_err_t err = ensure_work() ? load_opened_font() : ESP_ERR_NO_MEM;
+    esp_err_t err = ensure_work() ? load_memory_font() : ESP_ERR_NO_MEM;
     if (err != ESP_OK) {
         // 顺带把 data 还掉，失败后调用方不必再管这块内存。
         // This also hands back data, so the caller owns nothing after a failure.
@@ -2548,6 +2606,14 @@ int ttf_font_open_mem(uint8_t* data, size_t len, const char* label) {
     s_cur_index = keep;
     s_cur = &s_slots[keep];
     return slot;
+}
+
+int ttf_font_open_mem(uint8_t *data, size_t len, const char *label) {
+    return open_embedded(data, len, NULL, label);
+}
+
+int ttf_font_open_chunks(ttf_chunk_image_t *image, const char *label) {
+    return open_embedded(NULL, image ? image->bytes : 0, image, label);
 }
 
 // 系统字体永远住在 0 号槽。这两个入口把游标借过去再还回来，免得设置页换系统字体
@@ -2571,7 +2637,7 @@ static esp_err_t open_builtin_here(void) {
     font_mem_len = (uint32_t)(builtin_ttf_end - builtin_ttf_start);
     font_mem_owned = false;
     ESP_LOGI(TAG, "using builtin (%u KB)", (unsigned)(font_mem_len / 1024));
-    return load_opened_font();
+    return load_memory_font();
 #endif
 }
 
@@ -2799,9 +2865,25 @@ static void stream_boxes_prepare(void) {
     s_cur->f_boxes_tried = true;
     const unsigned caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
     const size_t largest = heap_caps_get_largest_free_block(caps);
-    if (largest < sizeof(ttf_stream_boxes_t) + TTF_MAP_RESERVE) return;
-    s_cur->f_stream_boxes = heap_caps_malloc(sizeof(ttf_stream_boxes_t), caps);
-    if (!s_cur->f_stream_boxes) return;
+    if (largest >= sizeof(ttf_stream_boxes_t) + TTF_MAP_RESERVE) {
+        s_cur->f_stream_boxes = heap_caps_malloc(sizeof(ttf_stream_boxes_t), caps);
+        if (!s_cur->f_stream_boxes) return;
+    } else {
+        // 大型静态正文改用精读后不再使用 128 KiB 文件块。缩小并移交原缓冲；
+        // 已清理时，只有原块预算仍放得下才改为直接申请 80 KiB。失败保留原块和索引。
+        // Exact reads on large static system faces replace the 128 KiB block store. Shrink and transfer
+        // it, or after a trim admit 80 KiB only if the normal store would fit. Failure keeps blocks intact.
+        const size_t block_bytes = TTF_IO_BLOCK * TTF_IO_SLOTS;
+        _Static_assert(sizeof(ttf_stream_boxes_t) <= TTF_IO_BLOCK * TTF_IO_SLOTS, "bounds must fit block budget");
+        if (s_cur_index != TTF_FONT_SLOT_SYSTEM || font_fd < 0 || file_glyf_len <= TTF_MAP_MAX ||
+            gvar_ready || touch_n || largest < block_bytes) return;
+        ttf_block_cache_t *blocks = &s_cur->f_blocks;
+        ttf_stream_boxes_t *boxes = heap_caps_realloc(blocks->f_io_data, sizeof(*boxes), caps);
+        if (!boxes) return;
+        blocks->f_io_data = NULL;
+        ttf_block_cache_reset(blocks);
+        s_cur->f_stream_boxes = boxes;
+    }
     memset(s_cur->f_stream_boxes, 0xff, sizeof(ttf_stream_boxes_t));
     s_cur->f_extra_glyphs = file_glyf_len > TTF_MAP_MAX && largest >= TTF_MAP_MAX;
 }
@@ -2835,7 +2917,9 @@ static bool measure_glyph_box(uint32_t codepoint, int pixel_height, int* top_out
         return true;
     }
     const glyph_entry_t *cached = cache_lookup(codepoint, pixel_height);
-    if (!cached && cff_outline) cached = get_glyph(codepoint, pixel_height);
+    if (!cached && (cff_outline || (symbol_supported(codepoint) &&
+        symbol_needed(codepoint, stbtt_FindGlyphIndex(&font_info, (int)codepoint)))))
+        cached = get_glyph(codepoint, pixel_height);
     if (cached) {
         if (edges) { edges[0] = cached->left; edges[1] = cached->left + cached->width; }
         *top_out = cached->top;
@@ -3769,6 +3853,10 @@ static void visit_slot_allocations(const ttf_slot_t *slot,
                                    void *context) {
     const ttf_font_source_t *source = &slot->f_source;
     if (source->f_mem_owned) visit(context, source->f_mem);
+    if (source->f_chunks) {
+        visit(context, source->f_chunks);
+        for (size_t i=0; i<source->f_chunks->count; ++i) visit(context, source->f_chunks->blocks[i]);
+    }
     visit(context, source->f_glyf_ram);
     visit(context, source->f_gvar_ram);
     visit(context, slot->f_file_loca);
@@ -3800,6 +3888,11 @@ static void slot_memory_stats(const ttf_slot_t *slot, reader_memory_stats_t *sta
     const ttf_font_source_t *source = &slot->f_source;
     stats->font_slots += slot->f_ready;
     if (source->f_mem_owned) stats->font_source += reader_memory_owned(source->f_mem);
+    if (source->f_chunks) {
+        stats->font_source += reader_memory_owned(source->f_chunks);
+        for (size_t i=0; i<source->f_chunks->count; ++i)
+            stats->font_source += reader_memory_owned(source->f_chunks->blocks[i]);
+    }
     stats->font_tables += reader_memory_owned(source->f_glyf_ram) +
         reader_memory_owned(source->f_gvar_ram) + reader_memory_owned(slot->f_file_loca) +
         reader_memory_owned(slot->f_gvar_glyph_off);

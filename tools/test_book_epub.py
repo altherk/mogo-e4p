@@ -786,6 +786,14 @@ def main():
                 '<h1>大标题</h1><p class="prose">正文</p><p class="verse">诗句</p></body></html>')
         case('good_font_review_budget', font_review_budget)
         case('good_font_review_budget_gated', lambda files: font_review_budget(files, gated=True))
+        def large_face(files):
+            mib = 1024 * 1024
+            for family, size in [('Pixel', 7*mib), ('Fallback', 128), ('Another', 5*mib), ('Later', 128), ('Huge', 8*mib+1)]:
+                files[f'OPS/fonts/{family}.ttf'] = b'\0\1\0\0' + bytes(size-4)
+            files['OPS/fonts/Fake.ttf'] = b'ttcf' + bytes(4*mib)
+            files['OPS/text/part 1&x.xhtml'] = '<html><body><p style="font-family:Huge,Fake,Pixel,Fallback">正文</p></body></html>'
+            files['OPS/text/part 2&x.xhtml'] = '<html><body><p style="font-family:Huge,Another,Later">正文</p></body></html>'
+        case('good_font_review_large_face', large_face)
         # 仍拒绝这些资源引用，只允许对剩余有效正文开书。
         # These resource references still fail; the remaining valid spine can now open.
         for name, href in (

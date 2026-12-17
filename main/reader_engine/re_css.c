@@ -258,9 +258,9 @@ static int32_t em_value(int32_t n, int32_t em, int32_t rem, bool pc) {
 }
 // 正文字号是栅格高度，缩进与盒尺寸的 em/rem 须按实际字身等比换算，与单字宽度一致。
 // Font size is raster height; scale em/rem lengths by the typographic em ratio to match glyph width.
-static int32_t length_em(int32_t size, const re_css_prefs_t *pref) {
-    if (!pref->body_em || pref->body_em >= pref->font_px) return size;
-    int64_t q = ((int64_t)q64(size) * pref->body_em + pref->font_px / 2) / pref->font_px;
+static int32_t length_em(int32_t size, unsigned body_em, unsigned font_px) {
+    if (!body_em || body_em >= font_px) return size;
+    int64_t q = ((int64_t)q64(size) * body_em + font_px / 2) / font_px;
     if (q < 0) q = 0;
     if (q > INT32_MAX / 8 - 1) q = INT32_MAX / 8 - 1;
     return RE_CSS_FRACTION((int32_t)q, RE_CSS_PX);
@@ -402,6 +402,12 @@ static bool leading_id_block_backlink(const re_dom_t *dom, uint32_t id) {
     }
     return true;
 }
+static bool note_target(const re_dom_t *dom,uint32_t id) {
+    static const char *const target_epub[] = {"footnote", "endnote", "rearnote"};
+    static const char *const target_role[] = {"doc-footnote", "doc-endnote", "doc-rearnote"};
+    return has_any_token(re_dom_attr(dom,id,"epub:type"),target_epub,sizeof(target_epub)/sizeof(*target_epub)) ||
+           has_any_token(re_dom_attr(dom,id,"role"),target_role,sizeof(target_role)/sizeof(*target_role));
+}
 static bool note_ref_classify(const re_dom_t *dom, uint32_t id, bool *has_text_out, bool *has_script_out) {
     const re_node_t *n = dom ? re_dom_node(dom, id) : NULL;
     if (!n || n->tag != RE_TAG_A) return false;
@@ -409,14 +415,8 @@ static bool note_ref_classify(const re_dom_t *dom, uint32_t id, bool *has_text_o
     if ((!href || !*href) && (!filepos || !*filepos)) return false;
     if (href && *href && note_href_external(href)) return false;
     if (has_token(re_dom_attr(dom, id, "role"), "doc-backlink")) return false;
-    static const char *const target_epub[] = {"footnote", "endnote", "rearnote"};
-    static const char *const target_role[] = {"doc-footnote", "doc-endnote", "doc-rearnote"};
     for (uint32_t p = n->parent; p; p = re_dom_node(dom, p)->parent) {
-        const re_node_t *pn = re_dom_node(dom, p);
-        if (pn->tag == RE_TAG_NAV) return false;
-        if (has_any_token(re_dom_attr(dom, p, "epub:type"), target_epub, sizeof(target_epub) / sizeof(*target_epub)) ||
-            has_any_token(re_dom_attr(dom, p, "role"), target_role, sizeof(target_role) / sizeof(*target_role)))
-            return false;
+        if (re_dom_node(dom,p)->tag==RE_TAG_NAV || note_target(dom,p)) return false;
     }
     static const char *const ref_cls[] = {"noteref", "footnote", "endnote", "rearnote", "duokan-footnote", "calibre_footnote"};
     const uint32_t parent = n->parent;
@@ -505,10 +505,19 @@ static void compute_node(re_style_t *s, const re_style_t *start, const re_style_
             v[RE_CSS_TEXT_INDENT] = pref->paragraph_indent;
         if (pref->force_align) v[RE_CSS_TEXT_ALIGN] = pref->paragraph_align;
     }
-    const int32_t em = length_em(fs, pref), rem_em = length_em(*rem, pref);
+    const int32_t em = length_em(fs, pref->body_em, pref->font_px);
+    const int32_t rem_em = length_em(*rem, pref->body_em, pref->font_px);
     v[RE_CSS_LINE_HEIGHT] = em_value(v[RE_CSS_LINE_HEIGHT], fs, *rem, true);
-    v[RE_CSS_TEXT_INDENT] = em_value(v[RE_CSS_TEXT_INDENT], em, rem_em, false);
+    // 竖排缩进按字身换算，不改变列距和盒尺寸；继承的像素值不再缩放。
+    // Resolve vertical indents in ems without changing column pitch, box metrics or inherited pixel lengths.
+    const unsigned vertical_em = pref->vertical_indent_em;
+    const re_css_unit_t unit = re_css_unit(v[RE_CSS_TEXT_INDENT]);
+    if (vertical_em && (unit == RE_CSS_EM || unit == RE_CSS_REM)) {
+        const int32_t base = length_em(unit == RE_CSS_EM ? fs : *rem, vertical_em, pref->font_px);
+        v[RE_CSS_TEXT_INDENT] = em_value(v[RE_CSS_TEXT_INDENT], base, base, false);
+    } else v[RE_CSS_TEXT_INDENT] = em_value(v[RE_CSS_TEXT_INDENT], em, rem_em, false);
     for (unsigned p = RE_CSS_WIDTH; p <= RE_CSS_BORDER_WIDTH_L; ++p) v[p] = em_value(v[p], em, rem_em, false);
+    v[RE_CSS_GAP] = em_value(v[RE_CSS_GAP], em, rem_em, false);
     if (v[RE_CSS_COLOR] == RE_CSS_GRAY_CURRENT) v[RE_CSS_COLOR] = (parent ? parent : start)->value[RE_CSS_COLOR];
     for (unsigned p = RE_CSS_BORDER_COLOR_T; p <= RE_CSS_BACKGROUND; ++p) {
         if (v[p] == RE_CSS_GRAY_CURRENT) v[p] = v[RE_CSS_COLOR];
@@ -586,6 +595,32 @@ bool re_css_reader_indent(const re_css_styles_t *styles,const re_dom_t *dom,uint
     const re_style_t *s=re_css_style(styles,id);
     return s && s->value[RE_CSS_TEXT_ALIGN]!=RE_CSS_CENTER && s->value[RE_CSS_TEXT_ALIGN]!=RE_CSS_END &&
         prose_path(styles,dom,id,s->value) && !artwork_only(dom,n);
+}
+// 只认普通段落和沿用段落颜色的行内容器；不借用首行缩进判定，续片也要保持相同墨色。
+// Accept plain blocks and inline wrappers sharing their ink, independently of indentation and slice boundaries.
+bool re_css_prose_text(const re_css_styles_t *styles,const re_dom_t *dom,uint32_t id) {
+    static const char *const secondary[]={"note","footnote","endnote","rearnote","caption","figcaption"};
+    const re_node_t *text=re_dom_node(dom,id);
+    const re_style_t *s=re_css_style(styles,id);
+    if (!s || !text || text->tag!=RE_TAG_TEXT || s->value[RE_CSS_FONT_SIZE]<PX(styles->prefs.font_px) ||
+        s->value[RE_CSS_TEXT_ALIGN]==RE_CSS_CENTER || s->value[RE_CSS_TEXT_ALIGN]==RE_CSS_END) return false;
+    bool found_block=false;
+    for (uint32_t p=text->parent;p;p=re_dom_node(dom,p)->parent) {
+        const re_node_t *n=re_dom_node(dom,p);
+        if (n->flags&RE_NODE_NOTEREF) return false;
+        if (n->text_len && (note_target(dom,p) ||
+            has_any_token(re_dom_attr(dom,p,"class"),secondary,sizeof(secondary)/sizeof(*secondary)))) return false;
+        if (n->tag==RE_TAG_BODY || n->tag==RE_TAG_HTML) break;
+        const int32_t *v=re_css_style(styles,p)->value;
+        if (!found_block) {
+            if (v[RE_CSS_COLOR]!=s->value[RE_CSS_COLOR]) return false;
+            if (n->tag==RE_TAG_SPAN && v[RE_CSS_DISPLAY]==RE_CSS_INLINE &&
+                v[RE_CSS_BACKGROUND]==RE_CSS_GRAY_TRANSPARENT && v[RE_CSS_VERTICAL_ALIGN]==RE_CSS_BASELINE) continue;
+            found_block=true;
+        }
+        if (!prose_box(dom,p,v)) return false;
+    }
+    return found_block;
 }
 static void reader_insets(const re_css_styles_t *styles,const re_dom_t *dom,uint32_t id,int32_t *v) {
     const re_node_t *n=re_dom_node(dom,id);

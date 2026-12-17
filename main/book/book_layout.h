@@ -141,7 +141,7 @@ int book_layout_link_at(size_t page, int x, int y);
 void book_layout_set_spacing(unsigned line_percent, unsigned paragraph_percent);
 /// 正文额外字间距为 -15..+15 像素。/ Extra body tracking is -15..+15 pixels.
 void book_layout_set_typography(int tracking_px);
-/// 普通正文首行缩进 0..3 字；不改变标题及居中、右对齐块。/ Indent ordinary body paragraphs by 0..3 em; keep headings and aligned blocks unchanged.
+/// 个人首行缩进 0..3 字，EPUB 开启书内样式时不应用。/ Reader indent of 0..3 em, ignored for EPUB with book styles on.
 void book_layout_set_first_line_indent(unsigned em);
 /// 正文首行按像素微调-100..100，0为默认，不改变标题/对齐块或无缩进。/ Fine-tune body indent by -100..100px; default 0, leaving headings/aligned/no-indent blocks intact.
 void book_layout_set_first_line_indent_adjust(int px);
@@ -159,8 +159,8 @@ void book_layout_set_reading_line_offset(int offset_px);
 void book_layout_set_images_visible(bool visible);
 /// 查询当前插图显隐状态。/ Report whether illustrations are currently visible.
 bool book_layout_images_visible(void);
-/// 默认保留书内样式（同时允许用户行距、段距与首行缩进覆盖普通段落）；关闭时忽略字体段、对齐、段边距、CSS 背景图并跳过空白行；保留标题、插图、链接与源偏移。重排前调用。
-/// Keep book styles by default (while allowing user line/paragraph spacing and body first-line indent overrides); off ignores font runs, alignment, block margins, CSS backdrops and blank lines, retaining headings, images, links and source offsets. Call before rebuilding.
+/// 默认保留书内样式和原书缩进，允许用户覆盖行距、段距；关闭时使用阅读缩进，忽略字体段、对齐、段边距、CSS 背景图和空白行。重排前调用。
+/// Keep book styles and authored indents by default, allowing user line and paragraph spacing. Off uses reader indents and skips runs, alignment, block margins, CSS backdrops and blank lines. Call before rebuilding.
 void book_layout_set_book_styles(bool enabled);
 /// 查询当前是否保留书内样式。/ Report whether in-book styles are currently enabled.
 bool book_layout_book_styles(void);

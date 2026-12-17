@@ -206,7 +206,13 @@ static bool long_value(re_css_property_t prop, re_css_span_t s, int32_t *out) {
         return KW(s, out, "none", "disc", "decimal", "circle", "square", "lower-alpha", "upper-alpha", "lower-roman", "upper-roman");
     case RE_CSS_DISPLAY:
         if (re_css_eq(s, "table-header-group") || re_css_eq(s, "table-footer-group")) { *out = RE_CSS_TABLE_GROUP; return true; }
-        return KW(s, out, "inline", "block", "none", "list-item", "table", "table-row", "table-cell", "table-row-group", "inline-block");
+        return KW(s, out, "inline", "block", "none", "list-item", "table", "table-row", "table-cell", "table-row-group", "inline-block", "flex");
+    case RE_CSS_GAP: return length(s, ALLOW_PERCENT, out);
+    case RE_CSS_JUSTIFY_CONTENT: return KW(s, out, "flex-start", "space-between", "space-around", "center", "flex-end");
+    case RE_CSS_ALIGN_ITEMS: return KW(s, out, "stretch", "center", "flex-start", "flex-end");
+    case RE_CSS_FLEX_GROW: return KW(s, out, "0", "1");
+    case RE_CSS_FLEX_DIRECTION: return KW(s, out, "row", "column", "row-reverse", "column-reverse");
+    case RE_CSS_FLEX_WRAP: return KW(s, out, "nowrap", "wrap", "wrap-reverse");
     case RE_CSS_VERTICAL_ALIGN:
         if (re_css_eq(s, "bottom")) { *out = RE_CSS_TEXT_BOTTOM; return true; }
         if (re_css_eq(s, "text-top")) { *out = RE_CSS_TOP; return true; }
@@ -236,7 +242,7 @@ static bool long_value(re_css_property_t prop, re_css_span_t s, int32_t *out) {
         if (re_css_eq(s, "page") || re_css_eq(s, "left") || re_css_eq(s, "right")) { *out = RE_CSS_BREAK_ALWAYS; return true; }
         if (re_css_eq(s, "avoid-page")) { *out = RE_CSS_BREAK_AVOID; return true; }
         return KW(s, out, "auto", "always", "avoid");
-    case RE_CSS_FLOAT: return KW(s, out, "none", "left");
+    case RE_CSS_FLOAT: return KW(s, out, "none", "left", "right");
     case RE_CSS_CLEAR: return KW(s, out, "none", "left", "right", "both");
     default: return false;
     }
@@ -264,7 +270,10 @@ static const struct { const char *name; uint8_t prop; } names[] = {
     {"background", BACKGROUND}, {"background-color", RE_CSS_BACKGROUND},
     {"page-break-before", RE_CSS_BREAK_BEFORE}, {"page-break-after", RE_CSS_BREAK_AFTER}, {"page-break-inside", RE_CSS_BREAK_INSIDE},
     {"break-before", RE_CSS_BREAK_BEFORE}, {"break-after", RE_CSS_BREAK_AFTER}, {"break-inside", RE_CSS_BREAK_INSIDE},
-    {"float", RE_CSS_FLOAT}, {"clear", RE_CSS_CLEAR}
+    {"float", RE_CSS_FLOAT}, {"clear", RE_CSS_CLEAR}, {"gap", RE_CSS_GAP}, {"column-gap", RE_CSS_GAP},
+    {"justify-content", RE_CSS_JUSTIFY_CONTENT}, {"align-items", RE_CSS_ALIGN_ITEMS},
+    {"flex", RE_CSS_FLEX_GROW}, {"flex-grow", RE_CSS_FLEX_GROW},
+    {"flex-direction", RE_CSS_FLEX_DIRECTION}, {"flex-wrap", RE_CSS_FLEX_WRAP}
 };
 static void put(re_css_decl_t *d, unsigned p, int32_t v, bool imp) {
     if (!d[p].important || imp) d[p] = (re_css_decl_t){.value = v, .prop = (uint8_t)p, .important = imp};

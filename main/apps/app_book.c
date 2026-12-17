@@ -117,6 +117,9 @@
  * TXT 首帧先推屏，预绘交还后同一轮同步保存，失败仍重试。
  * Frozen revision (2026-12-15): for consistent press feedback, TXT shares the shelf cover lift with other formats.
  * Notepad keeps ink only. Save TXT synchronously after first output and prefetch join, retaining retries.
+ * 冻结修订（2026-12-17）：为避免复开时重复写进度阻塞正文，EPUB 沿用 TXT 的首帧后同步保存与完整书位核对。
+ * Frozen revision (2026-12-17): EPUB shares TXT's synchronous post-frame checkpoint and exact reopen check
+ * so duplicate progress writes no longer block the first page.
  * 用户修订：书架封面抽出与取消仅驱动变化像素，保持灰阶，不在点按时强制清屏。
  * 用户修订：列表封面上弹8px，松手先回位再开书；只重画两位置的并集，复用缓存，不触碰文字/边框/分隔线。快刷用跟随DU，其他模式保留灰阶差分。
  * User revision: list covers bounce up 8px and settle before opening; repaint only the position union using cached artwork, preserving text, frames and separators. Fast uses FOLLOW DU; other modes retain gray differentials.
@@ -2326,6 +2329,10 @@ static void save_progress(void) {
     if (reader_controller_save_progress(&s_checkpoint,&s_reader_session,s_view!=OPENING && s_text,
         (uint8_t)s_px,measure_progress,false)) invalidate_prep();
 }
+static bool reader_save_after_entry(void) {
+    const book_kind_t kind = book_kind();
+    return kind == BOOK_KIND_TXT || kind == BOOK_KIND_EPUB;
+}
 static void reader_stage_jump_position(void) {
     if (reader_controller_save_progress(&s_checkpoint,&s_reader_session,true,
         (uint8_t)s_px,measure_progress,true)) invalidate_prep();
@@ -3738,7 +3745,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
         redraw = APP_REDRAW_FULL;
     }
 #endif
-    const bool save_txt_entry = s_reader_entry_full && s_view == READING && book_kind() == BOOK_KIND_TXT;
+    const bool save_entry = s_reader_entry_full && s_view == READING && reader_save_after_entry();
     if (s_reader_entry_full) {
         s_reader_entry_full = false;
         if (s_view == READING) redraw = APP_REDRAW_FULL;
@@ -3873,7 +3880,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
              (displayed - drawn) / 1000, (esp_timer_get_time() - displayed) / 1000);
     // 不在借用字库时写 Flash；即使显示报错也要提交已成功打开的书位，不能等到下一次输入。
     // Never write flash while fonts are lent. Commit an opened position even on display failure, before the next input.
-    if (save_txt_entry) {
+    if (save_entry) {
         save_progress();
     }
     if (!output.defer_error_recovery) guard_draw_result(ctx->hl, err);
@@ -4854,7 +4861,7 @@ static void reader_open_commit(app_ctx_t *ctx, bool return_home) {
     reader_progress_mark_latest(s_reader_session.book.path);
     // 沿用换章的内存书位预留；首帧后立即同步提交，不等空闲计时器。
     // Reuse jump staging and flush synchronously after the entry frame, not on the idle timer.
-    if (book_kind() == BOOK_KIND_TXT) reader_stage_jump_position();
+    if (reader_save_after_entry()) reader_stage_jump_position();
     else save_progress();
     // 打开即重新上书架：移出书架只隐藏条目，重新读这本书就是它该在架上的信号。
     // Opening puts the book back on the shelf: removal only hides the entry, and reading it

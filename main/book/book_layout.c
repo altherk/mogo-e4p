@@ -660,9 +660,7 @@ static int gap_for(int height, bool heading) {
     return (int)((unsigned)height * s_paragraph_percent / (heading ? 150 : 100));
 }
 
-// 段首的全角/半角空白不参与排版，缩进由阅读设置决定；返回第一个可见字节。
-// Leading blanks of a paragraph take no part in typesetting -- the reader setting owns the
-// indent -- so return the first visible byte.
+// 定位印刷空白后的字节；仅在统一排版时用它代替段首。/ Locate text after printed blanks; replace the paragraph start only in uniform mode.
 static size_t visible_start(size_t off, size_t limit) {
     while (off < limit) {
         uint32_t cp;
@@ -950,13 +948,14 @@ static esp_err_t native_flow_populate(void *ctx,re_dom_t *dom) {
         char css[142];
         int leading=trailing+(s_book_styles?em*attrs.before/100:0);
         unsigned align=s_book_styles?attrs.align:0;
+        int indent=heading?0:s_book_styles?em*attrs.indent/100:style->indent;
         const int n=snprintf(css,sizeof(css),"margin:%dpx 0 0;font-size:%dpx;line-height:%dpx;white-space:pre-wrap;text-align:%s;text-indent:%dpx",
-            leading,px,pitch,align==1?"center":align==2?"right":heading?"left":"justify",align||heading?0:style->indent);
+            leading,px,pitch,align==1?"center":align==2?"right":heading?"left":"justify",indent);
         if (n<=0 || n>=(int)sizeof(css)) return ESP_ERR_INVALID_SIZE;
         err=re_dom_set_attr(dom,node,"style",5,css,(size_t)n);
-        // 段首的印刷空白和段间 LF 仍计入旧字节，不发出可见字格。
-        // Printed leading whitespace and separating LF count toward legacy positions but emit no cells.
-        size_t begin=align||heading?start:visible_start(start,end);
+        // 原书可直接用全角空格缩进；统一排版才隐藏段首空白，两种模式保留相同源字节。
+        // Books may indent with fullwidth spaces. Only uniform mode hides them; both modes keep the source bytes.
+        size_t begin=s_book_styles||heading?start:visible_start(start,end);
         if (err==ESP_OK) err=native_flow_leaves(dom,node,s_text,start,begin,true);
         if (err==ESP_OK) err=native_flow_link_text(style,dom,node,begin,end);
         if (err==ESP_OK && end<s_len) err=native_flow_leaves(dom,node,s_text,end,end+1,true);
@@ -1126,9 +1125,10 @@ static bool build_native_text(const char *text,size_t len,EpdRect rect,int px,in
     s_native_fonts = (reader_native_fonts_t){.tracking=(int8_t)s_tracking_px,.stroke=(int8_t)ttf_get_stroke_adjust_fine(),
                                              .antialias=ttf_get_antialias()};
     int indent = (int)s_first_line_indent_em * ttf_text_width_px(px, "　") + s_first_line_indent_adjust_px;
-    if (s_range_count) {
-        // 作者缩进并不是旧阅读偏好：兼容段仍取阅读设置和实际汉字推进。
-        // Author indent never overrode the legacy reader setting; use it with the actual ideograph advance.
+    if (s_range_count && s_book_styles) {
+        // 无样式变化的兼容正文也不能凭空增加缩进。/ Do not invent indentation for markup without style changes.
+        indent=0;
+    } else if (s_range_count) {
         int em=ttf_text_width_px(px,"一");
         em=(em>0?em:px)+s_tracking_px;
         indent=s_first_line_indent_em?(int)s_first_line_indent_em*(em>0?em:1)+s_first_line_indent_adjust_px:0;
@@ -1353,7 +1353,15 @@ static bool native_fonts_match(const html_text_t *content,const re_dom_t *dom) {
         if (!re_position_to_dom(&s_native[0].map,begin,&from) || !re_position_to_dom(&s_native[0].map,end-1,&to)) return false;
         for (uint32_t node=re_dom_text_seek(dom,from,NULL);node && re_dom_text_offset(dom,node)<=to;node=re_dom_next_text(dom,node+1)) {
             const re_style_t *style=re_css_style(styles,node);
-            if (!style || (uint32_t)style->value[RE_CSS_FONT_FAMILY]!=s_native_fonts.family[run->slot]) return false;
+            if (!style) return false;
+            if ((uint32_t)style->value[RE_CSS_FONT_FAMILY]==s_native_fonts.family[run->slot]) continue;
+            // 旧字串可能跨过标签间的缩进；仅折叠空白可沿用父字体，不放过可见字和保留空白。
+            // A legacy run can bridge markup indentation. Only collapsible whitespace may use a different face.
+            int ws=style->value[RE_CSS_WHITE_SPACE];
+            if (ws!=RE_CSS_WS_NORMAL && ws!=RE_CSS_WS_NOWRAP) return false;
+            const char *text=re_dom_text(dom,node);
+            const uint32_t len=re_dom_node(dom,node)->text_len;
+            for (uint32_t j=0;j<len;++j) if (!re_legacy_ascii_space((unsigned char)text[j])) return false;
         }
     }
     return true;
@@ -1597,13 +1605,16 @@ static void native_markup_options(native_markup_metrics_t *metrics,EpdRect rect,
     metrics->fonts=(reader_native_fonts_t){.tracking=(int8_t)s_tracking_px,.stroke=(int8_t)ttf_get_stroke_adjust_fine(),
         .antialias=ttf_get_antialias()};
     if (s_book_styles) memcpy(metrics->fonts.family,s_native_faces,sizeof(s_native_faces));
-    int indent=s_first_line_indent_em?(int)s_first_line_indent_em*ttf_text_width_px(px,"　")+s_first_line_indent_adjust_px:0;
+    // 书内样式保留级联缩进（含零）和段首空格；统一排版才替换两者。
+    // Preserve cascaded indents (including zero) and printed spaces unless uniform typography is requested.
+    int indent=!s_book_styles && s_first_line_indent_em?(int)s_first_line_indent_em*ttf_text_width_px(px,"　")+s_first_line_indent_adjust_px:0;
     if (indent<0) indent=0;
     *options=(re_chapter_options_t){
         .style={.font_px=(uint16_t)px,.line_percent=(uint16_t)s_line_percent,.book_style=s_book_styles,.reader_margins=true,
+            .vertical_indent_em=s_vertical && s_book_styles?line_em_for(px):0,
             .body_em=s_vertical?0:line_em_for(px),.body_ascent=ttf_em_ascender_px(px),.margin_right=s_right_slack,
             .paragraph_indent=RE_CSS_LENGTH(indent,RE_CSS_PX),.paragraph_space=RE_CSS_LENGTH(gap_for(pitch,false),RE_CSS_PX),
-            .force_indent=true,.force_space=true,.antialias=metrics->fonts.antialias,
+            .force_indent=!s_book_styles,.force_space=true,.antialias=metrics->fonts.antialias,
             .heading_theme=s_native_heading,.heading_px=s_native_heading_px},
         .geometry={.width=(uint16_t)rect.width,.height=(uint16_t)rect.height,.hide_images=!s_images_visible,.english_hyphen=true,.reading_guides=true,
                    .art_width=(uint16_t)s_image_bleed_width,.art_x=(int16_t)-rect.x},
@@ -1649,6 +1660,7 @@ static bool neighbor_matches_any(const re_doc_t *doc,uint16_t fragment,const re_
         a->font_px==b->font_px && a->line_percent==b->line_percent && a->book_style==b->book_style &&
         a->heading_px==b->heading_px && a->heading_theme==b->heading_theme && a->margin_right==b->margin_right &&
         a->paragraph_indent==b->paragraph_indent && a->paragraph_space==b->paragraph_space &&
+        a->vertical_indent_em==b->vertical_indent_em &&
         a->body_em==b->body_em && a->body_ascent==b->body_ascent && a->antialias==b->antialias &&
         s_neighbor.fonts.tracking==fonts->tracking && s_neighbor.fonts.stroke==fonts->stroke &&
         !memcmp(s_neighbor.fonts.family,fonts->family,sizeof(fonts->family));

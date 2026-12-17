@@ -71,7 +71,7 @@ typedef struct {
     // any long call made from a parse callback -- inflate, table setup -- sits on top of it and
     // overruns the main stack, so it lives in PSRAM.
     css_rule_t* rules;
-    size_t rule_count;
+    size_t rule_count, rule_capacity;
     re_css_legacy_node_t *ancestors;
     bool scoped_rules,rolling;
     const html_font_map_t* fonts;
@@ -200,17 +200,28 @@ static void css_declarations(writer_t* w, const char* at, const char* end, css_s
 }
 
 static void css_add_rule(writer_t* w, const char* selector, size_t len, const css_style_t* style) {
-    if (w->rule_count==RE_CSS_LEGACY_RULES || !style->mask) return;
+    // 旧版布局只取前 64 条；大样式表后部的字体声明仍要参与冷开章节的选槽。
+    // Keep the original layout cap, but collect late font declarations for cold chapter opens.
+    const bool late=w->rule_count>=RE_CSS_LEGACY_RULES;
+    if (!style->mask || (late && (!(style->mask&CSS_FAMILY) || !w->fonts || w->output!=HTML_BODY_FLOW))) return;
     re_css_span_t source={selector,len};
     unsigned specificity;
     bool scoped;
     if (!re_css_legacy_selector(&source,&specificity,&scoped)) return;
+    if (w->rule_count==w->rule_capacity) {
+        if (w->rule_capacity>=RE_CSS_LEGACY_RULES+128u) return;
+        size_t cap=w->rule_capacity+64u;
+        css_rule_t *rules=heap_caps_realloc(w->rules,cap*sizeof(*rules),PSRAM_CAPS);
+        if (!rules) return;
+        w->rules=rules;w->rule_capacity=cap;
+    }
     css_rule_t *rule=&w->rules[w->rule_count++];
     rule->selector=source.ptr;
     rule->length=source.len;
     rule->specificity=specificity;
     w->scoped_rules |= scoped;
     rule->style = *style;
+    if (late) rule->style.mask=CSS_FAMILY;
 }
 
 static void css_parse_rules(void *ctx,const char *at,const char *end) {
@@ -905,7 +916,8 @@ static esp_err_t html_parse(const char* html, size_t len, const char* css, size_
     writer_t w={.fonts=fonts,.anchor=anchor,.anchor_len=anchor?strlen(anchor):0,.source_offset=source_offset,.landing=anchor_offset,
         .sites=sites,.rolling=read!=NULL,.output=output};
     w.links.text=&w.text;
-    w.rules = heap_caps_malloc(RE_CSS_LEGACY_RULES * sizeof(*w.rules), PSRAM_CAPS);
+    w.rule_capacity=RE_CSS_LEGACY_RULES;
+    w.rules = heap_caps_malloc(w.rule_capacity * sizeof(*w.rules), PSRAM_CAPS);
     if (w.rules == NULL) return ESP_ERR_NO_MEM;
     if (css_len) css_parse_rules(&w, css, css + css_len);
     if (len) re_css_legacy_style_sheets(html,len,css_parse_rules,&w);

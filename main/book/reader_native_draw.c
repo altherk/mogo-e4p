@@ -386,9 +386,13 @@ static void text_run(reader_native_draw_t *d,const re_page_t *page,const re_pain
     // 竖排不绘制色块背景；原书白字徽章在白底上改用黑字，避免文字消失。
     // Vertical layout does not paint backdrop fills; render white badge text in black so it stays visible.
     else if(vertical && !d->night_ink && bg>=14 && fg>=14) fg=0;
-    // 仅在最终绘字时映射一次，近黑归黑，保留图注与脚注的灰阶差；不动反白和浅色装饰。
-    // Map ink once at paint time: snap near-black to black, retain caption/note contrast and spare reverse or pale text.
-    else if(d->text_ink && !d->night_ink && bg>=12 && fg<=10) fg=fg>3?fg-3:0;
+    // 只在绘字时映射。普通正文的深灰（4、5）也归黑，次要文字仍按原规则加深三级。
+    // Map only at paint time. Snap dark prose grays 4 and 5 to black; retain the three-step boost elsewhere.
+    else if(d->text_ink && !d->night_ink && bg>=12 && fg<=10) {
+        bool prose=fg>=4 && fg<=5 && c->kind==RE_PAINT_TEXT_RUN &&
+            re_css_prose_text(re_page_styles(page),re_page_dom(page),c->node);
+        fg=fg<=3 || prose ? 0 : fg-3;
+    }
     observe_t state={.draw=d,.node=c->node,.offset=c->offset}; ttf_glyph_observer_t ob={observe,&state};
     if(c->kind==RE_PAINT_TEXT_RUN && !(c->flags&RE_PAINT_VERTICAL) && !classic){
         // 选区按横排字身定位，避免首行栅格框伸入页眉、后续行互相覆盖。

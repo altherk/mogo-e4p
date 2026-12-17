@@ -34,6 +34,7 @@
 #define DIRECTORY_MAX (4U * 1024U * 1024U)
 #define ARCHIVE_ENTRY_MAX (256U * 1024U * 1024U)
 #define INFLATE_CHUNK 32768U
+#define LARGE_DEFLATE_MIN (1024U * 1024U)
 #define TRAILING_WHITESPACE_MAX 4096U
 #define RECOVERY_HEAD_BYTES 4096U
 
@@ -667,23 +668,37 @@ static esp_err_t extract_impl(re_zip_archive_t* z, int index, void* dst, size_t 
         uint8_t* input = heap_caps_malloc(INFLATE_CHUNK, PSRAM);
         tinfl_decompressor* state = heap_caps_malloc(sizeof(*state), PSRAM);
         if (!input || !state) { free(input); free(state); return ESP_ERR_NO_MEM; }
+        // 大条目只调整完整提取；前缀、直存和环形流仍走原路径。
+        // Tune only full, large extractions. Prefix, stored and ring-buffer reads keep their existing paths.
+        const bool large = !prefix && target >= LARGE_DEFLATE_MIN;
+        uint32_t crc = MZ_CRC32_INIT;
         bool ok = fseek(z->file, (long)data_pos, SEEK_SET) == 0;
         if (ok) {
             tinfl_init(state);
             size_t remaining = entry->packed, buffered = 0, consumed = 0, produced = 0;
             while (ok) {
                 if (consumed == buffered && remaining) {
-                    buffered = remaining < INFLATE_CHUNK ? remaining : INFLATE_CHUNK;
+                    // 首块吸收文件偏移，后续整块从 4 KiB 边界开始，避免每块跨两个零头扇区。
+                    // Absorb the file offset in the first read; subsequent full chunks start on 4 KiB boundaries.
+                    size_t limit = INFLATE_CHUNK;
+                    if (large && remaining == entry->packed && remaining > limit) limit -= data_pos % 4096u;
+                    buffered = remaining < limit ? remaining : limit;
                     if (fread(input, 1, buffered, z->file) != buffered) { ok = false; break; }
                     remaining -= buffered;
                     consumed = 0;
                 }
                 size_t in_size = buffered - consumed;
                 size_t out_size = target - produced;
+                // 限制单次输出，不移动字典基址；趁数据仍在缓存中按序校验，避免再整片遍历 PSRAM。
+                // Bound each output span without moving the dictionary base. Check warm bytes in order instead of rescanning PSRAM.
+                if (large && out_size > INFLATE_CHUNK) out_size = INFLATE_CHUNK;
                 tinfl_status status = tinfl_decompress(state, input + consumed, &in_size,
                     output, output + produced, &out_size,
                     TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF |
                     (remaining ? TINFL_FLAG_HAS_MORE_INPUT : 0));
+                if (large && status >= 0 && out_size) {
+                    crc = (uint32_t)mz_crc32(crc, output + produced, out_size);
+                }
                 consumed += in_size;
                 produced += out_size;
                 if (prefix && produced == target && status >= 0) { ok = true; break; }
@@ -701,6 +716,7 @@ static esp_err_t extract_impl(re_zip_archive_t* z, int index, void* dst, size_t 
         }
         free(input); free(state);
         if (!ok) return ESP_ERR_INVALID_SIZE;
+        if (large) return crc == entry->crc ? ESP_OK : ESP_ERR_INVALID_CRC;
     }
     if (prefix && target < entry->unpacked) return ESP_OK;
     return mz_crc32(MZ_CRC32_INIT, output, entry->unpacked) == entry->crc ? ESP_OK : ESP_ERR_INVALID_CRC;
