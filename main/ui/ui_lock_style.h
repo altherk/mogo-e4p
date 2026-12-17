@@ -24,5 +24,6 @@ app_horizontal_zone_t ui_lock_style_zone(int x, int y);
 /// 待机与关机标签共用点按行为。/ Step between standby and shutdown using the tap action.
 bool ui_lock_style_step_tab(int delta);
 bool ui_lock_style_gesture(const ui_gesture_event_t *event);
-/// 返回true表示从长按预览返回选择器，false由设置页退回上级。
+/// 长按预览 → 相册 → 壁纸主页；仅主页返回 false，交由设置页处理。
+/// Unwind preview → album → overview. Only the overview delegates Back to Settings.
 bool ui_lock_style_back(void);

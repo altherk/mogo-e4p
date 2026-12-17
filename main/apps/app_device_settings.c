@@ -2,8 +2,8 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 用户 2026-11-11 修订：锁屏样式改为六类缩略图及同页选择，图片加载独立于绘图和输入。
- * User revision: lock styles use six thumbnails and inline choices, with image I/O outside drawing/input.
+ * 用户 2026-12-17 修订：壁纸主页面和相册共用设置入口，图片加载独立于绘图和输入。
+ * User revision: the wallpaper overview and album share one entry; image I/O stays outside drawing/input.
  * 用户实屏反馈：锁屏样式保留小图，加载完成只整屏定稿一次，避免逐张局刷导致文字变灰。
  * Device feedback: retain thumbnails and settle completed batches once to avoid faded text from repeated partial updates.
  * 用户新增：阅读票根提供透明或封面背景，独立记忆选择并在保存失败时保留原值。

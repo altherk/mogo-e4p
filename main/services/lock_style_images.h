@@ -10,7 +10,18 @@
 #define LOCK_THUMB_BYTES (LOCK_THUMB_WIDTH * LOCK_THUMB_HEIGHT / 2)
 typedef struct { char path[288], name[96]; uint64_t key; } lock_image_item_t;
 typedef enum { LOCK_IMAGE_PENDING, LOCK_IMAGE_READY, LOCK_IMAGE_FAILED } lock_image_state_t;
-typedef struct { const char *path; bool bookmark, large; } lock_image_request_t;
+/// 前两项保持旧缩图的缓存身份。/ The first two IDs preserve existing thumbnail cache identities.
+typedef enum {
+    LOCK_IMAGE_CROP = 0,      ///< 壁纸填满 / Crop wallpaper
+    LOCK_IMAGE_BOOKMARK = 1,  ///< 完整透明书封 / Contain transparent cover
+    LOCK_IMAGE_FIT = 2,       ///< 完整壁纸 / Contain wallpaper
+    LOCK_IMAGE_BOOKMARK_CROP = 3, ///< 透明书封填满 / Crop transparent cover
+} lock_image_mode_t;
+typedef struct {
+    const char *path;       ///< 原图路径 / Source path
+    lock_image_mode_t mode; ///< 取景与透明合成方式 / Framing and compositing
+    bool large;             ///< 长按预览 / Hold preview
+} lock_image_request_t;
 /// UI线程调用；扫描、读缓存、解码和落卡均由单个低优先级任务完成。
 /// UI-thread API; one low-priority worker owns scanning, cache I/O and decoding.
 void lock_images_open(void);
@@ -27,7 +38,7 @@ lock_image_item_t *lock_images_catalogue(int *count, bool *finished);
 void lock_images_request(const lock_image_request_t *requests, int count);
 /// 返回稳定只读4bpp像素；UI下次request/catalogue/pause/close可能释放，绘图不进行IO。
 /// Read-only pixels survive until the UI next requests/takes a catalogue/pauses/closes; painting performs no I/O.
-const uint8_t *lock_images_pixels(const char *path, bool bookmark, bool large, lock_image_state_t *state);
+const uint8_t *lock_images_pixels(const char *path, lock_image_mode_t mode, bool large, lock_image_state_t *state);
 unsigned lock_images_revision(void);
 /// 取消并等待文件句柄实际交还；不能强杀仍持有TF句柄的任务。
 /// Cancel and wait for actual file-handle return; never delete a live file worker.

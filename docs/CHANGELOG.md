@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 壁纸设置左侧预览、右侧选样式，下方只显示相关选项。点「更换图片」进入三图相册，滑动或点箭头循环翻页，点选应用、长按预览。/ Wallpaper settings now pair a preview with a style list and show only relevant options below. Choose Change image to browse three images at a time. Swipes and arrows wrap in both directions. Tap to apply or hold to preview.
+
 - 修复部分字体把全角空格显示为方框的问题。EPUB 普通正文横竖排均按设置缩进，不再叠加原书段首空格。/ Fixed fullwidth spaces appearing as boxes with some fonts. Horizontal and vertical EPUB prose now uses the selected indent without adding the book’s leading spaces.
 
 - 「排版 → 阅读线」新增五档深浅、虚线长短与密度、圆点大小与密度。/ Reading guides now offer five levels of daytime ink, dash length and spacing, and dot size and spacing.

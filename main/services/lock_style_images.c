@@ -6,6 +6,7 @@
 #include "lock_style_images.h"
 #include "image_decode.h"
 #include "ui_image_dither.h"
+#include "ui_wallpaper_crop.h"
 #include "book_lock_bookmark.h"
 #include <dirent.h>
 #include <errno.h>
@@ -31,12 +32,13 @@
 #define CACHE_MAGIC UINT32_C(0x4c544831)
 #define LOCK_SCAN_INITIAL_CAPACITY 64u
 typedef struct {
-    uint32_t magic, version, width, height, bookmark, bytes;
+    uint32_t magic, version, width, height, mode, bytes;
     uint64_t key, checksum;
 } cache_header_t;
 typedef struct {
     char path[288];
-    bool bookmark, large, probed;
+    lock_image_mode_t mode;
+    bool large, probed;
     lock_image_state_t state;
     uint8_t *pixels;
     uint64_t key;
@@ -73,19 +75,21 @@ static uint64_t source_key(const char *path,const struct stat *st) {
     int64_t size=st->st_size,modified=st->st_mtime;
     return hash(hash(key,&size,sizeof(size)),&modified,sizeof(modified));
 }
-static bool identity(const char *path, bool bookmark, bool large, cache_header_t *h, char file[160]) {
+static bool identity(const char *path, lock_image_mode_t mode, bool large, cache_header_t *h, char file[160]) {
     struct stat st;
     const char *ext = strrchr(path, '.');
     if (strncmp(path,"/sdcard/",8) || !ext ||
         (strcasecmp(ext,".png") && strcasecmp(ext,".jpg") && strcasecmp(ext,".jpeg")) ||
         stat(path,&st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || (uint64_t)st.st_size > BOOK_IMAGE_FILE_MAX) return false;
     uint64_t key=source_key(path,&st);
+    bool bookmark=mode==LOCK_IMAGE_BOOKMARK||mode==LOCK_IMAGE_BOOKMARK_CROP;
     *h=(cache_header_t){.magic=CACHE_MAGIC,.version=bookmark?BOOKMARK_CACHE_VERSION:WALLPAPER_CACHE_VERSION,.width=large?342:160,
-        .height=large?608:284,.bookmark=bookmark,.key=key};
+        .height=large?608:284,.mode=mode,.key=key};
     h->bytes=h->width*h->height/2;
     // 128个直接映射槽位限制磁盘增长；完整身份校验使碰撞只导致重建，不会串图。
     // Direct-mapped slots bound disk use; full identities turn collisions into misses, never wrong art.
-    unsigned slot=(unsigned)(hash(key,&bookmark,sizeof(bookmark))%DISK_SLOTS);
+    uint8_t tag=(uint8_t)mode;
+    unsigned slot=(unsigned)(hash(key,&tag,sizeof(tag))%DISK_SLOTS);
     snprintf(file,160,CACHE_DIR "/%03u.bin",slot);
     return true;
 }
@@ -93,7 +97,7 @@ static bool cache_read(const char *file,const cache_header_t *wanted,uint8_t *pi
     FILE *f=fopen(file,"rb");if(!f)return false;
     cache_header_t h;
     bool ok=fread(&h,1,sizeof(h),f)==sizeof(h) && h.magic==wanted->magic && h.version==wanted->version &&
-        h.width==wanted->width && h.height==wanted->height && h.bookmark==wanted->bookmark &&
+        h.width==wanted->width && h.height==wanted->height && h.mode==wanted->mode &&
         h.bytes==wanted->bytes && h.key==wanted->key && fread(pixels,1,h.bytes,f)==h.bytes &&
         fgetc(f)==EOF && !ferror(f) && h.checksum==hash(UINT64_C(14695981039346656037),pixels,h.bytes);
     fclose(f);return ok;
@@ -108,46 +112,65 @@ static void cache_write(const char *file,cache_header_t h,const uint8_t *pixels)
     if(ok){(void)remove(file);if(!rename(temp,file))return;}
     (void)remove(temp);
 }
-static uint8_t *load_image(const char *path,bool bookmark,bool large,unsigned generation,bool cache_only,bool *miss,uint64_t *key) {
+// 壁纸解码默认裁切，透明书封默认居中留边。另两种取景只在后台计算，不扩大解码画布。
+// The decoders crop wallpapers and contain transparent covers. Adapt the other framings in the worker without growing the buffer.
+static bool render_thumbnail(const char *path,const cache_header_t *h,uint8_t *gray,
+                             uint8_t *pixels,unsigned *generation){
+    bool png=!strcasecmp(strrchr(path,'.'),".png");
+    bool bookmark=h->mode==LOCK_IMAGE_BOOKMARK||h->mode==LOCK_IMAGE_BOOKMARK_CROP;
+    unsigned w=h->width,height=h->height;
+    if(h->mode==LOCK_IMAGE_FIT||h->mode==LOCK_IMAGE_BOOKMARK_CROP){
+        unsigned sw,sh;
+        if(!book_image_file_dimensions(path,png,&sw,&sh)||!sw||!sh||cancelled(generation))return false;
+        uint64_t scaled_height=(uint64_t)sh*w/sw;
+        if(scaled_height>height)w=(uint64_t)sw*height/sh;
+        else height=(unsigned)scaled_height;
+        if(!w)w=1;
+        if(!height)height=1;
+    }
+    unsigned ox=(h->width-w)/2,oy=(h->height-height)/2;
+    if(bookmark){
+        if(!book_lock_bookmark_thumbnail(path,h->width,h->height,gray,cancelled,generation))return false;
+    }else if(!book_image_file_grayscale_cancel(path,png,w,height,gray,cancelled,generation))return false;
+    if(h->mode==LOCK_IMAGE_BOOKMARK_CROP){
+        ui_wallpaper_crop_t crop=ui_wallpaper_center_crop(w,height,h->width,h->height);
+        ox+=crop.x;oy+=crop.y;w=crop.width;height=crop.height;
+    }
+    for(unsigned y=0;y<h->height;++y){
+        if(!(y%32)&&cancelled(generation))return false;
+        for(unsigned x=0;x<h->width;++x){
+            uint8_t tone=255;
+            if(bookmark){
+                unsigned sx=ox+x*w/h->width,sy=oy+y*height/h->height;
+                tone=gray[sy*h->width+sx];
+            }else if(x>=ox&&x<ox+w&&y>=oy&&y<oy+height){
+                tone=ui_image_wallpaper_tone(gray[(y-oy)*w+x-ox]);
+            }
+            uint8_t v=ui_image_dither_gray(tone,x,y)/17u;
+            unsigned at=y*h->width+x;
+            if(at&1)pixels[at/2]|=v<<4;else pixels[at/2]=v;
+        }
+    }
+    return true;
+}
+static uint8_t *load_image(const char *path,lock_image_mode_t mode,bool large,unsigned generation,bool cache_only,bool *miss,uint64_t *key) {
     *miss=false;
     cache_header_t h,after;char file[160],next[160];
-    if(cancelled(&generation)||!identity(path,bookmark,large,&h,file))return NULL;
+    if(cancelled(&generation)||!identity(path,mode,large,&h,file))return NULL;
     *key=h.key;
     uint8_t *pixels=heap_caps_malloc(h.bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
     if(!pixels)return NULL;
     if(!large&&cache_read(file,&h,pixels)) {
-        if(!cancelled(&generation)&&identity(path,bookmark,large,&after,next)&&after.key==h.key)return pixels;
+        if(!cancelled(&generation)&&identity(path,mode,large,&after,next)&&after.key==h.key)return pixels;
         free(pixels);return NULL;
     }
     if(cache_only){*miss=true;free(pixels);return NULL;}
     uint8_t *gray=heap_caps_malloc((size_t)h.width*h.height,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    const char *ext=strrchr(path,'.');
-    bool ok=gray&&!cancelled(&generation) && (bookmark
-        ? book_lock_bookmark_thumbnail(path,h.width,h.height,gray,cancelled,&generation)
-        : book_image_file_grayscale_cancel(path,!strcasecmp(ext,".png"),h.width,h.height,gray,cancelled,&generation));
-    if (ok && bookmark) {
-        for (unsigned y = 0; y < h.height; ++y) {
-            for (unsigned x = 0; x < h.width; x += 2) {
-                size_t i = (size_t)y * h.width + x;
-                unsigned lo = ui_image_dither_gray(gray[i], x, y) / 17u;
-                unsigned hi = ui_image_dither_gray(gray[i + 1], x + 1, y) / 17u;
-                pixels[i / 2] = (uint8_t)(lo | (hi << 4));
-            }
-        }
-    } else if (ok) {
-        for (unsigned y = 0; y < h.height; ++y) {
-            for (unsigned x = 0; x < h.width; x += 2) {
-                size_t i = (size_t)y * h.width + x;
-                unsigned lo = ui_image_dither_gray(ui_image_wallpaper_tone(gray[i]), x, y) / 17u;
-                unsigned hi = ui_image_dither_gray(ui_image_wallpaper_tone(gray[i + 1]), x + 1, y) / 17u;
-                pixels[i / 2] = (uint8_t)(lo | (hi << 4));
-            }
-        }
-    }
+    bool ok=gray&&!cancelled(&generation)&&render_thumbnail(path,&h,gray,pixels,&generation);
     free(gray);
     // 不发布解码中被替换的文件，也不让取消/半写结果成为缓存。
     // Reject sources replaced during decoding and never cache cancelled/partial output.
-    ok=ok&&!cancelled(&generation)&&identity(path,bookmark,large,&after,next)&&after.key==h.key;
+    ok=ok&&!cancelled(&generation)&&identity(path,mode,large,&after,next)&&after.key==h.key;
     if(!ok){free(pixels);return NULL;}
     if(!large)cache_write(file,h,pixels);
     return pixels;
@@ -206,7 +229,7 @@ static lock_image_item_t *scan_images(unsigned generation,int *count) {
 static void worker(void *arg) {
     (void)arg;
     for(;;){
-        unsigned generation;int slot=-1;bool scan,cache_only=false;char path[288];bool bookmark=false,large=false;
+        unsigned generation;int slot=-1;bool scan,cache_only=false;char path[288];lock_image_mode_t mode=LOCK_IMAGE_CROP;bool large=false;
         portENTER_CRITICAL(&s_lock);
         generation=s_generation;scan=!s_paused&&s_scan;
         // 先检查整批缓存，再解码缺图；第一张冷图不能挡住后面的热图。
@@ -215,7 +238,7 @@ static void worker(void *arg) {
             for(int i=0;i<s_count;++i)if(s_slots[s_wanted[i]].state==LOCK_IMAGE_PENDING&&
                 (pass||!s_slots[s_wanted[i]].probed)){slot=s_wanted[i];cache_only=!pass;break;}
         if(!scan&&slot<0){s_running=false;portEXIT_CRITICAL(&s_lock);break;}
-        if(slot>=0){memcpy(path,s_slots[slot].path,sizeof(path));bookmark=s_slots[slot].bookmark;large=s_slots[slot].large;}
+        if(slot>=0){memcpy(path,s_slots[slot].path,sizeof(path));mode=s_slots[slot].mode;large=s_slots[slot].large;}
         portEXIT_CRITICAL(&s_lock);
         if(scan){
             int count;lock_image_item_t *items=scan_images(generation,&count);
@@ -226,7 +249,7 @@ static void worker(void *arg) {
         }else{
             bool miss=false;
             uint64_t key=0;
-            uint8_t *pixels=load_image(path,bookmark,large,generation,cache_only,&miss,&key);
+            uint8_t *pixels=load_image(path,mode,large,generation,cache_only,&miss,&key);
             portENTER_CRITICAL(&s_lock);
             if(!s_paused&&generation==s_generation){
                 s_slots[slot].probed=true;
@@ -306,7 +329,7 @@ void lock_images_request(const lock_image_request_t *requests,int count) {
     for(int i=0;i<count;++i){
         if(!requests[i].path||!requests[i].path[0])continue;
         bool duplicate=false;
-        for(int j=0;j<unique_count;++j)if(!strcmp(unique[j].path,requests[i].path)&&unique[j].bookmark==requests[i].bookmark&&unique[j].large==requests[i].large)duplicate=true;
+        for(int j=0;j<unique_count;++j)if(!strcmp(unique[j].path,requests[i].path)&&unique[j].mode==requests[i].mode&&unique[j].large==requests[i].large)duplicate=true;
         if(!duplicate)unique[unique_count++]=requests[i];
     }
     requests=unique;count=unique_count;
@@ -319,7 +342,7 @@ void lock_images_request(const lock_image_request_t *requests,int count) {
     for(int i=0;i<count;++i){
         wanted[i]=-1;
         if(!requests[i].path||!requests[i].path[0]||strlen(requests[i].path)>=sizeof(s_slots[0].path))continue;
-        for(int j=0;j<RAM_SLOTS;++j)if(!strcmp(requests[i].path,s_slots[j].path)&&requests[i].bookmark==s_slots[j].bookmark&&requests[i].large==s_slots[j].large){wanted[i]=j;retained[j]=true;break;}
+        for(int j=0;j<RAM_SLOTS;++j)if(!strcmp(requests[i].path,s_slots[j].path)&&requests[i].mode==s_slots[j].mode&&requests[i].large==s_slots[j].large){wanted[i]=j;retained[j]=true;break;}
     }
     ++s_generation;
     for(int i=0;i<count;++i){
@@ -330,7 +353,7 @@ void lock_images_request(const lock_image_request_t *requests,int count) {
             if(slot<0)continue;
             old[i]=s_slots[slot].pixels;memset(&s_slots[slot],0,sizeof(s_slots[slot]));
             snprintf(s_slots[slot].path,sizeof(s_slots[slot].path),"%s",requests[i].path);
-            s_slots[slot].bookmark=requests[i].bookmark;s_slots[slot].large=requests[i].large;
+            s_slots[slot].mode=requests[i].mode;s_slots[slot].large=requests[i].large;
             retained[slot]=true;
         }
         s_slots[slot].used=++s_used;s_wanted[n++]=slot;
@@ -345,10 +368,10 @@ void lock_images_request(const lock_image_request_t *requests,int count) {
     for(int j=0;j<RAM_SLOTS;++j)free(large_old[j]);
     start_worker();
 }
-const uint8_t *lock_images_pixels(const char *path,bool bookmark,bool large,lock_image_state_t *state) {
+const uint8_t *lock_images_pixels(const char *path,lock_image_mode_t mode,bool large,lock_image_state_t *state) {
     const uint8_t *pixels=NULL;*state=LOCK_IMAGE_PENDING;
     portENTER_CRITICAL(&s_lock);
-    for(int i=0;path&&i<RAM_SLOTS;++i)if(!strcmp(path,s_slots[i].path)&&bookmark==s_slots[i].bookmark&&large==s_slots[i].large){*state=s_slots[i].state;pixels=s_slots[i].pixels;break;}
+    for(int i=0;path&&i<RAM_SLOTS;++i)if(!strcmp(path,s_slots[i].path)&&mode==s_slots[i].mode&&large==s_slots[i].large){*state=s_slots[i].state;pixels=s_slots[i].pixels;break;}
     portEXIT_CRITICAL(&s_lock);return pixels;
 }
 unsigned lock_images_revision(void) {
