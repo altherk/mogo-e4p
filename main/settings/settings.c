@@ -339,11 +339,13 @@ static uint8_t s_system_size = 120;
 static uint8_t s_system_contrast = 100;
 static uint8_t s_lock_style;
 enum { LOCK_FACE_PROTOTYPE_BIT = 16, LOCK_FACE_COVER_CROP_BIT = 32,
+       LOCK_FACE_LANDSCAPE_BIT = 64, BACKUP_LOCK_LANDSCAPE_BIT = 32,
        BACKUP_LOCK_COVER_CROP_BIT = 64, BACKUP_LOCK_PROTOTYPE_BIT = 128 };
-static uint8_t lock_face_encode(unsigned style, unsigned calendar, bool cover_crop) {
-    return (uint8_t)((style * 2u + calendar) | (cover_crop ? LOCK_FACE_COVER_CROP_BIT : 0));
+static uint8_t lock_face_encode(unsigned style, unsigned calendar, bool cover_crop, bool landscape) {
+    return (uint8_t)((style * 2u + calendar) | (cover_crop ? LOCK_FACE_COVER_CROP_BIT : 0) |
+                     (landscape ? LOCK_FACE_LANDSCAPE_BIT : 0));
 }
-static bool s_lock_cover_crop;
+static bool s_lock_cover_crop, s_clock_landscape;
 static app_calendar_style_t s_calendar_style = APP_CALENDAR_ALMANAC;
 static app_ticket_background_t s_ticket_background = APP_TICKET_BACKGROUND_TRANSPARENT;
 static char s_wallpaper[288];
@@ -803,12 +805,13 @@ void app_settings_init(void) {
     // One NVS value holds style and calendar; ignore the retired prototype bit and retain legacy lock_ui fallback.
     uint8_t lock_face = 0;
     s_calendar_style = APP_CALENDAR_ALMANAC;
-    s_lock_cover_crop = false;
+    s_lock_cover_crop = s_clock_landscape = false;
     if (nvs_get_u8(h, NVS_KEY_LOCK_FACE, &lock_face) == ESP_OK) {
-        unsigned face = lock_face & ~(LOCK_FACE_PROTOTYPE_BIT | LOCK_FACE_COVER_CROP_BIT);
+        unsigned face = lock_face & ~(LOCK_FACE_PROTOTYPE_BIT | LOCK_FACE_COVER_CROP_BIT | LOCK_FACE_LANDSCAPE_BIT);
         if (face <= APP_LOCK_STYLE_BOOK_COVER * 2 + 1) {
             s_lock_style = face / 2;
             s_calendar_style = (app_calendar_style_t)(face % 2);
+            s_clock_landscape = (lock_face & LOCK_FACE_LANDSCAPE_BIT) != 0;
             s_lock_cover_crop = (lock_face & LOCK_FACE_COVER_CROP_BIT) != 0;
         }
     }
@@ -1431,12 +1434,13 @@ void app_settings_set_system_contrast(uint8_t percent) {
     nvs_put_u8(NVS_KEY_SYS_CONTRAST, percent);
 }
 uint8_t app_settings_lock_style(void) { return s_lock_style; }
+bool app_settings_clock_landscape(void) { return s_clock_landscape; }
 bool app_settings_lock_cover_crop(void) { return s_lock_cover_crop; }
 void app_settings_set_lock_style(uint8_t style) {
     if (style > APP_LOCK_STYLE_BOOK_COVER || style == s_lock_style) return;
     nvs_handle_t h;
     if (settings_write_open(&h) != ESP_OK) return;
-    esp_err_t err = nvs_set_u8(h, NVS_KEY_LOCK_FACE, lock_face_encode(style, s_calendar_style, s_lock_cover_crop));
+    esp_err_t err = nvs_set_u8(h, NVS_KEY_LOCK_FACE, lock_face_encode(style, s_calendar_style, s_lock_cover_crop, s_clock_landscape));
     if (err == ESP_OK) err = nvs_commit(h);
     settings_write_close(h);
     if (err == ESP_OK) s_lock_style = style;
@@ -1461,7 +1465,7 @@ bool app_settings_set_calendar_style(app_calendar_style_t style) {
     if (style == s_calendar_style && s_lock_style == 4) return true;
     nvs_handle_t h;
     if (settings_write_open(&h) != ESP_OK) return false;
-    esp_err_t err = nvs_set_u8(h, NVS_KEY_LOCK_FACE, lock_face_encode(4, style, s_lock_cover_crop));
+    esp_err_t err = nvs_set_u8(h, NVS_KEY_LOCK_FACE, lock_face_encode(4, style, s_lock_cover_crop, s_clock_landscape));
     if (err == ESP_OK) err = nvs_commit(h);
     settings_write_close(h);
     if (err != ESP_OK) return false;
@@ -1562,7 +1566,8 @@ static bool select_lock(uint8_t style,const char *image,unsigned option,wallpape
     unsigned wallpaper_mode=style==1?option:(unsigned)s_wallpaper_mode;
     unsigned bookmark_mode=style==3?option:(unsigned)s_bookmark_mode;
     bool cover_crop=style==APP_LOCK_STYLE_BOOK_COVER?option!=0:s_lock_cover_crop;
-    bool same=style==s_lock_style && cover_crop==s_lock_cover_crop && (style!=0||option==(unsigned)s_ticket_background) &&
+    bool landscape=style==APP_LOCK_STYLE_CLOCK?option!=0:s_clock_landscape;
+    bool same=style==s_lock_style && landscape==s_clock_landscape && cover_crop==s_lock_cover_crop && (style!=0||option==(unsigned)s_ticket_background) &&
         (style!=4||option==(unsigned)s_calendar_style) && (style!=1||!strcmp(image,s_wallpaper)) &&
         (style!=1||wallpaper_mode==(unsigned)s_wallpaper_mode) &&
         (style!=3||bookmark_mode==(unsigned)s_bookmark_mode) &&
@@ -1576,7 +1581,7 @@ static bool select_lock(uint8_t style,const char *image,unsigned option,wallpape
     if(err==ESP_OK&&!same&&style==1)err=nvs_set_u8(h,NVS_KEY_WALLPAPER_MODE,(uint8_t)wallpaper_mode);
     if(err==ESP_OK&&style==3)err=nvs_set_u8(h,NVS_KEY_BOOKMARK_MODE,(uint8_t)bookmark_mode);
     if(style==0)err=nvs_set_u8(h,NVS_KEY_TICKET_BACKGROUND,option);
-    if(err==ESP_OK&&!same)err=nvs_set_u8(h,NVS_KEY_LOCK_FACE,lock_face_encode(style,calendar,cover_crop));
+    if(err==ESP_OK&&!same)err=nvs_set_u8(h,NVS_KEY_LOCK_FACE,lock_face_encode(style,calendar,cover_crop,landscape));
     if(err==ESP_OK)err=nvs_commit(h);
     if(err!=ESP_OK){
         // NVS逐项立即写入；后续字段失败时尽力恢复已写副项，运行态始终保持旧值。
@@ -1586,7 +1591,7 @@ static bool select_lock(uint8_t style,const char *image,unsigned option,wallpape
         if(style==1)(void)nvs_set_u8(h,NVS_KEY_WALLPAPER_MODE,(uint8_t)s_wallpaper_mode);
         if(style==3)(void)nvs_set_u8(h,NVS_KEY_BOOKMARK_MODE,(uint8_t)s_bookmark_mode);
         if(style==0)(void)nvs_set_u8(h,NVS_KEY_TICKET_BACKGROUND,s_ticket_background);
-        (void)nvs_set_u8(h,NVS_KEY_LOCK_FACE,lock_face_encode(s_lock_style,s_calendar_style,s_lock_cover_crop));
+        (void)nvs_set_u8(h,NVS_KEY_LOCK_FACE,lock_face_encode(s_lock_style,s_calendar_style,s_lock_cover_crop,s_clock_landscape));
         (void)nvs_commit(h);
     }
     settings_write_close(h);
@@ -1594,6 +1599,7 @@ static bool select_lock(uint8_t style,const char *image,unsigned option,wallpape
     s_rotation=rotation;
     if(same)return true;
     s_lock_style=style;s_calendar_style=(app_calendar_style_t)calendar;s_lock_cover_crop=cover_crop;
+    s_clock_landscape=landscape;
     if(style==0)s_ticket_background=(app_ticket_background_t)option;
     if (style == 1) {
         if (image != s_wallpaper) strlcpy(s_wallpaper, image, sizeof(s_wallpaper));
@@ -2879,6 +2885,7 @@ static unsigned backup_version(const settings_backup_v1_t *backup) {
     if (c == ',') return 63;
     if (c == '-') return 64;
     if (c == '.') return 65;
+    if (c == '/') return 66;
     // W 追加 v32 信息栏高度；X 追加 v33 首页布局；Y 追加 v34 进度条显隐；Z 追加 v35 书内样式。
     // W appends v32 bar heights; X appends v33 Home regions; Y appends v34 progress visibility; Z appends v35 book styles.
     // a/b/c/d追加禁触、票根背景、日历子样式与九宫格；e允许时钟，f在阅读线低两位保存样式、bit2保存跟随正文，无新尾块。
@@ -3095,13 +3102,14 @@ static esp_err_t settings_backup_save_file(bool portable_format) {
     // v42：追加移动网络开关及业务路由；v43 追加页眉页脚独立显隐。
     // V42 appends cellular and business-route settings; V43 appends independent chrome visibility.
     // v50 仅备份目录显示偏好，不恢复书籍文件布局。/ V50 backs up folder preferences, never file placement.
-    memcpy(backup.magic, portable_format ? "PICOSET." : "PICOSETl", sizeof(backup.magic));
+    memcpy(backup.magic, portable_format ? "PICOSET/" : "PICOSETl", sizeof(backup.magic));
     uint8_t *f = backup.flags;
     f[BK_SLEEP] = s_sleep;
     f[BK_PICKUP] = s_pickup_wake;
     f[BK_SYS_SIZE] = s_system_size;
     f[BK_SYS_CONTRAST] = s_system_contrast;
     f[BK_LOCK] = !portable_format && s_lock_style == APP_LOCK_STYLE_BOOK_COVER ? 0 : s_lock_style;
+    if (portable_format && s_clock_landscape) f[BK_LOCK] |= BACKUP_LOCK_LANDSCAPE_BIT;
     if (portable_format && s_lock_cover_crop) f[BK_LOCK] |= BACKUP_LOCK_COVER_CROP_BIT;
     f[BK_BOOK_PX] = s_book_px;
     // v15 起 0 为标准、1 为关闭；v59 起另用 2 表示弱，旧格式导出仍用 0。
@@ -3445,6 +3453,7 @@ static bool backup_valid(const settings_backup_v1_t *backup) {
     // Old local L=21 backups may carry a 49..60 px margin; restore clamps it to 48.
     const bool legacy_local_layout = version == 21 && backup->magic[7] == 'L';
     unsigned lock_style = version >= 49 ? f[BK_LOCK] & ~(BACKUP_LOCK_PROTOTYPE_BIT | BACKUP_LOCK_COVER_CROP_BIT) : f[BK_LOCK];
+    if (version >= 66) lock_style &= ~BACKUP_LOCK_LANDSCAPE_BIT;
     if (f[BK_SLEEP] > APP_SLEEP_OFF || f[BK_PICKUP] > 1 ||
         f[BK_SYS_SIZE] < 100 || f[BK_SYS_SIZE] > 200 || f[BK_SYS_SIZE] % 10 ||
         f[BK_SYS_CONTRAST] < 100 || f[BK_SYS_CONTRAST] > 140 || f[BK_SYS_CONTRAST] % 10 ||
@@ -3841,7 +3850,9 @@ esp_err_t app_settings_backup_restore(void) {
     }
 
     bool lock_cover_crop = version >= 49 && (backup.flags[BK_LOCK] & BACKUP_LOCK_COVER_CROP_BIT) != 0;
-    backup.flags[BK_LOCK] &= ~(BACKUP_LOCK_PROTOTYPE_BIT | BACKUP_LOCK_COVER_CROP_BIT);
+    bool clock_landscape = version >= 66 ? (backup.flags[BK_LOCK] & BACKUP_LOCK_LANDSCAPE_BIT) != 0
+                                         : s_clock_landscape;
+    backup.flags[BK_LOCK] &= ~(BACKUP_LOCK_PROTOTYPE_BIT | BACKUP_LOCK_COVER_CROP_BIT | BACKUP_LOCK_LANDSCAPE_BIT);
 
     if ((needs_volume || has_history) && book_store_prepare_or_init_blank() != ESP_OK) {
         fclose(file);
@@ -4035,7 +4046,7 @@ esp_err_t app_settings_backup_restore(void) {
     if(!bookmark.path[0] && backup.flags[BK_LOCK]==3)backup.flags[BK_LOCK]=0;
     BACKUP_SET_STR(NVS_KEY_BOOKMARK, bookmark.path);
     if(err==ESP_OK)err=PLAN_U8(NVS_KEY_LOCK_STYLE,backup.flags[BK_LOCK]);
-    if(err==ESP_OK)err=PLAN_U8(NVS_KEY_LOCK_FACE,lock_face_encode(backup.flags[BK_LOCK],calendar_style.on,lock_cover_crop));
+    if(err==ESP_OK)err=PLAN_U8(NVS_KEY_LOCK_FACE,lock_face_encode(backup.flags[BK_LOCK],calendar_style.on,lock_cover_crop,clock_landscape));
     BACKUP_SET_STR(NVS_KEY_WALLPAPER, backup.wallpaper);
     // 轮换依赖本卡目录，不把旧进度套在恢复的路径上。/ Never apply card-local progress to a restored wallpaper.
     BACKUP_SET_STR(NVS_KEY_ROTATION, "");
@@ -4152,6 +4163,7 @@ esp_err_t app_settings_backup_restore(void) {
     s_system_contrast = f[BK_SYS_CONTRAST];
     s_lock_style = f[BK_LOCK];
     s_lock_cover_crop = lock_cover_crop;
+    s_clock_landscape = clock_landscape;
     s_ticket_background = (app_ticket_background_t)ticket_background.on;
     s_calendar_style = (app_calendar_style_t)calendar_style.on;
     s_book_px = f[BK_BOOK_PX];

@@ -91,7 +91,8 @@ static bool app_settings_set_wallpaper_fast(bool off,uint8_t style,bool fast){
  if(fast)refresh_masks[off]|=1u<<style;else refresh_masks[off]&=~(1u<<style);
  return true;
 }
-static bool lock_cover_crop;
+static bool lock_cover_crop,clock_landscape;
+static bool app_settings_clock_landscape(void){return clock_landscape;}
 static bool app_settings_lock_cover_crop(void){return lock_cover_crop;}
 typedef int app_wallpaper_mode_t;
 static const char *app_settings_wallpaper_path(void){return wallpaper;}
@@ -105,6 +106,7 @@ static bool app_settings_set_bookmark_mode(int mode){if(mode>1||failed_save)retu
 static bool app_settings_select_lock(uint8_t style,const char *path,unsigned option){
  ++writes;if(failed_save)return false;selected_style=style;
  if(style==0)ticket_choice=option;if(style==4)calendar_choice=option;
+ if(style==5)clock_landscape=option!=0;
  if(style==APP_LOCK_STYLE_BOOK_COVER)lock_cover_crop=option!=0;
  if(style==1){snprintf(wallpaper,sizeof(wallpaper),"%s",path);wallpaper_mode=option;}
  if(style==3){snprintf(bookmark,sizeof(bookmark),"%s",path);bookmark_mode=option;}
@@ -278,6 +280,13 @@ int main(int argc,char **argv){
     assert(ui_lock_style_back()&&!s_rotation_open&&!s_album);
    }else assert(!control(ROW_ROTATION,-1));
    if(tab==1||tab==4)assert(control(ROW_VARIANT,0));
+   if(tab==5){
+    pump();assert(!clock_landscape&&s_face_done[4]);
+    failed_save=true;assert(control(ROW_VARIANT,1)&&!clock_landscape&&s_face_done[4]);failed_save=false;
+    assert(control(ROW_VARIANT,1)&&clock_landscape&&!s_face_done[4]);pump();assert(s_face_done[4]);
+    assert(style(2)&&style(5)&&clock_landscape);
+    assert(control(ROW_VARIANT,0)&&!clock_landscape&&!s_face_done[4]);
+   }
    if(tab==TAB_BOOK_COVER){
     assert(selected_style==APP_LOCK_STYLE_BOOK_COVER&&!tap(36,762));
     assert(style(5)&&selected_style==APP_LOCK_STYLE_CLOCK);

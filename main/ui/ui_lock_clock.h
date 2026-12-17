@@ -7,6 +7,7 @@ typedef struct {
     bool valid;
     int hour, minute, month, day, weekday;
 } ui_lock_clock_face_t;
+/// 当前版式的竖屏局刷区域。/ Portrait-coordinate refresh bounds for the selected layout.
 EpdRect ui_lock_clock_area(void);
-/// 纯绘制；两列数字固定，日期不含年份，电量在星期下方。/ Paint fixed digit columns, month/day, weekday, then battery.
+/// 绘制竖屏双行或横屏单行时钟，返回时恢复绘制方向。/ Paint stacked or horizontal time and restore the drawing orientation.
 void ui_lock_clock_draw(uint8_t *fb, const ui_lock_clock_face_t *face);

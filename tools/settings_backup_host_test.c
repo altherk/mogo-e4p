@@ -1335,10 +1335,31 @@ static void test_clock_style(void) {
         memcpy(header.magic,"PICOSETd",8);backup_seal(&header);assert(!backup_valid(&header));
         header.flags[BK_LOCK]=4;backup_seal(&header);assert(backup_valid(&header));
     }
+    assert(!app_settings_clock_landscape()&&!app_settings_select_lock(APP_LOCK_STYLE_CLOCK,NULL,2));
+    commit_fails=true;
+    assert(!app_settings_select_lock(APP_LOCK_STYLE_CLOCK,NULL,1)&&!app_settings_clock_landscape());
+    commit_fails=false;
+    assert(app_settings_select_lock(APP_LOCK_STYLE_CLOCK,NULL,1));
+    app_settings_init();assert(app_settings_clock_landscape()&&durable_face==75);
+    assert(app_settings_set_calendar_style(APP_CALENDAR_ALMANAC));
+    app_settings_init();assert(app_settings_clock_landscape()&&app_settings_lock_style()==4);
+    app_settings_set_lock_style(APP_LOCK_STYLE_CLOCK);
+    assert((app_settings_backup_save)()==ESP_OK);
+    settings_backup_v1_t clock_header;
+    FILE *clock_file=fopen(BACKUP_FILE,"rb");
+    assert(clock_file&&fread(&clock_header,1,sizeof(clock_header),clock_file)==sizeof(clock_header)&&!fclose(clock_file));
+    assert(backup_version(&clock_header)==66&&clock_header.flags[BK_LOCK]==(APP_LOCK_STYLE_CLOCK|32));
+    clock_header.magic[7]='.';backup_seal(&clock_header);assert(!backup_valid(&clock_header));
+    clock_header.flags[BK_LOCK]=APP_LOCK_STYLE_CLOCK;backup_seal(&clock_header);assert(backup_valid(&clock_header));
+    assert(app_settings_select_lock(APP_LOCK_STYLE_CLOCK,NULL,0));
+    assert(app_settings_backup_restore()==ESP_OK&&app_settings_clock_landscape());
+    app_settings_init();assert(app_settings_clock_landscape());
+    assert(app_settings_backup_save()==ESP_OK&&app_settings_backup_restore()==ESP_OK&&app_settings_clock_landscape());
+    assert(app_settings_select_lock(APP_LOCK_STYLE_CLOCK,NULL,0));
     unsigned commits=commit_count;app_settings_set_lock_style(APP_LOCK_STYLE_BOOK_COVER+1);app_settings_set_lock_style(255);
     assert(app_settings_lock_style()==APP_LOCK_STYLE_CLOCK&&(unsigned)commit_count==commits);
     app_settings_set_lock_style(2); // Leave legacy-format tests with a representable pre-v40 style.
-    puts("PASS: v40 clock persistence/backup, preserved calendar variant, save failures, and v39 style rejection");
+    puts("PASS: v66 clock orientation, legacy preservation, calendar variant, save failures and v39/v65 rejection");
 }
 
 // 日历双字段须跨重启与备份保持一致，失败不发布半个选择。
@@ -2419,7 +2440,7 @@ static void test_cover_wallpaper_backup(void) {
     assert((app_settings_backup_save)() == ESP_OK);
     FILE *file=fopen(BACKUP_FILE,"rb");settings_backup_v1_t header;
     assert(file && fread(&header,1,sizeof(header),file)==sizeof(header) && fclose(file)==0);
-    assert(!memcmp(header.magic,"PICOSET.",8) && header.flags[BK_LOCK]==APP_LOCK_STYLE_BOOK_COVER);
+    assert(!memcmp(header.magic,"PICOSET/",8) && header.flags[BK_LOCK]==APP_LOCK_STYLE_BOOK_COVER);
     app_settings_set_lock_style(APP_LOCK_STYLE_CLOCK);
     assert(app_settings_shutdown_wallpaper()->style==APP_OFF_BOOK_COVER);
     off.style=APP_OFF_SYSTEM;
@@ -2456,7 +2477,7 @@ static void test_cover_wallpaper_backup(void) {
     assert((app_settings_backup_save)() == ESP_OK);
     file=fopen(BACKUP_FILE,"rb");
     assert(file && fread(&header,1,sizeof(header),file)==sizeof(header) && fclose(file)==0);
-    assert(!memcmp(header.magic,"PICOSET.",8) && header.flags[BK_LOCK]==(APP_LOCK_STYLE_CLOCK|64));
+    assert(!memcmp(header.magic,"PICOSET/",8) && header.flags[BK_LOCK]==(APP_LOCK_STYLE_CLOCK|64));
     assert(app_home_set_stats_style(0));
     assert(app_settings_set_theme_bg_raw((2u << 5) | 0u));
     off.cover_crop=0;

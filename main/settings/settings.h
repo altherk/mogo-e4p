@@ -169,6 +169,8 @@ uint8_t app_settings_lock_style(void);
 void app_settings_set_lock_style(uint8_t style);
 /// 待机封面是否居中裁剪铺满；旧配置默认完整显示。/ Whether standby covers center-crop to fill; older settings default to contain.
 bool app_settings_lock_cover_crop(void);
+/// 简约时钟方向独立保存，默认竖屏。/ Independently remembered clock orientation; portrait by default.
+bool app_settings_clock_landscape(void);
 typedef enum {
     APP_OFF_SYSTEM = 0, ///< 系统关机画面 / Built-in shutdown face
     APP_OFF_CUSTOM,     ///< 独立关机壁纸 / Independent shutdown wallpaper
@@ -607,8 +609,8 @@ bool app_settings_set_theme_bg_pack(const char *pack_code);
 const char *app_settings_theme_bg_item(void);
 bool app_settings_set_theme_bg_item(const char *item_key);
 
-/// 同页选择保存成功后才发布；书籍封面的 option 为 0 完整显示、1 裁剪填满。
-/// Publish an inline selection only after saving; Book Cover uses option 0 to contain or 1 to crop.
+/// 同页选择保存成功后才发布；书籍封面的 option 为 0 完整显示、1 裁剪填满；时钟为 0 竖屏、1 横屏。
+/// Publish an inline selection only after saving; Book Cover uses option 0 to contain or 1 to crop; Clock uses 0 for portrait or 1 for landscape.
 bool app_settings_select_lock(uint8_t style,const char *image,unsigned option);
 
 #ifdef __cplusplus

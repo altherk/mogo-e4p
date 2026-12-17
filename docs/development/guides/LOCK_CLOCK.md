@@ -1,15 +1,15 @@
 # 简约时钟锁屏 / Minimal clock lock
 
-在「设置 → 个性化功能 → 壁纸 → 待机壁纸 → 简约时钟」选择。24小时制，小时与分钟上下对齐，不显示冒号；使用固定 Chakra Petch Bold 数字，字号不跟随系统字号，下方为月日、星期和固件电量图标，不显示年份与电量百分比。中文沿用系统字体。
-Select Settings → Lock style → Clock. Fixed Chakra Petch Bold numerals form aligned hour/minute rows without a colon. Month/day, weekday and the existing battery icon follow below, without a year or percentage; Chinese uses the system face.
+在「设置 → 个性化功能 → 壁纸 → 待机壁纸 → 简约时钟 → 时钟方向」选择。竖屏（默认）上下对齐显示小时和分钟，无冒号；横屏按顺时针方向绘制单行 `HH:MM`，下方一行依次显示月日、星期和固件电量图标。两种版式均为24小时制，固定使用 Chakra Petch Bold 数字，中文沿用系统字体，不显示年份或电量百分比。方向独立于阅读旋转，绘制后立即恢复原方向，不旋转密码键盘。
+Choose Orientation under Standby wallpaper → Minimal clock. Portrait (default) stacks hours and minutes without a colon. Landscape rotates the face clockwise and places month/day, weekday and battery below a single `HH:MM` row. Both use fixed 24-hour Chakra Petch Bold digits and system text, without a year or battery percentage. The drawing pass restores the original orientation before the PIN keypad or screen update.
 
 「仅浅睡」持续更新；「浅睡后关机」更新到所选10/30/60分钟截止点，再切换独立关机画面并断电；「彻底关机」直接显示关机画面，不保留冻结时钟。选择时钟不自动更改待机方式。电源键或已开启的拿起唤醒沿用现有行为，已设密码仍须验证。
-Light-only standby keeps updating. Timed standby updates until its 10/30/60-minute deadline; full off retains the last face. Selecting the clock preserves the standby choice and existing key/pickup/PIN behavior.
+Light-only standby keeps updating. Timed standby updates until its 10/30/60-minute deadline; full off uses the separate shutdown image. Selecting the clock preserves the standby choice and existing key/pickup/PIN behavior.
 
 ## 时间与刷新 / Time and refresh
 
 - 按北京时间（UTC+8）显示，支持2024–2099年的有效UTC时间。锁屏入口读取PCF8563 RTC，每30秒只读重取锚点，中间用单调计时外推；RTC失败时使用系统时间，两者无效时显示横线及「请先校准时间」。不联网、不校准系统或RTC。
-- 浅睡保留既有2秒定时轮询。分钟或电量/充电状态变化时仅重画中心384×672区域，经统一 `DISPLAY_REFRESH_DETAIL` 灰阶出口同步推屏，完成后关闭EPD供电；分钟边界可延迟一个轮询间隔加采样与绘制时间。
+- 浅睡保留既有2秒定时轮询。分钟或电量/充电状态变化时仅重画时钟区域（竖屏384×672，横屏960×400，推屏时均用竖屏坐标），经统一 `DISPLAY_REFRESH_DETAIL` 灰阶出口同步推屏，完成后关闭EPD供电；分钟边界可延迟一个轮询间隔加采样与绘制时间。
 - 仅成功呈现才登记分钟身份；失败等待2秒后重试。显示出口仍执行原有供电检查与故障恢复，故障恢复可能整屏刷新。
 - 更新留在同一次浅睡等待中，保留原始关机截止点。刷新前仅恢复IOE方向与P14供电并等待80ms稳定，完成后先关闭EPD供电，再恢复IOE睡眠状态；IOE恢复失败不启动屏幕供电，等待2秒后重试。不恢复触摸、前光或网络。绘屏期间临时开启现有电源键快采，睡前等待在途读取结束并保留本轮事件；先处理用户唤醒，再处理到期和下一次更新。
 
@@ -20,17 +20,17 @@ Beijing time comes from read-only RTC anchors, refreshed every thirty monotonic 
 时钟样式不读写TF卡锁屏帧缓存，也不增加原图整帧副本。密码输入期间暂停时钟更新；取消或输入超时后恢复完整白底与当前时间，重新等待唤醒。唤醒进入密码页前重建当前时间的模糊背景，冷启动也重画时钟，避免旧分钟或旧日期回放。错误密码、锁定等待和验证流程保持原有规则。
 Clock art bypasses TF frame caches and an extra original-frame copy. Active PIN input pauses updates; cancel/timeout restores the current white clock face. Wake/cold entry rebuilds the current background; PIN verification and retry blocking retain their existing rules.
 
-主样式值为5，沿用原子NVS键 `lock_face = style*2 + calendar_variant`。v40备份标识为 `PICOSETe`，沿用v39尾块布局，只扩展主样式范围；旧版本不接受5，旧备份仍按原规则恢复。密码不加入普通设置备份。
-Style 5 uses the existing atomic lock-face key. Backup v40 (`PICOSETe`) keeps the v39 tail layout and expands only the style range; older formats reject 5, and legacy backups retain their restoration rules. PIN credentials stay outside ordinary backups.
+主样式值为 5。横屏偏好与主样式原子写入 `lock_face`，切换到其他壁纸仍保留方向。v40 起支持时钟样式，v66 起备份方向；恢复旧备份时保留本机方向。密码不加入普通设置备份。见[持久化契约](PERSISTENCE.md)。
+Style 5 and orientation share the atomic `lock_face` key. Switching styles preserves orientation. Backups support clocks since v40 and orientation since v66; earlier backups leave the local orientation intact. PIN credentials remain outside ordinary backups.
 
 ## 维护与验证 / Maintenance and verification
 
-数字原始字体、完整SIL OFL许可和SHA-256在 [clock-font](../../../main/assets/clock-font/README.md)。离线生成 `tools/generate_clock_digits.py` 输出十个224px原尺寸4bpp游程掩码；设备只链接生成数据，不加载该TTF或增大字体引擎上限。
-The font source, license and digest are retained alongside the assets. Offline generation produces ten native-size masks; firmware embeds only the generated data.
+数字原始字体、完整SIL OFL许可和SHA-256在 [clock-font](../../../main/assets/clock-font/README.md)。离线生成 `tools/generate_clock_digits.py` 输出竖屏224px、横屏320px数字与278px冒号的4bpp游程掩码；设备只链接生成数据，不加载该TTF或增大字体引擎上限。
+The font source, license and digest are retained alongside the assets. Offline generation produces 224px portrait and 320px landscape digit masks plus a 278px colon; firmware embeds only the generated data.
 
 ```sh
 python3 tools/generate_clock_digits.py --check
-python3 tools/run_reader_baseline.py lock_clock lock_clock_ui lock_style lock sleep_power metalio_drivers power_key settings_backup calendar_settings_ui
+python3 tools/run_reader_baseline.py lock_clock lock_clock_ui lock_style_ui lock_style lock sleep_power metalio_drivers power_key settings_backup calendar_settings_ui
 python3 tools/lock_clock_ui_host_test.py --output build/clock-native
 ```
 

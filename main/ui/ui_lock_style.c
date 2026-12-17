@@ -105,6 +105,9 @@ static bool is_cover(void) {
 static bool is_ticket(void) {
     return s_off_tab ? s_off_browse == APP_OFF_TICKET : s_tab == 1;
 }
+static bool is_clock(void) {
+    return !s_off_tab && values[s_tab] == APP_LOCK_STYLE_CLOCK;
+}
 static bool is_calendar(void) {
     return s_off_tab ? s_off_browse == APP_OFF_CALENDAR : s_tab == 4;
 }
@@ -137,7 +140,7 @@ static int setting_rows(setting_row_t rows[4]) {
     if (!s_album && images_tab()) rows[n++].kind = ROW_IMAGE;
     if (!s_album && !s_off_tab && s_tab == 0) rows[n++].kind = ROW_ROTATION;
     if (images_tab() || is_cover()) rows[n++].kind = ROW_FIT;
-    if (is_ticket() || is_calendar()) rows[n++].kind = ROW_VARIANT;
+    if (is_ticket() || is_calendar() || is_clock()) rows[n++].kind = ROW_VARIANT;
     if (app_settings_wallpaper_refresh_selectable(s_off_tab, browsed_style()))
         rows[n++].kind = ROW_REFRESH;
     if (!s_album && s_off_tab && s_off_browse != APP_OFF_SYSTEM) rows[n++].kind = ROW_HINT;
@@ -345,6 +348,7 @@ static void validate_faces(void) {
                         : i < 4              ? day
                         : i == 4             ? (utc >= 1704067200 ? (uint64_t)utc / 60 : 0)
                                              : book_lock_collage_preview_revision();
+        if (i == 4) data = (data << 1) | app_settings_clock_landscape();
         uint64_t key = (font ^ data) * UINT64_C(1099511628211);
         if (key != s_face_keys[i]) {
             s_face_done[i] = false;
@@ -618,7 +622,9 @@ static void draw_settings(uint8_t* fb) {
             }
             case ROW_FIT: draw_pair(fb, r, "显示方式", "裁剪填满", "完整显示", framing()); break;
             case ROW_VARIANT:
-                if (is_ticket())
+                if (is_clock())
+                    draw_pair(fb, r, "时钟方向", "竖屏", "横屏", app_settings_clock_landscape());
+                else if (is_ticket())
                     draw_pair(
                         fb, r, "票根背景", s_off_tab ? "纯白背景" : "透明背景", "封面背景",
                         variant());
@@ -651,7 +657,7 @@ static void draw_settings(uint8_t* fb) {
             hint = s_off_tab ? "关机时使用最新阅读记录" : "保留票面、书摘与阅读统计";
         else if (is_calendar())
             hint = "按待机时的日期生成";
-        else if (!s_off_tab && s_tab == 5)
+        else if (is_clock())
             hint = "每分钟更新";
         else if (current_face() == 5)
             hint = s_faces[5] ? "预览为上次生成效果" : "首次锁屏后显示预览";
@@ -970,7 +976,9 @@ static void prepare_face(int face) {
 static bool save_choice(const char* path, unsigned option) {
     if (s_tab == 0) option = (unsigned)app_settings_wallpaper_mode();
     if (s_tab == 3) option = (unsigned)app_settings_bookmark_mode();
+    bool rotate_clock = is_clock() && option != app_settings_clock_landscape();
     bool ok = app_settings_select_lock(values[s_tab], path, option);
+    if (ok && rotate_clock) validate_faces();
     if (ok && s_tab == 3)
         book_lock_bookmark_prepare_mode(
             app_settings_bookmark_path(), app_settings_bookmark_mode() == APP_BOOKMARK_MODE_CROP);
@@ -1172,6 +1180,8 @@ static void select_style(int i) {
             save_choice(NULL, app_settings_ticket_background());
         else if (is_cover())
             save_choice(NULL, app_settings_lock_cover_crop());
+        else if (is_clock())
+            save_choice(NULL, app_settings_clock_landscape());
         else if (!images_tab() && !is_calendar())
             save_choice(NULL, 0);
     }

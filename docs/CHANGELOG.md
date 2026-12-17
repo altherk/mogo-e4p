@@ -5,6 +5,8 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 简约时钟新增横屏模式，时间单行显示，日期、星期和电量排在下方。原有竖屏仍为默认。/ Minimal clock adds a landscape layout with the date, weekday and battery below the time. Portrait remains the default.
+
 - 自定义待机壁纸可按锁屏次数或连续锁屏时长自动轮换，支持按文件名或随机排列，并预览接下来显示的图片。/ Custom standby wallpapers can rotate by lock count or elapsed lock time, with filename or shuffled order and an upcoming-image preview.
 
 - 壁纸设置左侧预览、右侧选样式，下方只显示相关选项。点「更换图片」进入三图相册，滑动或点箭头循环翻页，点选应用、长按预览。/ Wallpaper settings now pair a preview with a style list and show only relevant options below. Choose Change image to browse three images at a time. Swipes and arrows wrap in both directions. Tap to apply or hold to preview.
