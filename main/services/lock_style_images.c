@@ -188,7 +188,7 @@ static bool scan_grow(lock_image_item_t **items,size_t *capacity,int count) {
     memset(grown+*capacity,0,(next-*capacity)*sizeof(*grown));
     *items=grown;*capacity=next;return true;
 }
-static lock_image_item_t *scan_images(unsigned generation,int *count) {
+static lock_image_item_t *scan_images(unsigned generation,int *count,bool wallpapers_only) {
     *count=0;
     size_t capacity=LOCK_SCAN_INITIAL_CAPACITY;
     lock_image_item_t *items=heap_caps_calloc(capacity,sizeof(*items),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
@@ -201,11 +201,12 @@ static lock_image_item_t *scan_images(unsigned generation,int *count) {
         "/sdcard/images",
         "/sdcard",
     };
-    for(unsigned r=0;r<sizeof(roots)/sizeof(roots[0])&&!cancelled(&generation);++r){
+    const unsigned root_count = wallpapers_only ? 1 : sizeof(roots)/sizeof(roots[0]);
+    for(unsigned r=0;r<root_count&&(wallpapers_only||!cancelled(&generation));++r){
         DIR *dir=opendir(roots[r]);if(!dir)continue;
         struct dirent *e;
         bool complete=true;
-        while(!cancelled(&generation)&&(e=readdir(dir))){
+        while((wallpapers_only||!cancelled(&generation))&&(e=readdir(dir))){
             const char *ext=strrchr(e->d_name,'.');
             if(e->d_name[0]=='.'||!ext||(strcasecmp(ext,".png")&&strcasecmp(ext,".jpg")&&strcasecmp(ext,".jpeg")))continue;
             lock_image_item_t candidate={0};
@@ -226,6 +227,9 @@ static lock_image_item_t *scan_images(unsigned generation,int *count) {
     qsort(items,*count,sizeof(*items),compare_items);
     return items;
 }
+lock_image_item_t *lock_images_wallpapers(int *count) {
+    return scan_images(0,count,true);
+}
 static void worker(void *arg) {
     (void)arg;
     for(;;){
@@ -241,7 +245,7 @@ static void worker(void *arg) {
         if(slot>=0){memcpy(path,s_slots[slot].path,sizeof(path));mode=s_slots[slot].mode;large=s_slots[slot].large;}
         portEXIT_CRITICAL(&s_lock);
         if(scan){
-            int count;lock_image_item_t *items=scan_images(generation,&count);
+            int count;lock_image_item_t *items=scan_images(generation,&count,false);
             portENTER_CRITICAL(&s_lock);
             if(!s_paused&&generation==s_generation){s_catalogue=items;items=NULL;s_catalogue_count=count;s_scan=false;s_scanned=true;++s_revision;}
             portEXIT_CRITICAL(&s_lock);

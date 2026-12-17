@@ -33,6 +33,8 @@ unsigned lock_images_epoch(void);
 /// 取走目录结果的所有权；调用方free。NULL且finished=false表示仍在扫描。
 /// Transfer ownership of the catalogue (caller frees); unfinished NULL means scanning.
 lock_image_item_t *lock_images_catalogue(int *count, bool *finished);
+/// 锁屏时同步扫描专用目录；不接管 UI 任务，调用方释放结果。/ Scan just the dedicated folder at lock time; caller frees the separate result.
+lock_image_item_t *lock_images_wallpapers(int *count);
 /// 按顺序优先处理；当前页在前、预读在后。更新请求取消不再需要的解码。
 /// Ordered priorities: visible images first, prefetch last; retargeting cancels stale decoding.
 void lock_images_request(const lock_image_request_t *requests, int count);

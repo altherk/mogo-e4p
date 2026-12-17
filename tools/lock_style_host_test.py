@@ -72,6 +72,12 @@ static bool overlay(void){return (style==0&&!ticket_background)||style==3;}
 static bool lock_pin_enabled(void){return pin;}
 static bool draw(unsigned chosen,uint8_t *fb){assert((boot_cache||!key_sampling)&&chosen==style&&panel[0]==(feedback_seen?0xff:current_background));if(overlay())assert(fb[0]==(boot_cache||off_attempted?0xff:current_background));else if(!boot_cache||chosen==0)assert(fb[0]==0xff);++draws[chosen];uint8_t page=fb[1];memset(fb,0x10+chosen,FRAME_BYTES);if(overlay())fb[1]=page;frame_ready=draw_ok;return draw_ok;}
 static bool ui_wallpaper_prepare_lock_mode(uint8_t *fb,const char *path,int mode){assert(!strcmp(path,app_settings_wallpaper_path()));assert(mode==UI_WALLPAPER_MODE_CROP);return draw(1,fb);}
+typedef struct {int mode;} host_rotation_t;
+static host_rotation_t rotation;
+static unsigned prepared_rotation, committed_rotation;
+static host_rotation_t app_settings_rotation(void){return rotation;}
+static bool lock_wallpaper_prepare(uint8_t *fb){++prepared_rotation;return draw(1,fb);}
+static void lock_wallpaper_presented(void){assert(panel_off&&presents==1);++committed_rotation;}
 static unsigned wallpaper_cache_commits;
 static void ui_wallpaper_cache_commit(const uint8_t *fb){assert(style==1&&draw_ok&&presents==1&&fb==pixels&&!memcmp(panel,pixels,FRAME_BYTES));++wallpaper_cache_commits;}
 static bool book_ticket_draw(uint8_t *fb,bool background){assert(background==reader);return draw(0,fb);}
@@ -172,6 +178,12 @@ static void reset(void){
  calibration_locked=false;off_attempted=false;off_presents=0;key_sampling=true;key_consumes=0;current_background=0x32;bookmark_mode=APP_BOOKMARK_MODE_FIT;memset(draws,0,sizeof(draws));fallback=presents=auths=font_begin=font_end=pause=resume=clear_resume=0;lock_commits=lock_cancels=live_clears=0;panel_off=false;cellular_pause=cellular_resume=0;cellular_ok=true;memset(pixels,0x32,FRAME_BYTES);memset(panel,0x32,FRAME_BYTES);frame_ready=s_lock_feedback_visible=feedback_seen=false;history_valid=prefer_fast=true;wallpaper_cache_commits=single_clear_presents=standard_presents=full_presents=entry_clears=wake_clears=0;final_ok=true;draw_ok=transfer_ok=true;deep_fail=false;reader=boot_cache=cache_ok=false;}
 int main(void){
  EpdiyHighlevelState hl={0};int64_t ignore=0;
+ rotation.mode=1;
+ reset();style=1;pin=true;enter_lock_and_sleep(&hl,NULL,(void*)1,(void*)2,false,true);
+ assert(auths==1&&prepared_rotation==1&&committed_rotation==1);
+ reset();style=1;pin=false;draw_ok=false;enter_lock_and_sleep(&hl,NULL,(void*)1,(void*)2,false,true);
+ assert(fallback==1&&prepared_rotation==2&&committed_rotation==1);
+ rotation.mode=0;
  // 两种来源的阅读背景只影响票根内容，不决定样式。/ Reader provenance affects ticket content, never the style.
  for(ticket_background=0;ticket_background<2;++ticket_background)for(unsigned s=0;s<LOCK_STYLES;++s)for(unsigned password=0;password<2;++password)for(unsigned body=0;body<2;++body)for(unsigned fast=0;fast<2;++fast){
   reset();style=s;pin=password;reader=body;cover_crop=body;prefer_fast=fast;

@@ -277,6 +277,8 @@ The clock owns read-only RTC anchors and successful-paint identities. Sleep upda
 
 `ui/ui_lock_style` 管理待机与关机页签、预览与样式列表、三图相册和长按大图；手势与绘制共用选项行布局，返回按大图 → 相册 → 主页逐层处理。内置缩图按可见样式准备，`services/lock_style_images` 拥有单个可取消文件任务、目录、按取景和透明模式区分的 LRU 和 TF 缩略缓存；`image`解码器只接收取消回调。普通离页保留有界小图，介质/USB交接推进失效代次，UI取回目录后校验并退役变化源；当前可见批次结束只请求一次整屏定稿。文件任务纳入 `storage_jobs_quiesce`，UI绘图不读文件。具体边界见[锁屏选择器](development/guides/LOCK_STYLE_PICKER.md)。
 
+`services/wallpaper_order` 在相册与锁屏间共享只读目录的排列规则；`lock/lock_wallpaper` 在锁屏事件路径读取专用目录、准备画面并在成功显示后提交进度。`power/sleep` 在原浅睡循环内按最早期限处理换图，输入和关机优先，`lock/lock_screen` 仅在换图后重建密码背景。/ Preview and lock use the same ordering rules. The lock handler prepares art and commits only presented progress; sleep owns the deadline and PIN refresh tracks changes to the displayed art.
+
 独立关机图片由 `services/shutdown_wallpaper` 独占异步解码和TF双槽缓存，`settings` 仅提交 `off_art` 配置，`ui_power_shutdown_prepare` 在事件路径读TF成品缓存，或调用票根、拼贴、独立日历版式生成画面，`sleep` 与 `app_loop` 拥有推屏、断电及失败恢复。标准竖屏缓存通过逻辑像素输出，UI的 `render` 不访问文件。任务纳入存储交还；v47备份不携带像素。立即关机跳过锁屏，定时浅睡到期先切换关机画面，失败恢复原锁屏且保留PIN门控；此恢复路径允许临时整帧副本，不改变时钟正常分钟更新和PIN等待的无副本契约。
 The shutdown service owns asynchronous decoding and dual SD slots; settings owns configuration commits, event-only preparation loads custom art or generates ticket/collage/calendar faces, and sleep/the loop own presentation, power-off and recovery. Canonical art uses logical pixel output; UI render remains file-free. Storage handoffs join the worker and v47 backups exclude pixels. Immediate-off bypasses lock art, timed expiry switches art before off, and failed handoff restores the protected lock. Only this recovery path may retain a temporary frame; ordinary clock/PIN updates keep their no-copy contract.
 

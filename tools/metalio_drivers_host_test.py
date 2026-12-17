@@ -814,6 +814,13 @@ static unsigned clock_ticks, clock_refreshes;
 uint8_t app_settings_lock_style(void){return clock_style?APP_LOCK_STYLE_CLOCK:0;}
 static bool key_sampling=true;
 static void device_power_key_sampler_pause_for_sleep(void){key_sampling=false;}
+static int64_t rotation_us;
+static unsigned rotation_ticks;
+static int64_t lock_wallpaper_interval_us(void){return rotation_us;}
+static void lock_wallpaper_tick(EpdiyHighlevelState *hl,int64_t deadline){
+    assert(hl&&parked&&key_sampling&&now_us<deadline&&!resume_count);
+    ++rotation_ticks;now_us+=500000;
+}
 static bool lock_clock_tick(EpdiyHighlevelState *hl){
     assert(hl&&parked&&key_sampling&&suspend_count==1&&!resume_count);++clock_ticks;
     if(scenario==23){key_pending=true;++clock_refreshes;now_us+=500000;return true;}
@@ -1147,6 +1154,12 @@ int main(void){
     reset_sleep(20);pickup_setting=false;power_idle=true;power_sleep_limit=200000;
     assert(sleep_wait_as_locked(acc,now_us+200000,&hl)==APP_WAKE_TIMEOUT);
     assert(first_timer_us==200000&&sleep_count==1);
+    reset_sleep(20);pickup_setting=false;power_idle=true;rotation_us=5000000;
+    int64_t stop=now_us+15000000;
+    assert(sleep_wait_as_locked(acc,stop,&hl)==APP_WAKE_TIMEOUT);
+    assert(rotation_ticks==2&&first_timer_us==5000000);
+    assert(now_us==stop+30000+(CONFIG_APP_SLEEP_DIAGNOSTICS?70000:0));
+    rotation_us=0;
     reset_sleep(20);pickup_setting=false;power_idle=true;clock_style=true;
     assert(sleep_wait_as_locked(acc,now_us+4500000,&hl)==APP_WAKE_TIMEOUT);
     assert(first_timer_us==2000000&&sleep_count==2&&clock_refreshes==1);

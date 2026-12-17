@@ -25,6 +25,7 @@
  */
 
 #include "settings.h"
+#include "wallpaper_rotation.h"
 #include "reader_presets.h"
 #include "home_components.h"
 #include "weather_service.h"
@@ -206,6 +207,7 @@ bool app_settings_set_quick_layout(const app_quick_layout_t *layout) {
 #define NVS_KEY_TICKET_BACKGROUND "ticket_bg"
 #define NVS_KEY_LOCK_FACE "lock_face"
 #define NVS_KEY_WALLPAPER "wallpaper"
+#define NVS_KEY_ROTATION "wall_cycle"
 #define NVS_KEY_WALLPAPER_MODE "wall_mode"
 #define NVS_KEY_LOCK_ART_FAST "lock_art_fast"
 #define NVS_KEY_OFF_ART_FAST "off_art_fast"
@@ -345,6 +347,7 @@ static bool s_lock_cover_crop;
 static app_calendar_style_t s_calendar_style = APP_CALENDAR_ALMANAC;
 static app_ticket_background_t s_ticket_background = APP_TICKET_BACKGROUND_TRANSPARENT;
 static char s_wallpaper[288];
+static wallpaper_rotation_t s_rotation = WALL_ROTATION_DEFAULT;
 static app_wallpaper_mode_t s_wallpaper_mode = APP_WALLPAPER_MODE_CROP;
 static uint8_t s_lock_art_fast, s_off_art_fast;
 static char s_bookmark[288];
@@ -624,7 +627,40 @@ static void load_setup(void) {
     if (e == ESP_ERR_NVS_NOT_FOUND) (void)app_setup_save(UI_LANG_CN, SETUP_LANGUAGE);
 }
 
+// 固定宽度记录与当前路径一起保存，缺失或损坏时不自动换图。
+// Store a fixed-width record alongside the current path. Missing or malformed records stay off.
+static bool rotation_valid(wallpaper_rotation_t v) {
+    return v.mode <= WALL_ROTATE_TIME && v.count_idx < 5 && v.time_idx < 5 && v.shuffle <= 1 &&
+        v.used <= wallpaper_locks(v.count_idx) && (!v.mode || v.seed);
+}
+static const char rotation_hex[] = "0123456789abcdef";
+static void rotation_encode(char out[24], wallpaper_rotation_t v) {
+    snprintf(out, 24, "1%c%c%c%c%c%08x%08x", rotation_hex[v.mode], rotation_hex[v.count_idx],
+             rotation_hex[v.time_idx], rotation_hex[v.shuffle], rotation_hex[v.used],
+             (unsigned)v.seed, (unsigned)v.position);
+}
+static void rotation_load(nvs_handle_t h) {
+    char raw[24];
+    size_t size = sizeof(raw);
+    if (nvs_get_str(h, NVS_KEY_ROTATION, raw, &size) != ESP_OK || size != 23 || raw[0] != '1') return;
+    uint8_t digits[21];
+    for (unsigned i = 0; i < sizeof(digits); ++i) {
+        const char *digit = strchr(rotation_hex, raw[i + 1]);
+        if (!digit || !*digit) return;
+        digits[i] = digit - rotation_hex;
+    }
+    wallpaper_rotation_t v = {.mode = digits[0], .count_idx = digits[1], .time_idx = digits[2],
+                              .shuffle = digits[3], .used = digits[4]};
+    for (unsigned i = 0; i < 8; ++i) {
+        v.seed = (v.seed << 4) | digits[5 + i];
+        v.position = (v.position << 4) | digits[13 + i];
+    }
+    if (rotation_valid(v)) s_rotation = v;
+}
+wallpaper_rotation_t app_settings_rotation(void) { return s_rotation; }
+
 void app_settings_init(void) {
+    s_rotation = WALL_ROTATION_DEFAULT;
     s_lock_art_fast = s_off_art_fast = 0;
     s_power_double_lock = false;
     s_gestures = GESTURES_DEFAULT;
@@ -789,6 +825,7 @@ void app_settings_init(void) {
     else s_lock_art_fast = 0;
     if (nvs_get_u8(h, NVS_KEY_OFF_ART_FAST, &s_off_art_fast) == ESP_OK) s_off_art_fast &= OFF_ART_FAST_MASK;
     else s_off_art_fast = 0;
+    rotation_load(h);
     size_t wallpaper_len = sizeof(s_wallpaper);
     if (nvs_get_str(h, NVS_KEY_WALLPAPER, s_wallpaper, &wallpaper_len) != ESP_OK ||
         strncmp(s_wallpaper, "/sdcard/", 8)) s_wallpaper[0] = 0;
@@ -1302,7 +1339,7 @@ void app_settings_set_haptic_intensity(uint8_t intensity) {
 static bool omit_empty_text(const char *key, const char *value) {
     if (!value || *value) return false;
     static const char *const optional[] = {NVS_KEY_AVATAR, NVS_KEY_STATUS_SIGNATURE, NVS_KEY_BOOK_BACKGROUND,
-        NVS_KEY_FONT, NVS_KEY_SYS_FONT, NVS_KEY_BOOKMARK, NVS_KEY_WALLPAPER};
+        NVS_KEY_FONT, NVS_KEY_SYS_FONT, NVS_KEY_BOOKMARK, NVS_KEY_WALLPAPER, NVS_KEY_ROTATION};
     for (size_t i = 0; i < sizeof(optional) / sizeof(optional[0]); ++i)
         if (!strcmp(key, optional[i])) return true;
     return false;
@@ -1441,8 +1478,18 @@ void app_settings_set_bookmark_path(const char *path) {
     if (nvs_put_str(NVS_KEY_BOOKMARK, path)) strlcpy(s_bookmark, path, sizeof(s_bookmark));
 }
 const char* app_settings_wallpaper_path(void) { return s_wallpaper; }
+static wallpaper_rotation_t restart_rotation(const char *path) {
+    wallpaper_rotation_t v = s_rotation;
+    v.used = v.position = 0;
+    if (path && *path && strncasecmp(path, WALLPAPER_DIR "/", sizeof(WALLPAPER_DIR))) v.mode = WALL_ROTATE_OFF;
+    return v;
+}
 void app_settings_set_wallpaper_path(const char* path) {
     if (!path || (path[0] && strncmp(path,"/sdcard/",8)) || strnlen(path,sizeof(s_wallpaper))>=sizeof(s_wallpaper)) return;
+    if (s_rotation.mode && app_settings_lock_style() == 1 && path[0]) {
+        (void)app_settings_select_lock(1, path, s_wallpaper_mode);
+        return;
+    }
     if (nvs_put_str(NVS_KEY_WALLPAPER, path)) strlcpy(s_wallpaper, path, sizeof(s_wallpaper));
 }
 app_bookmark_mode_t app_settings_bookmark_mode(void) { return s_bookmark_mode; }
@@ -1497,7 +1544,12 @@ bool app_settings_set_wallpaper_fast(bool shutdown, uint8_t style, bool fast) {
     *saved = value;
     return true;
 }
-bool app_settings_select_lock(uint8_t style,const char *image,unsigned option) {
+static bool select_lock(uint8_t style,const char *image,unsigned option,wallpaper_rotation_t rotation) {
+    char next[24], previous[24];
+    if (!rotation_valid(rotation)) return false;
+    rotation_encode(next, rotation);
+    rotation_encode(previous, s_rotation);
+    bool changed = strcmp(next, previous) != 0;
     if(style>APP_LOCK_STYLE_BOOK_COVER ||
        (style == 1 ? option > APP_WALLPAPER_MODE_FIT :
         style == 3 ? option > APP_BOOKMARK_MODE_FIT : option > 1u)) return false;
@@ -1515,19 +1567,21 @@ bool app_settings_select_lock(uint8_t style,const char *image,unsigned option) {
         (style!=1||wallpaper_mode==(unsigned)s_wallpaper_mode) &&
         (style!=3||bookmark_mode==(unsigned)s_bookmark_mode) &&
         (style!=3||!strcmp(image,s_bookmark));
-    if(same)return true;
+    if(same && !changed)return true;
     nvs_handle_t h;
     if(settings_write_open(&h)!=ESP_OK)return false;
     esp_err_t err=ESP_OK;
-    if(style==1||style==3)err=nvs_set_str(h,style==1?NVS_KEY_WALLPAPER:NVS_KEY_BOOKMARK,image);
-    if(err==ESP_OK&&style==1)err=nvs_set_u8(h,NVS_KEY_WALLPAPER_MODE,(uint8_t)wallpaper_mode);
+    if(changed)err=nvs_set_str(h,NVS_KEY_ROTATION,next);
+    if(err==ESP_OK&&!same&&(style==1||style==3))err=nvs_set_str(h,style==1?NVS_KEY_WALLPAPER:NVS_KEY_BOOKMARK,image);
+    if(err==ESP_OK&&!same&&style==1)err=nvs_set_u8(h,NVS_KEY_WALLPAPER_MODE,(uint8_t)wallpaper_mode);
     if(err==ESP_OK&&style==3)err=nvs_set_u8(h,NVS_KEY_BOOKMARK_MODE,(uint8_t)bookmark_mode);
     if(style==0)err=nvs_set_u8(h,NVS_KEY_TICKET_BACKGROUND,option);
-    if(err==ESP_OK)err=nvs_set_u8(h,NVS_KEY_LOCK_FACE,lock_face_encode(style,calendar,cover_crop));
+    if(err==ESP_OK&&!same)err=nvs_set_u8(h,NVS_KEY_LOCK_FACE,lock_face_encode(style,calendar,cover_crop));
     if(err==ESP_OK)err=nvs_commit(h);
     if(err!=ESP_OK){
         // NVS逐项立即写入；后续字段失败时尽力恢复已写副项，运行态始终保持旧值。
         // NVS writes items immediately; restore secondary fields on a later failure and retain live state.
+        if(changed)(void)nvs_set_str(h,NVS_KEY_ROTATION,previous);
         if(style==1||style==3)(void)write_text(h,NULL,style==1?NVS_KEY_WALLPAPER:NVS_KEY_BOOKMARK,style==1?s_wallpaper:s_bookmark);
         if(style==1)(void)nvs_set_u8(h,NVS_KEY_WALLPAPER_MODE,(uint8_t)s_wallpaper_mode);
         if(style==3)(void)nvs_set_u8(h,NVS_KEY_BOOKMARK_MODE,(uint8_t)s_bookmark_mode);
@@ -1537,10 +1591,31 @@ bool app_settings_select_lock(uint8_t style,const char *image,unsigned option) {
     }
     settings_write_close(h);
     if(err!=ESP_OK)return false;
+    s_rotation=rotation;
+    if(same)return true;
     s_lock_style=style;s_calendar_style=(app_calendar_style_t)calendar;s_lock_cover_crop=cover_crop;
     if(style==0)s_ticket_background=(app_ticket_background_t)option;
-    if(style==1){strlcpy(s_wallpaper,image,sizeof(s_wallpaper));s_wallpaper_mode=(app_wallpaper_mode_t)wallpaper_mode;}
+    if (style == 1) {
+        if (image != s_wallpaper) strlcpy(s_wallpaper, image, sizeof(s_wallpaper));
+        s_wallpaper_mode = (app_wallpaper_mode_t)wallpaper_mode;
+    }
     if(style==3){strlcpy(s_bookmark,image,sizeof(s_bookmark));s_bookmark_mode=(app_bookmark_mode_t)bookmark_mode;}
+    return true;
+}
+
+bool app_settings_select_lock(uint8_t style,const char *image,unsigned option) {
+    return select_lock(style, image, option, style == 1 ? restart_rotation(image) : s_rotation);
+}
+bool app_settings_save_rotation(wallpaper_rotation_t value, const char *path) {
+    if (!rotation_valid(value)) return false;
+    if (value.mode) {
+        if (!path || strncasecmp(path, WALLPAPER_DIR "/", sizeof(WALLPAPER_DIR))) return false;
+        return select_lock(1, path, s_wallpaper_mode, value);
+    }
+    char raw[24];
+    rotation_encode(raw, value);
+    if (!nvs_put_str(NVS_KEY_ROTATION, raw)) return false;
+    s_rotation = value;
     return true;
 }
 
@@ -3962,6 +4037,8 @@ esp_err_t app_settings_backup_restore(void) {
     if(err==ESP_OK)err=PLAN_U8(NVS_KEY_LOCK_STYLE,backup.flags[BK_LOCK]);
     if(err==ESP_OK)err=PLAN_U8(NVS_KEY_LOCK_FACE,lock_face_encode(backup.flags[BK_LOCK],calendar_style.on,lock_cover_crop));
     BACKUP_SET_STR(NVS_KEY_WALLPAPER, backup.wallpaper);
+    // 轮换依赖本卡目录，不把旧进度套在恢复的路径上。/ Never apply card-local progress to a restored wallpaper.
+    BACKUP_SET_STR(NVS_KEY_ROTATION, "");
     char off_encoded[OFF_CONFIG_BYTES];
     off_art_encode(&restored_off_art, off_encoded);
     if (err == ESP_OK) err = PLAN_STR(NVS_KEY_OFF_ART, off_encoded);
@@ -4062,6 +4139,7 @@ esp_err_t app_settings_backup_restore(void) {
     memcpy(s_reader_tap_actions, tap.actions, sizeof(s_reader_tap_actions));
     s_home_full_refresh = (profile.home_full_refresh & 1) != 0;
     s_wallpaper_mode = restored_wallpaper_mode;
+    s_rotation = WALL_ROTATION_DEFAULT;
     s_off_art = restored_off_art;
     s_main_refresh = main_refresh;
     s_reader_hide_images = (profile.home_full_refresh & 2) != 0;

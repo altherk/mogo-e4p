@@ -65,6 +65,9 @@ static uint64_t lock_calendar_frame_key(void){return calendar_key;}
 static unsigned app_settings_ticket_background(void){return ticket_background;}
 static const char *wallpaper="";
 static unsigned app_settings_wallpaper_mode(void){return 0;}
+static bool rotate_art;
+static unsigned art_revision;
+static unsigned lock_wallpaper_revision(void){return art_revision;}
 uint8_t app_settings_lock_style(void){return selected_style;}
 const char *app_settings_wallpaper_path(void){return wallpaper;}
 const char *app_settings_bookmark_path(void){return wallpaper;}
@@ -93,7 +96,9 @@ static void *heap_caps_malloc(size_t n,int caps){(void)caps;++original_allocs;re
 static bool lock_clock_draw(uint8_t *fb){++clock_draws;memset(fb,(uint8_t)(0x30+clock_draws),FRAME_BYTES);return true;}
 static void lock_clock_presented(bool success){assert(success);++clock_presented;}
 static void app_lock_wait_key_idle(int ms){(void)ms;}
-static int app_lock_sleep_wait(EpdiyHighlevelState *hl,void *acc){assert(hl);(void)acc;++waits;return waits%2?APP_WAKE_KEY:APP_WAKE_PICKUP;}
+static int app_lock_sleep_wait(EpdiyHighlevelState *hl,void *acc){assert(hl);(void)acc;
+ if(rotate_art){++art_revision;assert(framebuffer[0]==0x37+waits);memset(framebuffer,0x38+waits,FRAME_BYTES);}
+ ++waits;return waits%2?APP_WAKE_KEY:APP_WAKE_PICKUP;}
 static int64_t esp_timer_get_time(void){return now*1000;}
 static int device_power_poll(void){return 0;}
 static int device_power_take_key_action(void *releases){(void)releases;int action=power_pending;power_pending=0;return action;}
@@ -231,7 +236,13 @@ int main(void){
   assert(verified==1&&waits==(boot?1u:2u)&&!original_allocs);
   assert(clock_presented==waits&&pad_backgrounds==1+waits&&clock_draws==1+2*waits);
  }
- low_memory=false;selected_style=0;
+ selected_style=1;rotate_art=true;
+ for(int oom=0;oom<2;++oom){
+  low_memory=oom;start();tap(144,1132);add(0,0,0,0);correct();
+  lock_screen_authenticate(&hl,(void*)1,(void*)2,false);
+  assert(verified==1&&waits==2&&lock_screen_restore(framebuffer)&&framebuffer[0]==0x39);
+ }
+ rotate_art=false;low_memory=false;selected_style=0;
  assert(stops>=5);puts("PASS: actual exclusive auth loop blocks wrong/cancel/touch keys/pickup/multitouch/read faults; cold boot holds resume; OOM/display errors fail closed; cancel waits again and only the correct PIN releases; read faults follow the nonblocking policy; normal PIN and cached-art validation retained");
 }
 '''

@@ -162,6 +162,8 @@ int main(void){
   if(!strcmp(items[i].path,"/sdcard/pictures/backgrounds/bg01.jpg"))saw_bg=true;
  }
  assert(saw_wall&&saw_cover&&saw_bg);free(items);
+ items=lock_images_wallpapers(&count);
+ assert(count==1&&items&&!strcmp(items[0].path,"/sdcard/pictures/wallpapers/wall01.jpg"));free(items);
  for(int i=0;i<30;++i){char path[80];snprintf(path,sizeof(path),"/sdcard/pictures/extra%02d.jpg",i);ask(path);run();ready(path);assert(live<=RAM_SLOTS*LOCK_THUMB_BYTES);}
  before=decodes;io=reads;ask("/sdcard/pictures/extra29.jpg");run();assert(decodes==before&&reads==io);
  ask("/sdcard/pictures/extra00.jpg");run();ready("/sdcard/pictures/extra00.jpg");assert(reads>io);

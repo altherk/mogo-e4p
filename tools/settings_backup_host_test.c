@@ -309,7 +309,9 @@ esp_err_t nvs_set_u32(nvs_handle_t h, const char *key, uint32_t value) {
     assert(strcmp(key, NVS_KEY_SCREEN_OFFSET));
     return ESP_OK;
 }
+static char durable_rotation[24];
 esp_err_t nvs_erase_key(nvs_handle_t h, const char *key) {
+    if (!strcmp(key, NVS_KEY_ROTATION) && !erase_text_error) durable_rotation[0] = 0;
     (void)h;
     if (omit_empty_text(key, "")) {
         assert(flash_depth); live_erased = key; return erase_text_error;
@@ -546,6 +548,12 @@ esp_err_t backup_nvs_set_u8(nvs_handle_t h, const char *key, uint8_t value) {
     return ESP_OK;
 }
 esp_err_t backup_nvs_get_str(nvs_handle_t h,const char *key,char *out,size_t *size) {
+    if (!strcmp(key, NVS_KEY_ROTATION)) {
+        if (!durable_rotation[0] || *size < strlen(durable_rotation)+1) return ESP_ERR_NVS_NOT_FOUND;
+        *size = strlen(durable_rotation)+1;
+        memcpy(out,durable_rotation,*size);
+        return ESP_OK;
+    }
     if (!strcmp(key,NVS_KEY_OFF_ART)) {
         if (!durable_off[0] || *size < strlen(durable_off) + 1) return ESP_FAIL;
         *size = strlen(durable_off) + 1; memcpy(out,durable_off,*size); return ESP_OK;
@@ -559,6 +567,10 @@ esp_err_t backup_nvs_get_str(nvs_handle_t h,const char *key,char *out,size_t *si
     *size=strlen(durable_tap)+1;memcpy(out,durable_tap,*size);return ESP_OK;
 }
 esp_err_t backup_nvs_set_str(nvs_handle_t h,const char *key,const char *value) {
+    if (!strcmp(key,NVS_KEY_ROTATION)) {
+        strlcpy(durable_rotation,value,sizeof(durable_rotation));
+        return ESP_OK;
+    }
     if (!strcmp(key,NVS_KEY_OFF_ART)) {
         if (off_write_fails) return ESP_FAIL;
         strlcpy(pending_off,value,sizeof(pending_off)); return ESP_OK;
@@ -2578,6 +2590,32 @@ static void test_compact_settings(void) {
     erase_text_error = ESP_OK;
     assert(!omit_empty_text(NVS_KEY_TAP_CONFIG, "") && !omit_empty_text(NVS_KEY_SYS_FONT, "/sdcard/fonts/keep.ttf"));
 }
+static void test_wallpaper_rotation(void) {
+    const char *first = WALLPAPER_DIR "/first.png", *second = WALLPAPER_DIR "/second.jpg";
+    assert(!app_settings_rotation().mode);
+    wallpaper_rotation_t v = {.mode=WALL_ROTATE_COUNT,.count_idx=4,.time_idx=3,.used=10,
+                              .seed=0xebabf021,.position=252,.shuffle=1};
+    assert(!app_settings_save_rotation(v, "/sdcard/pictures/other.jpg"));
+    assert(app_settings_save_rotation(v, first));
+    app_settings_init();
+    wallpaper_rotation_t saved = app_settings_rotation();
+    assert(saved.mode==v.mode && saved.time_idx==3 && saved.count_idx==4 && saved.used==10);
+    assert(saved.seed==v.seed && saved.position==252 && saved.shuffle==1);
+    commit_fails=true;
+    assert(!app_settings_select_lock(1,second,0));
+    commit_fails=false;
+    app_settings_init();assert(app_settings_rotation().used==10);
+    assert(app_settings_select_lock(1,second,0));
+    assert(!s_rotation.used && !s_rotation.position && s_rotation.mode==WALL_ROTATE_COUNT);
+    assert(app_settings_select_lock(1,"/sdcard/pictures/other.jpg",0)&&!s_rotation.mode);
+    assert(app_settings_save_rotation(v,first));
+    durable_rotation[2]='f';app_settings_init();assert(!s_rotation.mode);
+    assert(app_settings_save_rotation(v,first));
+    assert(app_settings_backup_restore()==ESP_OK && !s_rotation.mode);
+    app_settings_init();assert(!s_rotation.mode);
+    puts("PASS: wallpaper rotation presets, reboot, rollback, manual restart, corrupt settings and restore");
+}
+
 int main(void) {
     test_setup_resume();
     // 重新读取持久记录模拟重启；同名ID在不同书库间隔离，失败不覆盖原选择。
@@ -3807,5 +3845,6 @@ int main(void) {
     app_settings_set_book_title_style(APP_BOOK_TITLE_STYLE_EMBLEM);
     assert(app_settings_backup_restore() == ESP_OK);
     assert(app_settings_book_title_style() == APP_BOOK_TITLE_STYLE_ORIGINAL);
+    test_wallpaper_rotation();
     return 0;
 }

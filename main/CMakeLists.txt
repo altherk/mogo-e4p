@@ -140,6 +140,8 @@ idf_component_register(
         "services/network_http.c"
         ${cellular_sources}
         "services/lock_style_images.c"
+        "services/wallpaper_order.c"
+        "lock/lock_wallpaper.c"
         "services/shutdown_wallpaper.c"
         "services/weather_model.c"
         "services/weather_service.c"

@@ -20,6 +20,16 @@ Each eligible standby/shutdown style remembers its own setting: **Fast** clears 
 
 Transparent covers, transparent-background tickets and library collages keep the existing fast policy and have no selector. For standby, transparent covers and transparent tickets both composite over the current page, clear once and present with full 48-phase GL16 from white to reduce text ghosting. Only manual collages with a visible lock badge and valid display history skip the extra clear. The transparent shutdown ticket still uses its independent white canvas. Full-size SD previews from Files, the wallpaper picker and the custom reading-background gallery always use Fast without changing preferences; ordinary thumbnails and built-in test art are unchanged.
 
+## 自定义待机壁纸轮换 / Custom Standby Rotation
+
+在 **待机壁纸 → 自定义图片 → 自动轮换** 中，可让 TF 卡 `pictures/wallpapers` 里的图片按文件名循环或随机轮换。默认关闭。「按锁屏次数」可选 1、2、3、5、10 次；选 3 次时，第 4 次锁屏换图。「按锁屏时长」可选 5、15、30 分钟或 1、2 小时；仅在连续浅睡期间换图，会增加耗电，解锁后重新计时。轮换不推迟定时关机，也不改变关机壁纸。设置与进度随重启保留，不随配置备份迁移。
+
+- 开启即应用自定义待机图片。首选「每次锁屏」和随机顺序，次数和时长分别记忆。手动选择目录内的图从它重新开始，手动选择目录外的图改为固定显示。长按、预览、密码重绘不计次。关机壁纸和透明书封没有轮换入口。
+- 仅使用专用目录直属 JPG/JPEG/PNG。按文件名循环，或用种子重建每轮的随机排列；目录不变时一轮用完再洗牌，避免跨轮连着显示同一张。缩略图按相同顺序预告接下来最多三张及其使用时段。损坏的原图在实际解码时跳过，只有一张可用时保持原图；入锁没有可用图时使用内置画面。
+- 在锁屏事件路径获取目录，非换图的计次锁屏优先复用当前图。浅睡期间定时换图沿用取景与刷新偏好，不打开前光、触摸或网络，不把计时器当作解锁。临时保留一帧用于失败回退，换图后释放，不反复写入单图缓存。密码验证期间不换图，取消验证后从最近显示的图重新计时。定时关机与换图同时到期时直接进入关机流程。
+
+Rotation is opt-in for custom standby only. Use 1/2/3/5/10 locks per image or 5/15/30/60/120 minutes during uninterrupted locked sleep. Only direct JPG/JPEG/PNG files in `pictures/wallpapers` participate. The preview and lock path share filename order or a seeded shuffle without consecutive repeats across cycles. A manual pick inside the folder restarts the cycle; an outside pick disables it. Skip unreadable images, keep a sole valid image and fall back to built-in art at entry if none work. Timed changes use extra power but never resume input, reset the shutdown deadline or bypass the PIN. Canceling PIN entry resumes from the most recent art. Local progress survives reboot, not settings restore.
+
 ## 书籍封面 / Book Cover
 
 在待机或关机页签点「书籍封面」即可启用，两页独立保存。显示当前或最后阅读的书的封面，不叠加书名、作者或书摘。在下方「显示方式」点「裁剪填满」可按原比例居中裁切铺满屏幕；「完整显示」保留整张封面，为默认选项。取景与自定义图片互不影响。左侧预览使用当前取景的真实缩图，已准备的同取景缩图可跨页签复用。封面不可用时显示「暂无封面」，不借用书架拼贴或系统默认的预览。关机提示仍可独立开关，开启时显示在屏幕底部中央。
@@ -54,7 +64,7 @@ Saved custom art reloads from the same card after reboot and uses its prepared f
 
 ## 加载与缓存
 
-`services/lock_style_images` 独占目录扫描、图片文件读取、缓存与解码工作；一个优先级1、12 KiB栈任务，不调用字库、不写显示缓冲。UI事件只提交请求，`tick`接收结果，`render`只绘制已有像素。主页只请求已选图片或准备当前浏览的内置样式，关机自定义图片通过独立的关机服务读取已保存的 TF 成品。相册先探测缓存再解码缺图，当前三张优先，预读下一页最多三张；长按仅请求单张大预览。
+选图期间，`services/lock_style_images` 的后台任务独占目录扫描、图片文件读取、缓存与解码工作；一个优先级1、12 KiB栈任务，不调用字库、不写显示缓冲。UI事件只提交请求，`tick`接收结果，`render`只绘制已有像素。主页只请求已选图片或准备当前浏览的内置样式，关机自定义图片通过独立的关机服务读取已保存的 TF 成品。相册先探测缓存再解码缺图，当前三张优先，预读下一页最多三张；长按仅请求单张大预览。
 
 后台结果不逐张推屏。当前可见文件全部成功或失败、内置样式准备结束后，设置页只返回一次 `APP_REDRAW_FULL`；缩略图批次仍由主循环按产品均衡配置整屏GC16清刷，与手动刷新共用出口，包含文字、状态栏和底栏。下一页预读不参与等待，也不触发刷新。准备过程继续接收输入；用户主动换分类、翻页或点选仍即时响应。命中全部缓存且内容没有变化时，重新进入只绘制进入页面所需的一帧，不追加加载刷新。
 
@@ -70,7 +80,7 @@ Saved custom art reloads from the same card after reboot and uses its prepared f
 ## 验证
 
 ```sh
-python3 tools/run_reader_baseline.py wallpaper_cache shutdown_wallpaper power_dialog lock_cover lock_style_images lock_style_ui image_stream settings_backup lifecycle storage media lock_style sleep_power loop lock lock_clock font_policy
+python3 tools/run_reader_baseline.py wallpaper_rotation metalio_drivers wallpaper_cache shutdown_wallpaper power_dialog lock_cover lock_style_images lock_style_ui image_stream settings_backup lifecycle storage media lock_style sleep_power loop lock lock_clock font_policy
 python3 tools/lock_style_ui_host_test.py --output build/lock-style-ui
 idf.py --preview build
 ```

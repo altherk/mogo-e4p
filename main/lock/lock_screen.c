@@ -10,6 +10,7 @@
 #include "lock_pin.h"
 #include "lock_calendar.h"
 #include "lock_clock.h"
+#include "lock_wallpaper.h"
 #include "settings.h"
 #include "ui_pinpad.h"
 #include "ui_kit.h"
@@ -129,10 +130,22 @@ void lock_screen_authenticate(EpdiyHighlevelState *hl,cst836u_handle_t touch,sc7
             app_lock_wait_key_idle(800);epd_poweroff();
             // 定时关机失败回退原有锁屏等待及故障恢复；超时不能绕过密码验证。
             // A failed timed power-off falls back to existing locked wait/recovery; expiry cannot bypass PIN verification.
+            unsigned before = lock_wallpaper_revision();
             app_lock_sleep_wait(hl,acc);
             // 浅睡期间日期可能变化；重建模糊底图，避免密码层恢复旧分钟。
             // Rebuild the frost from the current face after sleep instead of restoring an old minute.
-            if(clock){(void)lock_clock_draw(fb);ui_pinpad_end(&pad);ui_pinpad_begin(&pad,fb,"输入密码");}
+            bool rotating = before != lock_wallpaper_revision();
+            if (rotating) {
+                // 取消密码输入时恢复刚显示的壁纸，不能退回首次锁屏的旧图。
+                // PIN cancellation must restore the last timed frame, not the initial lock image.
+                if (original) memcpy(original, fb, FRAME_BYTES);
+                lock_screen_save(fb);
+            }
+            if (clock || rotating) {
+                if (clock) (void)lock_clock_draw(fb);
+                ui_pinpad_end(&pad);
+                ui_pinpad_begin(&pad,fb,"输入密码");
+            }
         }
         app_lock_wait_key_idle(800);
         ui_pinpad_reset(&pad,"输入密码","");

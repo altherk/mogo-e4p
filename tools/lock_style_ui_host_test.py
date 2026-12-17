@@ -172,6 +172,21 @@ static void ui_lock_clock_draw(uint8_t *fb,const ui_lock_clock_face_t *f){(void)
     if(!strcmp(text,"最近阅读的封面"))++cover_main;
     if(!strcmp(text,"显示方式"))++cover_framing;
 '''+marker)
+    for source in ['settings/wallpaper_rotation.h','services/wallpaper_order.h','services/wallpaper_order.c']:
+        code+='\n'+re.sub(r'^#(?:include|pragma)[^\n]*\n','',(ROOT/'main'/source).read_text(),flags=re.M)
+    code+=r'''
+static wallpaper_rotation_t rotation = WALL_ROTATION_DEFAULT;
+static wallpaper_rotation_t host_rotation(void){return rotation;}
+#define app_settings_rotation host_rotation
+static uint32_t esp_random(void){return 12345;}
+static bool host_save_rotation(wallpaper_rotation_t v,const char *path){
+ if(failed_save)return false;
+ if(v.mode){assert(!strncmp(path,WALLPAPER_DIR "/",sizeof(WALLPAPER_DIR)));selected_style=1;
+ if(path!=wallpaper)snprintf(wallpaper,sizeof(wallpaper),"%s",path);}
+ rotation=v;return true;
+}
+#define app_settings_save_rotation host_save_rotation
+'''
     code+=sd_path_test_source()+src
     code+=host.function("draw_shutdown_hint", ROOT/"main/ui/ui_power_dialog.c")+"\n"
     code+=r'''
@@ -248,6 +263,20 @@ int main(int argc,char **argv){
     assert(pick(0)&&tap(560,295)&&!s_album&&selected_style==values[tab]);
     assert(ui_lock_style_zone(120,440)==APP_HORIZONTAL_TABS);
    }
+   if(tab==0){
+    rotation=WALL_ROTATION_DEFAULT;
+    assert(control(ROW_ROTATION,-1)&&s_rotation_open&&s_rotation_count==7&&queued_count==3);
+    assert(!ui_lock_style_step_tab(1)&&ui_lock_style_zone(120,440)==APP_HORIZONTAL_BLOCK);
+    ui_lock_style_render(fb);assert(tap(320,200)&&rotation.mode==WALL_ROTATE_COUNT);
+    assert(tap(380,980)&&!rotation.shuffle&&tap(342,860)&&rotation.count_idx==2);
+    assert(queued_ids[0]==0&&queued_ids[1]==1&&queued_ids[2]==2);
+    ui_lock_style_render(fb);snprintf(file,sizeof(file),"%s/rotation-count-%u.raw",argv[1],font_percent);save(file,fb);
+    failed_save=true;assert(tap(544,210)&&rotation.mode==WALL_ROTATE_COUNT&&strstr(s_notice,"保存失败"));failed_save=false;
+    assert(tap(544,210)&&rotation.mode==WALL_ROTATE_TIME&&rotation.time_idx==2);
+    ui_lock_style_render(fb);snprintf(file,sizeof(file),"%s/rotation-time-%u.raw",argv[1],font_percent);save(file,fb);
+    assert(tap(610,980)&&rotation.shuffle&&tap(95,210)&&!rotation.mode);
+    assert(ui_lock_style_back()&&!s_rotation_open&&!s_album);
+   }else assert(!control(ROW_ROTATION,-1));
    if(tab==1||tab==4)assert(control(ROW_VARIANT,0));
    if(tab==TAB_BOOK_COVER){
     assert(selected_style==APP_LOCK_STYLE_BOOK_COVER&&!tap(36,762));
@@ -309,7 +338,7 @@ int main(int argc,char **argv){
   assert(tap(580,861)&&selected_style==4&&calendar_choice==1);
   failed_save=true;assert(control(ROW_VARIANT,0)&&calendar_choice==1&&strstr(s_notice,"保存失败"));failed_save=false;
   assert(style(1)&&s_tab==1);assert(control(ROW_VARIANT,1)&&selected_style==0&&ticket_choice==1);
-  assert(style(0)&&s_tab==0);assert(tap(590,950)&&wallpaper_mode==1&&image_mode()==LOCK_IMAGE_FIT);
+  assert(style(0)&&s_tab==0);assert(tap(590,986)&&wallpaper_mode==1&&image_mode()==LOCK_IMAGE_FIT);
   failed_save=true;assert(control(ROW_FIT,0)&&wallpaper_mode==1&&strstr(s_notice,"保存失败"));failed_save=false;
   assert(album()&&tap(392,946)&&wallpaper_mode==0&&pick(0)&&selected_style==1);
   before=writes;assert(hold(100,502)&&s_preview==0&&writes==before);ui_lock_style_render(fb);

@@ -192,10 +192,7 @@ static bool transfer_path_moved(const char *old_path, const char *new_path) {
 
 static bool transfer_set_wallpaper(const char *path) {
     if (strncmp(path, "/sdcard/pictures/", 17)) return false;
-    app_settings_set_wallpaper_path(path);
-    if (strcmp(app_settings_wallpaper_path(), path)) return false;
-    app_settings_set_lock_style(1);
-    return app_settings_lock_style() == 1;
+    return app_settings_select_lock(1, path, app_settings_wallpaper_mode());
 }
 
 static bool transfer_syslog_info(wifi_transfer_syslog_info_t *out) {

@@ -40,6 +40,8 @@
  * Frozen revision (2026-12-02): Up wakes light sleep only with a matching Lock binding; PIN and shutdown policy still apply.
  * 冻结修订（2026-12-03）：开启电源键双击后，浅睡须同键双击才唤醒，减少误触；首击不唤醒外设或取消定时关机。保留上键、拿起、密码与彻底关机策略。
  * Frozen revision (2026-12-03): double-click mode also requires a Power pair to wake from lock; the first click neither resumes peripherals nor cancels timed shutdown. Preserve Up, pickup, PIN and power-off policies.
+ * 冻结修订（2026-12-17）：用户启用时长轮换时，额外按换图期限缩短浅睡；按次轮换不唤醒，关机优先。
+ * Frozen revision (2026-12-17): opt-in timed art can shorten sleep until the next image; count mode adds no wake and shutdown wins.
  * 冻结修订（2026-12-05）：为减少待机空唤醒，仅静态锁屏且电源采样确认可延长时允许最长 30 秒浅睡；时钟、手势追踪、充电恢复与定时关机保留较早时机。
  * Frozen revision (2026-12-05): to reduce idle wakes, allow up to 30 seconds only on static locks with a qualifying power sample; preserve earlier clock, gesture, recharge recovery and shutdown timing.
  * 冻结：主动拼贴反馈沿用真实圆锁后缓冲，不为该反馈增加帧副本；定时关机可暂存原锁屏用于失败恢复。
@@ -54,6 +56,8 @@
 #include "lock_screen.h"
 #include "lock_calendar.h"
 #include "lock_clock.h"
+#include "lock_wallpaper.h"
+#include "wallpaper_rotation.h"
 #if CONFIG_APP_LOCK_SLEEP_TRACE
 #include "lock_sleep_trace.h"
 #endif
@@ -505,6 +509,8 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
     unsigned sleep_errors = 0;
     esp_err_t last_sleep_error = ESP_OK;
     int64_t last_sleep_error_log_ms = 0;
+    const int64_t interval_us = hl ? lock_wallpaper_interval_us() : 0;
+    int64_t image_us = interval_us ? trace.start_us + interval_us : 0;
     device_power_batt_log_event(DEVICE_POWER_BATT_LOG_LOCK);
     (void)system_log_flush(250);
     for (;;) {
@@ -555,6 +561,17 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
         }
         const bool power_pair_pending = power_first_us && esp_timer_get_time() - power_first_us <= POWER_KEY_DOUBLE_US;
         const bool clock_lock = hl && app_settings_lock_style() == APP_LOCK_STYLE_CLOCK;
+        const bool rotate = image_us && (!deadline_us || image_us < deadline_us) && !power_held &&
+            !power_pair_pending && !up_key.down && !up_key.pending && !up_key.wait_release;
+        if (rotate && now_us >= image_us) {
+            (void)device_power_key_sampler_enable(true);
+            lock_wallpaper_tick(hl, deadline_us);
+            device_power_key_sampler_pause_for_sleep();
+            image_us += interval_us;
+            if (!lock_wallpaper_interval_us()) image_us = 0;
+            else if (image_us <= esp_timer_get_time()) image_us = esp_timer_get_time() + interval_us;
+            continue;
+        }
         if (clock_lock && !power_held && !power_pair_pending) {
             // 只在清醒绘屏期间快采，停用时保留本轮短按；回到循环顶部先处理输入和原截止时间。
             // Sample keys during the awake scan, retain its short press, then recheck inputs and the original deadline.
@@ -585,6 +602,11 @@ static app_wake_source_t light_sleep_wait_until(sc7a20h_handle_t acc, int64_t de
         }
         if (deadline_us) {
             int64_t remaining_us = deadline_us - esp_timer_get_time();
+            if (remaining_us <= 0) continue;
+            if (remaining_us < sleep_us) sleep_us = remaining_us;
+        }
+        if (rotate) {
+            int64_t remaining_us = image_us - esp_timer_get_time();
             if (remaining_us <= 0) continue;
             if (remaining_us < sleep_us) sleep_us = remaining_us;
         }
@@ -923,7 +945,8 @@ void enter_lock_and_sleep(
               app_settings_bookmark_mode() == APP_BOOKMARK_MODE_CROP) :
           lock_style == 4 ? lock_calendar_draw(framebuffer) :
           lock_style == APP_LOCK_STYLE_CLOCK ? lock_clock_draw(framebuffer) :
-          lock_style == APP_LOCK_STYLE_BOOK_COVER ? book_lock_cover_draw(framebuffer, app_settings_lock_cover_crop()) : draw_wallpaper(framebuffer);
+          lock_style == APP_LOCK_STYLE_BOOK_COVER ? book_lock_cover_draw(framebuffer, app_settings_lock_cover_crop()) :
+          lock_style == 1 && app_settings_rotation().mode ? lock_wallpaper_prepare(framebuffer) : draw_wallpaper(framebuffer);
     if (!lock_drawn) {
         epd_hl_set_all_white(hl);
         (void)ui_builtin_image_draw(framebuffer, UI_BUILTIN_IMAGE_LOCK);
@@ -955,6 +978,8 @@ void enter_lock_and_sleep(
     epd_poweroff();
     // 面板下电后再提交页面持久化与启动恢复点，既把同步写盘移出出图热路径，也保证进浅睡/密码前完整落盘。
     // Commit deferred page persistence and resume state after panel power-off so writes stay off the present hot path yet finish before sleep or PIN.
+    if (lock_style == 1 && lock_drawn && result == EPD_DRAW_SUCCESS && app_settings_rotation().mode)
+        lock_wallpaper_presented();
     app_lifecycle_commit_lock();
     if (lock_pin_enabled()) {
         lock_screen_authenticate(hl, touch, acc, false);

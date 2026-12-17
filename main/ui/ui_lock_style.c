@@ -10,6 +10,8 @@
 #include "../ui/ui_locale.h"
 #include "ui_lock_style.h"
 #include "lock_style_images.h"
+#include "wallpaper_order.h"
+#include "esp_random.h"
 #include "shutdown_wallpaper.h"
 #include "memory_manager.h"
 #include "settings.h"
@@ -44,7 +46,9 @@ enum {
     STANDBY_STYLE_COUNT = sizeof(values) / sizeof(values[0]),
     OFF_STYLE_COUNT = sizeof(off_values) / sizeof(off_values[0])
 };
-static bool s_album;
+static bool s_album, s_rotation_open, s_rotation_current;
+static int s_rotation_items[3], s_rotation_count;
+static unsigned s_rotation_used;
 static int s_tab, s_pages[2], s_preview = -1, s_pending = -1, s_count;
 static unsigned s_seen;
 static bool s_open, s_catalogue_ready, s_scan_pending, s_offline, s_batch_changed;
@@ -123,7 +127,7 @@ static int variant(void) {
     return s_off_tab ? off->calendar_style : (int)app_settings_calendar_style();
 }
 // 下方最多四行，按可用功能紧排；相册只显示取景和刷新。/ Pack up to four rows; the album only offers framing and refresh.
-typedef enum { ROW_IMAGE, ROW_FIT, ROW_VARIANT, ROW_REFRESH, ROW_HINT } row_kind_t;
+typedef enum { ROW_IMAGE, ROW_ROTATION, ROW_FIT, ROW_VARIANT, ROW_REFRESH, ROW_HINT } row_kind_t;
 typedef struct {
     row_kind_t kind;
     EpdRect area;
@@ -131,6 +135,7 @@ typedef struct {
 static int setting_rows(setting_row_t rows[4]) {
     int n = 0;
     if (!s_album && images_tab()) rows[n++].kind = ROW_IMAGE;
+    if (!s_album && !s_off_tab && s_tab == 0) rows[n++].kind = ROW_ROTATION;
     if (images_tab() || is_cover()) rows[n++].kind = ROW_FIT;
     if (is_ticket() || is_calendar()) rows[n++].kind = ROW_VARIANT;
     if (app_settings_wallpaper_refresh_selectable(s_off_tab, browsed_style()))
@@ -219,6 +224,7 @@ static const uint8_t* image_pixels(const char* path, bool large, lock_image_stat
 static const char* visible_path(int i) {
     if (s_offline || !images_tab()) return NULL;
     if (s_preview >= 0) return i == 0 ? s_items[s_preview].path : NULL;
+    if (s_rotation_open) return s_rotation_items[i] < 0 ? NULL : s_items[s_rotation_items[i]].path;
     if (!s_album) return i == 0 && !s_off_tab && selected_path()[0] ? selected_path() : NULL;
     int at = image_index(page() * 3 + i);
     return at >= 0 ? s_items[at].path : NULL;
@@ -230,12 +236,38 @@ static void visible_states(lock_image_state_t states[3]) {
         if (path) image_pixels(path, s_preview >= 0, &states[i]);
     }
 }
+// 只在请求变更时建立预览索引，绘制时不扫描、不洗牌。/ Plan previews only on retarget, never scan or shuffle while painting.
+static void rotation_preview(void) {
+    s_rotation_count = s_rotation_used = 0;
+    s_rotation_current = false;
+    for (int i = 0; i < 3; ++i) s_rotation_items[i] = -1;
+    if (!s_count || s_offline) return;
+    int *indices = heap_caps_malloc(sizeof(int) * s_count, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!indices) return;
+    wallpaper_rotation_t v = app_settings_rotation();
+    if (!v.mode) v.shuffle = 0;
+    wallpaper_order_t o;
+    wallpaper_order_begin(&o, s_items, s_count, indices, v, selected_path());
+    s_rotation_count = o.count;
+    if (o.count) {
+        s_rotation_current = board_sd_path_equal(s_items[indices[o.at]].path, selected_path());
+        if (v.mode == WALL_ROTATE_COUNT && o.state.used >= wallpaper_locks(v.count_idx))
+            wallpaper_order_next(&o);
+        s_rotation_used = o.state.used;
+        for (int i = 0; i < 3 && i < o.count; ++i) {
+            s_rotation_items[i] = indices[o.at];
+            if (i < 2 && i + 1 < o.count) wallpaper_order_next(&o);
+        }
+    }
+    free(indices);
+}
 static void queue_images(void) {
+    if (s_rotation_open) rotation_preview();
     lock_image_request_t requests[LOCK_IMAGE_REQUESTS];
     int n = 0;
     if (!s_offline) {
         bool in_album = s_album && s_preview < 0;
-        int count = in_album ? 3 : 1;
+        int count = (in_album || s_rotation_open) ? 3 : 1;
         for (int i = 0; i < count; ++i) {
             const char* path = visible_path(i);
             if (!path) break;
@@ -272,7 +304,7 @@ void ui_lock_style_close(void) {
     lock_images_pause();
     free(s_background);
     s_background = NULL;
-    s_album = false;
+    s_album = s_rotation_open = false;
     s_open = false;
     s_pending = s_preview = -1;
     s_states_valid = false;
@@ -364,6 +396,7 @@ void ui_lock_style_media_lost(void) {
     s_catalogue_ready = true;
     s_scan_pending = false;
     s_offline = true;
+    if (s_rotation_open) rotation_preview();
     s_states_valid = false;
     s_pages[0] = s_pages[1] = s_off_page = 0;
     s_preview = s_pending = -1;
@@ -570,6 +603,19 @@ static void draw_settings(uint8_t* fb) {
                 ui_draw_icon(fb, 634, y, 32, UI_ICON_CHEVRON_RIGHT, 0);
                 break;
             }
+            case ROW_ROTATION: {
+                wallpaper_rotation_t v = app_settings_rotation();
+                char summary[64];
+                if (v.mode == WALL_ROTATE_COUNT)
+                    snprintf(summary, sizeof(summary), ui_tr("每锁屏 %u 次"), wallpaper_locks(v.count_idx));
+                else if (v.mode == WALL_ROTATE_TIME)
+                    snprintf(summary, sizeof(summary), ui_tr("每 %u 分钟"), wallpaper_minutes(v.time_idx));
+                else snprintf(summary, sizeof(summary), "%s", ui_tr("关闭"));
+                label(fb, (EpdRect){36, y - 26, 245, 52}, 33, "自动轮换", false);
+                draw_label(fb, (EpdRect){292, y - 25, 310, 50}, 29, summary, EPD_DRAW_ALIGN_RIGHT, false);
+                ui_draw_icon(fb, 634, y, 32, UI_ICON_CHEVRON_RIGHT, 0);
+                break;
+            }
             case ROW_FIT: draw_pair(fb, r, "显示方式", "裁剪填满", "完整显示", framing()); break;
             case ROW_VARIANT:
                 if (is_ticket())
@@ -671,14 +717,125 @@ static void draw_album(uint8_t* fb) {
             fb, (EpdRect){ 36, 832, 612, 44 }, 28,
             s_notice[0] ? s_notice : "点选即用 · 长按图片预览", true);
 }
+/* ---- 自动轮换 / Rotation ---- */
+static EpdRect rotation_mode_rect(int i) {
+    return (EpdRect){36 + i * 204, 172, 204, 72};
+}
+static EpdRect rotation_interval_rect(int i) {
+    return (EpdRect){36 + i * 125, 829, 112, 66};
+}
+static const EpdRect order_row = {36, 932, 612, 98};
+static void rotation_duration(char *out, size_t size, unsigned minutes) {
+    if (minutes < 60) snprintf(out, size, ui_tr("%u 分钟"), minutes);
+    else snprintf(out, size, ui_tr("%u 小时"), minutes / 60);
+}
+static void draw_rotation(uint8_t *fb) {
+    wallpaper_rotation_t v = app_settings_rotation();
+    bool timed = v.mode == WALL_ROTATE_TIME;
+    const char *modes[] = {"关闭", "按锁屏次数", "按锁屏时长"};
+    outline(fb, (EpdRect){36, 172, 612, 72}, 14, 2, 0x88);
+    for (int i = 0; i < 3; ++i) {
+        EpdRect r = rotation_mode_rect(i);
+        if (i == v.mode) ui_fill_round_rect_raw(fb, r, 14, 0);
+        else if (i && i - 1 != v.mode) ui_fill_rect_fast((EpdRect){r.x, 192, 2, 32}, 0xbb, fb);
+        draw_label(fb, ui_inset_rect(r, 7), 35, modes[i], EPD_DRAW_ALIGN_CENTER, i == v.mode);
+    }
+    char buf[128];
+    ui_draw_icon(fb, 52, 299, 31, UI_ICON_FOLDER, 0);
+    label(fb, (EpdRect){84, 273, 320, 52}, 30, "壁纸目录", false);
+    snprintf(buf, sizeof(buf), ui_tr("共 %u 张"), (unsigned)s_rotation_count);
+    draw_label(fb, (EpdRect){420, 273, 228, 52}, 30, buf, EPD_DRAW_ALIGN_RIGHT, false);
+    if (!s_rotation_count) {
+        label(fb, (EpdRect){36, 448, 612, 60}, 32, s_offline ? "请插入 TF 卡" :
+            s_scan_pending ? "正在查找图片" : "暂无可选图片", true);
+        if (!s_offline && !s_scan_pending)
+            label(fb, (EpdRect){36, 520, 612, 56}, 26, "将壁纸放入 pictures/wallpapers", true);
+        return;
+    }
+    unsigned locks = wallpaper_locks(v.count_idx);
+    for (int i = 0; i < 3 && s_rotation_items[i] >= 0; ++i) {
+        const lock_image_item_t *item = &s_items[s_rotation_items[i]];
+        EpdRect r = {42 + 210 * i, 342, 180, 320};
+        paint_image(fb, item->path, false, r);
+        outline(fb, r, 0, 1, 0x99);
+        if (!v.mode || s_rotation_count == 1) snprintf(buf, sizeof(buf), "%s", item->name);
+        else if (timed) {
+            if (!i) snprintf(buf, sizeof(buf), "%s", ui_tr("刚锁屏"));
+            else snprintf(buf, sizeof(buf), ui_tr("%u 分钟后"), i * wallpaper_minutes(v.time_idx));
+        } else {
+            unsigned end = (i + 1) * locks - s_rotation_used;
+            unsigned start = i ? end - locks + 1 : 1;
+            if (start == end) snprintf(buf, sizeof(buf), ui_tr("第 %u 次"), end);
+            else snprintf(buf, sizeof(buf), ui_tr("第 %u–%u 次"), start, end);
+        }
+        label(fb, (EpdRect){r.x, 671, r.width, 52}, 31, buf, true);
+    }
+    ui_fill_rect_fast((EpdRect){36, 740, 612, 2}, 0xbb, fb);
+    if (!v.mode) {
+        label(fb, (EpdRect){36, 772, 612, 64}, 30, "选择轮换方式后自动更换待机壁纸", true);
+        return;
+    }
+    label(fb, (EpdRect){36, 758, 612, 58}, 34, "轮换间隔", false);
+    for (int i = 0; i < 5; ++i) {
+        EpdRect r = rotation_interval_rect(i);
+        bool active = i == (timed ? v.time_idx : v.count_idx);
+        if (active) ui_fill_round_rect_raw(fb, r, 13, 0);
+        else outline(fb, r, 13, 2, 0x88);
+        if (timed) rotation_duration(buf, sizeof(buf), wallpaper_minutes(i));
+        else snprintf(buf, sizeof(buf), ui_tr("%u 次"), wallpaper_locks(i));
+        draw_label(fb, ui_inset_rect(r, 6), 30, buf, EPD_DRAW_ALIGN_CENTER, active);
+    }
+    ui_fill_rect_fast((EpdRect){36, 929, 612, 2}, 0xbb, fb);
+    draw_pair(fb, order_row, "轮换顺序", "按文件名", "随机", v.shuffle);
+    if (s_rotation_count == 1) snprintf(buf, sizeof(buf), "%s", ui_tr("仅一张壁纸，保持固定显示"));
+    else if (timed) snprintf(buf, sizeof(buf), "%s", ui_tr("锁屏期间定时换图，会增加耗电。"));
+    else if (locks == 1) snprintf(buf, sizeof(buf), "%s", ui_tr("每次锁屏更换壁纸"));
+    else snprintf(buf, sizeof(buf), ui_tr("同一张壁纸显示 %u 次，第 %u 次锁屏时换图。"), locks, locks + 1);
+    label(fb, (EpdRect){36, 1035, 612, 58}, 29, buf, false);
+}
+static bool rotation_tap(int x, int y) {
+    wallpaper_rotation_t v = app_settings_rotation(), old = v;
+    bool activate = false;
+    for (int i = 0; i < 3; ++i) {
+        if (!ui_rect_hit(rotation_mode_rect(i), x, y)) continue;
+        v.mode = i;
+        activate = i && saved_style() != 1;
+    }
+    if (old.mode && s_rotation_count) {
+        for (int i = 0; i < 5; ++i) {
+            if (!ui_rect_hit(rotation_interval_rect(i), x, y)) continue;
+            if (v.mode == WALL_ROTATE_TIME) v.time_idx = i;
+            else v.count_idx = i;
+        }
+        for (int i = 0; i < 2; ++i)
+            if (ui_rect_hit(segment(order_row, i), x, y)) v.shuffle = i;
+    }
+    if (!activate && old.mode == v.mode && old.count_idx == v.count_idx && old.time_idx == v.time_idx && old.shuffle == v.shuffle)
+        return false;
+    if (v.mode && (!s_rotation_count || s_scan_pending)) return false;
+    const char *path = selected_path();
+    if (v.mode && !s_rotation_current) path = s_items[s_rotation_items[0]].path;
+    v.used = v.position = 0;
+    if (!old.mode || old.shuffle != v.shuffle) v.seed = esp_random() | 1u;
+    bool ok = app_settings_save_rotation(v, path);
+    snprintf(s_notice, sizeof(s_notice), "%s", ui_tr(ok ? "已保存" : "保存失败，请重试"));
+    if (ok) {
+        s_pages[0] = locate_page(selected_path(), false, s_show_all_wall);
+        request_images();
+    }
+    return true;
+}
 void ui_lock_style_render(uint8_t* fb) {
     ui_clear_page(fb);
     ui_nav_status(fb);
     ui_draw_icon(fb, 53, 115, 44, UI_ICON_CHEVRON_LEFT, 0);
     label(
         fb, (EpdRect){ 92, 80, s_preview >= 0 ? 500 : 208, 64 }, 49,
-        s_preview >= 0 ? "图片预览" : "壁纸", false);
-    if (s_preview >= 0) {
+        s_preview >= 0 ? "图片预览" : s_rotation_open ? "自动轮换" : "壁纸", false);
+    if (s_rotation_open) {
+        if (s_notice[0]) draw_label(fb, (EpdRect){312, 91, 336, 46}, 27, s_notice, EPD_DRAW_ALIGN_RIGHT, false);
+        draw_rotation(fb);
+    } else if (s_preview >= 0) {
         EpdRect preview = { 90, 184, 504, 896 };
         if (ui_lock_style_preview_ready())
             paint_image(fb, s_items[s_preview].path, true, preview);
@@ -910,7 +1067,7 @@ bool ui_lock_style_tick(int64_t now_ms) {
             s_catalogue_ready = true;
             s_scan_pending = false;
             if (rescan) {
-                if (s_album) changed = true;
+                if (s_album || s_rotation_open) changed = true;
                 s_pages[0] = locate_page(app_settings_wallpaper_path(), false, s_show_all_wall);
                 s_pages[1] = locate_page(app_settings_bookmark_path(), true, s_show_all_cover);
                 s_off_page =
@@ -969,13 +1126,13 @@ static void leave_selection(void) {
     off_cancel();
     s_pending = -1;
     s_notice[0] = 0;
-    s_album = false;
+    s_album = s_rotation_open = false;
 }
 bool ui_lock_style_back(void) {
     if (s_preview >= 0) {
         s_preview = -1;
         s_notice[0] = 0;
-    } else if (s_album) {
+    } else if (s_album || s_rotation_open) {
         leave_selection();
         restore_off_preview();
     } else
@@ -984,7 +1141,7 @@ bool ui_lock_style_back(void) {
     return true;
 }
 static bool select_purpose(int tab) {
-    if (s_preview >= 0 || tab < 0 || tab > 1 || tab == (int)s_off_tab) return false;
+    if (s_rotation_open || s_preview >= 0 || tab < 0 || tab > 1 || tab == (int)s_off_tab) return false;
     leave_selection();
     s_off_tab = tab == 1;
     restore_off_preview();
@@ -995,7 +1152,7 @@ bool ui_lock_style_step_tab(int delta) {
     return select_purpose((int)s_off_tab + delta);
 }
 app_horizontal_zone_t ui_lock_style_zone(int x, int y) {
-    if (s_preview >= 0 || y >= UI_NAV_TOUCH_TOP) return APP_HORIZONTAL_BLOCK;
+    if (s_rotation_open || s_preview >= 0 || y >= UI_NAV_TOUCH_TOP) return APP_HORIZONTAL_BLOCK;
     if (s_album && ui_rect_hit(album_area, x, y)) return APP_HORIZONTAL_LOCAL;
     return APP_HORIZONTAL_TABS;
 }
@@ -1053,6 +1210,12 @@ static bool settings_tap(int x, int y) {
     for (int j = 0; j < count; ++j) {
         EpdRect r = rows[j].area;
         if (!ui_rect_hit(r, x, y)) continue;
+        if (rows[j].kind == ROW_ROTATION) {
+            s_rotation_open = true;
+            s_notice[0] = 0;
+            request_images();
+            return true;
+        }
         if (rows[j].kind == ROW_IMAGE) {
             if (s_offline) return false;
             off_cancel();
@@ -1164,6 +1327,7 @@ static bool album_gesture(const ui_gesture_event_t* ev) {
 bool ui_lock_style_gesture(const ui_gesture_event_t* ev) {
     bool tap = ev->type == UI_GESTURE_TAP;
     int x = ev->x0, y = ev->y0;
+    if (s_rotation_open) return tap && rotation_tap(x, y);
     if (s_preview >= 0) return tap && y < 190 && ui_lock_style_back();
     if (tap)
         for (int i = 0; i < 2; ++i)
