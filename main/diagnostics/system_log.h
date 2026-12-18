@@ -56,6 +56,12 @@ void system_log_display_event(const char *category, const char *site, int err,
                               int64_t rec_ms, bool bulk_io, bool power_fault,
                               bool main_fault, const char *extra);
 
+/// 阅读推屏范围；op 为静态字面量，页码从 1 起，cached=-1 表示未记录，prep 表示已派发预绘。
+/// Scope a reader presentation; static label, 1-based page, cached=-1 if unknown, prep means dispatched.
+void system_log_reader_begin(const char *op, unsigned chapter, unsigned page, unsigned pages,
+                             int cached, bool prep);
+void system_log_reader_end(void);
+
 /// 更新当前页面与操作上下文（同时写入 crash_note DRAM 上下文供崩溃归因）。
 /// Update the active page and operation label (also forwarded to crash_note DRAM context).
 void system_log_set_context(const char *page, const char *op);

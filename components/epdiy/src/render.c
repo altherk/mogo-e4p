@@ -43,6 +43,11 @@ const int clear_cycle_time = 15;
     } while (0)
 
 static RenderContext_t render_context;
+static atomic_bool s_scanning;
+static epd_feed_observer_t s_feed_observer;
+
+void epd_set_feed_observer(epd_feed_observer_t observer) { s_feed_observer = observer; }
+bool epd_scan_busy(void) { return atomic_load_explicit(&s_scanning, memory_order_relaxed); }
 static const uint8_t* const* s_phase_luts;
 static const int8_t* s_line_phase;
 static const uint8_t* s_line_outer_lut;
@@ -122,8 +127,10 @@ void epd_set_diag_phase_luts(const uint8_t* const* phase_luts, const int* x0, co
 
 static enum EpdDrawError push_pixels_checked(EpdRect area, short time, int color) {
     epd_power_guard_scan_begin();
+    atomic_store_explicit(&s_scanning, true, memory_order_relaxed);
     render_context.area = area;
     const enum EpdDrawError result = epd_push_pixels_lcd(&render_context, time, color);
+    atomic_store_explicit(&s_scanning, false, memory_order_relaxed);
     epd_power_guard_scan_end();
     return result;
 }
@@ -427,7 +434,10 @@ enum EpdDrawError IRAM_ATTR epd_draw_base(
     );
 
     epd_power_guard_scan_begin();
+    atomic_store_explicit(&s_scanning, true, memory_order_relaxed);
+    render_context.feed_fault.cause = EPD_FEED_OK;
     lcd_do_update(&render_context);
+    atomic_store_explicit(&s_scanning, false, memory_order_relaxed);
     epd_power_guard_scan_end();
     render_context.phase_luts = NULL;
     render_context.line_phase = NULL;
@@ -443,6 +453,9 @@ enum EpdDrawError IRAM_ATTR epd_draw_base(
     render_context.line_outer_lut256 = NULL;
 
     if (render_context.error & EPD_DRAW_EMPTY_LINE_QUEUE) {
+        if (s_feed_observer && render_context.feed_fault.cause) {
+            s_feed_observer(&render_context.feed_fault, render_context.current_frame);
+        }
         ESP_LOGE("epdiy", "line buffer underrun occurred!");
     }
 

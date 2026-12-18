@@ -141,8 +141,10 @@ static void apply_scan(int pclk_mhz, board_epd_scan_profile_t profile) {
     // feeders; 32 lines left only ~0.5 ms of slack. Use 64 for both profiles (clamped to 62)
     // to double the jitter margin to ~1 ms with minimal frame-gap overhead.
     epd_lcd_set_prefill_lines(64);
+    const bool clock_changed = s_pclk_mhz != scan.pclk_mhz;
     s_pclk_mhz = scan.pclk_mhz;
     s_profile = profile;
+    if (!clock_changed) return;
     ESP_LOGI(
         TAG, "scan %s %d MHz: line %dus (%d+%d+%d+%d clk), frame %d.%02d Hz, GC16 %d phases %d ms",
         profile == BOARD_EPD_SCAN_FULL ? "full" : "fast", scan.pclk_mhz, scan.line_us,

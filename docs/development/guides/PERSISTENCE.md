@@ -82,6 +82,15 @@ v48–v59 validate data and WiFi capacity before writing; later I/O can still fa
 - 无法按旧路径展开的特大 EPUB、KF8 章使用局部切片。切片内偏移与旧章字节不是同一坐标；续读与书签依赖结构锚点；已保存锚点无法验证时，不会以章首覆盖原进度。给旧协议的兼容字节为章首（0），不承诺旧固件能重开这些章节。不同固件版本同步仍以协商后的协议为准；只有双方支持时才传结构坐标。备份可读旧历史尾块；带新版坐标的 `RPHIST2` 尾块须由支持它的固件恢复，不承诺反向导入旧固件。
 - Oversized EPUB and KF8 chapters that cannot use the former full-chapter path are sliced. Local slice bytes are not legacy chapter bytes: resume and bookmarks use structural anchors, and a failed anchor check will not replace the saved position with chapter start. Older sync protocols receive chapter start (0), without a promise that old firmware can open the chapter. Sync exchanges structural coordinates only when both peers support them. Older history blocks are importable; a new `RPHIST2` block requires a compatible importer and is not a downgrade backup.
 
+## 系统日志排障 / System log triage
+
+- 保留 `fmt=1`、双文件和上传确认。普通批次达到 8 KiB 或距上次写入 5 秒后可写，启动前避让扫描；关键异常和显式排空不受普通阈值约束。关闭释放三个 PSRAM 缓冲，已创建的写入任务等待通知。未接受正文时保留原缓冲退避重试；部分写入或同步结果不明确时不整批重放。心跳 `drop=普通/关键`、`io_err`、`uncertain`（不确定行数）、`short`（可能截短）、`write_max_ms` 供判断日志是否完整。
+- `fmt=1`, rotation and upload consent are unchanged. Ordinary appends become eligible at 8 KiB or 5 s after the last write and yield to active scans; urgent records and explicit drains bypass this threshold. Disabling frees the three PSRAM buffers and parks the writer. Only batches with zero accepted payload bytes are retried. Heartbeat counters cover ordinary/critical drops, I/O errors, uncertain lines, possible clipping and peak write latency.
+- `EPD_SCAN` 在恢复前记录首错：`UNASSIGNED` 为供数线程编号无效，`QUEUE_EMPTY` 为指定队列读空，`FRAME_SHORT` 为消费完之前帧已结束。`row`、`phase` 从 0 起，`prefill` 为夹限后的触发阈值，不是实测队列深度。水波纹每拍单独扫描，失败拍看 `e0470_turn` 的 `failed_tick`。`prep=1` 只表示已派发，`log_io=1/0/-1` 表示与系统日志写入区间重叠/不重叠/未知，不代表所有 TF 活动或因果关系。`last_view` 是上次已登记页面，不一定是转场目标。
+- `EPD_SCAN` reports an invalid feeder index, empty queue or early frame end before recovery. Row and phase are zero-based; prefill is a clamped trigger, not measured depth. Ripple ticks use separate scans; see `failed_tick` on failure. `prep` indicates dispatch only. `log_io` means overlap with log append, no overlap or unknown, not all TF activity or causality. `last_view` is the last registered page, not necessarily the transition target.
+- 最近 16 个操作标记只保存在 RAM，供数故障时输出 `TRACE`（`操作@距异常毫秒`），不跨重启。`EPD_UNDERRUN` 为恢复结果，`retain_failed_frame` 仅请求后续全刷。关键记录可能先落盘；`tools/analyze_syslog.py` 按启动、会话和 `fault_ms` 归组并保留源行号；无键的旧记录不推断关联。
+- The last 16 operation labels live in RAM only. Feed failures emit `TRACE` (`operation@ms-before-fault`). `EPD_UNDERRUN` reports recovery; `retain_failed_frame` only schedules refresh. Critical lines may appear first. The analyzer groups by boot, session and `fault_ms`, preserving line numbers without guessing legacy links.
+
 ## 容量怎么判断 / Interpreting Capacity
 
 32 KiB NVS 有 8 页，每页 126 个 32 字节条目；IDF v6.1 留 1 页用于回收，空分区的 `available_entries` 上限是 **882**，不是 `free_entries` 的 1008。命名空间、WiFi/蓝牙、校准和启动记录也占用这些条目。更新已有标量不会永久增加键数，但替换时仍需写入余量；字符串还受页内连续空间限制。不能用备份文件大小或 TF 剩余空间判断能否恢复。

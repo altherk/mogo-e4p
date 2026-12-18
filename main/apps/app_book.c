@@ -317,6 +317,7 @@
 #include "reader_session_layout.h"
 #include "reader_chapter.h"
 #include "reader_prefetch.h"
+#include "system_log.h"
 #include "reader_present.h"
 #include "book_store.h"
 #include "book_shelf_category_state.h"
@@ -679,6 +680,9 @@ static bool s_reader_footer_pending;
 // A chapter-change turn presents the footer with the 37-phase GL16 differential; other turns keep the 8-phase DU.
 static bool s_reader_footer_strong;
 static bool s_reader_turn_backward;
+static int s_turn_cached = -1;
+static const char *s_turn_op;
+static unsigned s_turn_paint_ms;
 static bool s_water_turn_pending;
 static e0470_turn_dir_t s_water_turn_dir;
 static int s_pressed_control = -1;
@@ -3150,6 +3154,11 @@ static void draw_reader_frame(uint8_t *fb,size_t page,const uint8_t *prepared) {
 #endif
     },s_px,prepared,prepared?fb_bytes():0);
 }
+#ifdef ESP_PLATFORM
+// 翻页标志在推屏后清零；仅保留本帧的反向章界选择供空闲回调使用。
+// Turn flags expire after presentation; retain only the reverse-edge choice for idle work.
+static bool s_prefetch_reverse_edge;
+#endif
 // 页面决定是否允许预绘；任务只借用本次推屏的稳定几何和布局。
 // The page authorizes prefetch; the worker borrows stable geometry and layout for this presentation.
 static bool reader_prefetch_target(size_t *target) {
@@ -3157,6 +3166,12 @@ static bool reader_prefetch_target(size_t *target) {
         s_reader_panel != READER_PANEL_NONE || s_dictionary_selection.active) return false;
     const size_t page = s_reader_session.position.page, pages = book_layout_page_count();
     if (page >= pages) return false;
+#ifdef ESP_PLATFORM
+    if (s_prefetch_reverse_edge) {
+        *target = 0;
+        return page == 1 && book_layout_can_prefetch_page(0) && reader_art_cached_ready(s_reader_session.position.chapter, 0);
+    }
+#endif
 #if MOGO_READER_NIGHT_27
     if (reader_night_active()) {
         // 夜间预绘按最近一翻的方向预绘同章文字。/ Prefetch text within the current chapter in the last turn direction.
@@ -3186,45 +3201,26 @@ static bool reader_prefetch_target(size_t *target) {
 #ifdef ESP_PLATFORM
 static bool reader_chapter_jump_target(int dir,size_t *out_nav,size_t *out_chapter);
 
-static bool kick_neighbor(void) {
-    if (s_view!=READING || !s_text || s_clear_confirm || s_landscape_notice_open || s_dictionary_selection.active ||
-        s_dictionary_view.open || s_reader_notice[0] || s_highlight_menu.mode!=UI_HL_MENU_NONE ||
-        (s_reader_panel!=READER_PANEL_NONE && s_reader_panel!=READER_PANEL_TOOLS)) return false;
-    const size_t page=s_reader_session.position.page,chapter=s_reader_session.position.chapter;
-    const bool tools=s_reader_panel==READER_PANEL_TOOLS;
-    const bool backward=s_reader_turn_pending && s_reader_turn_backward;
-    const bool last=!tools && backward && page<=1;
-    size_t priority_page=SIZE_MAX;
-    if (!tools) {
-        const size_t pages=book_layout_page_count();
-        if (page>=pages || s_toolbar) return false;
-        // 离章界还差一页时，先完成那一页，剩下的推屏时间只借给试排。
-        // One page before the boundary, finish that frame first and lend only spare scan time to pagination.
-        if (last) {
-            if (page==1) priority_page=0;
-        } else if (!backward && pages-page==2) priority_page=page+1;
-        else if (page+1!=pages) return false;
-    }
-    const re_doc_t *doc=reader_session_document(&s_reader_session);
-    if (!doc || doc->format!=RE_DOC_EPUB || book_is_epub_comic()) return false;
-    if (priority_page!=SIZE_MAX && (!book_layout_can_prefetch_page(priority_page) ||
-        !reader_art_cached_ready(chapter,priority_page))) return false;
-    size_t target;
-    if (tools) {
-        if (!reader_chapter_jump_target(1,NULL,&target) || target==chapter) return false;
-    } else {
-        uint32_t index,count;
-        if (book_layout_slice_info(&index,&count,NULL) && (last?index>0:index+1<count)) return false;
-        if (last && !chapter) return false;
-        target=last?chapter-1:chapter+1;
-    }
-    return target<book_chapter_count() && target<=UINT16_MAX &&
-        reader_prefetch_start_neighbor(doc,(uint16_t)target,last,priority_page,body_rect(),s_px,fb_bytes());
+static bool reader_neighbor_allowed(void) {
+    return s_view == READING && s_text && !s_clear_confirm && !s_landscape_notice_open &&
+        !s_dictionary_selection.active && !s_dictionary_view.open && !s_reader_notice[0] &&
+        s_highlight_menu.mode == UI_HL_MENU_NONE;
+}
+
+static bool reader_reverse_edge(void) {
+    if (!s_reader_turn_pending || !s_reader_turn_backward || s_reader_panel != READER_PANEL_NONE ||
+        !reader_neighbor_allowed() || s_reader_session.position.page > 1 || !s_reader_session.position.chapter) return false;
+    const re_doc_t *doc = reader_session_document(&s_reader_session);
+    if (!doc || doc->format != RE_DOC_EPUB || book_is_epub_comic()) return false;
+    uint32_t index, count;
+    return !book_layout_slice_info(&index, &count, NULL) || index == 0;
 }
 #endif
 static bool kick_prep(void) {
 #ifdef ESP_PLATFORM
-    if (kick_neighbor()) return true;
+    // 扫描期间只画同章帧；不可在末页画完后接着解压或试排邻章。
+    // Only draw a same-chapter frame during scanning. Never chain neighbor parsing onto it.
+    s_prefetch_reverse_edge = reader_reverse_edge();
 #endif
     size_t target;
     return reader_prefetch_target(&target) && reader_prefetch_start(target, body_rect(), s_px, fb_bytes());
@@ -3243,21 +3239,43 @@ static bool idle_input_pending(void *ctx) {
     return app && app->input_pending && app->input_pending();
 }
 
+// 只记空闲期限，不跨帧借用书源或目录位置。/ Keep only an idle deadline, never a borrowed document or TOC position.
+static int64_t s_tools_neighbor_due_ms;
+
+static void reader_prefetch_tools_presented(bool success) {
+    s_tools_neighbor_due_ms = success && s_view == READING && s_reader_panel == READER_PANEL_TOOLS &&
+        !s_chapter_scrubber_open ? esp_timer_get_time() / 1000 + 200 : 0;
+}
+
+static void reader_prefetch_tools_idle(app_ctx_t *ctx) {
+    if (!s_tools_neighbor_due_ms || ctx->now_ms < s_tools_neighbor_due_ms || s_chapter_scrubber_open ||
+        !reader_neighbor_allowed() || idle_input_pending(ctx)) return;
+    // 每次显示最多试排一次目录目标；不占预绘帧，不预解码插图。/ Try the TOC target once per presentation without a scratch frame or art decoding.
+    s_tools_neighbor_due_ms = 0;
+    const re_doc_t *doc = reader_session_document(&s_reader_session);
+    if (!doc || doc->format != RE_DOC_EPUB || book_is_epub_comic() ||
+        heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < 4u * 1024u * 1024u) return;
+    size_t target;
+    if (!reader_chapter_jump_target(1, NULL, &target) || target == s_reader_session.position.chapter ||
+        target >= book_chapter_count() || target > UINT16_MAX) return;
+    (void)book_layout_warm_neighbor(doc, (uint16_t)target, false, body_rect(), s_px, NULL, idle_input_pending, ctx);
+}
+
 static void reader_prefetch_neighbor_idle(app_ctx_t *ctx) {
-    if (s_view != READING || !s_text || s_toolbar || s_clear_confirm || s_landscape_notice_open ||
-        s_dictionary_selection.active || s_dictionary_view.open || s_reader_notice[0] ||
-        s_highlight_menu.mode != UI_HL_MENU_NONE || s_reader_panel != READER_PANEL_NONE) return;
+    if (s_reader_panel != READER_PANEL_NONE || !reader_neighbor_allowed()) return;
     if (ctx->now_ms - s_last_turn_ms < 200 || idle_input_pending(ctx)) return;
     const size_t pages = book_layout_page_count(), page = s_reader_session.position.page;
     const size_t chapter = s_reader_session.position.chapter;
     if (!pages || page >= pages) return;
-    // 在末页或倒数第二页（且末页已预绘就绪）时利用空闲预热下一章布局与首页插图。
-    // Warm next-chapter layout and page-0 art during idle on the last page, or on the penultimate page once the last page frame is ready.
-    const bool near_end = (page + 1 == pages) || (pages >= 2 && page + 2 == pages && reader_prefetch_frame(page + 1) != NULL);
-    if (!near_end) return;
+    // 提前一页时，先让同章边界帧完成；翻到边界则直接尝试邻章。
+    // One page before a boundary, finish the edge frame first. At the edge, try the neighbor directly.
+    const bool last = s_prefetch_reverse_edge;
+    if (last) {
+        if (!chapter || page > 1 || (page == 1 && !reader_prefetch_frame(0))) return;
+    } else if (page + 1 != pages && !(page + 2 == pages && reader_prefetch_frame(page + 1))) return;
     uint32_t slice_idx, slice_cnt;
-    if (book_layout_slice_info(&slice_idx, &slice_cnt, NULL) && slice_idx + 1 < slice_cnt) return;
-    const size_t target = chapter + 1;
+    if (book_layout_slice_info(&slice_idx, &slice_cnt, NULL) && (last ? slice_idx > 0 : slice_idx + 1 < slice_cnt)) return;
+    const size_t target = last ? chapter - 1 : chapter + 1;
     const re_doc_t *doc = reader_session_document(&s_reader_session);
     if (!doc || doc->format != RE_DOC_EPUB || book_is_epub_comic() ||
         target >= book_chapter_count() || target > UINT16_MAX) return;
@@ -3274,12 +3292,12 @@ static void reader_prefetch_neighbor_idle(app_ctx_t *ctx) {
     if (!book_layout_neighbor_ready(doc, (uint16_t)target, body, s_px)) {
         if (s_idle_neighbor.layout_done) return;
         if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < 4u * 1024u * 1024u) return;
-        const bool ok = book_layout_warm_neighbor(doc, (uint16_t)target, false, body, s_px, NULL, idle_input_pending, ctx);
+        const bool ok = book_layout_warm_neighbor(doc, (uint16_t)target, last, body, s_px, NULL, idle_input_pending, ctx);
         if (ok || !idle_input_pending(ctx)) s_idle_neighbor.layout_done = true;
         return;
     }
     s_idle_neighbor.layout_done = true;
-    if (s_idle_neighbor.art_done || reader_images_hidden()) return;
+    if (last || s_idle_neighbor.art_done || reader_images_hidden()) return;
     book_layout_neighbor_art_t arts[4];
     const size_t art_count = book_layout_neighbor_page_images(doc, (uint16_t)target, false, arts, 4);
     for (size_t i = 0; i < art_count; ++i) {
@@ -3300,7 +3318,8 @@ static void reader_prefetch_idle(app_ctx_t *ctx) {
         return;
     }
 #ifdef ESP_PLATFORM
-    reader_prefetch_neighbor_idle(ctx);
+    if (s_reader_panel == READER_PANEL_TOOLS) reader_prefetch_tools_idle(ctx);
+    else reader_prefetch_neighbor_idle(ctx);
 #endif
 }
 static bool toc_current_anchor_offset(const char *anchor, size_t *offset) {
@@ -3695,6 +3714,10 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     // 开关标记只对本次推屏有效：提前返回也不留给下一帧。
     // The toggle flag applies to this present only; consume it even on an early return.
     const bool tools_toggle = s_reader_tools_toggle;
+    const int cached = s_turn_cached;
+    const char *turn_op = s_turn_op;
+    s_turn_op = NULL;
+    s_turn_cached = -1;
     s_reader_tools_toggle = false;
     if (reader_slider_present(ctx, redraw)) return true;
     if (reader_chapter_scrubber_present(ctx, redraw)) return true;
@@ -3862,7 +3885,15 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     // 先收齐界面查询，再把书源和字库独占借给本次推屏的预绘任务。
     // Finish UI queries before lending the source and fonts exclusively to this presentation's worker.
     const uint32_t full_before = display_full_refresh_count();
+    const unsigned pages = output_request.reader_body ? (unsigned)book_layout_page_count() : 0;
+    const bool opening_tools = s_reader_panel == READER_PANEL_TOOLS && s_presented_panel != READER_PANEL_TOOLS;
+    const char *op = opening_tools ? "tools_open" :
+                     output_request.closing_tools_to_text ? "tools_close" :
+                     s_reader_panel != READER_PANEL_NONE ? "panel" :
+                     turn_op ? turn_op : "body";
     bool prep = kick_prep();
+    if (output_request.reader_body)
+        system_log_reader_begin(op, (unsigned)chapter, (unsigned)page + 1, pages, cached, prep);
     int64_t drawn = esp_timer_get_time();
 #if CONFIG_READER_PERF
     reader_perf_scope_t display_scope = reader_perf_scope_begin(READER_PERF_DISPLAY);
@@ -3879,26 +3910,25 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
 #if CONFIG_READER_PERF
     reader_perf_scope_end(&join_scope);
 #endif
-    if (output.footer_updated) {
-        if (s_reader_footer_strong)
-            ESP_LOGI(TAG, "reader footer gl16 pct=%u", percent(s_reader_session.position.page));
-        else
-            ESP_LOGI(TAG, "reader regions body_h=%d footer=diff pct=%u", s_area.height, percent(s_reader_session.position.page));
-    }
     if (redraw == APP_REDRAW_AREA && s_mode == MODE_DU &&
         !s_reader_cleanup && !image_gray_refresh && !s_shelf_feedback_pending) {
         s_du_area = s_du_count ? ui_rect_union(s_du_area, s_area) : s_area;
         ++s_du_count;
         s_du_ms = esp_timer_get_time() / 1000;
     } else s_du_count = 0;
-    ESP_LOGI(TAG, "present draw=%lld display=%lld join=%lld ms", (drawn - start) / 1000,
-             (displayed - drawn) / 1000, (esp_timer_get_time() - displayed) / 1000);
+    if (output_request.reader_body) {
+        ESP_LOGI(TAG, "op=%s chapter=%u page=%u/%u cached=%d prep=%d paint=%u draw=%lld display=%lld join=%lld ms",
+                 op, (unsigned)chapter, (unsigned)page + 1, pages, cached, (int)prep,
+                 cached < 0 ? 0u : s_turn_paint_ms, (drawn - start) / 1000,
+                 (displayed - drawn) / 1000, (esp_timer_get_time() - displayed) / 1000);
+    }
     // 不在借用字库时写 Flash；即使显示报错也要提交已成功打开的书位，不能等到下一次输入。
     // Never write flash while fonts are lent. Commit an opened position even on display failure, before the next input.
     if (save_entry) {
         save_progress();
     }
     if (!output.defer_error_recovery) guard_draw_result(ctx->hl, err);
+    if (output_request.reader_body) system_log_reader_end();
     // 本次推屏（含欠载恢复或唤醒全刷）实际完成整屏全刷后，同步归零周期全刷计数，避免下一翻连发全刷。
     // Reset the periodic cleanup counter whenever this presentation completed a whole-screen full refresh (including recovery/wake).
     if (s_view == READING && display_full_refresh_count() != full_before) s_turns = 0;
@@ -3944,6 +3974,9 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     s_reader_image_refresh_pending = false;
     s_presented_view = (int)s_view;
     s_presented_panel = (int)s_reader_panel;
+#ifdef ESP_PLATFORM
+    reader_prefetch_tools_presented(err == EPD_DRAW_SUCCESS);
+#endif
     s_chapter_scrubber_presented = s_view == READING && s_reader_panel == READER_PANEL_TOOLS && s_chapter_scrubber_open;
     if (err == EPD_DRAW_SUCCESS && (redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL))
         s_dictionary_presented = s_view == READING && (s_dictionary_view.open || s_highlight_menu.mode != UI_HL_MENU_NONE);
@@ -3990,7 +4023,9 @@ static app_redraw_t paint_reading(app_ctx_t* ctx, enum EpdDrawMode mode) {
     // A prefetched page can be minutes old; replace its status with the current time.
     if (cached && reader_status_visible()) reader_status_paint(ctx->fb);
     unlock_draw();
-    ESP_LOGI(TAG, "paint cached=%d ms=%lld", cached, (esp_timer_get_time() - started) / 1000);
+    s_turn_op = NULL;
+    s_turn_cached = cached;
+    s_turn_paint_ms = (unsigned)((esp_timer_get_time() - started) / 1000);
     s_area = reader_area();
     s_reader_footer_pending = s_chrome_visible[1] || s_reader_progress_bar;
     s_mode = mode;
@@ -4100,8 +4135,12 @@ static void free_book(void) {
     reader_bind_chapter();
     s_reader_dims_ctx = (reader_dims_ctx_t){0};
     s_chapter_heading_title[0] = s_chapter_heading_label[0] = 0;
+    s_turn_op = NULL;
+    s_turn_cached = -1;
     s_reader_image_refresh_pending = false;
 #ifdef ESP_PLATFORM
+    s_tools_neighbor_due_ms = 0;
+    s_prefetch_reverse_edge = false;
     memset(&s_idle_neighbor, 0, sizeof(s_idle_neighbor));
 #endif
     s_selected_toc = s_toc_current = SIZE_MAX;
@@ -5840,7 +5879,6 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     reader_perf_commit(chapter_changed ? "chapter_turn" : "turn");
 #endif
     reader_progress_note_turn(chapter_changed);
-    ESP_LOGI(TAG, "turn chapter=%u page=%u/%u pct=%u", (unsigned)s_reader_session.position.chapter, (unsigned)s_reader_session.position.page + 1, (unsigned)book_layout_page_count(), percent(s_reader_session.position.page));
     // 预渲染未命中时也使用 GL16；到达设定页数后在本次翻页整屏全刷。
     // A cache miss still uses GL16; the selected turn count triggers a full-screen refresh on this turn.
     app_redraw_t redraw = paint_reading(ctx, MODE_GL16);
@@ -5858,6 +5896,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
         reader_art_first_comic();
     s_reader_turn_pending = effects.text || comic_turn;
     s_reader_turn_backward = dir < 0;
+    s_turn_op = chapter_changed ? (dir < 0 ? "prev_ch" : "next_ch") : (dir < 0 ? "prev" : "next");
     // 水波纹走原厂 GL16 表，灰阶转换逐对校准，阅读背景页同样适用；插图页仍排除。
     // The ripple rides the vendor GL16 table with per-pair calibrated transitions, so
     // reading backgrounds qualify; image pages stay excluded.

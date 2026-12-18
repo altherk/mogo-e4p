@@ -15,6 +15,11 @@
 #include <time.h>
 #include <unistd.h>
 
+bool syslog_is_critical(const char *raw) {
+    return raw && (!strncmp(raw, "E (", 3) || (raw[0] == 0x1b && strstr(raw, "mE (")) ||
+                   strstr(raw, "[DIAG/"));
+}
+
 void syslog_ring_init(syslog_ring_t *r, uint8_t *buf, size_t cap) {
     if (!r) return;
     memset(r, 0, sizeof(*r));
@@ -271,6 +276,7 @@ bool syslog_file_append(syslog_file_t *file, const char *dir, const char *path, 
                         long limit, uint32_t session, const char *metadata,
                         const char *data, size_t data_len) {
     if (!file || !path || !backup || !data || data_len == 0 || limit <= 0) return false;
+    file->retry_safe = true;
     if (dir && mkdir(dir, 0777) != 0 && errno != EEXIST) {
         file->header_needed = true;
         return false;
@@ -314,7 +320,9 @@ bool syslog_file_append(syslog_file_t *file, const char *dir, const char *path, 
         else file->current_bytes += (uint32_t)hdr;
     }
     if (ok) {
-        if (fwrite(data, 1, data_len, f) != data_len) ok = false;
+        const size_t accepted = fwrite(data, 1, data_len, f);
+        file->retry_safe = accepted == 0;
+        if (accepted != data_len) ok = false;
         else file->current_bytes += (uint32_t)data_len;
     }
     if (fflush(f) != 0) ok = false;

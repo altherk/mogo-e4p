@@ -114,7 +114,12 @@ static unsigned wake_calls, wake_fail_call;
 static bool concurrent_case;
 static _Thread_local bool contender;
 static atomic_bool pointer_sent, contender_waiting;
-static void test_log(const char *tag,const char *fmt,...) {(void)tag;(void)fmt;}
+static unsigned point_logs,up_logs;
+static void test_log(const char *tag,const char *fmt,...) {
+    (void)tag;
+    if (!strncmp(fmt,"FT n=",5)) ++point_logs;
+    if (!strncmp(fmt,"FT up",5)) ++up_logs;
+}
 SemaphoreHandle_t xSemaphoreCreateRecursiveMutexStatic(StaticSemaphore_t *lock) {
     pthread_mutexattr_t attr; assert(!pthread_mutexattr_init(&attr));
     assert(!pthread_mutexattr_settype(&attr,PTHREAD_MUTEX_RECURSIVE));
@@ -246,6 +251,15 @@ int main(void){
     point(0,131,1600,0,0);assert(cst836u_read(h,&t)==ESP_OK && !t.touched);
     point(0,100,1569,0,0);assert(cst836u_read(h,&t)==ESP_OK && !t.touched);
     point(0,900,200,0,0);assert(cst836u_read(h,&t)==ESP_OK && t.touched && t.x==483 && t.y==900);
+    devices[0x38].regs[2]=0;assert(cst836u_read(h,&t)==ESP_OK);
+    point_logs=up_logs=0;
+    devices[0x38].regs[2]=1;
+    for(int i=0;i<=100;i++) {
+        point(0,900+i,200,0,i ? 2 : 0);
+        assert(cst836u_read(h,&t)==ESP_OK && t.touched && t.y==900+i);
+    }
+    devices[0x38].regs[2]=0;assert(cst836u_read(h,&t)==ESP_OK && !t.touched);
+    assert(point_logs==1 && up_logs==1);
     assert(cst836u_set_mode(h,CST836U_MODE_DEEPSLEEP)==ESP_OK);unsigned before=combined_count;
     assert(cst836u_read(h,&t)==ESP_OK && !t.touched && combined_count==before);
     fail_reg=0xa4;fail_writes=1;assert(cst836u_wake(h)==ESP_FAIL && cst836u_get_mode(h)==CST836U_MODE_DEEPSLEEP);

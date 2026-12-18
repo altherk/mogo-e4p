@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "../epdiy.h"
+#include "../epd_scan_diag.h"
 #include "line_queue.h"
 #include "lut.h"
 
@@ -56,6 +57,8 @@ typedef struct {
     /// 当前帧已由 DMA/VSYNC 收尾；feeder 不得再阻塞等待队列空间。
     /// The current frame has been finished by DMA/VSYNC; feeders must not block on queue space.
     volatile bool frame_ended;
+    /// 首个扫描错误，汇合后读取。/ First scan error, read after join.
+    epd_feed_fault_t feed_fault;
 
     // Lookup table size.
     size_t conversion_lut_size;

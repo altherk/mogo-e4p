@@ -340,15 +340,23 @@ static esp_err_t ft6336u_read(cst836u_handle_t h, cst836u_touch_t* touch) {
     if (n > CST836U_MAX_POINTS) return ESP_OK;
     touch->count = n;
 
-    // 触摸诊断：按下/移动/抬起时打一行原始与映射坐标。
-    // Touch diagnostics: one line on down/move/up with raw and mapped coordinates.
+    // 保留触点数变化和抬起；逐点移动仅在调试构建输出。
+    // Keep contact-count changes and release; trace movement only in debug builds.
     static uint8_t s_dbg_n;
+#if CONFIG_TOUCH_DIAG || CONFIG_LOG_MAXIMUM_LEVEL >= 4
     static int s_dbg_x = -1;
     static int s_dbg_y = -1;
+#endif
     const int dbg_raw_x = ((data[1] & 0x0F) << 8) | data[2];
     const int dbg_raw_y = ((data[3] & 0x0F) << 8) | data[4];
     if (n > 0) {
-        if (n != s_dbg_n || dbg_raw_x != s_dbg_x || dbg_raw_y != s_dbg_y) {
+        bool report = n != s_dbg_n;
+#if CONFIG_TOUCH_DIAG || CONFIG_LOG_MAXIMUM_LEVEL >= 4
+        report |= dbg_raw_x != s_dbg_x || dbg_raw_y != s_dbg_y;
+        s_dbg_x = dbg_raw_x;
+        s_dbg_y = dbg_raw_y;
+#endif
+        if (report) {
             uint16_t lx = 0;
             uint16_t ly = 0;
             ft6336u_map_point(dbg_raw_x, dbg_raw_y, &lx, &ly);
@@ -357,13 +365,9 @@ static esp_err_t ft6336u_read(cst836u_handle_t h, cst836u_touch_t* touch) {
                      data[2], data[3]);
         }
         s_dbg_n = n;
-        s_dbg_x = dbg_raw_x;
-        s_dbg_y = dbg_raw_y;
     } else if (s_dbg_n > 0) {
         ESP_LOGI(TAG, "FT up (TD=0x%02X)", data[0]);
         s_dbg_n = 0;
-        s_dbg_x = -1;
-        s_dbg_y = -1;
     }
 
     uint8_t active_n = 0;

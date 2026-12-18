@@ -10,11 +10,26 @@ import subprocess
 import sys
 import tempfile
 
+from analyze_syslog import analyze_lines, format_report
+
 ROOT = Path(__file__).resolve().parents[1]
 ANALYZER = ROOT / "tools/analyze_syslog.py"
 
 
 def main():
+    first = "# syslog fmt=1 tz=UTC+8 session=1 boot=a elf=01"
+    result = analyze_lines([
+        first, "---- +2200ms [DIAG/EPD_UNDERRUN] site=recover_water_turn fault_ms=100 rec=0 rec_ms=2100",
+        "---- +101ms [DIAG/EPD_SCAN] fault_ms=100 row=32 cause=QUEUE_EMPTY op=next",
+        first, "---- +102ms [DIAG/TRACE] fault_ms=100 prior_ms=next@10",
+        first.replace("boot=a", "boot=b"),
+        "---- +102ms [DIAG/EPD_UNDERRUN] fault_ms=100 site=retain_failed_frame rec=0",
+        "---- +110ms [DIAG/EPD_UNDERRUN] rec=1024",
+    ])
+    items = result["underrun"]["incidents"]
+    assert [i["status"] for i in items] == ["recovered", "deferred", "failed"]
+    assert [e["line"] for e in items[0]["events"]] == [3, 5, 2]
+    assert "cause=QUEUE_EMPTY" in format_report(result)
     with tempfile.TemporaryDirectory(prefix="analyze-syslog-") as folder:
         work = Path(folder)
         elf = work / "mogo.elf"

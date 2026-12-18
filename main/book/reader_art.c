@@ -287,11 +287,12 @@ void reader_art_prepare(size_t chapter,size_t page,char *const *paths,size_t pat
 #else
     if (changed_layout || previous_image || count>0) invalidate();
 #endif
-    size_t psram_before = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!count || count > (int)HTML_TEXT_MAX_BLOCKS) {
+    if (!count) return;
+    if (count > (int)HTML_TEXT_MAX_BLOCKS) {
         ESP_LOGI(TAG, "inline page %u: %d image slots", (unsigned)page, count);
         return;
     }
+    size_t psram_before = heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     s_page_images = heap_caps_calloc((size_t)count, sizeof(*s_page_images), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_page_images) {
         // 分配失败时计数必须跟着归零：reader_art_release 会按计数遍历这张表。

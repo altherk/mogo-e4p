@@ -165,6 +165,21 @@ static void test_formatting_and_redaction(void) {
     assert(strstr(out, "secret=***") != NULL && strstr(out, "top") == NULL);
     assert(strstr(out, "bypass=1") != NULL && strstr(out, "compass=N") != NULL);
 
+    // 关键日志原地格式化：最长运行时间、脱敏、ANSI 和截断边界均与独立缓冲一致。
+    // In-place critical formatting must match separate buffers through redaction, ANSI and clipping.
+    char scratch[SYSLOG_PREFIX_ROOM + SYSLOG_CRIT_LINE_MAX];
+    char *raw = scratch + SYSLOG_PREFIX_ROOM;
+    for (int pad = 0; pad <= 500; ++pad) {
+        snprintf(raw, SYSLOG_CRIT_LINE_MAX, "[DIAG/EPD_SCAN] \033[31mop=next\033[0m pass=x %0*d log_io=1", pad, 9);
+        size_t length = strlen(raw);
+        size_t expected = syslog_format_line(out, sizeof(out), INT64_MAX, wall, raw, length);
+        size_t actual = syslog_format_line(scratch, sizeof(out), INT64_MAX, wall, raw, length);
+        assert(actual == expected && !memcmp(scratch, out, actual+1));
+        // 空间不足时原长覆盖单字节，不扩展为三个星号。/ At capacity one byte is masked in place without expansion.
+        const char *masked = strstr(scratch,"pass=");
+        assert(masked && (!strncmp(masked,"pass=*** ",9) || !strncmp(masked,"pass=* ",7)));
+        assert(!strstr(scratch,"pass=x"));
+    }
     // 纯空白或纯转义行被忽略。/ Escape-only or whitespace-only lines return 0.
     const char *blank = "\x1b[0m   \r\n";
     assert(syslog_format_line(out, sizeof(out), 1000, -1, blank, strlen(blank)) == 0);
@@ -208,7 +223,7 @@ static void test_file_rotation_and_faults(void) {
     for (int fault = 1; fault <= 4; ++fault) {
         s_fault = fault;
         assert(!syslog_file_append(&f, dir, cur, bak, 4096, 1, "fw=1.0.2", "fail\n", 5));
-        assert(f.header_needed);
+        assert(f.header_needed && f.retry_safe == (fault == 1));
         s_fault = 0;
         assert(syslog_file_append(&f, dir, cur, bak, 4096, 1, "fw=1.0.2", "ok\n", 3));
         assert(!f.header_needed);
@@ -302,6 +317,92 @@ int main(void) {
 }
 '''
 
+# 使用真实写入循环；每次模拟一次唤醒，在下一次等待点退出。
+# Run the actual writer for one wake, stopping at its next notification wait.
+RUNTIME = ROOT / 'main/diagnostics/system_log.c'
+WRITER = r'''
+#include <setjmp.h>
+#include <stdarg.h>
+#include "epd_scan_diag.h"
+#define SYSLOG_LINE_CAP 512u
+#define SYSLOG_BATCH_THRESHOLD_BYTES 8192u
+#define SYSLOG_BATCH_INTERVAL_US 5000000LL
+#define SYSLOG_RETRY_BACKOFF_US 30000000LL
+#define portMAX_DELAY -1
+#define pdTRUE 1
+#define pdMS_TO_TICKS(ms) (ms)
+#define portENTER_CRITICAL(m) ((void)0)
+#define portEXIT_CRITICAL(m) ((void)0)
+#define xSemaphoreTake(m, t) 1
+#define xSemaphoreGive(m) ((void)0)
+#define publish_file_sizes_locked_io() ((void)0)
+static syslog_ring_t s_ring;
+static syslog_crit_ring_t s_crit;
+static syslog_file_t s_file;
+static char s_flush_mem_buf[4096], *s_flush_mem=s_flush_mem_buf;
+static bool s_enabled=true, s_io_available=true, s_writer_busy, scanning;
+static size_t s_retry_len;
+static uint32_t s_flush_req,s_session,s_written_lines,s_uncertain_lines,s_io_errors,s_max_write_ms;
+static int64_t s_write_start_us,s_write_end_us;
+static int wakes, writes, delay;
+static jmp_buf stop;
+bool epd_scan_busy(void){return scanning;}
+static void ulTaskNotifyTake(int clear,int ticks){
+    (void)clear;delay=ticks;
+    if (wakes++) longjmp(stop,1);
+}
+static bool append(const char *buf,size_t n){
+    ++writes; assert(n && n<=4096 && buf[n-1]=='\n');
+    return syslog_file_append(&s_file,"logs","logs/write.log","logs/write.bak",65536,1,"fw=test",buf,n);
+}
+#define syslog_file_append(file,dir,path,bak,limit,session,meta,data,n) ((void)(session),append(data,n))
+'''
+WRITER += '\n'.join(function(name, RUNTIME) for name in ('has_pending_locked','pop_batch_locked','syslog_writer_task'))
+WRITER += r'''
+#undef syslog_file_append
+static void run_writer(void){wakes=0;if(!setjmp(stop))syslog_writer_task(NULL);}
+static char records[2][512];
+static unsigned recorded;
+static void crash_note_set_context(const char *page,const char *op){(void)page;assert(op);}
+static void system_log_critical(const char *cat,const char *fmt,...){
+    assert(recorded<2 && !strcmp(cat,recorded?"TRACE":"EPD_SCAN"));
+    va_list ap;va_start(ap,fmt);vsnprintf(records[recorded++],512,fmt,ap);va_end(ap);
+}
+'''
+text = RUNTIME.read_text()
+WRITER += text[text.index('typedef struct {\n    const char *op;'):text.index('static bool start_runtime(')]
+WRITER += r'''
+static void test_writer(void){
+    uint8_t ram[9000];char crit[16][512];char row[100];
+    memset(row,'x',99); row[99]='\n';
+    syslog_ring_init(&s_ring,ram,sizeof(ram));syslog_crit_init(&s_crit,crit,16);
+    for (int i=0;i<60;i++) syslog_ring_push(&s_ring,row,100);
+    s_now_us=100000; s_flush_req=1; scanning=true;
+    run_writer();assert(writes==2 && !has_pending_locked() && s_written_lines==60);
+    s_flush_req=0; s_now_us=6000000;
+    syslog_ring_push(&s_ring,row,100);run_writer();assert(writes==2 && s_ring.len==100);
+    syslog_crit_push(&s_crit,"critical\n",9);s_fault=1;
+    run_writer();assert(s_io_errors==1 && s_retry_len==109 && !s_writer_busy);
+    assert(!memcmp(s_flush_mem,"critical\n",9));
+    s_fault=0;scanning=false;run_writer();assert(!has_pending_locked() && s_written_lines==62);
+    syslog_crit_push(&s_crit,"uncertain\n",10);s_fault=3;run_writer();s_fault=0;
+    assert(s_uncertain_lines==1 && s_io_errors==2 && !has_pending_locked());
+    assert(syslog_is_critical("E (1) err") && syslog_is_critical("\033[31mE (2) err"));
+    assert(syslog_is_critical("W (3) [DIAG/MM_PRESSURE]") && !syslog_is_critical("I (4) ok"));
+    reset_trace_locked();
+    for (int i=0;i<18;i++) {system_log_reader_begin(i?"next":"old",804,33,34,1,true);system_log_reader_end();}
+    system_log_reader_begin("tools_open",804,33,34,1,false);
+    epd_feed_fault_t event={.at_us=6001000,.line=389,.producer=1,.cause=EPD_FEED_EMPTY,.prefill=62};
+    s_write_start_us=6000500;s_write_end_us=6001050;report_feed_fault(&event,12);
+    assert(recorded==2 && strstr(records[0],"fault_ms=6001 cause=QUEUE_EMPTY row=389 phase=12"));
+    assert(strstr(records[0],"log_io=1 op=tools_open chapter=804 page=33/34 cached=1 prep=0"));
+    assert(strstr(records[1],"tools_open@1") && !strstr(records[1],"old"));
+    system_log_reader_end();reset_trace_locked();s_enabled=false;run_writer();assert(delay==portMAX_DELAY);
+    report_feed_fault(&event,12);assert(recorded==2);
+    puts("PASS: multi-chunk drain, scan deferral, safe retry, ambiguous sync, bounded trace and disabled wait");
+}
+'''
+
 with tempfile.TemporaryDirectory(prefix="system-log-host-") as folder:
     work = Path(folder)
     env, compiler = toolchain(work)
@@ -317,13 +418,14 @@ with tempfile.TemporaryDirectory(prefix="system-log-host-") as folder:
     )
     (work / "freertos/task.h").write_text("#pragma once\n")
     source, binary = work / "test.c", work / "test"
-    source.write_text(UNIT)
+    source.write_text(UNIT.replace("int main(void) {", WRITER + "\nint main(void) {\n    test_writer();"))
     subprocess.run(
         compiler + [
             "-std=gnu11", "-Wall", "-Wextra", "-Werror",
             "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
             "-I" + str(work),
             "-I" + str(ROOT / "main/diagnostics"),
+            "-I" + str(ROOT / "components/epdiy/src"),
             "-I" + str(ROOT / "components/board_support/include"),
             str(source),
             str(ROOT / "components/board_support/board_crashlog.c"),

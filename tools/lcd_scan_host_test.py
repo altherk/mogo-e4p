@@ -32,6 +32,7 @@ typedef struct {int size,element_size;} LineQueue_t;
 typedef struct {
  EpdRect area,crop_to;int mode,display_width,display_height;
  const uint8_t *data_ptr;const bool *drawn_lines;int error;bool frame_ended;
+ struct {int prefill;} feed_fault;
  atomic_int lines_prepared;int lines_total;int line_threads[48];
  uint8_t *feed_line_buffers[2],*line_mask;LineQueue_t line_queues[2];
  bool lut_msb_first;uint8_t *static_line_buffer;

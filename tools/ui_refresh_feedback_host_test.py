@@ -45,6 +45,16 @@ static const char *TAG="test";
 static int s_view,s_presented_view,s_reader_panel,s_pressed_control,s_reader_slider;
 static bool s_shelf_page_pending,s_shelf_feedback_pending,s_reader_cleanup,s_reader_entry_full,s_reader_image_refresh_pending,s_toolbar,s_clear_confirm;
 static bool s_chrome_visible[2]={true,true},s_reader_progress_bar=true;
+static int s_turn_cached = -1;
+static const char *s_turn_op;
+static unsigned s_turn_paint_ms;
+static const char *logged_op;
+static bool logging_reader;
+static void system_log_reader_begin(const char *op,unsigned chapter,unsigned page,unsigned pages,int cached,bool prep){
+ assert(!logging_reader); logging_reader=true;logged_op=op;
+ (void)chapter;(void)page;(void)pages;(void)cached;(void)prep;
+}
+static void system_log_reader_end(void){assert(logging_reader);logging_reader=false;}
 static bool s_reader_turn_backward,s_water_turn_pending,s_reader_footer_pending,s_reader_turn_pending,s_reader_text_frame;
 static void reader_auto_turn_reset(void){}
 static bool s_excerpt_forward;
@@ -483,6 +493,7 @@ int main(void){
  // The consumed turn flag must not affect the next settings repaint.
  s_reader_panel=99;trace_count=0;
  assert(present(&ctx,APP_REDRAW_AREA)&&trace_count==1&&route==AREA&&pushed_mode==MODE_GL16&&trace_wave[0]==E0470_WAVEFORM);
+ assert(!logging_reader && !strcmp(logged_op,"tools_open"));
  s_reader_panel=READER_PANEL_NONE;s_chrome_visible[1]=false;s_reader_turn_pending=true;trace_count=0;
  assert(present(&ctx,APP_REDRAW_AREA)&&trace_count==1&&trace_route[0]==DIFF&&trace_wave[0]==E0470_SOFT_TEXTTURN_WAVEFORM);
  // 快水波仅接管实际动画输出；页脚显隐与推屏失败均恢复主页节拍，优先级分支不改节拍。
@@ -535,6 +546,7 @@ int main(void){
    assert(s_chrome_visible[1]==footer && s_reader_panel==READER_PANEL_NONE);
    assert(redraw==APP_REDRAW_AREA&&s_reader_turn_pending==eligible);
    trace_count=0;present(&ctx,redraw);
+   assert(!logging_reader && !strcmp(logged_op,"next"));
    if(eligible)assert(trace_route[0]==DIFF&&trace_wave[0]==E0470_SOFT_TEXTTURN_WAVEFORM);
    else if(to)assert(trace_mode[0]==MODE_GC16&&trace_wave[0]==E0470_FULL_WAVEFORM);
    else assert(trace_wave[0]==E0470_WAVEFORM&&trace_route[0]==AREA);
@@ -552,6 +564,7 @@ int main(void){
    s_view=s_presented_view=READING;s_reader_panel=READER_PANEL_NONE;s_reader_slider=-1;
    test_types[0][1]=test_types[1][0]=1;s_chapter=dir>0?0:1;s_page=dir>0?1:0;
    app_redraw_t redraw=turn_page(&ctx,dir);trace_count=0;present(&ctx,redraw);
+   assert(!logging_reader && !strcmp(logged_op,dir>0?"next_ch":"prev_ch"));
    assert(trace_count==1&&route==LOCAL_FULL&&pushed_mode==MODE_GC16);
    assert(trace_wave[0]==(cleanup?E0470_FULL_WAVEFORM:comic_wave));
    EpdRect expected=cleanup?(EpdRect){0,0,READER_WIDTH,READER_HEIGHT}:reader_area();

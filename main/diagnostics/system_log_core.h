@@ -22,6 +22,8 @@ extern "C" {
 #define SYSLOG_RING_DEFAULT_BYTES (128u * 1024u)
 #define SYSLOG_CRIT_SLOTS 16u
 #define SYSLOG_CRIT_LINE_MAX 512u
+// 最长时间前缀含 NUL 不超过 41 字节。/ Longest timestamp prefix including NUL fits in 41 bytes.
+#define SYSLOG_PREFIX_ROOM 48u
 #define SYSLOG_FLUSH_CHUNK_BYTES 4096u
 
 /// 常规日志字节环形缓冲（满时按整行边界淘汰最旧行）。
@@ -51,9 +53,13 @@ typedef struct {
 typedef struct {
     uint32_t session;
     bool header_needed;
+    bool retry_safe; ///< 尚未接受正文，允许重试 / No payload accepted; retry is safe
     uint32_t current_bytes;
     uint32_t backup_bytes;
 } syslog_file_t;
+
+/// 错误和显式诊断在并发回退时也要保留。/ Preserve errors and diagnostics even on formatting contention.
+bool syslog_is_critical(const char *raw);
 
 void syslog_ring_init(syslog_ring_t *r, uint8_t *buf, size_t cap);
 void syslog_ring_reset(syslog_ring_t *r);
@@ -68,6 +74,7 @@ bool syslog_crit_push(syslog_crit_ring_t *c, const char *data, size_t n);
 size_t syslog_crit_pop(syslog_crit_ring_t *c, char *out, size_t cap);
 
 /// 统一时间戳（北京时间 UTC+8）、去 ANSI 色码、敏感字段脱敏并补齐换行；返回写入长度（不含 NUL）。
+/// 原地格式化时 raw 必须从 out + SYSLOG_PREFIX_ROOM 开始。/ In-place input must start at out + SYSLOG_PREFIX_ROOM.
 /// Prefix with Beijing time (UTC+8) + uptime, strip ANSI codes, redact secrets and terminate with '\n'.
 size_t syslog_format_line(char *out, size_t cap, int64_t up_us, int64_t wall_sec,
                           const char *raw, size_t raw_len);

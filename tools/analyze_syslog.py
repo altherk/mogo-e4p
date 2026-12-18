@@ -26,6 +26,7 @@ SESSION_RE = re.compile(
     r"^#\s*syslog\s+fmt=(\d+)\s+tz=([^\s]+)\s+session=(\d+)\s*(.*)$"
 )
 KV_RE = re.compile(r"([A-Za-z0-9_]+)=([^\s]+)")
+UPTIME_RE = re.compile(r"^.{0,24}\+(\d{1,18})ms ")
 DIAG_RE = re.compile(r"\[DIAG/([A-Z0-9_]+)\]\s*(.*)$")
 HEX_ADDR_RE = re.compile(r"0x([0-9a-fA-F]{8})")
 
@@ -126,6 +127,7 @@ def analyze_lines(lines, elf_path=None, addr2line_bin=None):
         },
         "underrun": {
             "epd_underruns": [],
+            "incidents": [],
             "epd_pclk_recoveries": [],
             "sd_clock_fallbacks": [],
             "sd_health_events": [],
@@ -149,6 +151,9 @@ def analyze_lines(lines, elf_path=None, addr2line_bin=None):
     }
 
     last_panic = None
+    session = 0
+    previous_key = None
+    incidents = {}
     for idx, raw_line in enumerate(lines, 1):
         line = raw_line.rstrip("\r\n")
         if not line:
@@ -162,6 +167,13 @@ def analyze_lines(lines, elf_path=None, addr2line_bin=None):
             meta["tz"] = sm.group(2)
             meta["session"] = int(sm.group(3))
             meta["line"] = idx
+            # 轮转会重写同一会话头；不同启动即使序号和时间相同也不串联。
+            # Rotation repeats headers. Never join different boots with equal session IDs or uptime.
+            key = meta.get("boot"), meta["session"], meta.get("elf")
+            if not key[0] or key != previous_key:
+                session += 1
+                last_panic = None
+            previous_key = key
             report["sessions"].append(meta)
             continue
 
@@ -198,6 +210,24 @@ def analyze_lines(lines, elf_path=None, addr2line_bin=None):
         kv = parse_kv(body)
         entry = {"line": idx, "category": cat, "kv": kv, "raw": line}
 
+        if cat in {"EPD_SCAN", "TRACE", "EPD_UNDERRUN"}:
+            stamp = UPTIME_RE.match(line)
+            uptime = int(stamp[1]) if stamp else None
+            token = kv.get("fault_ms", "")
+            # 旧日志没有关联键：独立展示，不按相邻行猜测。/ Never guess links for legacy entries.
+            valid = re.fullmatch(r"[0-9]{1,18}", token)
+            if valid or cat == "EPD_UNDERRUN":
+                key = (session, token if valid else f"line:{idx}")
+                item = incidents.setdefault(key, {"session_index": session,
+                    "fault_ms": int(token) if valid else uptime, "status": "unknown", "events": []})
+                item["events"].append({"line": idx, "uptime_ms": uptime, "category": cat, "kv": kv})
+                if cat == "EPD_UNDERRUN":
+                    if kv.get("site") == "retain_failed_frame":
+                        item["status"] = "deferred"
+                    elif kv.get("rec") == "0":
+                        item["status"] = "recovered"
+                    elif re.fullmatch(r"-?[0-9]+", kv.get("rec", "")):
+                        item["status"] = "failed"
         if cat == "BOOT":
             report["reboots"]["boots"].append(entry)
             rst = kv.get("reset", "")
@@ -254,6 +284,11 @@ def analyze_lines(lines, elf_path=None, addr2line_bin=None):
             report["fonts"]["save_failures"].append(entry)
         elif cat == "FONT_GLYPH":
             report["fonts"]["glyph_failures"].append(entry)
+
+    ordered = sorted(incidents.values(), key=lambda x: (x["session_index"], x["fault_ms"] or 0))
+    for incident in ordered:
+        incident["events"].sort(key=lambda x: (x["uptime_ms"] or 0, x["line"]))
+    report["underrun"]["incidents"] = ordered
 
     if elf_path:
         elf = Path(elf_path)
@@ -330,6 +365,14 @@ def format_report(report):
     out.append(f"\n[2] 欠载降频 / Underrun & Clock Fallbacks: epd_underruns={len(ur['epd_underruns'])}, "
                f"epd_pclk_recoveries={len(ur['epd_pclk_recoveries'])}, "
                f"sd_fallbacks={len(ur['sd_clock_fallbacks'])}, sd_health={len(ur['sd_health_events'])}")
+    for incident in ur["incidents"]:
+        out.append(f"  + session={incident['session_index']} fault_ms={incident['fault_ms']} "
+                   f"status={incident['status']}")
+        for event in incident["events"]:
+            kv = event["kv"]
+            fields = " ".join(f"{k}={kv[k]}" for k in ("op", "chapter", "page", "cause", "row", "phase",
+                               "producer", "prefill", "cached", "prep", "log_io", "prior_ms", "site", "rec_ms") if k in kv)
+            out.append(f"      L{event['line']} +{event['uptime_ms']}ms {event['category']} {fields}")
     for u in ur["epd_underruns"]:
         kv = u["kv"]
         flag = " [CACHE_L1_MISMATCH!]" if u.get("cache_mismatch") else ""

@@ -521,6 +521,7 @@ static enum EpdDrawError page_turn_run(EpdiyHighlevelState* hl, EpdRect area,
     enum EpdDrawMode tick_mode = MODE_PACKING_1PPB_DIFFERENCE | MODE_DU;
     if (path == TURN_READER) tick_mode |= MODE_DIRECT_MODE_PINS;
     int64_t draw_us = 0;
+    int attempts = 0, failed_tick = -1;
     enum EpdDrawError err = EPD_DRAW_SUCCESS;
     for (int tick = 0; tick < ticks; tick++) {
         const int64_t t_tick = esp_timer_get_time();
@@ -614,7 +615,11 @@ static enum EpdDrawError page_turn_run(EpdiyHighlevelState* hl, EpdRect area,
         );
         epd_clear_phase_luts();
         draw_us += esp_timer_get_time() - t_draw;
-        if (err != EPD_DRAW_SUCCESS) break;
+        ++attempts;
+        if (err != EPD_DRAW_SUCCESS) {
+            failed_tick = tick;
+            break;
+        }
         const int64_t used = esp_timer_get_time() - t_tick;
         if (s_tick_us > 0 && used < s_tick_us) {
             esp_rom_delay_us((uint32_t)(s_tick_us - used));
@@ -628,16 +633,21 @@ static enum EpdDrawError page_turn_run(EpdiyHighlevelState* hl, EpdRect area,
         if (chrome_changes) for (int i = 0; i < 2; ++i)
             if (chrome[i].width && chrome[i].height) copy_front_to_back(hl, chrome[i]);
     }
+    // 正常翻页由阅读层合并计时；水波纹失败保留实际失败拍和已尝试帧的均值。
+    // Reader timing covers success. Keep the failed tick and mean over attempted scans on error.
+#if !CONFIG_TOUCH_DIAG && CONFIG_LOG_MAXIMUM_LEVEL < 4
+    if (err == EPD_DRAW_SUCCESS) return err;
+#endif
     ESP_LOGI(
         TAG,
-        "dir=%s ticks=%d gen=%d ms draw=%d ms scan_avg=%d us wall=%d ms err=%d",
+        "dir=%s ticks=%d gen=%d ms draw=%d ms scan_avg=%d us wall=%d ms err=%d failed_tick=%d",
         e0470_turn_dir_name(dir),
         ticks,
         (int)(gen_us / 1000),
         (int)(draw_us / 1000),
-        ticks ? (int)(draw_us / ticks) : 0,
+        attempts ? (int)(draw_us / attempts) : 0,
         (int)((gen_us + esp_timer_get_time() - t_scan) / 1000),
-        (int)err
+        (int)err, failed_tick
     );
     return err;
 }

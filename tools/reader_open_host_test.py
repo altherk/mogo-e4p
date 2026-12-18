@@ -92,6 +92,8 @@ static char s_chapter_heading_title[128],s_chapter_heading_label[32];
 static bool s_reader_return_home,s_book_fonts_applied,s_scan_pending;
 static bool s_shelf_key_mode,s_shelf_key_paint_pending;
 static bool s_water_turn_pending,s_reader_turn_pending,s_reader_text_frame,s_reader_stable_frame,s_excerpt_forward;
+static int s_turn_cached = -1;
+static const char *s_turn_op;
 static bool s_reader_entry_full,s_reader_image_refresh_pending,s_clear_confirm,s_batch_confirm;
 static bool s_landscape_notice_open,s_landscape_notice_mute;
 static int s_shelf_key_delta,s_shelf_key_pressed,s_px,s_view,s_reader_panel;

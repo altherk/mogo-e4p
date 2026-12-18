@@ -32,6 +32,7 @@
 #include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "epd_scan_diag.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -66,6 +67,9 @@ static uint32_t s_session;
 static uint32_t s_flush_req;
 static uint32_t s_written_lines;
 static uint32_t s_io_errors;
+static size_t s_retry_len;
+static uint32_t s_uncertain_lines, s_max_write_ms, s_short_lines;
+static int64_t s_write_start_us, s_write_end_us;
 static uint64_t s_boot_id;
 static int64_t s_last_wake_us = -1;
 static int64_t s_last_heartbeat_ms = -SYSLOG_HEARTBEAT_MS;
@@ -156,21 +160,29 @@ static void enqueue_formatted(const char *formatted, size_t len, bool critical) 
             (void)syslog_crit_push(&s_crit, formatted, len);
             wake = true;
         } else if (s_ring.buf != NULL) {
+            const bool below = s_ring.len < SYSLOG_BATCH_THRESHOLD_BYTES;
             (void)syslog_ring_push(&s_ring, formatted, len);
-            if (s_ring.len >= SYSLOG_BATCH_THRESHOLD_BYTES) wake = true;
+            wake = below && s_ring.len >= SYSLOG_BATCH_THRESHOLD_BYTES;
         }
     }
     portEXIT_CRITICAL(&s_mux);
     if (wake) notify_writer();
 }
 
-static void enqueue_raw(const char *raw, size_t raw_len, bool critical) {
+static void note_short_line(void) {
+    portENTER_CRITICAL(&s_mux);
+    ++s_short_lines;
+    portEXIT_CRITICAL(&s_mux);
+}
+
+static void enqueue_raw(const char *raw, size_t raw_len) {
     if (!raw || raw_len == 0) return;
     const int64_t up_us = esp_timer_get_time();
     const int64_t wall = wall_now_sec();
     if (s_fmt_mutex != NULL && xSemaphoreTake(s_fmt_mutex, 0) == pdTRUE) {
         const size_t n = syslog_format_line(s_fmt_out, sizeof(s_fmt_out), up_us, wall, raw, raw_len);
-        if (n > 0) enqueue_formatted(s_fmt_out, n, critical);
+        if (n == sizeof(s_fmt_out) - 1) note_short_line();
+        if (n > 0) enqueue_formatted(s_fmt_out, n, false);
         xSemaphoreGive(s_fmt_mutex);
         return;
     }
@@ -178,7 +190,8 @@ static void enqueue_raw(const char *raw, size_t raw_len, bool critical) {
     // Fall back to a compact stack buffer under contention without blocking or overflowing small stacks.
     char small[160];
     const size_t n = syslog_format_line(small, sizeof(small), up_us, wall, raw, raw_len);
-    if (n > 0) enqueue_formatted(small, n, critical);
+    if (n == sizeof(small) - 1) note_short_line();
+    if (n > 0) enqueue_formatted(small, n, false);
 }
 
 static int syslog_vprintf(const char *fmt, va_list args) {
@@ -203,14 +216,11 @@ static int syslog_vprintf(const char *fmt, va_list args) {
         const int n = vsnprintf(s_fmt_raw, sizeof(s_fmt_raw), fmt, args);
         if (n > 0) {
             const size_t len = (size_t)n >= sizeof(s_fmt_raw) ? sizeof(s_fmt_raw) - 1 : (size_t)n;
-            // 错误级 ESP_LOG（"E ("）或带 "[DIAG/" 标记的诊断告警自动提权进关键保留环。
-            // Promote ESP_LOGE lines and "[DIAG/" tagged alerts into the critical retention ring automatically.
-            const bool is_err = (len >= 3 && s_fmt_raw[0] == 'E' && s_fmt_raw[1] == ' ' && s_fmt_raw[2] == '(') ||
-                                (len >= 10 && s_fmt_raw[0] == 0x1b && strstr(s_fmt_raw, "mE (") != NULL) ||
-                                strstr(s_fmt_raw, "[DIAG/") != NULL;
+            const bool is_err = syslog_is_critical(s_fmt_raw);
             const size_t out_n = syslog_format_line(s_fmt_out, sizeof(s_fmt_out),
                                                     esp_timer_get_time(), wall_now_sec(),
                                                     s_fmt_raw, len);
+            if (out_n == sizeof(s_fmt_out) - 1) note_short_line();
             if (out_n > 0) enqueue_formatted(s_fmt_out, out_n, is_err);
         }
         xSemaphoreGive(s_fmt_mutex);
@@ -223,7 +233,8 @@ static int syslog_vprintf(const char *fmt, va_list args) {
             const size_t out_n = syslog_format_line(small_out, sizeof(small_out),
                                                     esp_timer_get_time(), wall_now_sec(),
                                                     small_raw, len);
-            if (out_n > 0) enqueue_formatted(small_out, out_n, false);
+            if ((size_t)n >= sizeof(small_raw) || out_n == sizeof(small_out) - 1) note_short_line();
+            if (out_n > 0) enqueue_formatted(small_out, out_n, syslog_is_critical(small_raw));
         }
     }
 
@@ -232,122 +243,104 @@ static int syslog_vprintf(const char *fmt, va_list args) {
 }
 
 static bool has_pending_locked(void) {
-    return s_crit.count > 0 || s_ring.len > 0;
+    return s_retry_len || s_crit.count > 0 || s_ring.len > 0;
 }
 
-static size_t pop_batch_locked(char *dst, size_t cap, uint32_t *lines_out) {
+static size_t pop_batch_locked(char *dst, size_t cap) {
     size_t used = 0;
-    uint32_t lines = 0;
-    // 关键异常优先排空，确保崩溃/欠载/故障记录最先落盘。
-    // Drain critical events first so crash/underrun/fault records hit storage ahead of routine logs.
-    while (s_crit.count > 0 && cap - used >= SYSLOG_CRIT_LINE_MAX) {
+    // 关键异常优先；剩余空间不足一条完整普通行时，留给下一批，避免截断。
+    // Drain critical records first. Don't split the next ordinary line across batches.
+    while (s_crit.count && cap - used >= SYSLOG_CRIT_LINE_MAX) {
         const size_t n = syslog_crit_pop(&s_crit, dst + used, cap - used);
-        if (n == 0) break;
-        used += n;
-        ++lines;
-    }
-    if (used == 0 && s_crit.count > 0) {
-        const size_t n = syslog_crit_pop(&s_crit, dst, cap);
-        used += n;
-        if (n > 0) ++lines;
-    }
-    if (s_ring.len > 0 && used < cap) {
-        const size_t n = syslog_ring_pop(&s_ring, dst + used, cap - used);
-        for (size_t i = 0; i < n; ++i) {
-            if (dst[used + i] == '\n') ++lines;
-        }
+        if (!n) break;
         used += n;
     }
-    if (lines_out) *lines_out = lines;
+    if (s_ring.len && cap - used >= SYSLOG_LINE_CAP)
+        used += syslog_ring_pop(&s_ring, dst + used, cap - used);
     return used;
 }
 
 static void syslog_writer_task(void *arg) {
     (void)arg;
-    int64_t last_flush_us = 0;
-    int64_t retry_after_us = 0;
+    int64_t last_flush_us = 0, retry_after_us = 0;
     uint32_t seen_flush_req = 0;
     for (;;) {
-        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));
+        portENTER_CRITICAL(&s_mux);
+        const bool enabled = s_enabled;
+        portEXIT_CRITICAL(&s_mux);
+        (void)ulTaskNotifyTake(pdTRUE, enabled ? pdMS_TO_TICKS(1000) : portMAX_DELAY);
         for (;;) {
             const int64_t now = esp_timer_get_time();
-            uint32_t req = 0, session = 0;
-            bool crit_waiting = false, ring_due = false, any_pending = false;
             portENTER_CRITICAL(&s_mux);
-            req = s_flush_req;
-            session = s_session;
-            crit_waiting = s_crit.count > 0;
-            ring_due = s_ring.len >= SYSLOG_BATCH_THRESHOLD_BYTES ||
-                       (s_ring.len > 0 && (now - last_flush_us >= SYSLOG_BATCH_INTERVAL_US || req != seen_flush_req));
-            any_pending = has_pending_locked();
-            const bool active = s_flush_mem != NULL && any_pending &&
-                                (crit_waiting || ring_due || req != seen_flush_req);
-            if (active) s_writer_busy = true;
+            const uint32_t req = s_flush_req;
+            const bool force = req != seen_flush_req;
+            const bool pending = has_pending_locked();
+            // 排空或写失败才消费请求，不能让不足阈值的尾批再等五秒。
+            // Acknowledge only when drained or failed, never strand the final sub-threshold batch.
+            if (!pending) seen_flush_req = req;
+            const bool urgent = force || s_crit.count;
+            const bool active = s_enabled && pending && (force || now >= retry_after_us) &&
+                (urgent || s_retry_len || s_ring.len >= SYSLOG_BATCH_THRESHOLD_BYTES ||
+                 now - last_flush_us >= SYSLOG_BATCH_INTERVAL_US);
             portEXIT_CRITICAL(&s_mux);
+            if (!active) break;
 
-            if (!active) {
-                portENTER_CRITICAL(&s_mux);
-                s_writer_busy = false;
-                portEXIT_CRITICAL(&s_mux);
-                break;
-            }
-            if (now < retry_after_us && req == seen_flush_req) {
-                portENTER_CRITICAL(&s_mux);
-                s_writer_busy = false;
-                portEXIT_CRITICAL(&s_mux);
-                break;
-            }
-            seen_flush_req = req;
-
-            // 先检查存储门控，避免不可用时弹出缓冲造成丢行。
-            // Check storage availability before popping buffers so unavailable media never drops data.
             (void)xSemaphoreTake(s_io_mutex, portMAX_DELAY);
-            const bool can_write = s_io_available;
-            size_t chunk_len = 0;
-            uint32_t chunk_lines = 0;
-            if (can_write) {
-                portENTER_CRITICAL(&s_mux);
-                if (s_flush_mem != NULL) {
-                    chunk_len = pop_batch_locked(s_flush_mem, SYSLOG_FLUSH_CHUNK_BYTES, &chunk_lines);
+            // 扫描不等日志；普通批次只在启动前避让，不中断已经开始的写入。
+            // Never block a scan: defer ordinary starts only, without cancelling in-flight writes.
+            if (!s_io_available || (!urgent && epd_scan_busy())) {
+                if (!s_io_available) {
+                    seen_flush_req = req;
+                    retry_after_us = now + SYSLOG_RETRY_BACKOFF_US;
                 }
-                portEXIT_CRITICAL(&s_mux);
-            }
-            bool ok = false;
-            if (can_write && chunk_len > 0) {
-                ok = syslog_file_append(&s_file, SYSLOG_DIR, SYSLOG_PATH, SYSLOG_BACKUP_PATH,
-                                        SYSLOG_FILE_LIMIT, session, s_metadata,
-                                        s_flush_mem, chunk_len);
-                publish_file_sizes_locked_io();
-            }
-            xSemaphoreGive(s_io_mutex);
-
-            if (!can_write) {
-                retry_after_us = now + SYSLOG_RETRY_BACKOFF_US;
-                portENTER_CRITICAL(&s_mux);
-                s_writer_busy = false;
-                portEXIT_CRITICAL(&s_mux);
+                xSemaphoreGive(s_io_mutex);
                 break;
             }
-            if (chunk_len == 0) {
-                portENTER_CRITICAL(&s_mux);
-                s_writer_busy = false;
-                portEXIT_CRITICAL(&s_mux);
+            portENTER_CRITICAL(&s_mux);
+            const uint32_t session = s_session;
+            if (s_flush_mem && !s_retry_len) {
+                s_retry_len = pop_batch_locked(s_flush_mem, SYSLOG_FLUSH_CHUNK_BYTES);
+            }
+            const size_t len = s_retry_len;
+            s_writer_busy = len != 0;
+            if (len) s_write_start_us = esp_timer_get_time();
+            portEXIT_CRITICAL(&s_mux);
+            if (!len) {
+                xSemaphoreGive(s_io_mutex);
                 break;
             }
+            const bool ok = syslog_file_append(&s_file, SYSLOG_DIR, SYSLOG_PATH, SYSLOG_BACKUP_PATH,
+                                               SYSLOG_FILE_LIMIT, session, s_metadata, s_flush_mem, len);
+            const int64_t end = esp_timer_get_time();
+            // 写缓冲由 I/O 互斥保护，不在关中断区扫描整批 PSRAM。
+            // The I/O mutex owns this buffer; count outside the interrupt-masked region.
+            uint32_t lines = 0;
+            for (size_t i = 0; i < len; ++i) lines += s_flush_mem[i] == '\n';
+            publish_file_sizes_locked_io();
+            portENTER_CRITICAL(&s_mux);
+            s_write_end_us = end;
+            const uint32_t elapsed = (uint32_t)((end - s_write_start_us) / 1000);
+            if (elapsed > s_max_write_ms) s_max_write_ms = elapsed;
+            s_writer_busy = false;
             if (ok) {
-                last_flush_us = esp_timer_get_time();
+                last_flush_us = end;
                 retry_after_us = 0;
-                portENTER_CRITICAL(&s_mux);
-                s_written_lines += chunk_lines;
-                portEXIT_CRITICAL(&s_mux);
+                s_written_lines += lines;
+                s_retry_len = 0;
             } else {
-                retry_after_us = now + SYSLOG_RETRY_BACKOFF_US;
-                portENTER_CRITICAL(&s_mux);
+                // 原批次留在已有写缓冲。部分写入或同步结果不明时不重放，以免复制故障记录。
+                // Retry from the same slot only before any payload was accepted; never replay uncertain writes.
+                if (!s_file.retry_safe) {
+                    s_uncertain_lines += lines;
+                    s_retry_len = 0;
+                }
                 ++s_io_errors;
-                s_writer_busy = false;
-                portEXIT_CRITICAL(&s_mux);
-                break;
+                seen_flush_req = req;
+                retry_after_us = end + SYSLOG_RETRY_BACKOFF_US;
             }
+            portEXIT_CRITICAL(&s_mux);
+            xSemaphoreGive(s_io_mutex);
+            if (!ok) break;
         }
     }
 }
@@ -471,10 +464,104 @@ static void dump_boot_forensics(const char *trigger) {
             if (line && line[0]) {
                 char msg[80];
                 snprintf(msg, sizeof(msg), "[RTC_TRAIL] %s", line);
-                enqueue_raw(msg, strlen(msg), false);
+                enqueue_raw(msg, strlen(msg));
             }
         }
     }
+}
+
+/* ---- 有界操作轨迹 / Bounded operation trace ---- */
+
+typedef struct {
+    const char *op;
+    uint32_t ms;
+} trace_step_t;
+
+enum { TRACE_COUNT = 16 };
+static trace_step_t s_steps[TRACE_COUNT];
+static unsigned s_step_next;
+static const char *s_reader_op;
+static int64_t s_fault_us;
+static char s_last_page[40];
+static uint32_t s_chapter, s_page, s_pages;
+static int s_cached;
+static bool s_prep;
+
+// 操作名只借用静态字面量；正常操作不格式化、不分配、不写卡。
+// Borrow static labels only; routine steps never format, allocate or write to storage.
+static void trace_locked(const char *op) {
+    s_steps[s_step_next] = (trace_step_t){op, (uint32_t)(esp_timer_get_time() / 1000)};
+    s_step_next = (s_step_next + 1) % TRACE_COUNT;
+}
+
+static void reset_trace_locked(void) {
+    memset(s_steps, 0, sizeof(s_steps));
+    s_step_next = 0;
+    s_fault_us = 0;
+    s_last_page[0] = 0;
+    s_reader_op = NULL;
+}
+
+void system_log_reader_begin(const char *op, unsigned chapter, unsigned page, unsigned pages,
+                             int cached, bool prep) {
+    if (!s_enabled) return;
+    crash_note_set_context(NULL, op);
+    portENTER_CRITICAL(&s_mux);
+    s_reader_op = op;
+    s_chapter = chapter;
+    s_page = page;
+    s_pages = pages;
+    s_cached = cached;
+    s_prep = prep;
+    trace_locked(op);
+    portEXIT_CRITICAL(&s_mux);
+}
+
+void system_log_reader_end(void) {
+    if (!s_enabled) return;
+    crash_note_set_context(NULL, "loop");
+    portENTER_CRITICAL(&s_mux);
+    s_reader_op = NULL;
+    portEXIT_CRITICAL(&s_mux);
+}
+
+static void report_feed_fault(const epd_feed_fault_t *fault, int frame) {
+    if (!s_enabled) return;
+    trace_step_t steps[TRACE_COUNT];
+    char last_page[sizeof(s_last_page)];
+    portENTER_CRITICAL(&s_mux);
+    s_fault_us = fault->at_us;
+    memcpy(steps, s_steps, sizeof(steps));
+    memcpy(last_page, s_last_page, sizeof(last_page));
+    const unsigned next = s_step_next;
+    const char *op = s_reader_op;
+    const unsigned chapter = s_chapter, page = s_page, pages = s_pages;
+    const int cached = s_cached, prep = s_prep;
+    const int64_t start = s_write_start_us, end = s_write_end_us;
+    const bool busy = s_writer_busy;
+    portEXIT_CRITICAL(&s_mux);
+    // 仅对最后一次日志写入区间作判断；新批次已覆盖现场时报告未知。
+    // Test only the last log append interval; report unknown if a newer batch displaced it.
+    const int log_io = start > fault->at_us ? -1 : (start && (busy || end >= fault->at_us));
+    const char *cause = fault->cause == EPD_FEED_EMPTY ? "QUEUE_EMPTY" :
+                        fault->cause == EPD_FEED_UNASSIGNED ? "UNASSIGNED" : "FRAME_SHORT";
+    const long long ms = fault->at_us / 1000;
+    system_log_critical("EPD_SCAN", "fault_ms=%lld cause=%s row=%d phase=%d producer=%d prefill=%d "
+                        "log_io=%d op=%s chapter=%u page=%u/%u cached=%d prep=%d last_view=%s",
+                        ms, cause, fault->line, frame, fault->producer, fault->prefill,
+                        log_io, op ? op : "other", op ? chapter : 0, op ? page : 0, op ? pages : 0,
+                        op ? cached : -1, op ? prep : -1, last_page[0] ? last_page : "none");
+    char path[368];
+    size_t used = 0;
+    for (unsigned i = 0; i < TRACE_COUNT; ++i) {
+        trace_step_t step = steps[(next + i) % TRACE_COUNT];
+        if (!step.op) continue;
+        const int n = snprintf(path + used, sizeof(path) - used, "%s%s@%u", used ? "," : "",
+                               step.op, (unsigned)((uint32_t)ms - step.ms));
+        if (n < 0 || (size_t)n >= sizeof(path) - used) { path[used] = 0; break; }
+        used += (size_t)n;
+    }
+    if (used) system_log_critical("TRACE", "fault_ms=%lld prior_ms=%s", ms, path);
 }
 
 static bool start_runtime(void) {
@@ -507,6 +594,7 @@ static bool start_runtime(void) {
     s_flush_mem = flush_mem;
     syslog_ring_init(&s_ring, s_ring_mem, SYSLOG_RING_DEFAULT_BYTES);
     syslog_crit_init(&s_crit, s_crit_mem, SYSLOG_CRIT_SLOTS);
+    reset_trace_locked();
     ++s_session;
     s_file.header_needed = true;
     s_enabled = true;
@@ -543,17 +631,20 @@ static void stop_runtime(void) {
     char *flush_mem = NULL;
     portENTER_CRITICAL(&s_mux);
     s_enabled = false;
+    reset_trace_locked();
     ring_mem = s_ring_mem;
     crit_mem = s_crit_mem;
     flush_mem = s_flush_mem;
     s_ring_mem = NULL;
     s_crit_mem = NULL;
     s_flush_mem = NULL;
+    s_retry_len = 0;
     syslog_ring_init(&s_ring, NULL, 0);
     syslog_crit_init(&s_crit, NULL, 0);
     portEXIT_CRITICAL(&s_mux);
     xSemaphoreGive(s_io_mutex);
 
+    notify_writer();
     heap_caps_free(ring_mem);
     heap_caps_free(crit_mem);
     heap_caps_free(flush_mem);
@@ -567,6 +658,7 @@ void system_log_init(bool enabled) {
     (void)rp_boot_seq_next();
     rp_sleep_trace_boot((int)esp_reset_reason());
     build_metadata();
+    epd_set_feed_observer(report_feed_fault);
     (void)esp_register_shutdown_handler(syslog_shutdown_handler);
     board_sd_set_sys_log_storage_cb(syslog_storage_callback);
     s_io_available = board_sd_is_mounted();
@@ -611,16 +703,22 @@ bool system_log_enabled(void) { return s_enabled; }
 
 void system_log_critical(const char *category, const char *fmt, ...) {
     if (!s_enabled || !fmt) return;
-    char body[SYSLOG_CRIT_LINE_MAX];
-    int used = snprintf(body, sizeof(body), "[DIAG/%s] ", category ? category : "SYS");
-    if (used < 0) used = 0;
-    if ((size_t)used < sizeof(body)) {
-        va_list args;
-        va_start(args, fmt);
-        vsnprintf(body + used, sizeof(body) - (size_t)used, fmt, args);
-        va_end(args);
-    }
-    enqueue_raw(body, strlen(body), true);
+    // 预留前缀后向前归一化；并发时也不依赖共享格式锁或短缓冲。
+    // Normalize forward into reserved headroom, avoiding shared scratch and short fallbacks under contention.
+    char line[SYSLOG_PREFIX_ROOM + SYSLOG_CRIT_LINE_MAX];
+    char *body = line + SYSLOG_PREFIX_ROOM;
+    const int used = snprintf(body, SYSLOG_CRIT_LINE_MAX, "[DIAG/%s] ", category ? category : "SYS");
+    if (used < 0 || (size_t)used >= SYSLOG_CRIT_LINE_MAX) return;
+    va_list args;
+    va_start(args, fmt);
+    const int len = vsnprintf(body + used, SYSLOG_CRIT_LINE_MAX - (size_t)used, fmt, args);
+    va_end(args);
+    if (len < 0) return;
+    const size_t n = syslog_format_line(line, SYSLOG_CRIT_LINE_MAX, esp_timer_get_time(),
+                                        wall_now_sec(), body, strlen(body));
+    if (n == SYSLOG_CRIT_LINE_MAX - 1 || (size_t)len >= SYSLOG_CRIT_LINE_MAX - (size_t)used)
+        note_short_line();
+    if (n) enqueue_formatted(line, n, true);
 }
 
 void system_log_log_boot_hardware(int vcom_mv, bool vcom_calibrated) {
@@ -658,6 +756,18 @@ void system_log_display_event(const char *category, const char *site, int err,
                               int64_t rec_ms, bool bulk_io, bool power_fault,
                               bool main_fault, const char *extra) {
     if (!s_enabled) return;
+    // 仅绑定紧邻恢复开始前的故障。恢复期间再次欠载时宁缺勿错配。
+    // Bind only the immediately preceding scan. Never attribute a nested recovery failure to the first scan.
+    char ref[36] = {0};
+    if (category && !strcmp(category, "EPD_UNDERRUN")) {
+        const int64_t recovery_start = esp_timer_get_time() - rec_ms * 1000;
+        portENTER_CRITICAL(&s_mux);
+        const int64_t fault = s_fault_us;
+        s_fault_us = 0;
+        portEXIT_CRITICAL(&s_mux);
+        if (fault && recovery_start >= fault && recovery_start - fault < 500000)
+            snprintf(ref, sizeof(ref), "fault_ms=%lld ", (long long)(fault / 1000));
+    }
     uint32_t ic_now = 0, dc_now = 0, ic_snap = 0, dc_snap = 0;
     const bool has_cache = cache_wake_restore_diag(&ic_now, &dc_now, &ic_snap, &dc_snap);
     int vcom_mv = 0;
@@ -666,11 +776,11 @@ void system_log_display_event(const char *category, const char *site, int err,
     wifi_transfer_status_t wifi = {0};
     wifi_transfer_get_status(&wifi);
     system_log_critical(category ? category : "EPD_FAULT",
-        "site=%s err=%d pclk=%d->%d rec=%d rec_ms=%lld wake_ms=%lld bulk=%d pf=%d mf=%d "
+        "site=%s err=%d pclk=%d->%d rec=%d rec_ms=%lld %swake_ms=%lld bulk=%d pf=%d mf=%d "
         "rails=%d vcom=%d(ok=%d) cache=%d(%08lx/%08lx snap=%08lx/%08lx) batt=%dmV "
         "int=%u/%u psram=%u/%u wifi=%d ble=%d ota=%d sd=%d extra=%s",
         site ? site : "?", err, pclk_before, pclk_after, recovered,
-        (long long)rec_ms, (long long)system_log_ms_since_wake(),
+        (long long)rec_ms, ref, (long long)system_log_ms_since_wake(),
         (int)bulk_io, (int)power_fault, (int)main_fault,
         (int)board_rails_on(), vcom_mv, (int)vcom_ok, (int)has_cache,
         (unsigned long)ic_now, (unsigned long)dc_now,
@@ -686,11 +796,25 @@ void system_log_display_event(const char *category, const char *site, int err,
 
 void system_log_set_context(const char *page, const char *op) {
     crash_note_set_context(page, op);
+    if (s_enabled) {
+        portENTER_CRITICAL(&s_mux);
+        size_t n = 0;
+        while (page && page[n] && page[n] != ' ' && n + 1 < sizeof(s_last_page)) {
+            s_last_page[n] = page[n];
+            ++n;
+        }
+        s_last_page[n] = 0;
+        trace_locked("page");
+        portEXIT_CRITICAL(&s_mux);
+    }
 }
 
 void system_log_note_wake(int wake_source, int64_t sleep_ms) {
     s_last_wake_us = esp_timer_get_time();
     if (s_enabled) {
+        portENTER_CRITICAL(&s_mux);
+        trace_locked("wake");
+        portEXIT_CRITICAL(&s_mux);
         system_log_critical("WAKE", "source=%d sleep_ms=%lld", wake_source, (long long)sleep_ms);
     }
 }
@@ -706,10 +830,14 @@ void system_log_heartbeat_tick(int64_t now_ms, const char *page) {
     if (now_ms - s_last_heartbeat_ms < SYSLOG_HEARTBEAT_MS) return;
     s_last_heartbeat_ms = now_ms;
     const pmu_snapshot_t *pmu = device_power_ready() ? device_power_get() : NULL;
-    char msg[240];
+    portENTER_CRITICAL(&s_mux);
+    const uint32_t dropped = s_ring.dropped_lines, critical = s_crit.dropped, errors = s_io_errors;
+    const uint32_t uncertain = s_uncertain_lines, peak = s_max_write_ms, shortened = s_short_lines;
+    portEXIT_CRITICAL(&s_mux);
+    char msg[320];
     snprintf(msg, sizeof(msg),
              "[DIAG/HEARTBEAT] page=%s pclk=%dMHz batt=%dmV/%d%% chg=%d fl=%d/%u "
-             "int=%u/%u psram=%u/%u sd=%d font=%s",
+             "int=%u/%u psram=%u/%u sd=%d drop=%u/%u io_err=%u uncertain=%u short=%u write_max_ms=%u font=%s",
              page ? page : "?", board_epd_pclk_mhz(),
              pmu ? (int)pmu->battery_raw : -1, pmu ? pmu_battery_percent(pmu) : -1,
              pmu ? (int)pmu_battery_charging(pmu) : -1,
@@ -718,22 +846,26 @@ void system_log_heartbeat_tick(int64_t now_ms, const char *page) {
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),
-             (int)s_io_available,
+             (int)s_io_available, (unsigned)dropped, (unsigned)critical, (unsigned)errors,
+             (unsigned)uncertain, (unsigned)shortened, (unsigned)peak,
              ttf_font_path()[0] ? ttf_font_path() : "none");
-    enqueue_raw(msg, strlen(msg), false);
+    enqueue_raw(msg, strlen(msg));
 }
 
 bool system_log_flush(uint32_t timeout_ms) {
     if (!s_inited || !s_enabled || s_writer_task == NULL) return true;
     const int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000LL;
     portENTER_CRITICAL(&s_mux);
+    const uint32_t errors = s_io_errors;
     ++s_flush_req;
     portEXIT_CRITICAL(&s_mux);
     notify_writer();
     for (;;) {
         portENTER_CRITICAL(&s_mux);
+        const bool failed = errors != s_io_errors;
         const bool drained = !has_pending_locked() && !s_writer_busy;
         portEXIT_CRITICAL(&s_mux);
+        if (failed) return false;
         if (drained) return true;
         if (!s_io_available || esp_timer_get_time() >= deadline) return false;
         vTaskDelay(pdMS_TO_TICKS(5));
@@ -786,11 +918,14 @@ bool system_log_clear(void) {
         s_cached_bak_bytes = s_file.backup_bytes;
         syslog_ring_reset(&s_ring);
         syslog_crit_reset(&s_crit);
+        reset_trace_locked();
         s_ring.dropped_lines = 0;
         s_ring.dropped_bytes = 0;
         s_crit.dropped = 0;
         s_written_lines = 0;
         s_io_errors = 0;
+        s_retry_len = 0;
+        s_uncertain_lines = s_max_write_ms = s_short_lines = 0;
         portEXIT_CRITICAL(&s_mux);
     }
     xSemaphoreGive(s_io_mutex);

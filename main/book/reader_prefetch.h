@@ -23,14 +23,8 @@ void reader_prefetch_unlock(void);
 /// 帧容量在 discard/release 前保持不变，来自 S31 的固定帧尺寸。
 /// Keep frame capacity unchanged until discard/release, using the fixed S31 frame dimensions.
 bool reader_prefetch_start(size_t page, EpdRect body, int px, size_t frame_bytes);
-struct re_doc;
-/// 复用预绘帧和任务试排邻章；书源也须独占到 end 返回。/ Reuse the frame and worker for a neighbor; also keep the source exclusive through end.
-/// priority_page 非 SIZE_MAX 时须先预绘并保留该帧，之后只试排，不占用帧预热字形。
-/// Unless priority_page is SIZE_MAX, render and preserve that frame first, then paginate without painting glyphs.
-bool reader_prefetch_start_neighbor(const struct re_doc *doc,uint16_t fragment,bool last,size_t priority_page,
-                                    EpdRect body,int px,size_t frame_bytes);
-/// 请求停止并等待当前行、源读取或分页步骤交还；false 不执行操作。
-/// Request cancellation and await the active row, source read or pagination step; false does nothing.
+/// 推屏任务仅预绘同章页面。请求停止并等待当前步骤交还；false 不执行操作。
+/// Only same-chapter pages overlap scanning. Cancel and await the current step; false does nothing.
 void reader_prefetch_end(bool started);
 /// 无后台借用时续画部分目标页；代次不匹配时不接管。
 /// Finish a partial target without a background borrower; reject a different layout generation.

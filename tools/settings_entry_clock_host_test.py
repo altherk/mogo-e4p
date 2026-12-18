@@ -105,6 +105,9 @@ static EpdRect body_rect(void){return (EpdRect){0,expected_band(),684-right_marg
 static void reader_view_bookmark(uint8_t *frame,EpdRect body,int top,int width){
  assert(frame==fb&&body.y==expected_band()&&top==body.y&&width==684);++header_marks;
 }
+static int s_turn_cached = -1;
+static const char *s_turn_op;
+static unsigned s_turn_paint_ms;
 static bool s_reader_cleanup,s_water_turn_pending,s_reader_turn_pending,s_reader_image_refresh_pending,s_toolbar,s_clear_confirm,s_reader_footer_pending;
 '''
 unit+=function('reader_view_bookmark_in_header',ROOT/'main/apps/reader_view.c')+'\n'

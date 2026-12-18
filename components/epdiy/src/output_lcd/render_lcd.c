@@ -7,6 +7,7 @@
 
 #include <esp_idf_version.h>
 #include <esp_log.h>
+#include <esp_timer.h>
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
 #if __has_include(<rom/cache.h>)
 #include <rom/cache.h>
@@ -29,6 +30,18 @@
 // declare vector optimized line mask application.
 void epd_apply_line_mask_VE(uint8_t* line, const uint8_t* mask, int mask_len);
 
+// 只在既有失败分支保存首次现场；不打印、不分配、不访问外部存储。
+// Latch only the first failure on existing error paths; no logging, allocation or external storage.
+static void IRAM_ATTR note_feed_fault(RenderContext_t *ctx, int cause, int producer) {
+    if (!ctx->feed_fault.cause) {
+        ctx->feed_fault.cause = cause;
+        ctx->feed_fault.line = ctx->lines_consumed;
+        ctx->feed_fault.producer = producer;
+        ctx->feed_fault.at_us = esp_timer_get_time();
+    }
+    ctx->error |= EPD_DRAW_EMPTY_LINE_QUEUE;
+}
+
 __attribute__((optimize("O3"))) static bool IRAM_ATTR
 retrieve_line_isr(RenderContext_t* ctx, uint8_t* buf) {
     if (ctx->lines_consumed >= ctx->lines_total) {
@@ -36,7 +49,7 @@ retrieve_line_isr(RenderContext_t* ctx, uint8_t* buf) {
     }
     int thread = ctx->line_threads[ctx->lines_consumed];
     if (thread >= NUM_RENDER_THREADS) {
-        ctx->error |= EPD_DRAW_EMPTY_LINE_QUEUE;
+        note_feed_fault(ctx, EPD_FEED_UNASSIGNED, -1);
         memset(buf, 0x00, ctx->display_width / 4);
         ctx->lines_consumed += 1;
         return pdFALSE;
@@ -47,7 +60,7 @@ retrieve_line_isr(RenderContext_t* ctx, uint8_t* buf) {
     BaseType_t awoken = pdFALSE;
 
     if (lq_read(lq, buf) != 0) {
-        ctx->error |= EPD_DRAW_EMPTY_LINE_QUEUE;
+        note_feed_fault(ctx, EPD_FEED_EMPTY, thread);
         memset(buf, 0x00, ctx->display_width / 4);
     }
 
@@ -66,7 +79,7 @@ static void IRAM_ATTR handle_lcd_frame_done(RenderContext_t* ctx) {
     // 扫描先于供数结束时解除生产者等待，禁止残留行进入下一相位。
     // Release producers if scan ends before consumption; never carry stale lines into the next phase.
     if (ctx->lines_consumed < ctx->lines_total) {
-        ctx->error |= EPD_DRAW_EMPTY_LINE_QUEUE;
+        note_feed_fault(ctx, EPD_FEED_SHORT, -1);
     }
     ctx->frame_ended = true;
 
@@ -402,6 +415,7 @@ lcd_calculate_frame(RenderContext_t* ctx, int thread_id) {
         // queue is sufficiently filled to fill both bounce buffers, frame
         // can begin
         if (l - min_y == trigger_line) {
+            ctx->feed_fault.prefill = trigger_line;
             epd_lcd_line_source_cb((line_cb_func_t)&retrieve_line_isr, ctx);
             epd_lcd_start_frame();
         }

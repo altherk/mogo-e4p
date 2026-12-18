@@ -8,20 +8,22 @@ import sys
 root = Path(__file__).resolve().parents[1]
 source_path = Path(sys.argv[1]) if len(sys.argv) > 1 else root / 'components/epdiy/src/output_lcd/render_lcd.c'
 source = source_path.read_text()
-start = source.index('static void IRAM_ATTR handle_lcd_frame_done(')
-end = source.index('__attribute__', start)
+start = source.index('static void IRAM_ATTR note_feed_fault(')
+end = source.index('__attribute__', source.index('static void IRAM_ATTR handle_lcd_frame_done('))
 fixed_start = source.index('enum EpdDrawError epd_push_pixels_lcd(')
 fixed_end = source.index('#define int_min', fixed_start)
 render_api = (root / 'components/epdiy/src/render.c').read_text()
 clear_start = render_api.index('static enum EpdDrawError clear_area_cycles(')
 clear_end = render_api.index('void epd_renderer_init(', clear_start)
-production = source[start:end] + source[fixed_start:fixed_end] + render_api[clear_start:clear_end]
+production = source[start:end].replace('__attribute__((optimize("O3")))', '') + source[fixed_start:fixed_end] + render_api[clear_start:clear_end]
 harness = r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "epd_scan_diag.h"
+#include <string.h>
 #define IRAM_ATTR
 #define NUM_RENDER_THREADS 2
 #define EPD_DRAW_EMPTY_LINE_QUEUE 0x400
@@ -36,6 +38,8 @@ typedef struct {int x,y,width,height;} EpdRect;
 enum EpdDrawError {EPD_DRAW_SUCCESS, EPD_DRAW_INCOMPLETE_FRAME = 0x1000};
 typedef struct { int current, last; } LineQueue_t;
 typedef struct {
+ epd_feed_fault_t feed_fault;
+ int line_threads[2];
  bool frame_ended;
  int display_width,display_height;
  uint8_t *static_line_buffer;
@@ -44,6 +48,9 @@ typedef struct {
  int frame_done, feed_done_smphr[2], feed_tasks[2];
  LineQueue_t line_queues[2];
 } RenderContext_t;
+static int64_t timer;
+static int64_t esp_timer_get_time(void) {return ++timer;}
+static int lq_read(LineQueue_t *q, uint8_t *buf) {(void)buf;return q->current==q->last;}
 static RenderContext_t *active;
 static frame_done_func_t done_cb;
 static int notifications, joins, phases, warnings, mode, failure;
@@ -105,6 +112,17 @@ static void vTaskDelay(int ticks) {(void)ticks;}
 '''
 tests = r'''
 int main(void) {
+ uint8_t row[4];
+ RenderContext_t feed={.display_width=16,.lines_total=2,.line_threads={2,0}};
+ retrieve_line_isr(&feed,row);
+ retrieve_line_isr(&feed,row);
+ assert(feed.feed_fault.cause==EPD_FEED_UNASSIGNED && feed.feed_fault.line==0 && timer==1);
+ feed=(RenderContext_t){.display_width=16,.lines_total=2,.line_threads={0,1}};
+ feed.line_queues[0].last=1;
+ retrieve_line_isr(&feed,row);
+ assert(!feed.error && timer==1);
+ retrieve_line_isr(&feed,row);
+ assert(feed.feed_fault.cause==EPD_FEED_EMPTY && feed.feed_fault.line==1 && feed.feed_fault.producer==1 && timer==2);
  for (failure=0; failure<3; failure++) {
   RenderContext_t ctx={.lines_total=688,.cycle_frames=36,.frame_done=10,
    .feed_done_smphr={11,12},.feed_tasks={0,1}};
@@ -113,6 +131,7 @@ int main(void) {
   assert(mode==0 && !done_cb && warnings==phases);
   if (failure) {
    assert(ctx.error & EPD_DRAW_EMPTY_LINE_QUEUE);
+   if (failure==1) assert(ctx.feed_fault.cause==EPD_FEED_SHORT && ctx.feed_fault.line==676);
    assert(phases==1 && notifications==2 && joins==2);
    assert(ctx.line_queues[0].current==ctx.line_queues[0].last);
    assert(ctx.line_queues[1].current==ctx.line_queues[1].last);
@@ -153,6 +172,6 @@ out.mkdir(parents=True, exist_ok=True)
 cfile = out / 'lcd_frame_lifecycle.c'
 cfile.write_text(harness + production + tests)
 binary = out / 'lcd_frame_lifecycle'
-subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Wno-unused-function',
+subprocess.run(['cc', '-I', str(root/'components/epdiy/src'), '-std=c11', '-Wall', '-Wextra', '-Wno-unused-function',
                 '-fsanitize=address,undefined', '-g', str(cfile), '-o', str(binary)], check=True)
 subprocess.run([str(binary)], check=True)

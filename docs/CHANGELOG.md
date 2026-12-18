@@ -5,6 +5,10 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 系统日志减少滑动和翻页时的重复记录，刷屏欠载时补充阅读操作、扫描现场与恢复结果。/ System logs reduce swipe and page-turn noise and show reader actions, scan failures and recovery details on underruns.
+
+- 阅读 EPUB 时，临近章界和打开工具栏时的邻章预排版都改在推屏后空闲时进行，降低刷屏欠载风险。同章翻页仍保留预绘。/ EPUB chapter boundaries and the reader toolbar defer neighboring chapter layout until idle after refresh to reduce underrun risk. Same-chapter page prefetch remains enabled.
+
 - 去掉阅读页页眉下方的分隔线和 9 px 基础留白，正文可用高度增加 9 px。隐藏页眉时布局不变。/ Removed the reader header rule and the 9 px gap below it, giving the body 9 px more height. Layout is unchanged when the header is hidden.
 - 修复已选系统字体后，阅读工具栏、各级设置和提示仍用内建字体而缺字的问题。正文和字体预览不受影响。/ Fixed missing glyphs in reader tools, settings and notices that ignored the selected system font. Body text and font previews keep their own faces.
 - 页眉最低可调至 40 px，页脚最低可调至 41 px。两栏都调至最低时，比原最低档多出 40 px 正文空间，默认高度不变。/ Header and footer heights now go down to 40 and 41 px. At both minima the body gains 40 px over the old minima. Defaults are unchanged.
