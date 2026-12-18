@@ -102,6 +102,23 @@ void *heap_caps_malloc(size_t n,int caps){(void)caps;if(fail_after==0)return NUL
 void *heap_caps_calloc(size_t n,size_t s,int caps){if(s&&n>SIZE_MAX/s)return NULL;void *p=heap_caps_malloc(n*s,caps);if(p)memset(p,0,n*s);return p;}
 void host_free(void *p){if(!p)return;for(unsigned i=0;i<8192;++i)if(allocations[i].p==p){live-=allocations[i].size;allocations[i].p=NULL;break;}free(p);}
 void heap_caps_free(void *p){host_free(p);}
+void *heap_caps_realloc(void *p, size_t n, int caps) {
+    if (!n) { host_free(p); return NULL; }
+    if (!p) return heap_caps_malloc(n, caps);
+    for (unsigned i = 0; i < 8192; ++i) if (allocations[i].p == p) {
+        size_t old = allocations[i].size;
+        if (fail_after == 0 || n > capacity - (live - old)) return NULL;
+        if (fail_after > 0) --fail_after;
+        void *next = realloc(p, n);
+        if (!next) return NULL;
+        allocations[i].p = next;
+        allocations[i].size = n;
+        live = live - old + n;
+        if (live > peak) peak = live;
+        return next;
+    }
+    abort();
+}
 size_t heap_caps_get_free_size(int caps){(void)caps;return capacity-live;}
 size_t heap_caps_get_largest_free_block(int caps){(void)caps;return capacity-live;}
 static unsigned font_stats,book_stats;
