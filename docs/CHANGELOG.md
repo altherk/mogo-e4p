@@ -3,7 +3,7 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
-## 未发布 / Unreleased
+## v1.3.6 · 2026-12-18
 
 - 系统日志减少滑动和翻页时的重复记录，刷屏欠载时补充阅读操作、扫描现场与恢复结果。/ System logs reduce swipe and page-turn noise and show reader actions, scan failures and recovery details on underruns.
 
