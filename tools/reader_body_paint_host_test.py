@@ -47,6 +47,8 @@ enum EpdFontFlags {EPD_DRAW_ALIGN_LEFT, EPD_DRAW_ALIGN_CENTER, EPD_DRAW_ALIGN_RI
 #define UI_BAR_H 96
 #define UI_BAR_TOP (UI_LOCK_HEIGHT - 24 - UI_BAR_H)
 #define READER_FOOTER_PROGRESS_SPACE 19
+#define APP_READER_FOOTER_HEIGHT_DEFAULT 57
+#define APP_READER_CHROME_HEIGHT_STEP 8
 #define READER_EDGE_PROGRESS_SPACE 12
 #define CHROME_SLOT_GAP 24
 #define CHROME_ICON_W 42
@@ -67,13 +69,18 @@ static const char s_landscape_turn_notice[] = "横屏阅读\n仅支持普通翻�
 static bool s_landscape_notice_open, s_landscape_notice_mute;
 // 桩：只有正文与页眉/页脚/状态栏计数，别的页面函数都不参与。
 // Stubs: only the body and a chrome call count; no other page function takes part.
-static int chrome_calls;
+static int chrome_calls,hairline_calls;
 static EpdRect body_rect(void);
 static bool app_settings_reader_statusbar(void){return statusbar_on;}
 static int app_settings_book_tracking(void){return 0;}
 static bool app_settings_book_vertical(void){return false;}
 static unsigned app_settings_system_font_size(void){return 120;}
-static void ui_reader_notice_draw(uint8_t *fb,const char *message,unsigned scale){(void)fb;(void)message;(void)scale;}
+typedef int app_panel_font_t;
+static bool panel_active;
+static unsigned notices;
+static app_panel_font_t app_font_begin_reader_panel(void){assert(!panel_active);panel_active=true;return 1;}
+static void app_font_end_reader_panel(app_panel_font_t saved){assert(panel_active&&saved==1);panel_active=false;}
+static void ui_reader_notice_draw(uint8_t *fb,const char *message,unsigned scale){assert(panel_active);++notices;(void)fb;(void)message;(void)scale;}
 static void ui_reader_notice_confirm_draw(uint8_t *fb,const char *message,const char *checkbox,const char *confirm,bool muted,unsigned scale){(void)fb;(void)message;(void)checkbox;(void)confirm;(void)muted;(void)scale;}
 static void ui_text_set_system_scale(bool on){(void)on;}
 static void ui_nav_status(uint8_t *fb){(void)fb;++chrome_calls;}
@@ -108,7 +115,7 @@ static void ui_fill_rect_fast(EpdRect r,uint8_t gray,uint8_t *fb){
 static void epd_draw_vline(int x,int y,int h,uint8_t gray,uint8_t *fb){ui_fill_rect_fast((EpdRect){x,y,1,h},gray,fb);}
 static uint8_t ui_control_gray(uint8_t gray){return gray;}
 
-static void ui_hairline(uint8_t *fb,int y,int x,int w,uint8_t gray){(void)fb;(void)y;(void)x;(void)w;(void)gray;++chrome_calls;}
+static void ui_hairline(uint8_t *fb,int y,int x,int w,uint8_t gray){(void)fb;(void)y;(void)x;(void)w;(void)gray;++hairline_calls;++chrome_calls;}
 static void ui_text_title_vc(uint8_t *fb,int x,int y,int px,const char *v,const char *face,int align){(void)fb;(void)x;(void)y;(void)px;(void)v;(void)face;(void)align;++chrome_calls;}
 static void ui_text_vc(uint8_t *fb,int x,int y,int px,const char *v,int align,bool inv){(void)fb;(void)x;(void)y;(void)px;(void)v;(void)align;(void)inv;++chrome_calls;}
 static void ui_text_box(uint8_t *fb,EpdRect box,int px,const char *v,int align,bool inv){ui_text_vc(fb,box.x,box.y,px,v,align,inv);}
@@ -168,12 +175,13 @@ static app_reader_slot_item_t footer_slots[3]={APP_READER_SLOT_CHAPTER,APP_READE
 static app_reader_slot_item_t app_settings_reader_chrome_item(unsigned bar,unsigned slot){
     (void)bar;return footer_slots[slot];
 }
-static void ui_nav_battery_draw(uint8_t *fb,int x,int y){(void)fb;(void)x;(void)y;}
+static int footer_icon_cy,header_cy;
+static void ui_nav_battery_draw(uint8_t *fb,int x,int y){(void)fb;(void)x;footer_icon_cy=y;}
 static bool font_has_percent=true;
 static bool ttf_font_has_text(const char *text){return font_has_percent||!text||!strchr(text,'%');}
 static bool ui_font_has_text(const char *text){(void)text;return true;}
 static void ui_text_fixed_vc(uint8_t *fb,int x,int cy,int px,const char *text,enum EpdFontFlags align,bool inv){(void)fb;(void)x;(void)cy;(void)text;(void)align;(void)inv;++chrome_calls;++footer_builtin_draws;footer_px=px;}
-static void reader_chrome_draw_header(uint8_t *fb,const reader_chrome_data_t *data,int y){(void)fb;(void)data;(void)y;++chrome_calls;}
+static void reader_chrome_draw_header(uint8_t *fb,const reader_chrome_data_t *data,int y){(void)fb;(void)data;header_cy=y;++chrome_calls;}
 static void reader_chrome_data(reader_chrome_data_t *data){*data=(reader_chrome_data_t){.title="图书",.chapter="第2章【灵葫芦】",.page=2,.page_count=47,.percent=20,.clock="12:00",.battery=85,.date="11-07"};}
 static int64_t s_dictionary_notice_until;
 typedef struct {int unused;} book_layout_glyph_t;
@@ -222,7 +230,7 @@ static void ui_reader_dictionary_notice(uint8_t *fb){(void)fb;record_overlay(2);
 #define ui_reader_highlight_draw_projected(f,m,ch,skip,g,n,v,l,p) ((void)(f),(void)(m),(void)(ch),(void)(g),(void)(n),(void)(v),(void)(l),(void)(p),assert((skip)==9),record_overlay(1))
 #define ui_reader_highlight_menu_draw(f,m) ((void)(f),(void)(m),record_overlay(5))
 '''
-for name in ('chrome_copy', 'cut_last_utf8', 'slot_text', 'chrome_face_ready', 'chrome_face_width',
+for name in ('chrome_copy', 'cut_last_utf8', 'reader_chrome_slot_text', 'chrome_face_ready', 'chrome_face_width',
              'chrome_face_draw', 'chrome_face_vc', 'slot_measure', 'slot_trim', 'layout_slots', 'slot_place',
              'slot_battery_icon_left', 'reader_chrome_draw_footer_row'):
     unit += function(name, chrome) + '\n'
@@ -232,7 +240,7 @@ for name in ('clamp_radius', 'ui_fill_round_rect_raw', 'ui_fill_round_rect'):
     unit += function(name, KIT) + '\n'
 for name in ('reader_footer_height', 'reader_area', 'body_rect_for_tracking', 'body_rect', 'progress_rect'):
     unit += function(name, BOOK) + '\n'
-for name in ('reader_view_bookmark','reader_view_footer','reader_view_saved_marks','reader_view_selection'):
+for name in ('reader_view_bookmark_in_header','reader_view_bookmark','reader_view_footer','reader_view_saved_marks','reader_view_selection'):
     unit += function(name, ROOT / 'main/apps/reader_view.c') + '\n'
 unit += re.search(r'typedef struct \{[^}]+\} reader_view_page_t;',
                   (ROOT / 'main/apps/reader_view.h').read_text())[0] + '\n'
@@ -315,7 +323,9 @@ int main(void){
     draw_reader_outer(fb,1);assert(overlay_trace==1235 && fb[100]==0);
     test_night=false;
     s_highlights_loaded=s_dictionary_selection.active=s_dictionary_view.open=false;
-    s_dictionary_notice_until=0;s_highlight_menu.mode=0;free(fb);
+    s_dictionary_notice_until=0;s_highlight_menu.mode=0;
+    assert(!notices);strcpy(s_reader_notice,"test");draw_reader_outer(fb,1);
+    assert(notices==1&&!panel_active);s_reader_notice[0]=0;free(fb);
     // 一：窗口化整页重绘。正文先画、外框后画，正文必须留在帧缓冲里。
     // One: windowed full page repaint. The body is painted first and the chrome after it;
     // the body text must stay in the frame.
@@ -374,7 +384,8 @@ int main(void){
     puts("PASS: battery slots use the reading face and fall back on missing '%'");
     // 隐藏后页脚带缩小、文字位置不动；回收给正文的像素不会被外框清掉。
     // Hiding shrinks the footer band without moving text or clearing the pixels reclaimed by the body.
-    for(int height=57;height<=121;height+=8){
+    footer_slots[1]=APP_READER_SLOT_ICON_BATTERY;
+    for(int height=41;height<=121;height+=8){
         s_chrome_height[1]=height;
         for(size_t page=0;page<=10;page+=5){
             fb=white_frame();s_reader_progress_bar=true;footer_builtin_draws=footer_card_draws=0;
@@ -387,14 +398,24 @@ int main(void){
             assert(first==strip.y&&last==strip.y+strip.height-1);
             int previous_top=footer_top,previous_draws=footer_builtin_draws;
             assert(previous_draws==2);
-            assert(previous_top==1192-height+27&&footer_px==28);
+            assert(previous_top==1192-height+(height==41?21:height==49?24:27)&&footer_px==28);
+            EpdRect band=progress_rect();
+            assert(footer_icon_cy==previous_top+14);
+            assert(footer_icon_cy-15>=strip.y+strip.height&&footer_icon_cy+15<=band.y+band.height);
+            footer_icon_cy=0;
+            assert(band.y+band.height<=UI_LOCK_HEIGHT);
             free(fb);fb=white_frame();s_reader_progress_bar=false;footer_builtin_draws=footer_card_draws=0;
             draw_reader_outer(fb,page);
             assert(ink_bytes(fb,0,(size_t)UI_LOCK_HEIGHT*row_bytes)==0);
             assert(footer_builtin_draws==previous_draws&&footer_top==previous_top);
+            EpdRect no_bar=progress_rect();
+            assert(no_bar.y==band.y+19&&no_bar.height==band.height-19);
+            assert(footer_icon_cy==previous_top+14);
+            assert(footer_icon_cy-15>=no_bar.y&&footer_icon_cy+15<=no_bar.y+no_bar.height);
             free(fb);
         }
     }
+    footer_slots[1]=APP_READER_SLOT_BLANK;
     s_chrome_height[1]=57;s_reader_progress_bar=true;
     EpdRect with_progress=body_rect();
     s_reader_progress_bar=false;
@@ -408,7 +429,7 @@ int main(void){
     // 页脚关闭时，开关控制屏底三行细线；绘制不得覆盖正文。
     // With the footer off, the switch controls the three-row line; painting must not touch body ink.
     s_chrome_visible[1]=false;
-    for(int progress=0;progress<2;++progress)for(int height=57;height<=121;height+=8)
+    for(int progress=0;progress<2;++progress)for(int height=41;height<=121;height+=8)
     for(size_t page=0;page<=10;page+=5){
         s_reader_progress_bar=progress;s_chrome_height[1]=height;
         fb=white_frame();footer_builtin_draws=footer_card_draws=0;
@@ -427,18 +448,21 @@ int main(void){
         free(fb);
     }
     puts("PASS: hidden footer draws the three-row line at 0/50/100% only when progress is enabled");
-    // 填满正文排版带后仍留有9行白，预绘补画外框也必须保留这些边界。
-    // Even a fully painted text band leaves nine white rows; prefetched chrome preserves them.
-    for(int status=0;status<2;++status)for(int visible=0;visible<4;++visible)
+    // 正文填满时可见页眉下不留空行，其余边界留 9 行；预绘合成也不侵入留白。
+    // A full text band leaves no gap below a visible header and nine elsewhere, even after prefetch.
+    for(int compact=1;compact>=0;--compact)for(int status=0;status<2;++status)for(int visible=0;visible<4;++visible)
     for(int progress=0;progress<2;++progress){
         statusbar_on=status;s_chrome_visible[0]=visible&1;s_chrome_visible[1]=visible&2;
-        s_chrome_height[1]=57;s_reader_progress_bar=progress;
+        s_chrome_height[0]=compact?40:80;s_chrome_height[1]=compact?41:57;s_reader_progress_bar=progress;
         for(int prefetched=0;prefetched<2;++prefetched){
             fb=white_frame();
             if(prefetched){book_layout_draw_page(fb,5,body_rect(),s_px);draw_reader_outer(fb,5);}
             else draw_reader(fb,5);
             EpdRect area=reader_area(),body=body_rect();
-            assert(body.y-area.y==9&&area.y+area.height-body.y-body.height==9);
+            // 页眉无底线，30 px 充电图标仍与下沿留有间距。/ No header rule; the 30 px charging icon still clears the bottom edge.
+            assert(!hairline_calls);
+            if(s_chrome_visible[0])assert(header_cy-15>=(status?80:0)&&header_cy+15<=area.y-2);
+            assert(body.y-area.y==(s_chrome_visible[0]?0:9)&&area.y+area.height-body.y-body.height==9);
             assert(ink_bytes(fb,(size_t)area.y*row_bytes,(size_t)body.y*row_bytes)==0);
             assert(ink_bytes(fb,(size_t)(body.y+body.height)*row_bytes,
                                (size_t)(area.y+area.height)*row_bytes)==0);
@@ -448,9 +472,9 @@ int main(void){
             free(fb);
         }
     }
-    puts("PASS: ordinary and prefetched draws preserve 9px white gaps for every bar/status/progress combination");
+    puts("PASS: ordinary and prefetched draws preserve 0px below the header and 9px elsewhere for every bar/status/progress combination");
     // 真正两路合成的帧必须逐字节一致，不只是正文带都非白。/ Both frame paths must match byte-for-byte, not merely preserve non-white text rows.
-    for(int status=0;status<2;++status)for(int visible=0;visible<4;++visible)for(int night=0;night<2;++night){
+    for(int compact=1;compact>=0;--compact)for(int status=0;status<2;++status)for(int visible=0;visible<4;++visible)for(int night=0;night<2;++night){
         statusbar_on=status;s_chrome_visible[0]=(visible&1)!=0;s_chrome_visible[1]=(visible&2)!=0;
         test_night=night;
         uint8_t *direct=white_frame(),*cached=white_frame();
@@ -464,7 +488,10 @@ int main(void){
     puts("PASS: one compositor produces identical direct/prefetched pixels and only adopts the prefetched hit maps");
     // The indicator is exact black with no backing box; mark only the requested page, never paint over body text.
     marked_page=3;
-    for(int margin=0;margin<=24;margin+=24)for(int prefetched=0;prefetched<2;++prefetched){
+    for(int header=0;header<2;++header)for(int margin=0;margin<=24;margin+=24)
+    for(int inset=0;inset<=6;inset+=6)for(int prefetched=0;prefetched<2;++prefetched){
+        s_margin[MARGIN_TOP]=inset;
+        s_chrome_visible[0]=header;
         s_margin[MARGIN_RIGHT]=margin;
         uint8_t *plain=white_frame();
         draw_reader(plain,4);
@@ -472,7 +499,11 @@ int main(void){
         EpdRect area=reader_area(),body=body_rect();
         if(prefetched){book_layout_draw_page(fb,3,body,s_px);draw_reader_outer(fb,3);}
         else draw_reader(fb,3);
-        const int h=margin?20:7,w=h*7/10,x=READER_WIDTH-4-w,y=area.y+2;
+        const bool in_header=header&&!margin&&!inset;
+        assert(reader_view_bookmark_in_header(body,area.y,READER_WIDTH)==in_header);
+        const int h=margin||in_header?20:(header?6:7+inset),w=h*7/10,x=READER_WIDTH-4-w;
+        const int y=margin?area.y+2:body.y-h;
+        if(in_header)assert(y>=area.y-s_chrome_height[0]&&x>=READER_WIDTH-36);
         assert((margin&&x>=body.x+body.width)||(!margin&&y+h==body.y));
         for(int iy=0;iy<UI_LOCK_HEIGHT;++iy)for(int ix=0;ix<UI_LOCK_WIDTH;++ix){
             size_t byte=(size_t)iy*row_bytes+ix/2;
@@ -492,6 +523,7 @@ int main(void){
         assert(((fb[(size_t)(y+h-1)*row_bytes+center/2]>>((center%2)*4))&15)==15);
         free(plain);free(fb);
     }
+    s_margin[MARGIN_TOP]=0;
     puts("PASS: pure black bookmark has a notched tail, stays out of the body, and follows the requested page on direct and prefetched paints");
     // 批量删除末页最后一条时在事件路径夹回上一页，绘制视图保持只读。
     // Deleting the final row on the last page clamps in the event path while the view stays read-only.

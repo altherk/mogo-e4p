@@ -574,6 +574,8 @@ static char test_wrapped[512];
 #define UI_LOCK_WIDTH 684
 #define UI_LOCK_HEIGHT 1216
 #define READER_FOOTER_PROGRESS_SPACE 19
+#define APP_READER_FOOTER_HEIGHT_DEFAULT 57
+#define APP_READER_CHROME_HEIGHT_STEP 8
 #define READER_EDGE_PROGRESS_SPACE 12
 #define UI_BAR_TOP 1096
 #define UI_BAR_H 96
@@ -1137,23 +1139,23 @@ int main(void) {
     bookmark_selection_clear();free(marks);
     EpdRect reading_body=reader_area(), text_body=body_rect(), reading_footer=progress_rect();
     assert(reading_body.y>=160&&reading_body.y%32==0);
-    assert(text_body.y==169&&text_body.y>=reading_body.y);
+    assert(text_body.y==160&&text_body.y==reading_body.y);
     assert(reading_body.y+reading_body.height==UI_BAR_TOP+39);
     assert(text_body.y+text_body.height+9==reading_body.y+reading_body.height);
     assert(reading_body.y+reading_body.height<=reading_footer.y+16);
     assert(reading_footer.y==UI_BAR_TOP+39&&reading_footer.height==UI_BAR_H-39);
     assert(reading_footer.x==36&&reading_footer.width==612);
     // All height/status/visibility combinations share body and refresh bounds.
-    for(int h=64;h<=144;h+=8)for(int f=57;f<=121;f+=8)
+    for(int h=40;h<=144;h+=8)for(int f=41;f<=121;f+=8)
       for(int visible=0;visible<4;++visible)for(int status=0;status<2;++status){
         s_chrome_height[0]=h;s_chrome_height[1]=f;test_reader_statusbar=status;
         s_chrome_visible[0]=visible&1;s_chrome_visible[1]=visible&2;
         EpdRect area=reader_area(),body=body_rect(),footer=progress_rect();
         int bottom=UI_LOCK_HEIGHT-(s_chrome_visible[1]?24+f:12);
         assert(area.y==(status?80:0)+(s_chrome_visible[0]?h:0));
-        assert(body.height>600&&body.y==area.y+9);
+        assert(body.height>600&&body.y==area.y+(s_chrome_visible[0]?0:9));
         assert(area.y+area.height==bottom&&body.y+body.height+9==bottom);
-        assert(footer.height==(s_chrome_visible[1]?f:12));
+        assert(footer.height==(s_chrome_visible[1]?(f==41?51:f==49?54:f):12));
       }
     s_chrome_visible[0]=s_chrome_visible[1]=true;
     s_chrome_height[0]=80;s_chrome_height[1]=57;test_reader_statusbar=true;

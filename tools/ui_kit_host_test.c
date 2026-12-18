@@ -218,6 +218,17 @@ static void test_icons(void) {
     assert(memcmp(fb, reference, sizeof(fb)) != 0);
 }
 int main(void) {
+    // 内建正文配自选系统字体时，控件测量和绘制使用相同的缺字回退。
+    // When reading with the built-in face, use consistent UI fallback for measuring and painting.
+    active_builtin = true;
+    ui_text_set_reader_panel_font(true);
+    assert(ui_text_fixed_width_px(20,"AB")==30 && ui_text_fixed_width_px(20,"AZ")==20);
+    uint8_t panel[W*H]={0};
+    ui_text_fixed_vc(panel,10,30,20,"AB",EPD_DRAW_ALIGN_LEFT,false);assert(painted_ttf);
+    ui_text_fixed_vc(panel,10,30,20,"AZ",EPD_DRAW_ALIGN_LEFT,false);assert(!painted_ttf);
+    ui_text_set_reader_panel_font(false);
+    assert(ui_text_fixed_width_px(20,"AB")==20);
+    active_builtin = false;
     rect_eq(ui_rect_union((EpdRect){0}, (EpdRect){10,20,30,40}), 10,20,30,40);
     rect_eq(ui_rect_union((EpdRect){10,20,30,40}, (EpdRect){5,30,50,10}), 5,20,50,40);
     rect_eq(ui_rect_union((EpdRect){-10,-20,30,40}, (EpdRect){0}), 0,0,20,20);

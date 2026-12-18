@@ -527,7 +527,16 @@ int main(int argc,char **argv){
 #endif
   size_t before=live,bytes;uint8_t *overflow=owned_font_copy(argv[1],&bytes);
   assert(ttf_font_open_mem(overflow,bytes,"overflow")==-1&&live==before);
-  ttf_font_select(slots[1]);ttf_font_unload();
+  // 四个书内字体占满时，面板不改变当前游标、正文身份和书内槽，关闭后完全释放。
+  // With all embedded slots occupied, panel streams preserve the cursor and faces and release every allocation.
+  ttf_font_select(slots[1]);largest_free_block=4u*1024u*1024u;
+  ttf_font_prepare_panel(argv[1]);
+  assert(ttf_font_selected()==slots[1] && ttf_font_select_panel(argv[1]) && active_fd==1);
+  assert(ttf_font_selected()>=TTF_FONT_SLOTS && ttf_font_is_builtin() && ttf_font_has_text(text));
+  check_font_memory();ttf_font_select(slots[1]);ttf_font_release_panel();largest_free_block=0;
+  assert(live==before && !active_fd && ttf_font_selected()==slots[1]);
+  for(unsigned i=0;i<TTF_FONT_SLOTS-1;++i)assert(ttf_font_slot_ready(slots[i]));
+  ttf_font_unload();
   assert(ttf_font_selected()==slots[1]&&ttf_font_slot_ready(slots[1])&&!ttf_font_slot_ready(0));
   assert(ttf_font_open_builtin()==ESP_OK&&ttf_font_selected()==slots[1]);
   ttf_font_close_embedded();ttf_font_close_embedded();assert(ttf_font_selected()==0&&ttf_font_ready());

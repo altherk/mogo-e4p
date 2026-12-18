@@ -115,6 +115,8 @@ void ui_text_set_system_scale(bool enabled);
 /// 按给定对齐及反色绘制引导文案；自选字库不完整时回退。/ Fit setup copy with alignment and contrast, falling back for missing glyphs.
 void ui_setup_text_box(uint8_t *fb, EpdRect box, int px, const char *text, enum EpdFontFlags align, bool inverted);
 void ui_text_set_system_font(bool enabled);
+/// 阅读设置使用临时选中的系统字库测量和绘制，离开面板绘制时关闭。/ Use the selected panel face for metrics and paint only during a reader UI pass.
+void ui_text_set_reader_panel_font(bool enabled);
 int ui_text_effective_px(int px);
 /// 已缩放字号的墨迹纵向区间 [top,end)，相对 ui_text 的行顶或 ui_text_fixed_vc 的中心。
 /// Vertical ink bounds [top,end) at an already-scaled size relative to ui_text's line top or ui_text_fixed_vc's center.

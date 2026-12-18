@@ -5,6 +5,12 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## 未发布 / Unreleased
 
+- 去掉阅读页页眉下方的分隔线和 9 px 基础留白，正文可用高度增加 9 px。隐藏页眉时布局不变。/ Removed the reader header rule and the 9 px gap below it, giving the body 9 px more height. Layout is unchanged when the header is hidden.
+- 修复已选系统字体后，阅读工具栏、各级设置和提示仍用内建字体而缺字的问题。正文和字体预览不受影响。/ Fixed missing glyphs in reader tools, settings and notices that ignored the selected system font. Body text and font previews keep their own faces.
+- 页眉最低可调至 40 px，页脚最低可调至 41 px。两栏都调至最低时，比原最低档多出 40 px 正文空间，默认高度不变。/ Header and footer heights now go down to 40 and 41 px. At both minima the body gains 40 px over the old minima. Defaults are unchanged.
+- 「页面 → 页眉页脚」改为全屏编辑。点预览中的位置，再从下方 11 项中选择内容即可保存，无需进入子菜单。/ Page → Header and footer now opens a full-screen editor. Tap a preview slot and choose one of 11 items to save without opening a submenu.
+- 「排版 → 标题样式」的标题字号上限从 78 px 提高到 108 px，新增五档，默认仍为 48 px。/ Typography → Title style now offers five more heading sizes up to 108 px, with the default unchanged at 48 px.
+
 - 修复部分精排 EPUB 因标签间空白丢失整章样式的问题。横排恢复关键词底色、边框和行尾右侧标签，改善跨标签分隔线换行，补画缺失的四角星。/ Fixed chapter styles lost to whitespace between EPUB tags. Horizontal reading restores inline highlights, borders and trailing right labels, fits dividers across spans, and supplies missing four-point stars.
 - EPUB 打开时先显示正文，再保存进度；重开最近一本书且书位完全一致时不再重复写入。/ EPUB shows the first page before saving progress and skips rewriting an unchanged position when reopening the latest book.
 - 修复重开精排 EPUB 时部分内嵌字体回退的问题，补画字体缺少的菱形、横线和罗马数字，改善大字号下分隔线与符号的居中和换行，减少开书时大字体的重复压缩，以及使用大型静态正文字体时的分页读卡次数。/ Fixed embedded faces reverting on EPUB reopen. Added missing diamond, line and Roman numeral glyphs and improved divider alignment and wrapping at large font sizes. Reduced redundant font compression on open and card reads when paginating with large static body fonts.

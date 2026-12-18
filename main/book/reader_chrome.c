@@ -39,8 +39,8 @@
 #define CHROME_HEADER_TEXT_PX 28 ///< 页眉页脚统一字号 / One size for header and footer text
 #define CHROME_SLOT_TEXT_MAX 64
 
-// 页眉分隔线、页脚进度条与行基准由调用方持有；本文件只负责三格内容。
-// The header rule, footer bar and row origin stay with the caller; this file owns the three slots.
+// 页脚进度条与行基准由调用方持有；本文件只负责三格内容。
+// The footer bar and row origin stay with the caller; this file owns the three slots.
 
 /* ---- 槽位文本合成 / Slot text composition ---- */
 // 复制并按 UTF-8 边界截断，避免半字符。/ Copy with a UTF-8 safe cut, never splitting a glyph.
@@ -59,8 +59,9 @@ static void cut_last_utf8(char *text) {
     while (n && ((unsigned char)text[n] & 0xc0) == 0x80) --n;
     text[n] = 0;
 }
-static void slot_text(const reader_chrome_data_t *d, app_reader_slot_item_t item,
-                      char *buf, size_t cap) {
+void reader_chrome_slot_text(const reader_chrome_data_t *d, app_reader_slot_item_t item,
+                             char *buf, size_t cap) {
+    if (!buf || !cap) return;
     buf[0] = 0;
     switch (item) {
     case APP_READER_SLOT_TITLE:
@@ -198,7 +199,7 @@ static void layout_slots(const reader_chrome_data_t *d, bool header, int base_px
         slots[i].text[0] = 0;
         slots[i].width = 0;
         if (!slots[i].drawn) continue;
-        slot_text(d, slots[i].item, slots[i].text, sizeof(slots[i].text));
+        reader_chrome_slot_text(d, slots[i].item, slots[i].text, sizeof(slots[i].text));
         slots[i].width = slot_measure(slots[i].item, slots[i].text, base_px, &slots[i].px);
         if (slots[i].width > right_x - left_x) {
             if (slots[i].item == APP_READER_SLOT_TITLE || slots[i].item == APP_READER_SLOT_CHAPTER)

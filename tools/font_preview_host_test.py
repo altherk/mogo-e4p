@@ -155,6 +155,10 @@ static int ui_text_effective_px(int px) {
     return ((px + 2) * (int)s_picker_scale + 50) / 100;
 }
 static void ui_text_set_system_scale(bool on) { s_picker_system_scale = on; }
+typedef int app_panel_font_t;
+static app_panel_font_t app_font_begin_reader_panel(void){ui_text_set_system_scale(true);return 1;}
+static void app_font_end_reader_panel(app_panel_font_t saved){assert(saved==1);ui_text_set_system_scale(false);}
+
 #ifndef ui_tr
 static const char *ui_tr(const char *s) { return s; }
 #endif
@@ -206,6 +210,29 @@ int main(int argc, char **argv) {
     assert(!strcmp(ttf_font_path(), cjk_ttf));
     memset(s_fb, 0xFF, sizeof(s_fb));
     ttf_draw_text_px(s_fb, 40, 80, 28, "思源黑体", EPD_DRAW_ALIGN_LEFT, 0, 15);
+    check_all_memory_accounted();
+
+    // 面板不占书内字体槽；相同路径零重开，读卡失败和内存不足不换掉正文。
+    // Preserve reader slots, reuse matching paths, and keep the live face through I/O or memory failures.
+    unsigned panel_opens = s_opens;
+    ttf_font_prepare_panel(cjk_ttf);
+    assert(ttf_font_select_panel(cjk_ttf) && ttf_font_selected()==0 && s_opens==panel_opens);
+    ttf_font_prepare_panel(latin_ttf);
+    assert(ttf_font_selected()==0 && ttf_font_select_panel(latin_ttf));
+    assert(ttf_font_selected()>=TTF_FONT_SLOTS && !strcmp(ttf_font_path(),cjk_ttf));
+    assert(ttf_font_has_text("123") && !ttf_font_has_text("中文"));
+    ttf_draw_text_px(s_fb, 40, 80, 28, "123", EPD_DRAW_ALIGN_LEFT, 0, 15);
+    check_all_memory_accounted();
+    ttf_font_select(0);
+    ttf_font_prepare_panel(latin_ttf);
+    assert(s_opens==panel_opens+1 && ttf_font_has_text("思源黑体"));
+    ttf_font_prepare_panel(missing_ttf);
+    assert(!ttf_font_select_panel(missing_ttf) && !ttf_font_selected() && !strcmp(ttf_font_path(),cjk_ttf));
+    s_largest_psram=1024;
+    ttf_font_prepare_panel(latin_ttf);
+    assert(!ttf_font_select_panel(latin_ttf) && ttf_font_has_text("思源黑体"));
+    s_largest_psram=8u*1024u*1024u;
+    ttf_font_release_panel();
     check_all_memory_accounted();
 
     // 2. 轻量预览不得替换或卸载 0 号活动槽，且读字节远小于整份字体。

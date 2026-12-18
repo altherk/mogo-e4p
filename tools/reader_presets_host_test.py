@@ -482,7 +482,7 @@ int main(void) {
     app_settings_set_book_vertical(false);
     app_settings_set_book_styles(false);
     app_settings_set_book_title_style(APP_BOOK_TITLE_STYLE_EMBLEM);
-    app_settings_set_book_title_size(60);
+    app_settings_set_book_title_size(APP_BOOK_TITLE_SIZE_MAX);
     app_settings_set_book_reading_line(1);
     app_settings_set_book_reading_line_follow_text(true);
     app_settings_set_book_reading_line_offset(-4);
@@ -542,7 +542,7 @@ int main(void) {
     assert(reloaded.slots[0].line_spacing == 138 && reloaded.slots[0].paragraph_spacing == 50);
     assert(reloaded.slots[0].tracking == 18 && reloaded.slots[0].indent == 2 && reloaded.slots[0].indent_adjust == -6);
     assert(reloaded.slots[0].book_styles == 0 && reloaded.slots[0].title_style == APP_BOOK_TITLE_STYLE_EMBLEM);
-    assert(reloaded.slots[0].title_size == 60 && reloaded.slots[0].reading_line == 1);
+    assert(reloaded.slots[0].title_size == APP_BOOK_TITLE_SIZE_MAX && reloaded.slots[0].reading_line == 1);
     assert(reloaded.slots[0].guide.level[BOOK_GUIDE_DOT_SIZE] == 4);
     assert(reloaded.slots[0].guide.level[BOOK_GUIDE_DASH_DENSITY] == 0);
     assert(reloaded.slots[0].reading_line_follow == 1 && reloaded.slots[0].reading_line_offset == -4);
@@ -559,9 +559,12 @@ int main(void) {
 
     reader_preset_store_t wide = reloaded;
     wide.slots[0].line_spacing = 200;
+    wide.slots[0].chrome_height[0] = 40;
+    wide.slots[0].chrome_height[1] = 41;
     assert(reader_preset_store_save(&wide) == ESP_OK);
     reader_preset_store_init(&wide);
     assert(reader_preset_store_load(&wide) == ESP_OK && wide.slots[0].line_spacing == 200);
+    assert(wide.slots[0].chrome_height[0] == 40 && wide.slots[0].chrome_height[1] == 41);
     assert(reader_preset_store_save(&reloaded) == ESP_OK);
 
     // 回退只改应用副本，不改原槽位。/ A fallback touches the trial copy, not the saved slot.

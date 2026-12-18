@@ -69,7 +69,6 @@ static void font_picker_label_spec(const reader_font_picker_text_t *text, const 
 void reader_font_picker_prepare(const reader_font_picker_text_t *text) {
     int count = ttf_font_count();
     int start = s_font_page * BOOK_FONT_PAGE;
-    ui_text_set_system_scale(true);
     for (int slot = 0; slot < BOOK_FONT_PAGE && start + slot < count; ++slot) {
         const ttf_font_item_t *item = ttf_font_item(start + slot);
         if (!item) continue;
@@ -79,7 +78,6 @@ void reader_font_picker_prepare(const reader_font_picker_text_t *text) {
         font_picker_label_spec(text, item, card, label, sizeof(label), &max_px, &max_w, &max_h);
         (void)ttf_font_preview_prepare(item->path, label, max_px, max_w, max_h);
     }
-    ui_text_set_system_scale(false);
 }
 void reader_font_picker_paint(uint8_t *fb, int top, const reader_font_picker_text_t *text) {
     int count = ttf_font_count();

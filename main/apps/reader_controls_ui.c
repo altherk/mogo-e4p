@@ -7,7 +7,6 @@
 #include "reader_controls_ui.h"
 #include "ui/ui_reader_heading.h"
 #include "ui/ui_reader_settings.h"
-#include "book/reader_chrome.h"
 #include "ui/ui_kit.h"
 #include "ui/ui_locale.h"
 #include "settings.h"
@@ -135,9 +134,11 @@ void reader_controls_heading_paint(uint8_t *fb,const reader_controls_heading_t *
         if (active) epd_fill_circle(card.x+card.width-27,card.y+16,7,UI_GRAY_BLACK,fb);
         // 预览使用对应绘制器的装饰，但固定字号方便对比。字号控件只修改正文。
         // Preview the active renderer's ornament at a fixed size for comparison, independently of the body size.
+        const int prior_slot = ttf_font_select(TTF_FONT_SLOT_SYSTEM);
         if (i==APP_BOOK_TITLE_STYLE_ORIGINAL) {
             ui_text_box(fb,(EpdRect){window.x+28,window.y+43,window.width-56,53},34,
                         title,EPD_DRAW_ALIGN_LEFT,false);
+            ttf_font_select(prior_slot);
             ui_text_box(fb,(EpdRect){window.x+28,window.y+98,window.width-56,40},21,
                         ui_tr(s_title_style_details[i]),EPD_DRAW_ALIGN_LEFT,false);
         }
@@ -146,6 +147,7 @@ void reader_controls_heading_paint(uint8_t *fb,const reader_controls_heading_t *
                                               window.width, READER_HEADING_BAND_HEIGHT},
                                 i, APP_BOOK_TITLE_SIZE_DEFAULT, label,
                                 title);
+            ttf_font_select(prior_slot);
         }
         ui_draw_control_frame(fb, card, 20, active ? UI_GRAY_BLACK : 0x88);
         if (active) ui_draw_control_frame(fb,(EpdRect){card.x+1,card.y+1,card.width-2,card.height-2},19,UI_GRAY_BLACK);
@@ -518,118 +520,159 @@ void reader_controls_toolbar_paint(uint8_t *fb,EpdRect band,const EpdRect tools[
 
 
 /* ---- 页眉页脚设置 / Header and footer settings ---- */
-// 显示顺序与存储枚举解耦：内容项在前，「不显示」压尾。/ Display order decouples from the stored
-// enum: content items first, "blank" last.
+// 最后一项跨两列；显示顺序独立于备份中的枚举值。/ The last choice spans two columns; visual order is independent of stored IDs.
 static const app_reader_slot_item_t s_chrome_item_order[] = {
     APP_READER_SLOT_TITLE, APP_READER_SLOT_CHAPTER, APP_READER_SLOT_PAGE,
-    APP_READER_SLOT_PAGE_PROGRESS, APP_READER_SLOT_PERCENT, APP_READER_SLOT_CLOCK,
-    APP_READER_SLOT_BATTERY, APP_READER_SLOT_DATE, APP_READER_SLOT_ICON_BATTERY,
-    APP_READER_SLOT_BATTERY_ICON, APP_READER_SLOT_BLANK,
+    APP_READER_SLOT_CLOCK, APP_READER_SLOT_DATE, APP_READER_SLOT_PERCENT,
+    APP_READER_SLOT_BATTERY, APP_READER_SLOT_ICON_BATTERY, APP_READER_SLOT_PAGE_PROGRESS,
+    APP_READER_SLOT_BLANK, APP_READER_SLOT_BATTERY_ICON,
 };
-_Static_assert(CHROME_ROW_TOP >= CHROME_SETTINGS_TOP + 92, "chrome rows must clear the title");
-_Static_assert(CHROME_ROW_TOP + CHROME_ROW_VIEW_HEIGHT <= 1174, "chrome rows must clear the hint");
-_Static_assert(CHROME_PICK_TOP + CHROME_PICK_VIEW_HEIGHT <= 1156, "chrome picker must clear the hint");
-_Static_assert(sizeof(s_chrome_item_order)/sizeof(*s_chrome_item_order)==READER_CHROME_ITEM_ROWS,"chrome choices match the picker");
+_Static_assert(sizeof(s_chrome_item_order)/sizeof(*s_chrome_item_order)==APP_READER_SLOT_COUNT,
+               "chrome grid must include every choice");
+static const EpdRect s_chrome_reset = {484, 23, 164, 70};
+static const EpdRect s_chrome_progress = {36, 1110, 612, 90};
 
-EpdRect reader_controls_chrome_row_rect(int scroll,int row) {
-    return (EpdRect){36,CHROME_ROW_TOP-scroll+row*CHROME_ROW_PITCH,612,CHROME_ROW_HEIGHT};
+static EpdRect chrome_slot_rect(int bar,int slot) {
+    return (EpdRect){58+194*slot,bar?365:163,180,62};
 }
-EpdRect reader_controls_chrome_pick_rect(int scroll,int index) {
-    return (EpdRect){36,CHROME_PICK_TOP-scroll+index*CHROME_PICK_PITCH,612,CHROME_PICK_HEIGHT};
+static EpdRect chrome_choice_rect(int index) {
+    return (EpdRect){36+208*(index%3),548+80*(index/3),index==10?404:196,66};
 }
-static bool chrome_row_visible(EpdRect card,int top,int height) {
-    return card.y>=top && card.y+card.height<=top+height;
+static EpdRect chrome_bar_rect(int bar) {
+    return (EpdRect){36,917+93*bar,612,80};
 }
 static EpdRect chrome_height_button(EpdRect row,bool grow) {
-    return (EpdRect){grow?566:338,row.y+row.height/2-27,72,54};
+    return (EpdRect){grow?578:403,row.y,63,row.height};
 }
 
-reader_controls_chrome_action_t reader_controls_chrome_hit(bool picker,int scroll,int x,int y) {
-    int count=picker?READER_CHROME_ITEM_ROWS:CHROME_ROW_COUNT;
-    int top=picker?CHROME_PICK_TOP:CHROME_ROW_TOP;
-    int height=picker?CHROME_PICK_VIEW_HEIGHT:CHROME_ROW_VIEW_HEIGHT;
-    for (int row=0;row<count;++row) {
-        EpdRect card=picker?reader_controls_chrome_pick_rect(scroll,row):reader_controls_chrome_row_rect(scroll,row);
-        if (!chrome_row_visible(card,top,height) || !ui_rect_hit(card,x,y)) continue;
-        if (picker) return (reader_controls_chrome_action_t){.kind=READER_CHROME_ACTION_SELECT_ITEM,.item=s_chrome_item_order[row]};
-        if (row==CHROME_ROW_COUNT-1) return (reader_controls_chrome_action_t){.kind=READER_CHROME_ACTION_RESET};
-        if (row==CHROME_PROGRESS_ROW) return (reader_controls_chrome_action_t){.kind=READER_CHROME_ACTION_PROGRESS};
-        if (row==6 || row==7) {
-            unsigned bar=(unsigned)row-6;
-            if (x<320) return (reader_controls_chrome_action_t){.kind=READER_CHROME_ACTION_VISIBILITY,.bar=bar};
-            for (unsigned i=0;i<2;++i) {
-                EpdRect button=chrome_height_button(card,i!=0);
-                if (x>=button.x && x<button.x+button.width)
-                    return (reader_controls_chrome_action_t){.kind=READER_CHROME_ACTION_HEIGHT,.bar=bar,.delta=i?1:-1};
-            }
-            break;
+reader_controls_chrome_action_t reader_controls_chrome_hit(int x,int y) {
+    if (ui_rect_hit(s_chrome_reset,x,y)) return (reader_controls_chrome_action_t){.kind=READER_CHROME_ACTION_RESET};
+    if (ui_rect_hit(s_chrome_progress,x,y)) return (reader_controls_chrome_action_t){.kind=READER_CHROME_ACTION_PROGRESS};
+    for (int bar=0;bar<2;++bar) {
+        for (int slot=0;slot<3;++slot) {
+            if (ui_rect_hit(chrome_slot_rect(bar,slot),x,y))
+                return (reader_controls_chrome_action_t){.kind=READER_CHROME_ACTION_PICK_SLOT,.bar=bar,.slot=slot};
         }
-        return (reader_controls_chrome_action_t){.kind=READER_CHROME_ACTION_PICK_SLOT,.bar=(unsigned)row/3,.slot=(unsigned)row%3};
+        EpdRect row=chrome_bar_rect(bar);
+        if (!ui_rect_hit(row,x,y)) continue;
+        if (x<216) return (reader_controls_chrome_action_t){.kind=READER_CHROME_ACTION_VISIBILITY,.bar=bar};
+        for (int i=0;i<2;++i) {
+            if (ui_rect_hit(chrome_height_button(row,i!=0),x,y))
+                return (reader_controls_chrome_action_t){.kind=READER_CHROME_ACTION_HEIGHT,.bar=bar,.delta=i?1:-1};
+        }
+    }
+    for (int i=0;i<APP_READER_SLOT_COUNT;++i) {
+        if (ui_rect_hit(chrome_choice_rect(i),x,y))
+            return (reader_controls_chrome_action_t){.kind=READER_CHROME_ACTION_SELECT_ITEM,.item=s_chrome_item_order[i]};
     }
     return (reader_controls_chrome_action_t){0};
 }
-// 视口外的整行不画；滚动量总是整行，所以不会出现半张卡片。
-// Rows outside the viewport are skipped; the offset is always whole rows, so no card is partial.
-static void draw_chrome_row(uint8_t *fb,const reader_controls_chrome_t *values,int scroll,int row) {
-    static const char *const names[] = {"页眉左侧", "页眉中间", "页眉右侧",
-                                        "页脚左侧", "页脚中间", "页脚右侧"};
-    EpdRect card = reader_controls_chrome_row_rect(scroll,row);
-    if (!chrome_row_visible(card, CHROME_ROW_TOP, CHROME_ROW_VIEW_HEIGHT)) return;
-    const int cy = card.y + card.height / 2;
-    ui_fill_round_rect(fb, card, 20, 0xf0);
-    ui_draw_control_frame(fb, card, 20, 0x58);
-    if (row == CHROME_ROW_COUNT - 1) {
-        ui_text_box(fb,(EpdRect){42,cy-22,600,44},26, "恢复默认布局", EPD_DRAW_ALIGN_CENTER, false);
-        return;
+
+static void chrome_preview_battery(uint8_t *fb,int x,int cy,const reader_chrome_data_t *data,bool selected) {
+    const uint8_t ink=selected?UI_GRAY_WHITE:UI_GRAY_BLACK;
+    ui_draw_round_rect_raw(fb,(EpdRect){x,cy-11,40,22},5,ink);
+    ui_draw_round_rect_raw(fb,(EpdRect){x+1,cy-10,38,20},4,ink);
+    ui_fill_rect_fast((EpdRect){x+41,cy-4,3,8},ink,fb);
+    const int level=data->battery>100?100:data->battery;
+    if (level>0) ui_fill_rect_fast((EpdRect){x+4,cy-7,(level*32+99)/100,14},ink,fb);
+    if (data->charging) {
+        ui_draw_icon(fb,x+20,cy,24,UI_ICON_ZAP,selected?UI_GRAY_BLACK:UI_GRAY_WHITE);
+        ui_draw_icon(fb,x+20,cy,18,UI_ICON_ZAP,ink);
     }
-    if (row == CHROME_PROGRESS_ROW) {
-        ui_text_box(fb, (EpdRect){58, cy - 24, 300, 48}, 26, "页脚进度条", EPD_DRAW_ALIGN_LEFT, false);
-        ui_reader_settings_switch(fb, (EpdRect){556, cy - 19, 69, 39}, values->progress);
-        return;
-    }
-    if (row == 6 || row == 7) {
-        const unsigned bar = (unsigned)row - 6;
-        char value[24];
-        snprintf(value, sizeof(value), "%d px", values->height[bar]);
-        ui_text_box(fb, (EpdRect){58, cy - 24, 140, 48}, 26,
-                    bar ? "页脚" : "页眉", EPD_DRAW_ALIGN_LEFT, false);
-        ui_reader_settings_switch(fb, (EpdRect){218, cy - 19, 69, 39}, values->visible[bar]);
-        ui_text_box(fb, (EpdRect){414, cy - 24, 140, 48}, 25, value, EPD_DRAW_ALIGN_CENTER, false);
-        ui_text_box(fb, chrome_height_button(card,false), 30, "−", EPD_DRAW_ALIGN_CENTER, false);
-        ui_text_box(fb, chrome_height_button(card,true), 30, "+", EPD_DRAW_ALIGN_CENTER, false);
-        return;
-    }
-    const app_reader_slot_item_t item = values->item[(unsigned)row / 3][(unsigned)row % 3];
-    ui_text_box(fb,(EpdRect){58,cy-24,238,48},26,names[row],EPD_DRAW_ALIGN_LEFT,false);
-    ui_text_box(fb,(EpdRect){322,cy-24,270,48},25,reader_chrome_item_label(item),EPD_DRAW_ALIGN_RIGHT,false);
-    ui_draw_icon(fb, 625, cy, 20, UI_ICON_CHEVRON_DOWN, 0x38);
 }
 
-void reader_controls_chrome_paint(uint8_t *fb,const reader_controls_chrome_t *values,int scroll) {
-    for (int row=0;row<CHROME_ROW_COUNT;++row) draw_chrome_row(fb,values,scroll,row);
-    ui_text_box(fb,(EpdRect){42,1171,600,44},21,values->error && *values->error ? values->error :
-        "隐藏信息栏后，正文会自动填满空出的区域",EPD_DRAW_ALIGN_CENTER,false);
+static void chrome_preview_slot(uint8_t *fb,const reader_controls_chrome_t *v,const reader_chrome_data_t *data,
+                                unsigned bar,unsigned slot) {
+    const EpdRect r=chrome_slot_rect(bar,slot);
+    const bool active=v->bar==bar && v->slot==slot;
+    const app_reader_slot_item_t item=v->item[bar][slot];
+    if (active || v->visible[bar]) ui_fill_round_rect_raw(fb,r,11,active?UI_GRAY_BLACK:0xe0);
+    else ui_draw_round_rect_raw(fb,r,11,0xa0);
+    EpdRect text=ui_inset_rect(r,7);
+    // 隐藏时保留编辑入口，显示已配项而非假装该栏仍可见。/ Hidden rows stay editable, showing assignments instead of live values.
+    if (!v->visible[bar]) {
+        ui_text_box(fb,text,27,reader_chrome_item_label(item),EPD_DRAW_ALIGN_CENTER,active);
+        return;
+    }
+    if (item==APP_READER_SLOT_ICON_BATTERY || item==APP_READER_SLOT_BATTERY_ICON) {
+        const bool combined=item==APP_READER_SLOT_BATTERY_ICON;
+        chrome_preview_battery(fb,r.x+(combined?109:68),r.y+r.height/2,data,active);
+        if (!combined) return;
+        text.width=91;
+    }
+    char value[96];
+    reader_chrome_slot_text(data,item,value,sizeof(value));
+    if (item==APP_READER_SLOT_TITLE || item==APP_READER_SLOT_CHAPTER)
+        ui_text_value_box(fb,text,30,*value?value:reader_chrome_item_label(item),EPD_DRAW_ALIGN_CENTER,active);
+    else ui_text_box(fb,text,item==APP_READER_SLOT_BLANK?36:28,*value?value:item==APP_READER_SLOT_BLANK?"+":"--",
+                     EPD_DRAW_ALIGN_CENTER,active);
 }
 
-const char *reader_controls_chrome_pick_title(unsigned bar,unsigned slot) {
+static void chrome_preview(uint8_t *fb,const reader_controls_chrome_t *v,const reader_chrome_data_t *data) {
+    ui_draw_round_rect_raw(fb,(EpdRect){36,145,612,301},17,0x50);
+    for (unsigned bar=0;bar<2;++bar) for (unsigned slot=0;slot<3;++slot)
+        chrome_preview_slot(fb,v,data,bar,slot);
+    // 正文仅为排版示例，不从书源抽取或重新分页。/ The body is illustrative; never read or repaginate the book for it.
+    ui_text_box(fb,(EpdRect){58,254,568,38},32,"雨停时，山谷还笼在薄雾里。我推开木窗，",EPD_DRAW_ALIGN_CENTER,false);
+    ui_text_box(fb,(EpdRect){58,295,568,38},32,"看见溪水绕过老桥，顺着石阶下的小路……",EPD_DRAW_ALIGN_CENTER,false);
+    if (v->progress) {
+        EpdRect line={59,v->visible[1]?345:435,566,v->visible[1]?6:3};
+        ui_fill_rect_fast(line,0xc0,fb);
+        line.width=(int)((data->percent>100?100:data->percent)*line.width/100);
+        if (line.width) ui_fill_rect_fast(line,UI_GRAY_BLACK,fb);
+    }
+}
+
+static void chrome_bar_controls(uint8_t *fb,const reader_controls_chrome_t *v,int bar) {
+    const EpdRect row=chrome_bar_rect(bar);
+    const int cy=row.y+row.height/2;
+    ui_text_box(fb,(EpdRect){48,cy-28,80,56},36,bar?"页脚":"页眉",EPD_DRAW_ALIGN_LEFT,false);
+    ui_reader_settings_switch(fb,(EpdRect){135,cy-19,69,39},v->visible[bar]);
+    ui_text_box(fb,(EpdRect){234,cy-25,110,50},28,"栏高",EPD_DRAW_ALIGN_RIGHT,false);
+    ui_draw_round_rect_raw(fb,(EpdRect){403,cy-29,238,58},16,0x70);
+    char value[16];
+    snprintf(value,sizeof(value),"%d px",v->height[bar]);
+    ui_text_box(fb,(EpdRect){471,cy-24,102,48},30,value,EPD_DRAW_ALIGN_CENTER,false);
+    for (int i=0;i<2;++i) {
+        const EpdRect button=chrome_height_button(row,i!=0);
+        const int cx=button.x+button.width/2;
+        const int low=bar?APP_READER_FOOTER_HEIGHT_MIN:APP_READER_HEADER_HEIGHT_MIN;
+        const int high=bar?APP_READER_FOOTER_HEIGHT_MAX:APP_READER_HEADER_HEIGHT_MAX;
+        const uint8_t ink=(i?v->height[bar]>=high:v->height[bar]<=low)?0xa0:UI_GRAY_BLACK;
+        ui_fill_rect_fast((EpdRect){i?578:465,cy-14,1,28},0xb0,fb);
+        ui_fill_rect_fast((EpdRect){cx-10,cy-1,21,3},ink,fb);
+        if (i) ui_fill_rect_fast((EpdRect){cx-1,cy-10,3,21},ink,fb);
+    }
+}
+
+void reader_controls_chrome_paint(uint8_t *fb,const reader_controls_chrome_t *v,const reader_chrome_data_t *data) {
     static const char *const titles[2][3] = {
         {"页眉左侧内容", "页眉中间内容", "页眉右侧内容"},
         {"页脚左侧内容", "页脚中间内容", "页脚右侧内容"},
     };
-    return titles[bar<2?bar:0][slot<3?slot:0];
-}
-void reader_controls_chrome_pick_paint(uint8_t *fb,app_reader_slot_item_t selected,const char *error,int scroll) {
-    for (int i = 0; i < READER_CHROME_ITEM_ROWS; ++i) {
-        const app_reader_slot_item_t item = s_chrome_item_order[i];
-        EpdRect card = reader_controls_chrome_pick_rect(scroll,i);
-        if (!chrome_row_visible(card, CHROME_PICK_TOP, CHROME_PICK_VIEW_HEIGHT)) continue;
-        ui_fill_round_rect(fb, card, 20, selected == item ? 0xd8 : UI_GRAY_WHITE);
-        ui_draw_control_frame(fb, card, 20, 0x58);
-        ui_text_box(fb,(EpdRect){58,card.y+17,584,44},27, reader_chrome_item_label(item), EPD_DRAW_ALIGN_LEFT, false);
-        epd_draw_circle(608, card.y + 39, 11, UI_GRAY_BLACK, fb);
-        if (selected == item) epd_fill_circle(608, card.y + 39, 6, UI_GRAY_BLACK, fb);
+    ui_text_box(fb,(EpdRect){206,21,272,74},43,"页眉页脚",EPD_DRAW_ALIGN_CENTER,false);
+    ui_text_box(fb,s_chrome_reset,30,"恢复默认",EPD_DRAW_ALIGN_RIGHT,false);
+    ui_hairline(fb,113,36,612,0x60);
+    chrome_preview(fb,v,data);
+    ui_text_box(fb,(EpdRect){38,473,298,62},36,titles[v->bar][v->slot],EPD_DRAW_ALIGN_LEFT,false);
+    const char *hint=v->visible[v->bar]?"点预览中的位置切换":"此栏已隐藏，仍可编辑";
+    ui_text_box(fb,(EpdRect){344,479,302,50},26,v->error?v->error:hint,EPD_DRAW_ALIGN_RIGHT,false);
+    for (int i=0;i<APP_READER_SLOT_COUNT;++i) {
+        EpdRect r=chrome_choice_rect(i);
+        const app_reader_slot_item_t item=s_chrome_item_order[i];
+        const bool selected=v->item[v->bar][v->slot]==item;
+        if (selected) {
+            ui_fill_round_rect_raw(fb,r,14,0xe0);
+            ui_draw_control_frame(fb,r,14,UI_GRAY_BLACK);
+            ui_draw_round_rect_raw(fb,ui_inset_rect(r,2),12,UI_GRAY_BLACK);
+        } else ui_draw_round_rect_raw(fb,r,14,0x70);
+        ui_text_box(fb,ui_inset_rect(r,8),30,reader_chrome_item_label(item),EPD_DRAW_ALIGN_CENTER,false);
     }
-    ui_text_box(fb,(EpdRect){42,1164,600,44},20,error && *error ? error : "选择该位置显示的内容", EPD_DRAW_ALIGN_CENTER, false);
+    ui_hairline(fb,897,36,612,0x60);
+    for (int bar=0;bar<2;++bar) chrome_bar_controls(fb,v,bar);
+    ui_hairline(fb,1103,36,612,0x70);
+    ui_text_box(fb,(EpdRect){48,s_chrome_progress.y,488,s_chrome_progress.height},36,"页脚进度条",EPD_DRAW_ALIGN_LEFT,false);
+    ui_reader_settings_switch(fb,(EpdRect){569,s_chrome_progress.y+26,69,39},v->progress);
 }
 
 /* ---- 阅读按键与音量控件 / Reader key and volume controls ---- */

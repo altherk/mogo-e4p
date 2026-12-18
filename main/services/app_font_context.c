@@ -152,7 +152,34 @@ static bool activate_stream(const char* path) {
     return activate_face(path, false, true, NULL);
 }
 
+static const char *reader_panel_path(void) {
+    return pico_boot_recovery() ? NULL : app_settings_system_font_path();
+}
+
+void app_font_prepare_reader_panel(void) { ttf_font_prepare_panel(reader_panel_path()); }
+
+app_panel_font_t app_font_begin_reader_panel(void) {
+    app_panel_font_t saved = {ttf_font_selected(), ttf_get_stroke_adjust_fine(), ttf_get_antialias()};
+    const bool custom = ttf_font_select_panel(reader_panel_path());
+    ui_text_set_reader_panel_font(custom);
+    ui_text_set_system_scale(true);
+    ttf_set_stroke_adjust_fine_scoped(0);
+    ttf_set_antialias(true);
+    return saved;
+}
+
+void app_font_end_reader_panel(app_panel_font_t saved) {
+    ui_text_set_reader_panel_font(false);
+    ui_text_set_system_scale(false);
+    ttf_set_antialias(saved.antialias);
+    ttf_set_stroke_adjust_fine_scoped(saved.stroke);
+    ttf_font_select(saved.slot);
+}
+
+void app_font_release_reader_panel(void) { ttf_font_release_panel(); }
+
 bool app_font_activate_system(void) {
+    app_font_release_reader_panel();
     s_reading = false;
     ttf_set_stroke_adjust(0);
     ttf_set_antialias(true);

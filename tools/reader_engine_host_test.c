@@ -1433,7 +1433,7 @@ static void classic_heading_case(const char *html,bool classic){
     const uint32_t name=node(d,anchor(d,"name"))->first_child,body=node(d,anchor(d,"p"))->first_child;
     geometry_test_t *v=calloc(1,sizeof(*v));assert(v);
     for(unsigned theme=0;theme<=RE_HEADING_DIAMOND;++theme){
-        for(unsigned px=36;px<=78;px+=6){
+        for(unsigned px=36;px<=108;px+=6){
             re_css_styles_t *styles=NULL;
             re_css_prefs_t prefs={.book_style=true,.font_px=36,.heading_px=px,.heading_theme=theme};
             assert(re_css_compute(&b,NULL,d,&prefs,&styles)==ESP_OK);
@@ -1457,11 +1457,34 @@ static void classic_heading_case(const char *html,bool classic){
             else {
                 assert(orn && orn->aux==theme && (orn->flags&RE_PAINT_CLASSIC_HEADING));
                 assert(num->aux==px/2 && text->aux==px && num->box.y+num->box.h<=text->box.y);
-                assert(orn->box.y>=0 && orn->box.y+orn->box.h<=294 && text->box.y+text->box.h<=294 && after->box.y>=294);
+                const int band=px<=78?294:294+(int)(px-78)/6*22;
+                assert(orn->box.y>=0 && orn->box.y+orn->box.h<=band && num->box.y>=0);
+                assert(text->box.y+text->box.h<=band && after->box.y>=band);
                 if(theme==RE_HEADING_EMBLEM)assert(num->gray==15 && orn->box.w>num->box.w && orn->box.x<num->box.x);
                 if(theme==RE_HEADING_FRAME)assert(orn->box.w==564 && text->box.x==58);
                 if(theme==RE_HEADING_MARK)assert(orn->box.w==8 && text->box.x==44);
                 if(theme==RE_HEADING_PLAIN)assert(orn->box.h==1 && orn->box.y>=text->box.y+text->box.h);
+                // 最大档窄版心必折成两行；保留全部原文，末行不能碰到正文。
+                // Force a two-line title at the largest size. Keep all bytes and clear the body.
+                if(px==108){
+                    g.width=360;
+                    memset(v,0,sizeof(*v));
+                    assert(re_layout_h(d,styles,0,NULL,&g,NULL,page_capture,v)==ESP_OK && v->pages==1);
+                    after=find_cmd(v,RE_PAINT_TEXT_RUN,body,NULL);
+                    assert(after && after->box.y>=band);
+                    unsigned runs=0,bytes=0;
+                    int last=0;
+                    for(unsigned i=0;i<v->used;++i){
+                        const re_paint_cmd_t *cmd=&v->cmd[i];
+                        if(cmd->kind!=RE_PAINT_TEXT_RUN || cmd->node!=name)continue;
+                        assert((cmd->flags&RE_PAINT_CLASSIC_HEADING) && cmd->aux==px && cmd->offset==bytes);
+                        assert(cmd->box.y>=last && cmd->box.x>=0 && cmd->box.x+cmd->box.w<=g.width);
+                        last=cmd->box.y+cmd->box.h;
+                        bytes+=cmd->length;
+                        ++runs;
+                    }
+                    assert(runs==2 && bytes==title_bytes && last<=band);
+                }
             }
             reset(&b);init(&b);
         }

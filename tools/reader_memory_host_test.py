@@ -26,6 +26,7 @@ UNIT = r'''
 #include "ttf_block_cache.h"
 #include "ttf_glyph_cache.h"
 #define TTF_FONT_SLOTS 3
+enum { TTF_PANEL_SLOT=TTF_FONT_SLOTS, TTF_SLOT_COUNT=TTF_FONT_SLOTS+1 };
 #define READER_NATIVE_TEXT_HOST 1
 typedef struct {
  ttf_font_source_t f_source;
@@ -36,7 +37,7 @@ typedef struct {
  ttf_glyph_cache_t f_glyphs;
  bool f_ready,f_data_borrowed;
 } ttf_slot_t;
-static ttf_slot_t s_slots[TTF_FONT_SLOTS];
+static ttf_slot_t s_slots[TTF_SLOT_COUNT];
 static ttf_slot_t s_stashed_slot;
 static bool s_stashed_valid;
 static void *work,*s_catalog,*s_images,*s_next_fb,*s_gray;
@@ -137,6 +138,7 @@ int main(void){
  s_slots[1].f_source=(ttf_font_source_t){.f_mem=borrowed};
  s_slots[1].f_font_data=borrowed;s_slots[1].f_data_borrowed=true;s_slots[1].f_ready=true;
  s_slots[2].f_font_data=own(102);
+ s_slots[TTF_PANEL_SLOT].f_ready=true;s_slots[TTF_PANEL_SLOT].f_font_data=own(99);
  s_stashed_valid=true;s_stashed_slot.f_ready=true;s_stashed_slot.f_font_data=own(106);
  s_slots[0].f_source.f_glyf_ram=own(103);s_slots[0].f_source.f_gvar_ram=own(104);
  s_slots[0].f_file_loca=own(105);s_slots[0].f_gvar_glyph_off=own(108);
@@ -159,9 +161,9 @@ int main(void){
  s_page_images=own(2*sizeof(*s_page_images));s_page_image_count=2;s_page_images[0].gray=own(128);
  s_shelf=own(129);s_guard_cache=own(130);s_editor_cover=own(131);s_covers[0].gray=own(132);s_covers[1].fast_bits=own(133);
  ready=false;unsigned before_queries=queries;reader_memory_snapshot("test");assert(queries==before_queries&&logs==1&&source_snapshots==1&&source_logs==1);ready=true;
- reader_memory_snapshot("test");assert(listed()==live&&captured.font_source==101&&captured.font_tables==628);
+ reader_memory_snapshot("test");assert(listed()==live&&captured.font_source==101&&captured.font_tables==628+99);
  assert(captured.font_blocks==81920+219);
- assert(captured.font_glyphs==2*sizeof(*a)+111&&captured.font_slots==3);
+ assert(captured.font_glyphs==2*sizeof(*a)+111&&captured.font_slots==4);
  assert(captured.layout==116+2*32768+CHAPTER_ARENA+NEXT_CHAPTER_ARENA+VIEW_ARENA);
  assert(captured.prefetch==118&&captured.background==119);
  assert(captured.prefetch_worker==1&&captured.prefetch_stack_free==1234);

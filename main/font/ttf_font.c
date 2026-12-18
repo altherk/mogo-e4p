@@ -216,7 +216,10 @@ static void bbox_cache_reset(ttf_slot_t* s) {
     }
 }
 
-static ttf_slot_t s_slots[TTF_FONT_SLOTS];
+// 阅读控件借用私有流式槽，不挤占书内字体名额；与其他槽共用字形预算。
+// A private stream for reader controls shares the glyph budget without taking an embedded face slot.
+enum { TTF_PANEL_SLOT = TTF_FONT_SLOTS, TTF_SLOT_COUNT = TTF_FONT_SLOTS + 1 };
+static ttf_slot_t s_slots[TTF_SLOT_COUNT];
 static ttf_slot_t* s_cur = &s_slots[TTF_FONT_SLOT_SYSTEM];
 static int s_cur_index = TTF_FONT_SLOT_SYSTEM;
 // 锁屏临时借用系统字体时暂存 0 号阅读槽，避免卸载和重载 5 MiB 表与字形缓存。
@@ -1702,7 +1705,7 @@ static void cache_reset(void) {
 // all. Refilling caches beats a page of illustrations that cannot be decoded.
 static void cache_clear_all(void) {
     int keep = s_cur_index;
-    for (int i = 0; i < TTF_FONT_SLOTS; i++) {
+    for (int i = 0; i < TTF_SLOT_COUNT; i++) {
         if (!s_slots[i].f_ready || i == keep) continue;
         s_cur_index = i;
         s_cur = &s_slots[i];
@@ -2118,7 +2121,7 @@ static bool slot_glyph_has_outline(const ttf_slot_t *slot, int gid) {
 }
 
 bool ttf_font_has_text(const char *text) {
-    const ttf_slot_t* sys = &s_slots[TTF_FONT_SLOT_SYSTEM];
+    const ttf_slot_t* sys = s_cur_index == TTF_PANEL_SLOT ? s_cur : &s_slots[TTF_FONT_SLOT_SYSTEM];
     if (!sys->f_ready || !text) return false;
     while (*text) {
         uint32_t cp = decode_utf8(&text);
@@ -2134,7 +2137,7 @@ bool ttf_font_has_text(const char *text) {
 // current slot alone would miss the embedded ones.
 void ttf_set_weight(int wght) {
     int w = clamp_weight(wght);
-    for (int i = 0; i < TTF_FONT_SLOTS; i++) {
+    for (int i = 0; i < TTF_SLOT_COUNT; i++) {
         s_slots[i].f_weight = w;
     }
     if (s_stashed_valid) {
@@ -2434,7 +2437,7 @@ static void slot_restore(int index) {
 
 void ttf_font_slots_init(void) {
     if (s_slots_ready) return;
-    for (int i = 0; i < TTF_FONT_SLOTS; i++) {
+    for (int i = 0; i < TTF_SLOT_COUNT; i++) {
         slot_init(&s_slots[i]);
     }
     slot_init(&s_stashed_slot);
@@ -2455,7 +2458,7 @@ static int slot_lend(int slot) {
 int ttf_font_select(int slot) {
     ttf_font_slots_init();
     int keep = s_cur_index;
-    if (slot >= 0 && slot < TTF_FONT_SLOTS) {
+    if ((slot >= 0 && slot < TTF_FONT_SLOTS) || (slot == TTF_PANEL_SLOT && s_slots[slot].f_ready)) {
         s_cur_index = slot;
         s_cur = &s_slots[slot];
     }
@@ -2496,12 +2499,20 @@ static void unload_stashed(void) {
     s_cur_index = keep_idx;
 }
 
+void ttf_font_release_panel(void) {
+    if (!s_slots_ready || !s_slots[TTF_PANEL_SLOT].f_ready) return;
+    int keep = slot_lend(TTF_PANEL_SLOT);
+    unload_here();
+    slot_restore(keep == TTF_PANEL_SLOT ? TTF_FONT_SLOT_SYSTEM : keep);
+}
+
 // 对外入口永远拆系统字体：主循环和存储卡页说的都是“把当前字体放掉”，
 // 不能让游标停在内嵌槽上时误伤书籍字体。
 // The public entry always drops the system face: the loop and the card page mean the
 // active face, and must not hit a book face just because the cursor sits there.
 void ttf_font_unload(void) {
     ttf_font_slots_init();
+    ttf_font_release_panel();
     int keep = slot_lend(TTF_FONT_SLOT_SYSTEM);
     unload_here();
     unload_stashed();
@@ -2520,7 +2531,7 @@ size_t ttf_font_cache_clear_all(void) {
     ttf_font_slots_init();
     int keep = s_cur_index;
     size_t freed = 0;
-    for (int i = 0; i < TTF_FONT_SLOTS; i++) {
+    for (int i = 0; i < TTF_SLOT_COUNT; i++) {
         s_cur_index = i;
         s_cur = &s_slots[i];
         freed += s_cur->f_glyphs.bytes;
@@ -2709,6 +2720,7 @@ static esp_err_t open_path_here(const char* path) {
 
 esp_err_t ttf_font_open_builtin(void) {
     ttf_font_slots_init();
+    ttf_font_release_panel();
     int keep = slot_lend(TTF_FONT_SLOT_SYSTEM);
     esp_err_t err = open_builtin_here();
     s_cur_index = keep;
@@ -2718,6 +2730,7 @@ esp_err_t ttf_font_open_builtin(void) {
 
 esp_err_t ttf_font_open(const char* path) {
     ttf_font_slots_init();
+    ttf_font_release_panel();
     int keep = slot_lend(TTF_FONT_SLOT_SYSTEM);
     esp_err_t err = open_path_here(path);
     s_cur_index = keep;
@@ -2727,6 +2740,7 @@ esp_err_t ttf_font_open(const char* path) {
 
 esp_err_t ttf_font_open_stream(const char* path) {
     ttf_font_slots_init();
+    ttf_font_release_panel();
     int keep = slot_lend(TTF_FONT_SLOT_SYSTEM);
     esp_err_t err = open_path_here_opts(path, false, true, true);
     s_cur_index = keep;
@@ -2794,7 +2808,42 @@ bool ttf_font_retry_source(void) {
     return committed;
 }
 
+static bool panel_matches(const char *path) {
+    const ttf_slot_t *panel = &s_slots[TTF_PANEL_SLOT];
+    return panel->f_ready && !panel->f_failed_length && !strcmp(panel->f_path, path);
+}
+
+void ttf_font_prepare_panel(const char *path) {
+    ttf_font_slots_init();
+    if (ttf_font_path_is_builtin(path) || (ttf_font_ready() && !strcmp(ttf_font_path(), path))) {
+        ttf_font_release_panel();
+        return;
+    }
+    if (panel_matches(path)) return;
+    ttf_font_release_panel();
+    // 余量不足就保持原字体；按需流式读轮廓，不映射大表，也不改正文的打开诊断。
+    // Under pressure keep the live face. Stream outlines without mapping large tables or replacing reader diagnostics.
+    if (heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) < TTF_STASH_RESERVE) return;
+    const int keep = slot_lend(TTF_PANEL_SLOT);
+    const ttf_font_open_diag_t diag = s_open_diag;
+    const bool io_error = s_open_io_error;
+    (void)open_path_here_opts(path, false, false, false);
+    s_open_diag = diag;
+    s_open_io_error = io_error;
+    slot_restore(keep);
+}
+
+bool ttf_font_select_panel(const char *path) {
+    ttf_font_select(TTF_FONT_SLOT_SYSTEM);
+    if (ttf_font_path_is_builtin(path)) return false;
+    if (ttf_font_ready() && !strcmp(ttf_font_path(), path)) return true;
+    if (!panel_matches(path)) return false;
+    slot_lend(TTF_PANEL_SLOT);
+    return true;
+}
+
 esp_err_t ttf_font_push_stream(const char* path, bool* stashed) {
+    ttf_font_release_panel();
     if (stashed != NULL) *stashed = false;
     ttf_font_slots_init();
     int keep = slot_lend(TTF_FONT_SLOT_SYSTEM);
@@ -3873,7 +3922,7 @@ static void visit_slot_allocations(const ttf_slot_t *slot,
 
 void ttf_font_visit_allocations(void (*visit)(void *context, const void *allocation), void *context) {
     if (!visit) return;
-    for (unsigned i = 0; i < TTF_FONT_SLOTS; ++i) {
+    for (unsigned i = 0; i < TTF_SLOT_COUNT; ++i) {
         visit_slot_allocations(&s_slots[i], visit, context);
     }
     if (s_stashed_valid) {
@@ -3907,7 +3956,7 @@ static void slot_memory_stats(const ttf_slot_t *slot, reader_memory_stats_t *sta
 void ttf_font_memory_stats(reader_memory_stats_t *stats) {
     stats->font_source = stats->font_tables = stats->font_blocks = stats->font_glyphs = 0;
     stats->font_slots = 0;
-    for (unsigned i = 0; i < TTF_FONT_SLOTS; ++i) {
+    for (unsigned i = 0; i < TTF_SLOT_COUNT; ++i) {
         slot_memory_stats(&s_slots[i], stats);
     }
     if (s_stashed_valid) {

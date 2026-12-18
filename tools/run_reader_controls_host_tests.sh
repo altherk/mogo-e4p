@@ -16,7 +16,6 @@ python3 tools/reader_chapter_scrubber_host_test.py
 python3 tools/reader_touch_lock_host_test.py
 python3 tools/reading_settings_host_test.py
 python3 tools/reader_chrome_host_test.py
-python3 tools/reader_layout_controls_host_test.py
 python3 tools/reader_body_paint_host_test.py
 python3 tools/reader_shake_host_test.py
 python3 tools/reader_auto_turn_host_test.py

@@ -143,8 +143,8 @@
  * Status, header and footer visibility remain independent, without a full-screen mode. Per user
  * revision, the footer progress switch controls only the current style: the 6px bar at the top of
  * a visible footer or the 3px bottom line when hidden. Turning it off reclaims that strip.
- * 正文与可见栏位、屏幕边缘或细线预留带保留 9px 基础间距，用户边距另加。
- * Keep a 9px base gap from visible bars, the screen edge, or the bottom progress strip, plus user margins.
+ * 用户修订：为扩大正文区域，取消可见页眉下的基础留白，书签无处落笔时借用页眉右侧空位；无页眉时上方及所有底部仍留 9px，用户边距另加。
+ * User revision: remove the gap below a visible header to expand the body. Use the header’s right edge for bookmarks when both gutters are too small. Keep 9px above without a header and below in all cases, plus user margins.
  * 翻页收起工具栏与滑块，不改变显隐；重排以已选目标页的文字位置为锚，不跳过未读文字。
  * Turns dismiss tools/sliders without changing visibility; reflow anchors the selected destination so unread text is not skipped.
  * 用户修订：字重用横向减/加胶囊，每次微调1/16像素覆盖率；保持字形比例/字宽，不加载额外整份字库。
@@ -196,6 +196,8 @@
  * 用户修订：快刷仅常驻黑白缩略图；灰阶解码缓冲转好即释放，灰阶模式按需重建，收藏白边单独记录。
  * User revision: fast mode retains only packed monochrome thumbnails, frees gray decoding buffers immediately after conversion, rebuilds gray on demand, and stores favorite-edge contrast separately.
  * User revision: fast covers retain a light white lift with slightly denser blacks per the latest request and cache at most nine 1-bit thumbnails in PSRAM (about 40 KiB); unchanged progress no longer discards covers. Cache artwork only, draw favorites and UI text live, and release on book opening or media loss.
+ * 用户 2026-12-18 修订：阅读工具和设置文案用选定的系统字体，解决内建字库缺字；只在面板期间借用流式字库，不替换正文、章名和字重示例字体。
+ * User revision 2026-12-18: reader controls borrow the selected system face to cover missing UI glyphs. Keep body, chapter and weight samples on the reader face.
  * 用户最新修订：阅读书名与章节标题复用当前阅读字体，以原32/48px直接光栅化；首页另用其活动系统字体，不同时加载两份字库。
  * Latest user revision: book/chapter titles reuse the current reader face at the original 32/48px; Home uses its active system face, never retaining both fonts.
  * 用户2026-11-23修订：题头下拉切换真实目录，旧逻辑分类仅经预览确认后迁移；各类别/布局记住页码，普通浏览主体不变，多选单独留出筛选与操作带。
@@ -213,16 +215,20 @@
  * 用户修订：工具栏展开时点按正文只收起工具栏，不再顺带翻页；滑动、按键与电源键仍翻页。
  * User revision: a body tap with the tools bar open only dismisses it; swipes, keys and the power key still turn pages.
  * 用户 2026-10-31 修订：页眉页脚各分左中右三槽，内容在阅读设置内自选；默认页眉变为
- * 书名/时间/电量图标，页脚保持章节名/空/页码·进度。页眉合成文本指纹随翻页对比，
+ * 书名/时间/电量图标，页脚保持章节名/空/页码·进度。页眉合成文本和栏内书签指纹随翻页对比，
  * 内容变化才推顶部差分带，静置仍不单刷。
  * User revision of 2026-10-31: each bar splits into left/center/right slots picked in the reading
  * sheet; the default header becomes title/clock/battery icon while the footer keeps
- * chapter/blank/page·progress. The composed header fingerprint is compared per turn and the top
+ * chapter/blank/page·progress. The header fingerprint (including any bookmark in the header) is compared per turn and the top
  * diff band only presents when it changed; idle stays silent.
  * 用户 2026-11-02 修订：页眉页脚高度独立调节，默认几何不变；正文、信息栏绘制与刷新边界同步重排；隐藏栏不预留高度。
  * User revision 2026-11-02: independent bar heights retain default geometry; body, chrome and refresh bounds reflow together, reserving no height for hidden bars.
+ * 用户 2026-12-18 修订：为正文腾出空间，下限降至页眉 40、页脚 41 px。紧凑页脚缩小进度条与文字间距并借用部分底部留白，局刷覆盖整行；旧档不变。
+ * User revision 2026-12-18: lower minima to 40/41 px for more body space. Compact footers narrow the progress-to-text gap and refresh into the bottom inset; existing levels are unchanged.
  * 用户 2026-11-14 修订：页眉页脚独立显示/隐藏，隐藏整栏后回收正文空间并保持阅读位置；显隐与高度同行，设置主面板一屏显示。
  * User revision 2026-11-14: independently hide each bar and reclaim its body space around the reading anchor; inline visibility and height controls keep the settings on one sheet.
+ * 用户 2026-12-18 修订：原十行列表过密，改为全屏点选预览；六格与内容选项同屏，点选即存，返回直接回到页面组。
+ * User revision 2026-12-18: replace ten crowded rows with a full-screen preview, inline choices and immediate saves; Back returns to Page.
  * 用户 2026-11-07 修订：栏内进度条从12px减为6px；进度条开关默认开启。实屏反馈后改为隐藏时回收进度带并按当前文字位置重排，保留页脚文字位置和用户边距。
  * User revision 2026-11-07: halve the in-footer bar to 6px and default the progress switch to on. After screen feedback, hiding reclaims the progress band and reflows around the current text position, preserving footer text placement and user margins.
  * 用户 2026-10-21 修订：工具栏开关恢复为带内 GL16 差分；此前改 GC16 只因实心进度条擦除后留轮廓，
@@ -406,7 +412,6 @@ typedef enum {
     READER_PANEL_KEY_SETTINGS,
     READER_PANEL_KEY_PICKER,
     READER_PANEL_CHROME_SETTINGS,
-    READER_PANEL_CHROME_PICKER,
     READER_PANEL_TITLE_STYLE,
     READER_PANEL_NOTE,
     READER_PANEL_MORE,
@@ -565,8 +570,8 @@ static int s_shelf_key_pressed,s_shelf_key_delta;
 static int64_t s_shelf_key_until;
 static int64_t s_reader_clock_minute = -1;
 static int s_reader_power = -1;
-// 已推屏页眉的合成文本指纹；内容不变时不随翻页重复推顶部带。
-// Fingerprint of the presented header's composed texts; unchanged content never re-presents the top band on turns.
+// 已推屏页眉内容的指纹；内容不变时不随翻页重复推顶部带。
+// Fingerprint of the presented header content; unchanged content never re-presents the top band on turns.
 static uint32_t s_reader_chrome_fp;
 static bool s_reader_chrome_fp_valid;
 static char s_message[128], s_storage[128];
@@ -682,8 +687,7 @@ static unsigned s_shelf_author_rows; // 仅本次同步推屏借用行号。/ Ro
 static int64_t s_shelf_author_retry_ms;
 static bool s_cover_batch_present_pending;
 static bool s_shelf_page_pending;
-// 页眉页脚设置面板状态：选中槽位、列表滚动与保存错误提示。
-// Chrome settings panel state: the picked slot, list scroll and the save-error notice.
+// 正文与预览使用同一份信息栏几何。/ Body layout and the preview share the same chrome geometry.
 static reader_style_chrome_geometry_t s_reader_chrome = {
     .heights = {APP_READER_HEADER_HEIGHT_DEFAULT, APP_READER_FOOTER_HEIGHT_DEFAULT},
     .visible = {true, true}, .progress = true,
@@ -842,9 +846,8 @@ static EpdRect reader_tools_area(void) {
 static EpdRect body_rect_for_tracking(int tracking_index) {
     (void)tracking_index;
     const EpdRect area = reader_area();
-    const int gap = 9;
-    const int top = area.y + gap;
-    const int bottom = area.y + area.height - gap;
+    const int top = area.y + (s_chrome_visible[0] ? 0 : 9);
+    const int bottom = area.y + area.height - 9;
     // 四向留白是屏幕边距，横排竖排同一套：左右缩栏宽，上下缩页高。
     // 不吸附整字格，完整行把余量摊到字间。
     // The four insets are screen-side margins shared by both writing modes: left/right narrow the
@@ -880,10 +883,12 @@ static EpdRect progress_rect(void) {
         const int height = s_reader_progress_bar ? READER_EDGE_PROGRESS_SPACE : 0;
         return (EpdRect){36, READER_HEIGHT - height, READER_WIDTH - 72, height};
     }
-    // 固定底边与左右边距，增高时向正文方向扩展；进度条和文字随上沿移动。
-    // Keep the bottom and side insets fixed; growth expands toward the body, moving the bar and text with its top.
+    // 紧凑档每缩短 8 px，进度条与文字间距收紧 3 px，另 5 px 从底部留白借给绘制和局刷；正文按完整 8 px 回收。
+    // Per compact step, close the gap by 3 px and extend paint/refresh 5 px into the bottom inset. The body gains all 8 px.
     const int height = reader_footer_height();
-    return (EpdRect){36, READER_BAR_TOP + UI_BAR_H - height, READER_WIDTH - 72, height};
+    const int steps = (APP_READER_FOOTER_HEIGHT_DEFAULT - s_chrome_height[1]) / APP_READER_CHROME_HEIGHT_STEP;
+    const int extra = steps > 0 ? steps * 5 : 0;
+    return (EpdRect){36, READER_BAR_TOP + UI_BAR_H - height, READER_WIDTH - 72, height + extra};
 }
 static book_shelf_layout_t shelf_layout(void) {
     const uint8_t style = app_settings_shelf_style();
@@ -2666,7 +2671,11 @@ static void draw_indent_adjustments(uint8_t *fb) {
     reader_typography_indent_nudge_paint(fb,value,preview?s_indent_hold.control:-1);
 }
 static app_redraw_t reader_indent_feedback(app_ctx_t *ctx) {
-    ui_text_set_system_scale(true);draw_indent_adjustments(ctx->fb);ui_text_set_system_scale(false);
+    lock_draw();
+    const app_panel_font_t saved_font = app_font_begin_reader_panel();
+    draw_indent_adjustments(ctx->fb);
+    app_font_end_reader_panel(saved_font);
+    unlock_draw();
     EpdRect first=indent_adjust_rect(0),last=indent_adjust_rect(2);
     s_area=(EpdRect){first.x,first.y,last.x+last.width-first.x,first.height};s_mode=MODE_DU;s_indent_feedback_pending=true;
     return APP_REDRAW_AREA;
@@ -2766,17 +2775,14 @@ static void draw_key_picker(uint8_t *fb) {
     reader_controls_key_sheet_paint(fb,true);
 }
 
-/* ---- 页眉页脚设置面板 / Header & footer chrome panels ---- */
+/* ---- 页眉页脚设置面板 / Header and footer editor ---- */
+static void reader_chrome_data(reader_chrome_data_t *data);
 static void draw_chrome_settings(uint8_t *fb) {
-    draw_sheet(fb,CHROME_SETTINGS_TOP,"页眉页脚");
-    draw_sheet_back(fb,CHROME_SETTINGS_TOP);
-    reader_style_chrome_paint(fb,false,&s_reader_chrome);
-}
-
-static void draw_chrome_picker(uint8_t *fb) {
-    draw_sheet(fb,270,reader_style_chrome_picker_title());
-    draw_sheet_back(fb,270);
-    reader_style_chrome_paint(fb,true,&s_reader_chrome);
+    reader_chrome_data_t data;
+    reader_chrome_data(&data);
+    ui_clear_page(fb);
+    draw_sheet_back(fb,0);
+    reader_style_chrome_paint(fb,&s_reader_chrome,&data);
 }
 
 /* ---- 标题样式选择面板 / Heading style picker ---- */
@@ -2800,7 +2806,9 @@ static void draw_title_style_picker(uint8_t *fb) {
 static const reader_font_picker_text_t k_font_picker_text = {copy_text, fit_fixed_text};
 
 static void prepare_font_picker_previews(void) {
+    const app_panel_font_t saved_font = app_font_begin_reader_panel();
     reader_font_picker_prepare(&k_font_picker_text);
+    app_font_end_reader_panel(saved_font);
 }
 
 static void draw_font_picker(uint8_t *fb) {
@@ -3038,7 +3046,7 @@ static void draw_reader_toolbar(uint8_t *fb) {
 
 static void draw_reader_panel(uint8_t* fb) {
     if (s_reader_panel==READER_PANEL_NONE) return;
-    ui_text_set_system_scale(true);
+    const app_panel_font_t saved_font = app_font_begin_reader_panel();
     if (s_reader_panel == READER_PANEL_TOOLS) {
         draw_reader_toolbar(fb);
     } else if (s_reader_panel == READER_PANEL_MORE) draw_reader_more(fb);
@@ -3048,14 +3056,7 @@ static void draw_reader_panel(uint8_t* fb) {
     else if (s_reader_panel == READER_PANEL_RULE_SETTINGS) draw_rule_settings(fb);
     else if (s_reader_panel == READER_PANEL_FONT_PICKER) draw_font_picker(fb);
     else if (s_reader_panel == READER_PANEL_STATS) draw_reader_stats(fb);
-    else if (s_reader_panel == READER_PANEL_TYPOGRAPHY_PRESETS) {
-        // 排版样式借用系统字体绘制，避免内置字库缺字/缺轮廓；离开后零重载还原阅读字体。
-        // Borrow the system face for typography presets, then restore reader face without reload.
-        app_lock_font_t saved_font;
-        app_font_begin_lock(&saved_font);
-        draw_reader_presets_sheet(fb);
-        app_font_end_lock(&saved_font);
-    }
+    else if (s_reader_panel == READER_PANEL_TYPOGRAPHY_PRESETS) draw_reader_presets_sheet(fb);
     else if (s_reader_panel == READER_PANEL_STATS_RECENT) draw_reader_stats_recent(fb);
     else if (s_reader_panel == READER_PANEL_REFRESH_SETTINGS) draw_reading_settings(fb);
     else if (s_reader_panel == READER_PANEL_BOOK_DISPLAY) draw_book_display(fb);
@@ -3065,11 +3066,10 @@ static void draw_reader_panel(uint8_t* fb) {
     else if (s_reader_panel == READER_PANEL_KEY_SETTINGS) draw_key_settings(fb);
     else if (s_reader_panel == READER_PANEL_KEY_PICKER) draw_key_picker(fb);
     else if (s_reader_panel == READER_PANEL_CHROME_SETTINGS) draw_chrome_settings(fb);
-    else if (s_reader_panel == READER_PANEL_CHROME_PICKER) draw_chrome_picker(fb);
     else if (s_reader_panel == READER_PANEL_TITLE_STYLE) draw_title_style_picker(fb);
     else if (s_reader_panel == READER_PANEL_NOTE) draw_note_sheet(fb);
     else if (s_reader_panel == READER_PANEL_BACKGROUND) draw_reader_background_sheet(fb);
-    ui_text_set_system_scale(false);
+    app_font_end_reader_panel(saved_font);
 }
 
 /* ---- 绘制与预渲染 / Drawing and preparation ---- */
@@ -3101,21 +3101,25 @@ static void reader_chrome_data(reader_chrome_data_t *data) {
         .date = s_reader_chrome_date,
     };
 }
-// 翻页时对比页眉合成文本，决定顶部差分带是否随本帧推屏。
-// Composed header texts decide on each turn whether the top diff band joins this frame.
+// 仅借用页眉右侧空位的书签参与顶部局刷，正文边距内的书签仍随正文刷新。
+// Only a bookmark in the header needs a top-band refresh. Gutter bookmarks refresh with the body.
+static bool reader_header_marked(void) {
+    return s_chrome_visible[0] && reader_view_bookmark_in_header(body_rect(), reader_area().y, READER_WIDTH) &&
+           bookmark_is_current();
+}
 static uint32_t reader_chrome_fingerprint(void) {
     if (!s_chrome_visible[0]) return 0;
     reader_chrome_data_t data;
     reader_chrome_data(&data);
-    return reader_chrome_header_fingerprint(&data);
+    const uint32_t fp = reader_chrome_header_fingerprint(&data);
+    return reader_header_marked() ? ~fp : fp;
 }
 
 static void draw_reader_header(uint8_t *fb) {
     if (!s_chrome_visible[0]) return;
     reader_chrome_data_t data;
     reader_chrome_data(&data);
-    reader_view_header(fb,&data,READER_WIDTH,s_chrome_height[0],app_settings_reader_statusbar(),
-                       reader_background_path()[0]!=0);
+    reader_view_header(fb,&data,s_chrome_height[0],app_settings_reader_statusbar());
 }
 static void draw_reader_frame(uint8_t *fb,size_t page,const uint8_t *prepared) {
     const EpdRect area=reader_area();
@@ -3127,7 +3131,7 @@ static void draw_reader_frame(uint8_t *fb,size_t page,const uint8_t *prepared) {
         .statusbar=app_settings_reader_statusbar(),.marked=bookmark_page_marked(page),
         .progress_bar=s_reader_progress_bar,.progress=s_reader_progress_bar?percent(page):0,
         .header=s_chrome_visible[0]?&chrome:NULL,.footer=s_chrome_visible[1]?&chrome:NULL,
-        .header_height=s_chrome_height[0],.header_background=reader_background_path()[0]!=0,
+        .header_height=s_chrome_height[0],
         .current_page=s_reader_session.position.page,.leading_top=area.y+s_margin[MARGIN_TOP],
         .art_hidden=reader_images_hidden(),.art_background=app_settings_book_background_path()[0]!=0,
         .highlights=reader_annotations_view(),
@@ -3409,7 +3413,11 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
         return;
     }
     if (s_view == READING && s_text) {
-        draw_reader_frame(fb,s_reader_session.position.page,NULL);
+        // 全屏编辑不重画被遮住的正文；有提示时仍走原合成顺序。
+        // Skip the covered body in the full-screen editor; keep regular compositing for notices.
+        if (s_reader_panel==READER_PANEL_CHROME_SETTINGS && !s_reader_notice[0] && !s_landscape_notice_open)
+            draw_reader_panel(fb);
+        else draw_reader_frame(fb,s_reader_session.position.page,NULL);
         unlock_draw();
         return;
     }
@@ -3548,6 +3556,7 @@ static void reader_status_paint(uint8_t *fb) {
     ui_fill_rect_fast(area,UI_GRAY_WHITE,fb);
     if (app_settings_reader_statusbar()) ui_nav_status(fb);
     draw_reader_header(fb);
+    if (reader_header_marked()) reader_view_bookmark(fb, body_rect(), area.height, READER_WIDTH);
 #if MOGO_READER_NIGHT_27
     if (reader_night_active()) reader_night_invert(fb, area);
     else
@@ -3638,11 +3647,12 @@ static bool reader_font_picker_present(app_ctx_t *ctx, app_redraw_t redraw) {
         s_reader_panel != READER_PANEL_FONT_PICKER || ctx->request_app) return false;
     // 翻页只准备当前页预览并局部刷新底部字体面板，避免重绘整页正文。
     // Page flips prepare only the visible page's previews and refresh only the bottom sheet without repainting the book body.
-    prepare_font_picker_previews();
     lock_draw();
-    ui_text_set_system_scale(true);
+    app_font_prepare_reader_panel();
+    prepare_font_picker_previews();
+    const app_panel_font_t saved_font = app_font_begin_reader_panel();
     draw_font_picker(ctx->fb);
-    ui_text_set_system_scale(false);
+    app_font_end_reader_panel(saved_font);
     unlock_draw();
     const int top = reader_font_picker_top();
     const EpdRect area = {0, top, UI_LOCK_WIDTH, UI_LOCK_HEIGHT - top};
@@ -3663,12 +3673,10 @@ static bool reader_presets_present(app_ctx_t *ctx, app_redraw_t redraw) {
     // 弹层切换、保存与删除只重绘并局刷底部预设抽屉，不重绘整页正文。
     // Modal toggles, saves and deletes repaint and locally refresh only the bottom presets sheet.
     lock_draw();
-    app_lock_font_t saved_font;
-    app_font_begin_lock(&saved_font);
-    ui_text_set_system_scale(true);
+    app_font_prepare_reader_panel();
+    const app_panel_font_t saved_font = app_font_begin_reader_panel();
     draw_reader_presets_sheet(ctx->fb);
-    ui_text_set_system_scale(false);
-    app_font_end_lock(&saved_font);
+    app_font_end_reader_panel(saved_font);
     unlock_draw();
     const EpdRect area = {0, UI_READER_PRESETS_SHEET_TOP, UI_LOCK_WIDTH,
                           UI_LOCK_HEIGHT - UI_READER_PRESETS_SHEET_TOP};
@@ -3756,10 +3764,18 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
         gather_cover_entry(ctx);
     }
     if (ctx->request_app) return true;
+    const bool any_notice = s_reader_notice[0] != 0 || s_landscape_notice_open;
     if (s_view == READING && s_text) {
         (void)ui_reader_background_prepare(reader_background_path());
         prepare_inline_image();
-        if (s_reader_panel == READER_PANEL_FONT_PICKER) prepare_font_picker_previews();
+        const bool panel_text = s_reader_panel != READER_PANEL_NONE || any_notice;
+        if (panel_text || s_presented_panel != READER_PANEL_NONE || s_reader_notice_presented) {
+            lock_draw();
+            if (panel_text) app_font_prepare_reader_panel();
+            else app_font_release_reader_panel();
+            if (s_reader_panel == READER_PANEL_FONT_PICKER) prepare_font_picker_previews();
+            unlock_draw();
+        }
     }
     int64_t start = esp_timer_get_time();
     const int64_t frame_minute=ui_nav_clock_minute();
@@ -3774,7 +3790,6 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     enum EpdDrawError err;
     bool image_gray_refresh = s_reader_image_refresh_pending && s_view == READING &&
         s_reader_panel == READER_PANEL_NONE && !s_toolbar && !s_clear_confirm;
-    const bool any_notice = s_reader_notice[0] != 0 || s_landscape_notice_open;
     // 每张图至少占正文带 15%，单页最多六张；仅保存上次成功出图的坐标，不借用位图或预绘资源。
     // Each large image occupies at least 15% of the band. Keep up to six rectangles per page, never bitmap borrows.
     enum { ART_LIMIT = DISPLAY_ART_REGIONS_PER_PAGE };
@@ -6620,10 +6635,10 @@ static app_redraw_t reader_slider_feedback(app_ctx_t *ctx, int slider, bool prev
             notice.y < area.y + area.height && area.y < notice.y + notice.height) return APP_REDRAW_NONE;
     }
     lock_draw();
-    ui_text_set_system_scale(true);
+    const app_panel_font_t saved_font = app_font_begin_reader_panel();
     ui_fill_rect_fast(area, UI_GRAY_WHITE, ctx->fb);
     draw_reader_slider(ctx->fb, slider, preview);
-    ui_text_set_system_scale(false);
+    app_font_end_reader_panel(saved_font);
     unlock_draw();
     s_area = area;
     s_reader_slider_feedback_pending = true;
@@ -6696,9 +6711,9 @@ static app_redraw_t reader_chapter_scrubber_feedback(app_ctx_t *ctx, bool settle
     if (!ctx || !ctx->fb || s_view != READING || s_reader_panel != READER_PANEL_TOOLS || !s_chapter_scrubber_open)
         return APP_REDRAW_NONE;
     lock_draw();
-    ui_text_set_system_scale(true);
+    const app_panel_font_t saved_font = app_font_begin_reader_panel();
     draw_reader_chapter_scrubber(ctx->fb);
-    ui_text_set_system_scale(false);
+    app_font_end_reader_panel(saved_font);
     unlock_draw();
     s_area = reader_chapter_scrubber_refresh_rect();
     s_mode = settle ? MODE_GL16 : MODE_DU;
@@ -7259,18 +7274,14 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         invalidate_prep();
         return APP_REDRAW_PAGE;
     }
-    if (s_reader_panel == READER_PANEL_CHROME_SETTINGS || s_reader_panel == READER_PANEL_CHROME_PICKER) {
-        bool picker = s_reader_panel == READER_PANEL_CHROME_PICKER;
-        int top = picker ? 270 : CHROME_SETTINGS_TOP;
-        if (y < top) s_reader_panel = READER_PANEL_NONE;
-        else if (ui_rect_hit(reader_sheet_back_rect(top), x, y))
-            s_reader_panel = picker ? READER_PANEL_CHROME_SETTINGS : READER_PANEL_REFRESH_SETTINGS;
-        else {
+    if (s_reader_panel == READER_PANEL_CHROME_SETTINGS) {
+        if (ui_rect_hit(reader_sheet_back_rect(0),x,y)) {
+            s_reader_panel=READER_PANEL_REFRESH_SETTINGS;
+        } else {
             reader_controls_chrome_action_t intent;
-            switch (reader_style_chrome_tap(picker,x,y,&s_reader_chrome,&intent)) {
-            case READER_STYLE_PICK: s_reader_panel=READER_PANEL_CHROME_PICKER; break;
-            case READER_STYLE_SAVED: s_reader_panel=READER_PANEL_CHROME_SETTINGS; break;
+            switch (reader_style_chrome_tap(x,y,&s_reader_chrome,&intent)) {
             case READER_STYLE_TRIAL: return apply_reader_chrome(&intent);
+            case READER_STYLE_SAVED: break;
             case READER_STYLE_REDRAW: return APP_REDRAW_PAGE;
             case READER_STYLE_MISS: return APP_REDRAW_NONE;
             }
@@ -9019,32 +9030,14 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
             ev->type == UI_GESTURE_SWIPE_D)
             return title_style_scroll_gesture(ctx, ev);
     }
-    if (s_view == READING && s_reader_panel == READER_PANEL_KEY_SETTINGS) {
-        // 单屏不滚动，滑动不能打开动作选择器。/ Fixed sheet: swipes must not open a picker.
+    if (s_view == READING && (s_reader_panel == READER_PANEL_KEY_SETTINGS ||
+                              s_reader_panel == READER_PANEL_CHROME_SETTINGS)) {
+        // 单屏不滚动，滑动不能触发选项。/ Swipes must not activate options on fixed sheets.
         if (ev->type != UI_GESTURE_TAP) { s_pressed_control = -1; return APP_REDRAW_NONE; }
     }
     if (s_view == READING && s_reader_panel == READER_PANEL_TYPOGRAPHY_PRESETS) {
         if (ev->type != UI_GESTURE_LONG_PRESS && ev->type != UI_GESTURE_TAP) s_pressed_control = -1;
         return reader_presets_dispatch(ctx, reader_presets_gesture(ev));
-    }
-    if (s_view == READING && (s_reader_panel == READER_PANEL_CHROME_SETTINGS ||
-                              s_reader_panel == READER_PANEL_CHROME_PICKER)) {
-        // TAP 留给命中测试，这里只处理列表滚动。/ Keep taps for hit testing; handle list scrolling here.
-        if (ev->type == UI_GESTURE_PRESS) {
-            s_pressed_control = -1;
-            reader_style_chrome_release();
-            return APP_REDRAW_NONE;
-        }
-        if (ev->type == UI_GESTURE_CANCEL) {
-            reader_style_chrome_release();
-            return APP_REDRAW_NONE;
-        }
-        if (ev->type == UI_GESTURE_MOVE || ev->type == UI_GESTURE_SWIPE_U ||
-            ev->type == UI_GESTURE_SWIPE_D) {
-            EpdRect dirty;
-            const bool picker=s_reader_panel==READER_PANEL_CHROME_PICKER;
-            return reader_style_chrome_scroll(picker,ev,&dirty)?reader_style_scroll_present(ctx,dirty):APP_REDRAW_NONE;
-        }
     }
     if (reader_tools_swipe(ctx, ev)) return APP_REDRAW_PAGE;
     bool input_feedback = false;
@@ -9941,7 +9934,6 @@ static app_back_result_t book_edge_back(app_ctx_t *ctx) {
 #endif
             s_reader_panel = READER_PANEL_NONE; break;
         case READER_PANEL_KEY_PICKER: s_reader_panel = READER_PANEL_KEY_SETTINGS; break;
-        case READER_PANEL_CHROME_PICKER: s_reader_panel = READER_PANEL_CHROME_SETTINGS; break;
         case READER_PANEL_KEY_SETTINGS: case READER_PANEL_CHROME_SETTINGS:
         case READER_PANEL_TURN_SETTINGS: case READER_PANEL_AUTO_TURN_SETTINGS:
             s_reader_panel = READER_PANEL_REFRESH_SETTINGS; break;

@@ -32,6 +32,16 @@
 
 static bool s_system_text_scale = true;
 static bool s_system_ttf;
+static bool s_reader_panel_ttf;
+
+void ui_text_set_reader_panel_font(bool enabled) { s_reader_panel_ttf = enabled; }
+
+// 面板先检查选定系统字库的映射和轮廓；缺字时才用能覆盖整段的内建字库。测量和绘制共用。
+// Measure and paint with the user's panel face first. Only fall back when the built-in covers the entire missing run.
+static bool ui_text_use_builtin(const char *text) {
+    if (s_reader_panel_ttf) return !ttf_font_has_text(text) && ui_font_has_text(text);
+    return (!s_system_ttf || ttf_font_is_builtin()) && ui_font_has_text(text);
+}
 
 void ui_text_set_system_scale(bool enabled) { s_system_text_scale = enabled; }
 void ui_text_set_system_font(bool enabled) { s_system_ttf = enabled; }
@@ -313,7 +323,7 @@ void ui_text(
     px = ui_text_effective_px(px);
     uint8_t fg = inverted ? UI_INK_WHITE : UI_INK_BLACK;
     uint8_t bg = inverted ? UI_INK_BLACK : UI_INK_WHITE;
-    if ((!s_system_ttf || ttf_font_is_builtin()) && ui_font_has_text(text))
+    if (ui_text_use_builtin(text))
         ui_font_draw_text_px(framebuffer, x, y_top + ui_font_ascender_px(px), px, text, align, fg, bg, false);
     else ttf_draw_text_px(framebuffer, x, y_top + ttf_ascender_px(px), px, text, align, fg, bg);
 }
@@ -324,7 +334,7 @@ void ui_text_ink_y_px(int px, const char *text, bool centered, int *top, int *en
     if (text && *text && px > 0) {
         // 与 ui_text / ui_text_fixed_vc 使用同一字库和基线公式，不假定自定义字体的标称高度就是墨迹高度。
         // Match ui_text / ui_text_fixed_vc face and baseline; nominal size does not bound a custom face's ink.
-        const bool builtin = (!s_system_ttf || ttf_font_is_builtin()) && ui_font_has_text(text);
+        const bool builtin = ui_text_use_builtin(text);
         if (builtin) ui_font_measure_line_px(px, text, &above, &below);
         else ttf_measure_line_px(px, text, &above, &below);
         if (above || below)
@@ -342,7 +352,7 @@ int ui_text_fixed_width_px(int px, const char* text) {
 int ui_text_fixed_context_width_px(int px, const char* text, const char* font_sample) {
     text = ui_tr(text); font_sample = ui_tr(font_sample);
     if (!text || px <= 0) return 0;
-    return (!s_system_ttf || ttf_font_is_builtin()) && ui_font_has_text(font_sample ? font_sample : text)
+    return ui_text_use_builtin(font_sample ? font_sample : text)
         ? ui_font_text_width_px(px, text)
         : ttf_text_width_px(px, text);
 }
@@ -354,7 +364,7 @@ void ui_text_fixed(
     text = ui_tr(text);
     uint8_t fg = inverted ? UI_INK_WHITE : UI_INK_BLACK;
     uint8_t bg = inverted ? UI_INK_BLACK : UI_INK_WHITE;
-    if ((!s_system_ttf || ttf_font_is_builtin()) && ui_font_has_text(text))
+    if (ui_text_use_builtin(text))
         ui_font_draw_text_px(framebuffer, x, y_top + ui_font_ascender_px(px), px, text, align, fg, bg, false);
     else
         ttf_draw_text_px(framebuffer, x, y_top + ttf_ascender_px(px), px, text, align, fg, bg);
@@ -377,7 +387,7 @@ void ui_text_fixed_context_vc(
     int above = 0, below = 0;
     uint8_t fg = inverted ? UI_INK_WHITE : UI_INK_BLACK;
     uint8_t bg = inverted ? UI_INK_BLACK : UI_INK_WHITE;
-    if ((!s_system_ttf || ttf_font_is_builtin()) && ui_font_has_text(font_sample ? font_sample : text)) {
+    if (ui_text_use_builtin(font_sample ? font_sample : text)) {
         ui_font_measure_line_px(px, text, &above, &below);
         ui_font_draw_text_px(framebuffer, x, center_y + (above - below) / 2, px, text, align, fg, bg, false);
     } else {
@@ -390,7 +400,7 @@ int ui_text_fit_px(int px, int width_limit, int height_limit, const char *text) 
     text = ui_tr(text);
     if (px <= 0 || width_limit <= 0 || height_limit <= 0) return 0;
     if (!text || !*text) return px;
-    const bool builtin = (!s_system_ttf || ttf_font_is_builtin()) && ui_font_has_text(text);
+    const bool builtin = ui_text_use_builtin(text);
     int lo = 1, hi = px, best = 0;
     while (lo <= hi) {
         // 先按常驻字宽表判宽，超限时直接跳过耗时的字形测高。
@@ -435,7 +445,7 @@ void ui_text_box_bw(uint8_t *fb, EpdRect box, int px, const char *text,
     const uint8_t fg = inverted ? UI_INK_WHITE : UI_INK_BLACK;
     const uint8_t bg = inverted ? UI_INK_BLACK : UI_INK_WHITE;
     int above = 0, below = 0;
-    if ((!s_system_ttf || ttf_font_is_builtin()) && ui_font_has_text(text)) {
+    if (ui_text_use_builtin(text)) {
         ui_font_measure_line_px(px, text, &above, &below);
         ui_font_draw_text_px(fb, x, cy + (above - below) / 2, px, text, align, fg, bg, true);
     } else {
@@ -482,7 +492,7 @@ void ui_text_fixed_ink_vc(uint8_t *fb, int x, int center_y, int px, const char *
     if (!fb || !text || !*text || px <= 0) return;
     int above = 0, below = 0;
     uint8_t ink = gray >= 0xF0 ? UI_INK_WHITE : UI_INK_BLACK;
-    if ((!s_system_ttf || ttf_font_is_builtin()) && ui_font_has_text(text)) {
+    if (ui_text_use_builtin(text)) {
         ui_font_measure_line_px(px, text, &above, &below);
         ui_font_draw_text_px(fb, x, center_y + (above-below)/2, px, text, align, ink, UI_INK_WHITE, false);
     } else {
@@ -503,7 +513,7 @@ void ui_text_fixed_context_aa_vc(uint8_t *fb,int x,int center_y,int px,const cha
     if(!fb||!text||!*text||px<=0)return;
     int above=0,below=0;
     uint8_t ink=gray>=0xF0?UI_INK_WHITE:UI_INK_BLACK,back=ui_control_gray(background)>>4;
-    if((!s_system_ttf||ttf_font_is_builtin())&&ui_font_has_text(font_sample?font_sample:text)) {
+    if(ui_text_use_builtin(font_sample ? font_sample : text)) {
         ui_font_measure_line_px(px,text,&above,&below);
         ui_font_draw_text_px(fb,x,center_y+(above-below)/2,px,text,align,ink,back,false);
     } else {
@@ -672,7 +682,7 @@ void ui_text_bw(
     px = ui_text_effective_px(px);
     uint8_t fg = inverted ? UI_INK_WHITE : UI_INK_BLACK;
     uint8_t bg = inverted ? UI_INK_BLACK : UI_INK_WHITE;
-    if ((!s_system_ttf || ttf_font_is_builtin()) && ui_font_has_text(text))
+    if (ui_text_use_builtin(text))
         ui_font_draw_text_px(framebuffer, x, y_top + ui_font_ascender_px(px), px, text, align, fg, bg, true);
     else ttf_draw_text_px_bw(framebuffer, x, y_top + ttf_ascender_px(px), px, text, align, fg, bg);
 }
@@ -687,7 +697,7 @@ void ui_text_vc(
     int below = 0;
     uint8_t fg = inverted ? UI_INK_WHITE : UI_INK_BLACK;
     uint8_t bg = inverted ? UI_INK_BLACK : UI_INK_WHITE;
-    if ((!s_system_ttf || ttf_font_is_builtin()) && ui_font_has_text(text)) {
+    if (ui_text_use_builtin(text)) {
         ui_font_measure_line_px(px, text, &above, &below);
         ui_font_draw_text_px(framebuffer, x, center_y + (above - below) / 2, px, text, align, fg, bg, false);
     } else {

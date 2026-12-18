@@ -1,5 +1,5 @@
-"""中文：执行真实槽位排布和列表点击分支的边界回归。
-English: Exercise the real chrome layout and list-action branch at their boundaries.
+"""中文：执行真实槽位排布和点选预览的边界回归。
+English: Exercise the real chrome layout and inline preview editor at their boundaries.
 """
 from pathlib import Path
 import re
@@ -35,33 +35,10 @@ unit = r'''
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {uint8_t *fb;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_PAGE,APP_REDRAW_AREA} app_redraw_t;
-enum {UI_GESTURE_MOVE,UI_GESTURE_SWIPE_U,UI_GESTURE_SWIPE_D};
-typedef struct {int type,x0,y0,x,y;} ui_gesture_event_t;
 enum EpdFontFlags {EPD_DRAW_ALIGN_LEFT,EPD_DRAW_ALIGN_CENTER,EPD_DRAW_ALIGN_RIGHT};
-enum {MODE_GL16,UI_GRAY_BLACK,UI_ICON_CHEVRON_DOWN};
-static EpdRect s_area,drawn_card;
-static unsigned renders,drawn_rows;
-static void render(app_ctx_t *ctx,uint8_t *fb){assert(ctx->fb==fb);++renders;}
-static void ui_fill_round_rect(uint8_t *fb,EpdRect card,int radius,int gray){(void)fb;(void)radius;(void)gray;drawn_card=card;++drawn_rows;}
-static void ui_draw_control_frame(uint8_t *fb,EpdRect card,int radius,int gray){(void)fb;(void)card;(void)radius;(void)gray;}
-static void ui_text_box(uint8_t *fb,EpdRect box,int px,const char *text,enum EpdFontFlags align,bool inverted){
- (void)fb;(void)px;(void)text;(void)align;(void)inverted;
- assert(box.x>=drawn_card.x&&box.x+box.width<=drawn_card.x+drawn_card.width);
- assert(box.y>=drawn_card.y&&box.y+box.height<=drawn_card.y+drawn_card.height);
- assert(box.y+box.height/2==drawn_card.y+drawn_card.height/2);
-}
-static void ui_reader_settings_switch(uint8_t *fb,EpdRect track,bool on){
- (void)fb;(void)on;
- assert(track.x>=drawn_card.x&&track.x+track.width<=drawn_card.x+drawn_card.width);
- assert(track.y>=drawn_card.y&&track.y+track.height<=drawn_card.y+drawn_card.height);
-}
-static void ui_draw_icon(uint8_t *fb,int x,int cy,int size,int icon,int gray){
- (void)fb;(void)x;(void)size;(void)icon;(void)gray;
- assert(cy==drawn_card.y+drawn_card.height/2);
-}
-enum {READER_PANEL_NONE,READER_PANEL_REFRESH_SETTINGS,READER_PANEL_CHROME_SETTINGS,READER_PANEL_CHROME_PICKER};
+enum {READER_PANEL_NONE,READER_PANEL_REFRESH_SETTINGS,READER_PANEL_CHROME_SETTINGS};
 static app_reader_slot_item_t items[2][3];
-static int s_reader_panel,s_mode;
+static int s_reader_panel;
 static bool save_ok=true,progress_bar=true,statusbar=true;
 enum { MARGIN_LEFT, MARGIN_RIGHT, MARGIN_TOP, MARGIN_BOTTOM, MARGIN_COUNT };
 static int s_margin[MARGIN_COUNT];
@@ -116,12 +93,10 @@ static void ui_nav_battery_draw(uint8_t *fb,int x,int cy){
 '''
 unit += '\n'.join(re.findall(r'^#define CHROME_.*', source, re.M)) + '\n'
 unit += re.search(r'typedef struct \{\s*app_reader_slot_item_t item;.*?\} chrome_slot_t;', source, re.S)[0] + '\n'
-for name in ('chrome_copy', 'cut_last_utf8', 'slot_text', 'slot_measure', 'slot_trim', 'layout_slots',
+for name in ('chrome_copy', 'cut_last_utf8', 'reader_chrome_slot_text', 'slot_measure', 'slot_trim', 'layout_slots',
              'slot_place', 'slot_battery_icon_left', 'reader_chrome_draw_header',
              'reader_chrome_draw_footer_row', 'reader_chrome_header_fingerprint'):
     unit += function(name, chrome) + '\n'
-unit += '\n'.join(re.findall(r'^#define (?:CHROME_.*|READER_CHROME_ITEM_ROWS .*)', controls_header, re.M)) + '\n'
-unit += re.search(r'static const app_reader_slot_item_t s_chrome_item_order\[\] = \{.*?\};', controls.read_text(), re.S)[0] + '\n'
 for name in ('reader_controls_chrome_t', 'reader_controls_chrome_kind_t', 'reader_controls_chrome_action_t'):
     unit += re.search(r'typedef (?:struct|enum) \{[^}]*\} '+name+r';', controls_header, re.S)[0] + '\n'
 unit += f'\n#include "{ROOT / "main/book/reader_reflow.h"}"\n'
@@ -147,36 +122,24 @@ static bool reader_reflow_build(size_t offset,size_t *page){
 }
 '''
 unit += function('reader_sheet_back_rect', book) + '\n'
-for name in ('reader_controls_chrome_row_rect', 'reader_controls_chrome_pick_rect', 'chrome_row_visible',
-             'chrome_height_button', 'reader_controls_chrome_hit'):
-    unit += function(name, controls) + '\n'
+editor = controls.read_text()
+unit += editor[editor.index('static const app_reader_slot_item_t s_chrome_item_order'):editor.index('static void chrome_preview_battery')]
 unit += function('reader_chrome_item_label', chrome) + '\n'
-unit += function('draw_chrome_row', controls) + '\n'
-unit += function('chrome_snapshot', style) + '\n'
-unit += r'''
-static EpdRect chrome_row_rect(int row){return reader_controls_chrome_row_rect(s_chrome.scroll,row);}
-static EpdRect chrome_pick_card(int row){return reader_controls_chrome_pick_rect(s_chrome.pick_scroll,row);}
-'''
-for name in ('style_scroll', 'reader_style_chrome_scroll', 'reader_style_chrome_tap'):
+for name in ('reader_style_chrome_begin', 'reader_style_chrome_tap'):
     unit += function(name, style) + '\n'
-unit += function('reader_style_scroll_present', book) + '\n'
 unit += function('reader_reflow_trial_locked', ROOT / 'main/book/reader_reflow.c') + '\n'
 unit += re.search(r'typedef struct \{[^}]+\} chrome_trial_t;', style_source, re.S)[0] + '\n'
 for name in ('chrome_stage', 'chrome_persist', 'reader_style_chrome_apply_locked'):
     unit += function(name, style) + '\n'
 unit += function('apply_reader_chrome', book) + '\n'
 unit += r'''
-static app_redraw_t scroll_chrome(app_ctx_t *ctx,const ui_gesture_event_t *ev,bool picker){
- EpdRect dirty;
- return reader_style_chrome_scroll(picker,ev,&dirty)?reader_style_scroll_present(ctx,dirty):APP_REDRAW_NONE;
-}
 static app_redraw_t change_chrome(reader_controls_chrome_kind_t kind,unsigned bar,int delta){
  const reader_controls_chrome_action_t intent={.kind=kind,.bar=bar,.delta=delta};
  return apply_reader_chrome(&intent);
 }
 '''
 action = function('reader_panel_action', book)
-start = action.index('    if (s_reader_panel == READER_PANEL_CHROME_SETTINGS ||')
+start = action.index('    if (s_reader_panel == READER_PANEL_CHROME_SETTINGS)')
 end = action.index('    if (s_reader_panel == READER_PANEL_TURN_SETTINGS)', start)
 unit += 'static app_redraw_t action(app_ctx_t *ctx,int x,int y){(void)ctx;\n' + action[start:end] + 'return APP_REDRAW_NONE;}\n'
 unit += r'''
@@ -252,34 +215,37 @@ int main(void){
   assert(reader_chrome_header_fingerprint(&bd)!=fp_85);
  }
  app_ctx_t ctx={0};
- assert(CHROME_ROW_VISIBLE==10&&CHROME_ROW_COUNT==10&&CHROME_ROW_MAX_SCROLL==0&&CHROME_ROW_HEIGHT<80);
- assert(CHROME_ROW_TOP>=CHROME_SETTINGS_TOP+92&&CHROME_ROW_TOP<=CHROME_SETTINGS_TOP+108);
- assert(CHROME_ROW_TOP+CHROME_ROW_VIEW_HEIGHT<=1174);
- for(int row=0;row<CHROME_ROW_COUNT;++row)
-  assert(row < CHROME_ROW_VISIBLE || !chrome_row_visible(chrome_row_rect(row),CHROME_ROW_TOP,CHROME_ROW_VIEW_HEIGHT));
- for(s_chrome.scroll=0;s_chrome.scroll<=CHROME_ROW_MAX_SCROLL;s_chrome.scroll+=CHROME_ROW_PITCH){
-  drawn_rows=0;
-  reader_controls_chrome_t values=chrome_snapshot(&s_reader_chrome);
-  for(int row=0;row<CHROME_ROW_COUNT;++row)draw_chrome_row(NULL,&values,s_chrome.scroll,row);
-  assert(drawn_rows==CHROME_ROW_VISIBLE);
-  s_reader_panel=READER_PANEL_CHROME_SETTINGS;unsigned before=saves;
-  assert(action(&ctx,300,1193)==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_CHROME_SETTINGS&&saves==before);
-  assert(action(&ctx,300,CHROME_ROW_TOP-1)==APP_REDRAW_NONE);
-  assert(action(&ctx,300,CHROME_ROW_TOP+CHROME_ROW_VIEW_HEIGHT)==APP_REDRAW_NONE);
-  assert(action(&ctx,300,CHROME_ROW_TOP+CHROME_ROW_HEIGHT)==APP_REDRAW_NONE);
-  for(int row=0;row<CHROME_ROW_COUNT;++row){
-   EpdRect card=chrome_row_rect(row);
-   if(card.y<CHROME_ROW_TOP||card.y+card.height>CHROME_ROW_TOP+CHROME_ROW_VIEW_HEIGHT)continue;
-   s_reader_panel=READER_PANEL_CHROME_SETTINGS;
-   assert(action(&ctx,(row==6||row==8)?600:card.x,card.y)==APP_REDRAW_PAGE);
-   if(row<6)assert(s_reader_panel==READER_PANEL_CHROME_PICKER&&s_chrome.bar==(unsigned)row/3&&s_chrome.slot==(unsigned)row%3);
+ reader_style_chrome_begin();s_reader_panel=READER_PANEL_CHROME_SETTINGS;
+ assert(s_chrome.bar==1 && s_chrome.slot==2 && !s_chrome.error);
+ assert(action(&ctx,64,57)==APP_REDRAW_PAGE && s_reader_panel==READER_PANEL_REFRESH_SETTINGS);
+ s_reader_panel=READER_PANEL_CHROME_SETTINGS;
+ assert(action(&ctx,342,290)==APP_REDRAW_NONE && action(&ctx,342,504)==APP_REDRAW_NONE);
+ // 六格和全部内容原位修改；横跨两列的最后一项两端均可选。
+ // Exercise inline edits in all six cells and both ends of the spanning last choice.
+ for(unsigned bar=0;bar<2;++bar)for(unsigned slot=0;slot<3;++slot){
+  EpdRect r=chrome_slot_rect(bar,slot);unsigned old_saves=saves;
+  assert(action(&ctx,r.x,r.y)==APP_REDRAW_PAGE && saves==old_saves);
+  assert(s_chrome.bar==bar && s_chrome.slot==slot && s_reader_panel==READER_PANEL_CHROME_SETTINGS);
+  assert(action(&ctx,r.x+r.width-1,r.y+r.height-1)==APP_REDRAW_NONE);
+  assert(action(&ctx,r.x+r.width,r.y)==APP_REDRAW_NONE);
+  bool seen[APP_READER_SLOT_COUNT]={0};
+  for(int i=0;i<APP_READER_SLOT_COUNT;++i){
+   EpdRect choice=chrome_choice_rect(i);app_reader_slot_item_t next=s_chrome_item_order[i];
+   assert(!seen[next]);seen[next]=true;
+   int x=choice.x+choice.width-1,y=choice.y+choice.height-1;
+   assert(reader_controls_chrome_hit(choice.x,choice.y).item==next);
+   assert(reader_controls_chrome_hit(x,y).item==next);
+   assert(reader_controls_chrome_hit(x+1,y).kind==READER_CHROME_ACTION_NONE);
+   assert(reader_controls_chrome_hit(x,y+1).kind==READER_CHROME_ACTION_NONE);
+   items[bar][slot]=s_chrome_item_order[(i+1)%APP_READER_SLOT_COUNT];
+   assert(action(&ctx,x,y)==APP_REDRAW_PAGE && items[bar][slot]==next);
+   assert(action(&ctx,x,y)==APP_REDRAW_NONE && s_reader_panel==READER_PANEL_CHROME_SETTINGS);
+   assert(s_chrome.bar==bar && s_chrome.slot==slot && !s_chrome.error);
   }
+  assert(saves==old_saves+APP_READER_SLOT_COUNT && !builds && !progress_saves);
  }
- // 显隐整行四角均触发重排，失败恢复旧布局；滑出行边界无效。
- // Every corner reflows visibility, failures restore the old layout, and out-of-row taps are inert.
- s_chrome.scroll=CHROME_ROW_MAX_SCROLL;s_reader_panel=READER_PANEL_CHROME_SETTINGS;
- EpdRect progress=chrome_row_rect(CHROME_PROGRESS_ROW);
- assert(chrome_row_visible(progress,CHROME_ROW_TOP,CHROME_ROW_VIEW_HEIGHT));
+ // 进度条整行四角均触发重排，失败恢复旧布局。/ All four progress row corners reflow, rolling back on failure.
+ EpdRect progress=s_chrome_progress;
  const int points[4][2]={{progress.x,progress.y},{progress.x+progress.width-1,progress.y},
   {progress.x,progress.y+progress.height-1},{progress.x+progress.width-1,progress.y+progress.height-1}};
  for(unsigned footer=0;footer<2;++footer)for(unsigned status=0;status<2;++status)
@@ -294,37 +260,26 @@ int main(void){
  save_ok=true;unsigned progress_saves_before=saves;
  assert(action(&ctx,progress.x,progress.y+progress.height)==APP_REDRAW_NONE&&saves==progress_saves_before);
  progress_bar=s_reader_progress_bar=false;statusbar=true;
- assert(action(&ctx,36,chrome_row_rect(CHROME_ROW_COUNT-1).y)==APP_REDRAW_PAGE&&progress_bar);
- for(s_chrome.pick_scroll=0;s_chrome.pick_scroll<=CHROME_PICK_MAX_SCROLL;s_chrome.pick_scroll+=CHROME_PICK_PITCH){
-  s_reader_panel=READER_PANEL_CHROME_PICKER;unsigned before=saves;
-  assert(action(&ctx,300,1186)==APP_REDRAW_NONE&&saves==before);
-  for(int row=0;row<READER_CHROME_ITEM_ROWS;++row){
-   EpdRect card=chrome_pick_card(row);
-   if(card.y<CHROME_PICK_TOP||card.y+card.height>CHROME_PICK_TOP+CHROME_PICK_VIEW_HEIGHT)continue;
-   s_reader_panel=READER_PANEL_CHROME_PICKER;
-   assert(action(&ctx,card.x+1,card.y+1)==APP_REDRAW_PAGE&&items[s_chrome.bar][s_chrome.slot]==s_chrome_item_order[row]);
-  }
- }
- // 选择失败保留选择器，不提交设置或让预绘失效；成功一次才返回。
- // A failed item write stays in the picker with the old setting and prefetch; success returns once.
- s_reader_panel=READER_PANEL_CHROME_PICKER;s_chrome.pick_scroll=0;s_chrome.bar=0;s_chrome.slot=0;
- EpdRect item=chrome_pick_card(0);
+ EpdRect reset=s_chrome_reset;
+ assert(action(&ctx,reset.x,reset.y)==APP_REDRAW_PAGE&&progress_bar);
+ // 失败保留原值和所选位置；成功后才失效预绘。/ Preserve value and selection on failure; only success invalidates prefetch.
+ s_chrome.bar=0;s_chrome.slot=0;
+ EpdRect item=chrome_choice_rect(0);
  const app_reader_slot_item_t other=s_chrome_item_order[1];
  items[0][0]=other;save_ok=false;
  unsigned before_pick_invalidate=invalidates;
- assert(action(&ctx,item.x,item.y)==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_CHROME_PICKER);
+ assert(action(&ctx,item.x,item.y)==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_CHROME_SETTINGS);
  assert(items[0][0]==other&&s_chrome.error&&invalidates==before_pick_invalidate);
  save_ok=true;
  assert(action(&ctx,item.x,item.y)==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_CHROME_SETTINGS);
  assert(items[0][0]==s_chrome_item_order[0]&&!s_chrome.error&&invalidates==before_pick_invalidate+1);
- s_chrome.scroll=CHROME_ROW_MAX_SCROLL;s_reader_panel=READER_PANEL_CHROME_SETTINGS;save_ok=false;
- EpdRect reset=chrome_row_rect(CHROME_ROW_COUNT-1);action(&ctx,300,reset.y+20);assert(s_chrome.error);
+ save_ok=false;action(&ctx,reset.x,reset.y+20);assert(s_chrome.error);
  // 全部默认时仍恢复项目偏好，但不重排正文或写阅读进度。
  // Reset still saves item preferences when the geometry is already default, without reflow or a resume write.
  s_reader_chrome=(reader_style_chrome_geometry_t){.heights={80,57},.visible={true,true},.progress=true};
  save_ok=true;
  unsigned before_reset_builds=builds,before_reset_resume=progress_saves,before_reset_saves=saves;
- assert(action(&ctx,300,reset.y+20)==APP_REDRAW_PAGE&&!s_chrome.error);
+ assert(action(&ctx,reset.x,reset.y+20)==APP_REDRAW_PAGE&&!s_chrome.error);
  assert(builds==before_reset_builds&&progress_saves==before_reset_resume&&saves==before_reset_saves+1);
  for(unsigned full=0;full<2;++full)for(unsigned bar=0;bar<2;++bar)for(unsigned fail=0;fail<4;++fail){
   progress_bar=s_reader_progress_bar=true;s_chrome_visible[0]=s_chrome_visible[1]=true;
@@ -406,7 +361,7 @@ int main(void){
  s_chrome_visible[0]=s_chrome_visible[1]=true;
  // Every bar/status/progress/height combination shares pagination and refresh bounds.
  for(unsigned status=0;status<2;++status)
- for(int header=64;header<=144;header+=8)for(int footer=57;footer<=121;footer+=8)
+ for(int header=40;header<=144;header+=8)for(int footer=41;footer<=121;footer+=8)
  for(unsigned progress=0;progress<2;++progress)for(unsigned visible=0;visible<4;++visible){
   statusbar=status;s_chrome_height[0]=header;s_chrome_height[1]=footer;
   s_reader_progress_bar=progress;s_chrome_visible[0]=visible&1;s_chrome_visible[1]=visible&2;
@@ -415,9 +370,11 @@ int main(void){
   int expected_top=(status?80:0)+(s_chrome_visible[0]?header:0);
   int expected_bottom=UI_LOCK_HEIGHT-(s_chrome_visible[1]?UI_BAR_MARGIN+footer-(progress?0:19):(progress?12:0));
   assert(area.y==expected_top&&area.y+area.height==expected_bottom);
-  assert(body.x==18&&body.width==READER_WIDTH-48&&body.y==expected_top+9+12);
+  assert(body.x==18&&body.width==READER_WIDTH-48&&body.y==expected_top+(s_chrome_visible[0]?0:9)+12);
   assert(body.y+body.height+24+9==expected_bottom);
-  assert(footer_rect.height==(s_chrome_visible[1]?footer-(progress?0:19):(progress?12:0)));
+  int extension=footer==41?10:footer==49?5:0;
+  assert(footer_rect.height==(s_chrome_visible[1]?footer+extension-(progress?0:19):(progress?12:0)));
+  assert(footer_rect.y+footer_rect.height<=UI_LOCK_HEIGHT);
   assert(expected_bottom==footer_rect.y);
  }
  // 隐藏栏高度不重排，但切换屏底进度线须重排并映射阅读锚点。
@@ -434,59 +391,33 @@ int main(void){
  s_chrome_visible[0]=s_chrome_visible[1]=true;
  progress_bar=s_reader_progress_bar=true;statusbar=true;
  save_ok=true;statusbar=true;s_chrome_height[0]=APP_READER_HEADER_HEIGHT_MAX;s_chrome_height[1]=57;
- s_chrome.scroll=0;s_reader_panel=READER_PANEL_CHROME_SETTINGS;
- EpdRect height=chrome_row_rect(6);unsigned before=saves;
+ s_reader_panel=READER_PANEL_CHROME_SETTINGS;
+ EpdRect height=chrome_bar_rect(0);unsigned before=saves;
  assert(action(&ctx,602,height.y+48)==APP_REDRAW_NONE&&saves==before);
- assert(action(&ctx,474,height.y+48)==APP_REDRAW_NONE&&saves==before);
- assert(action(&ctx,374,height.y+48)==APP_REDRAW_PAGE&&s_chrome_height[0]==APP_READER_HEADER_HEIGHT_MAX-8);
- // 高度与显隐命中独立：开关两侧边界均可点，数字/间隙不改值。
- // Height and visibility have separate hits; labels/switch bounds toggle, numeric/gaps are inert.
- for(unsigned bar=0;bar<2;++bar){
-  EpdRect card=chrome_row_rect(6+bar);
-  const int xs[]={36,218,286,319};
+ assert(action(&ctx,515,height.y+48)==APP_REDRAW_NONE&&saves==before);
+ assert(action(&ctx,433,height.y+48)==APP_REDRAW_PAGE&&s_chrome_height[0]==APP_READER_HEADER_HEIGHT_MAX-8);
+ for(int bar=0;bar<2;++bar){
+  EpdRect card=chrome_bar_rect(bar);
+  const int low=bar?41:40;
+  s_chrome_height[bar]=bar?57:64;
+  while(s_chrome_height[bar]>low){
+   int previous=s_chrome_height[bar];
+   assert(action(&ctx,433,card.y+40)==APP_REDRAW_PAGE&&s_chrome_height[bar]==previous-8);
+  }
+  unsigned at_min=saves;
+  assert(action(&ctx,433,card.y+40)==APP_REDRAW_NONE&&saves==at_min&&s_chrome_height[bar]==low);
+  assert(action(&ctx,602,card.y+40)==APP_REDRAW_PAGE&&s_chrome_height[bar]==low+8);
+  const int xs[]={36,135,203,215};
   for(unsigned i=0;i<sizeof(xs)/sizeof(*xs);++i){
    bool old=s_chrome_visible[bar],other=s_chrome_visible[1-bar];
    assert(action(&ctx,xs[i],card.y+20)==APP_REDRAW_PAGE);
    assert(s_chrome_visible[bar]!=old&&s_chrome_visible[1-bar]==other);
   }
   unsigned before=saves;
-  assert(action(&ctx,320,card.y+20)==APP_REDRAW_NONE&&saves==before);
+  assert(action(&ctx,216,card.y+20)==APP_REDRAW_NONE&&saves==before);
+  assert(action(&ctx,522,card.y+20)==APP_REDRAW_NONE&&saves==before);
  }
- // 主面板无滚动；内容选择保留整行滚动、边界与拖动锁存。
- // The settings sheet stays fixed; picker scrolling retains bounds and drag latching.
- s_chrome.pick_scroll=0;s_chrome.pick_drag=false;
- ui_gesture_event_t ev={.type=UI_GESTURE_SWIPE_U,.x0=300,.x=300,.y0=CHROME_ROW_TOP+120,.y=CHROME_ROW_TOP};
- unsigned old_renders=renders;
- assert(scroll_chrome(&ctx,&ev,false)==APP_REDRAW_NONE&&renders==old_renders);
- ev.y0=CHROME_PICK_TOP+120;ev.y=CHROME_PICK_TOP;
- for(int expected=CHROME_PICK_PITCH;expected<=CHROME_PICK_MAX_SCROLL;expected+=CHROME_PICK_PITCH){
-  assert(scroll_chrome(&ctx,&ev,true)==APP_REDRAW_AREA);
-  assert(s_chrome.pick_scroll==expected&&s_area.y==CHROME_PICK_TOP&&s_area.height==CHROME_PICK_VIEW_HEIGHT);
- }
- assert(s_chrome.pick_scroll==CHROME_PICK_MAX_SCROLL);
- old_renders=renders;
- assert(scroll_chrome(&ctx,&ev,true)==APP_REDRAW_NONE&&renders==old_renders);
- ev.type=UI_GESTURE_SWIPE_D;
- for(int expected=CHROME_PICK_MAX_SCROLL-CHROME_PICK_PITCH;expected>=0;expected-=CHROME_PICK_PITCH){
-  assert(scroll_chrome(&ctx,&ev,true)==APP_REDRAW_AREA&&s_chrome.pick_scroll==expected);
- }
- assert(scroll_chrome(&ctx,&ev,true)==APP_REDRAW_NONE);
- ev.type=UI_GESTURE_MOVE;ev.y=ev.y0-107;
- assert(scroll_chrome(&ctx,&ev,true)==APP_REDRAW_NONE&&!s_chrome.pick_drag);
- ev.y=ev.y0-120;ev.x=ev.x0+140;
- assert(scroll_chrome(&ctx,&ev,true)==APP_REDRAW_NONE&&!s_chrome.pick_drag);
- ev.x=ev.x0;
- assert(scroll_chrome(&ctx,&ev,true)==APP_REDRAW_AREA&&s_chrome.pick_drag);
- assert(scroll_chrome(&ctx,&ev,true)==APP_REDRAW_NONE&&s_chrome.pick_drag);
- ev.type=UI_GESTURE_SWIPE_U;
- assert(scroll_chrome(&ctx,&ev,true)==APP_REDRAW_NONE&&!s_chrome.pick_drag);
- const int outside_y[]={CHROME_PICK_TOP-1,CHROME_PICK_TOP+CHROME_PICK_VIEW_HEIGHT};
- for(unsigned i=0;i<2;++i){
-  ev.y0=outside_y[i];old_renders=renders;
-  assert(scroll_chrome(&ctx,&ev,true)==APP_REDRAW_NONE&&renders==old_renders);
- }
- puts("PASS: all chrome slot combinations stay bounded and disjoint; visible rows alone accept taps; reset reports failures");
- (void)s_mode;
+ puts("PASS: bounded chrome layout, six preview cells, eleven inline choices, independent heights, visibility and rollback");
 }
 '''
 with tempfile.TemporaryDirectory(dir=ROOT / 'build') as folder:
@@ -544,10 +475,10 @@ int main(void){
  char text[4097];for(size_t i=0;i<sizeof(text)-1;++i)text[i]="abcdefghijklmnopqrstuvxyz"[i%25];text[4096]=0;
  const int sizes[]={18,24,36,48,60,72,90};unsigned gained[4]={0};uint8_t fb=0;
  for(unsigned full=0;full<2;++full)for(unsigned size=0;size<sizeof(sizes)/sizeof(sizes[0]);++size){
- for(unsigned line=100;line<=200;line+=10)for(int footer=57;footer<=121;footer+=64)
+ for(unsigned line=100;line<=200;line+=10)for(int footer=41;footer<=121;footer=footer==41?57:footer+64)
  for(unsigned variant=0;variant<4;++variant){
   s_chrome_visible[0]=s_chrome_visible[1]=true;
-  int px=sizes[size];statusbar=full;s_chrome_height[1]=footer;s_reader_progress_bar=true;
+  int px=sizes[size];statusbar=full;s_chrome_height[0]=footer==41?40:80;s_chrome_height[1]=footer;s_reader_progress_bar=true;
   book_layout_set_spacing(line,0);book_layout_set_first_line_indent(0);
   EpdRect shown=body_rect_for_tracking(0);
   assert(book_layout_build_plain(text,strlen(text),shown,px,0,false,NULL));

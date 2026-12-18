@@ -71,8 +71,14 @@ static unsigned picker_prepares, picker_paints, draw_lock_depth;
 static int picker_scale_percent=100;
 static int app_settings_system_font_size(void){return picker_scale_percent;}
 static void ui_text_set_system_scale(bool enabled){assert(draw_lock_depth==1);picker_scale=enabled;}
+typedef int app_panel_font_t;
+static app_panel_font_t app_font_begin_reader_panel(void){ui_text_set_system_scale(true);return 1;}
+static void app_font_end_reader_panel(app_panel_font_t saved){assert(saved==1);ui_text_set_system_scale(false);}
+
+static void app_font_prepare_reader_panel(void){assert(draw_lock_depth==1);}
+static void app_font_release_reader_panel(void){assert(draw_lock_depth==1);}
 static void prepare_font_picker_previews(void){
- assert(!draw_lock_depth&&!picker_scale&&s_reader_panel==READER_PANEL_FONT_PICKER);++picker_prepares;
+ assert(draw_lock_depth==1&&!picker_scale&&s_reader_panel==READER_PANEL_FONT_PICKER);++picker_prepares;
 }
 static void draw_font_picker(uint8_t *fb){assert(fb&&draw_lock_depth==1&&picker_scale);++picker_paints;}
 enum {UI_PAGER_FIRST,UI_PAGER_PREVIOUS,UI_PAGER_NEXT,UI_PAGER_LAST};
@@ -737,6 +743,8 @@ static bool wifi,cellular,bluetooth,s_system_ttf,charging;
 static bool chosen_system,reading_context;
 static const char *app_settings_system_font_path(void){return chosen_system?"system.ttf":"";}
 static const char *ttf_font_path(void){return reading_context?"reader.ttf":chosen_system?"system.ttf":"builtin";}
+static bool s_reader_panel_ttf;
+static bool ttf_font_has_text(const char *s){(void)s;return true;}
 static bool ttf_font_is_builtin(void){return false;}
 static char signature[96];
 static const pmu_snapshot_t *device_power_get(void){return &pmu;}
@@ -769,7 +777,8 @@ static void ui_draw_round_rect(uint8_t *fb,EpdRect box,int radius,int gray){(voi
 static void ui_fill_round_rect(uint8_t *fb,EpdRect box,int radius,int gray){(void)fb;(void)box;(void)radius;(void)gray;}
 '''
 status += defines + "\n"
-for path, name in (("main/ui/ui_kit.c", "ui_text_fixed_context_width_px"),
+for path, name in (("main/ui/ui_kit.c", "ui_text_use_builtin"),
+                   ("main/ui/ui_kit.c", "ui_text_fixed_context_width_px"),
                    ("main/ui/ui_kit.c", "ui_text_fixed_width_px"),
                    ("main/ui/ui_kit.c", "ui_text_fixed_context_vc"),
                    ("main/ui/ui_kit.c", "ui_text_fixed_vc"), ("main/ui/ui_nav.c", "ui_nav_battery_draw")):

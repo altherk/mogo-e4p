@@ -22,14 +22,16 @@ static void copy_text(char* dst, size_t cap, const char* src) {
     dst[n] = 0;
 }
 
-EpdRect reader_heading_band(int top) {
-    return (EpdRect){36, top, epd_rotated_display_width() - 72, READER_HEADING_BAND_HEIGHT};
-}
-
 // 长度类几何（高度、宽度、内边距）按字号缩放。
 // Lengths -- heights, widths, padding -- scale with the size.
 static int heading_len(int length, int scale_px) {
     return (length * scale_px + APP_BOOK_TITLE_SIZE_DEFAULT / 2) / APP_BOOK_TITLE_SIZE_DEFAULT;
+}
+
+EpdRect reader_heading_band(int top, int scale_px) {
+    const int height = heading_len(READER_HEADING_BLOCK_HEIGHT, scale_px) + 8;
+    return (EpdRect){36, top, epd_rotated_display_width() - 72,
+                     height > READER_HEADING_BAND_HEIGHT ? height : READER_HEADING_BAND_HEIGHT};
 }
 
 // 块内坐标换成带内坐标：块高随档缩放，整块在带里垂直居中，所以放大是绕着带心放大的。

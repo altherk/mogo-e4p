@@ -45,7 +45,7 @@ static void ttf_set_antialias(bool on){antialias=on;}
 static int ttf_font_select(int slot){int keep=selected_slot;selected_slot=slot;return keep;}
 static int ttf_text_width_px(int px,const char *text);
 
-static bool scaling=true,s_system_ttf;
+static bool scaling=true,s_system_ttf,s_reader_panel_ttf;
 static unsigned glyphs;
 static EpdRect last_box;
 static int s_px=32;
@@ -53,6 +53,7 @@ static unsigned app_settings_system_font_size(void){return scale;}
 static bool app_settings_reader_touch_disabled(void){return false;}
 static int ui_text_effective_px(int px){return scaling?(px+2)*scale/100:px+2;}
 static bool ttf_font_ready(void){return true;}
+static bool ttf_font_has_text(const char *s){(void)s;return face!=0;}
 static bool ttf_font_is_builtin(void){return face==0;}
 static bool ui_font_has_text(const char *text){(void)text;return true;}
 static int chars(const char *s){int n=0;for(;*s;s++)if(((unsigned char)*s&0xc0)!=0x80)++n;return n;}
@@ -123,6 +124,7 @@ static bool reader_night_switch_visible(void){return true;}
 static bool reader_images_hidden(void){return night;}
 static const char *ui_reader_bg_settings_summary(char *buf,size_t cap){snprintf(buf,cap,"方格");return buf;}
 '''
+unit+=function('ui_text_use_builtin',kit)+'\n'
 unit+=function('ui_text_fit_px',kit)+'\n'
 unit+=function('ui_text_box',kit).replace('void ui_text_box(', 'static void actual_text_box(')+'\n'
 unit+=r'''
@@ -158,16 +160,25 @@ for name in ['s_font_card','s_weight_card','s_title_style_card','s_layout_card',
     unit+=re.search(r'^#define '+name+r' .*',s,re.M)[0]+'\n'
 controls=ROOT/'main/apps/reader_controls_ui.c'
 controls_header=controls.with_suffix('.h').read_text()
-unit+='\n'.join(re.findall(r'^#define (?:CHROME_SETTINGS_TOP .*|CHROME_ROW_.*|CHROME_PROGRESS_ROW.*)',controls_header,re.M))+'\n'
-unit+=r'''
-typedef int app_reader_slot_item_t;
-static const char *reader_chrome_item_label(app_reader_slot_item_t item){(void)item;return "页码与全书进度";}
+settings=(ROOT/'main/settings/settings.h').read_text()
+chrome=ROOT/'main/book/reader_chrome.c'
+unit+=re.search(r'typedef enum \{\s*APP_READER_SLOT_BLANK.*?\} app_reader_slot_item_t;',settings,re.S)[0]+'\n'
+unit+='\n'.join(re.findall(r'^#define APP_READER_(?:HEADER|FOOTER)_HEIGHT_.*',settings,re.M))+'\n'
+unit+=re.search(r'typedef struct \{\s*const char \*title;.*?\} reader_chrome_data_t;',chrome.with_suffix('.h').read_text(),re.S)[0]+'\n'
+unit+=re.search(r'typedef struct \{[^}]*\} reader_controls_chrome_t;',controls_header,re.S)[0]+'\n'
+unit+=r"""
+#define UI_ICON_ZAP UI_ICON_CHEVRON_RIGHT
+#define ui_draw_round_rect_raw ui_draw_round_rect
+#define ui_fill_round_rect_raw ui_fill_round_rect
 static bool reader_presets_has_saved(void){return false;}
 static void ui_reader_presets_draw_entry(uint8_t *fb,int top,bool has_saved_presets){(void)fb;(void)top;(void)has_saved_presets;}
-'''
-unit+=re.search(r'typedef struct \{[^}]*\} reader_controls_chrome_t;',controls_header,re.S)[0]+'\n'
-for name in ('reader_controls_chrome_row_rect','chrome_row_visible','chrome_height_button','draw_chrome_row'):
-    unit+=function(name,controls)+'\n'
+"""
+unit+=function('ui_inset_rect',kit)+'\n'
+unit+=function('chrome_copy',chrome)+'\n'+function('reader_chrome_slot_text',chrome)+'\n'
+editor=controls.read_text()
+unit+=chrome.read_text()[chrome.read_text().index('const char *reader_chrome_item_label('):chrome.read_text().index('void reader_chrome_draw_header(')]
+unit+=editor[editor.index('static const app_reader_slot_item_t s_chrome_item_order'):editor.index('reader_controls_chrome_action_t reader_controls_chrome_hit')]
+unit+=editor[editor.index('static void chrome_preview_battery'):editor.index('/* ---- 阅读按键与音量控件')]
 unit+=re.search(r'typedef struct \{[^}]*\} reader_typography_t;',s,re.S)[0]+'\n'
 for name in ('reader_weight_value','reader_typography_paint'):
     unit+=function(name,typography)+'\n'
@@ -206,8 +217,13 @@ static void check_night_controls(uint8_t *fb,bool locked){
 int main(void){uint8_t fb[1]={0};
  for(face=0;face<3;++face)for(scale=100;scale<=200;scale+=10){
    reader_controls_chrome_t values={.height={144,121},.visible={true,true},.progress=true};
-   for(int scroll=0;scroll<=CHROME_ROW_MAX_SCROLL;scroll+=CHROME_ROW_PITCH)
-     for(int row=0;row<CHROME_ROW_COUNT;++row)draw_chrome_row(fb,&values,scroll,row);
+   const reader_chrome_data_t data={.title="书名需要省略的长字符串",.chapter="章节样例",.page=99,.page_count=12345,
+     .percent=100,.battery=100,.charging=true,.clock="12:34",.date="12-18 周五"};
+   for(int i=0;i<APP_READER_SLOT_COUNT;++i){
+     values.bar=i%2;values.slot=i%3;values.visible[1]=i%2;values.progress=i%3!=0;
+     for(int j=0;j<6;++j)values.item[j/3][j%3]=(i+j)%APP_READER_SLOT_COUNT;
+     reader_controls_chrome_paint(fb,&values,&data);
+   }
    check_night_controls(fb,true);check_night_controls(fb,false);
    assert(!antialias&&selected_slot==2);
    EpdRect ch_box={226,1004,232,64};last_box=ch_box;

@@ -84,14 +84,13 @@ static void assert_progress(int width){
 #include "book/reader_book.h"
 #include "book/reader_chrome.h"
 static struct {reader_book_t book;} s_reader_session = {.book = {.title = "海边的信", .chapter_title = "chapter"}};
-static int chrome_center,header_rule;
+static int chrome_center;
 static bool statusbar=true;
 bool app_settings_reader_statusbar(void){return statusbar;}
 static int s_chrome_height[2]={80,57};
 static bool s_chrome_visible[2]={true,true};
 static void reader_chrome_data(reader_chrome_data_t *data){*data=(reader_chrome_data_t){.title=s_reader_session.book.title};}
 void reader_chrome_draw_header(uint8_t *fb,const reader_chrome_data_t *data,int cy){(void)fb;assert(!strcmp(data->title,s_reader_session.book.title));chrome_center=cy;}
-static void ui_hairline(uint8_t *fb,int y,int x,int width,int gray){(void)fb;assert(x==36&&width==612&&gray==UI_GRAY_LIGHT);header_rule=y;}
 static char note_lines[6][384];
 static int note_count;
 static int ui_text_fixed_width_px(int px,const char *text){
@@ -151,8 +150,6 @@ static bool ui_lock_style_preview_ready(void){assert(false);return false;}
 static bool ui_reader_bg_settings_file_preview_ready(void){assert(false);return false;}
 static enum EpdDrawError update_display_full_clean_once(void *hl){(void)hl;assert(false);return EPD_DRAW_SUCCESS;}
 static enum EpdDrawError update_display_full_clean_once_if_needed(void *hl){(void)hl;assert(false);return EPD_DRAW_SUCCESS;}
-static const char *test_book_bg="";
-const char *app_settings_book_background_path(void){return test_book_bg;}
 static void display_main_transition_cancel(void){}
 static void guard_draw_result(void *hl,enum EpdDrawError error){(void)hl;assert(error==EPD_DRAW_SUCCESS);}
 static enum EpdDrawError update_display_area_diff_with(void *hl,const EpdWaveform *waveform,enum EpdDrawMode mode,EpdRect area){
@@ -177,8 +174,7 @@ for name in ("upgrade_percent", "upgrade_remember", "upgrade_status_redraw", "up
              "upgrade_note_line", "draw_upgrade_notes", "upgrade_confirm_button"):
     unit += function(name) + "\n"
 unit += function("reader_view_header", root / "main/apps/reader_view.c") + "\n"
-for name in ("reader_night_active", "reader_background_path", "draw_reader_header"):
-    unit += function(name, root / "main/apps/app_book.c") + "\n"
+unit += function("draw_reader_header", root / "main/apps/app_book.c") + "\n"
 unit += r'''
 int main(void){
  s_update=(pico_update_status_t){.state=PICO_UPDATE_CHECKING,.busy=true};upgrade_remember(0);s_upgrade_offer_pending=true;
@@ -228,12 +224,10 @@ int main(void){
  cache_releases=0;
  upgrade_schedule(true,62);assert(upgrade_start_pending()==APP_REDRAW_PAGE);
  assert(!strcmp(s_upgrade_notice,"无法开始下载，请稍后重试"));
- draw_reader_header(NULL);assert(chrome_center==121&&header_rule==158);
- statusbar=false;draw_reader_header(NULL);assert(chrome_center==41&&header_rule==78);
- // 开启阅读背景（内置方格/点阵或自定义图）时隐藏页眉底部细横线。
- header_rule=-1;test_book_bg="builtin:grid";statusbar=true;
- draw_reader_header(NULL);assert(chrome_center==121&&header_rule==-1);
- test_book_bg="";
+ // 局刷页眉只画内容，保留有无状态栏时的文字位置。/ Local header refresh paints only the slots at their original centers.
+ draw_reader_header(NULL);assert(chrome_center==121);
+ statusbar=false;draw_reader_header(NULL);assert(chrome_center==41);
+ s_chrome_visible[0]=false;chrome_center=-1;draw_reader_header(NULL);assert(chrome_center==-1);
  snprintf(s_update.release.notes,sizeof(s_update.release.notes),"1. 优化图文混排\n2. 支持滑动翻页\n3. 新增自动休眠\n4. 优化蓝牙翻页器\n5. 优化图标与界面\n6. 优化文件管理排版");
  draw_upgrade_notes(NULL);assert(note_count==6&&!strcmp(note_lines[0],"1. 优化图文混排")&&!strcmp(note_lines[5],"6. 优化文件管理排版"));
  note_count=0;s_update.release.notes[0]=0;draw_upgrade_notes(NULL);assert(note_count==1&&!strcmp(note_lines[0],"本次更新暂无说明"));

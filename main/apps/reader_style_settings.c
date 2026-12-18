@@ -1,6 +1,6 @@
 /*
- * 中文：集中管理题头和页眉页脚面板；用同一滚动和 hit 几何处理绘制、触摸和原位恢复。
- * English: Own heading/chrome sheets; share whole-row geometry between paint, touch and in-place recovery.
+ * 中文：管理题头滚动、页眉页脚点选预览和版心调整事务。
+ * English: Own heading scrolling, chrome preview selection and layout transactions.
  */
 #include "reader_style_settings.h"
 #include "ui_kit.h"
@@ -8,8 +8,6 @@
 
 static struct {
     unsigned bar,slot;
-    int scroll,pick_scroll;
-    bool drag,pick_drag;
     const char *error;
 } s_chrome;
 
@@ -20,7 +18,7 @@ static struct { int scroll; bool drag; } s_heading;
 // MOVE 只接管视口内的明显纵向拖动。接管后闩住同一次手势，包括已经到边界时。
 // A MOVE must be clearly vertical and start inside the viewport. Latch it once, even at an edge.
 static bool style_scroll(const ui_gesture_event_t *event,int top,int height,int pitch,int max_scroll,
-                         bool double_step,int *scroll,bool *drag,EpdRect *dirty) {
+                         int *scroll,bool *drag,EpdRect *dirty) {
     if (event->y0<top || event->y0>=top+height) return false;
     if (*drag) {
         if (event->type!=UI_GESTURE_MOVE) *drag=false;
@@ -29,7 +27,7 @@ static bool style_scroll(const ui_gesture_event_t *event,int top,int height,int 
     const int dy=(int)event->y-event->y0,dx=(int)event->x-event->x0;
     const int distance=dy<0?-dy:dy;
     if (event->type==UI_GESTURE_MOVE && (distance<108 || distance<=(dx<0?-dx:dx))) return false;
-    const int steps=double_step && distance>=320?2:1;
+    const int steps=distance>=320?2:1;
     const bool up=event->type==UI_GESTURE_SWIPE_U || (event->type==UI_GESTURE_MOVE && dy<0);
     int next=*scroll+(up?steps:-steps)*pitch;
     if (next<0) next=0;
@@ -41,55 +39,40 @@ static bool style_scroll(const ui_gesture_event_t *event,int top,int height,int 
     return true;
 }
 
-void reader_style_chrome_begin(void) { s_chrome.scroll=0; s_chrome.drag=false; s_chrome.error=NULL; }
-void reader_style_chrome_release(void) { s_chrome.drag=s_chrome.pick_drag=false; }
-
-bool reader_style_chrome_scroll(bool picker,const ui_gesture_event_t *event,EpdRect *dirty) {
-    return picker?style_scroll(event,CHROME_PICK_TOP,CHROME_PICK_VIEW_HEIGHT,CHROME_PICK_PITCH,CHROME_PICK_MAX_SCROLL,
-                              false,&s_chrome.pick_scroll,&s_chrome.pick_drag,dirty):
-                  style_scroll(event,CHROME_ROW_TOP,CHROME_ROW_VIEW_HEIGHT,CHROME_ROW_PITCH,CHROME_ROW_MAX_SCROLL,
-                              false,&s_chrome.scroll,&s_chrome.drag,dirty);
-}
-
 void reader_style_heading_begin(void) { s_heading.scroll=0; s_heading.drag=false; }
 void reader_style_heading_release(void) { s_heading.drag=false; }
 
 bool reader_style_heading_scroll(const ui_gesture_event_t *event,EpdRect *dirty) {
     const int max_scroll=(APP_BOOK_TITLE_STYLE_COUNT+1)*TITLE_STYLE_CARD_PITCH-TITLE_STYLE_VIEW_HEIGHT;
     return style_scroll(event,TITLE_STYLE_VIEW_TOP,TITLE_STYLE_VIEW_HEIGHT,TITLE_STYLE_CARD_PITCH,max_scroll,
-                        true,&s_heading.scroll,&s_heading.drag,dirty);
+                        &s_heading.scroll,&s_heading.drag,dirty);
 }
 
 /* ---- 页眉页脚 / Header and footer ---- */
 
-static reader_controls_chrome_t chrome_snapshot(const reader_style_chrome_geometry_t *geometry) {
+void reader_style_chrome_begin(void) {
+    s_chrome.bar=1;
+    s_chrome.slot=2;
+    s_chrome.error=NULL;
+}
+
+void reader_style_chrome_paint(uint8_t *fb,const reader_style_chrome_geometry_t *geometry,const reader_chrome_data_t *data) {
     reader_controls_chrome_t values={
         .height={geometry->heights[0],geometry->heights[1]}, .visible={geometry->visible[0],geometry->visible[1]},
-        .progress=geometry->progress,.error=s_chrome.error,
+        .progress=geometry->progress,.bar=s_chrome.bar,.slot=s_chrome.slot,.error=s_chrome.error,
     };
     for (unsigned bar=0;bar<2;++bar) for (unsigned slot=0;slot<3;++slot)
         values.item[bar][slot]=app_settings_reader_chrome_item(bar,slot);
-    return values;
+    reader_controls_chrome_paint(fb,&values,data);
 }
 
-const char *reader_style_chrome_picker_title(void) {
-    return reader_controls_chrome_pick_title(s_chrome.bar,s_chrome.slot);
-}
-
-void reader_style_chrome_paint(uint8_t *fb,bool picker,const reader_style_chrome_geometry_t *geometry) {
-    if (picker) {
-        reader_controls_chrome_pick_paint(fb,app_settings_reader_chrome_item(s_chrome.bar,s_chrome.slot),s_chrome.error,s_chrome.pick_scroll);
-        return;
-    }
-    const reader_controls_chrome_t values=chrome_snapshot(geometry);
-    reader_controls_chrome_paint(fb,&values,s_chrome.scroll);
-}
-
-reader_style_chrome_event_t reader_style_chrome_tap(bool picker,int x,int y,const reader_style_chrome_geometry_t *geometry,
+reader_style_chrome_event_t reader_style_chrome_tap(int x,int y,const reader_style_chrome_geometry_t *geometry,
                                                     reader_controls_chrome_action_t *intent) {
-    const reader_controls_chrome_action_t selected=reader_controls_chrome_hit(picker,picker?s_chrome.pick_scroll:s_chrome.scroll,x,y);
+    const reader_controls_chrome_action_t selected=reader_controls_chrome_hit(x,y);
     switch (selected.kind) {
     case READER_CHROME_ACTION_SELECT_ITEM:
+        if (!s_chrome.error && selected.item==app_settings_reader_chrome_item(s_chrome.bar,s_chrome.slot))
+            return READER_STYLE_MISS;
         if (!app_settings_set_reader_chrome_item(s_chrome.bar,s_chrome.slot,selected.item)) {
             s_chrome.error=ui_tr("保存失败，请重试");
             return READER_STYLE_REDRAW;
@@ -97,12 +80,11 @@ reader_style_chrome_event_t reader_style_chrome_tap(bool picker,int x,int y,cons
         s_chrome.error=NULL;
         return READER_STYLE_SAVED;
     case READER_CHROME_ACTION_PICK_SLOT:
+        if (!s_chrome.error && selected.bar==s_chrome.bar && selected.slot==s_chrome.slot) return READER_STYLE_MISS;
         s_chrome.bar=selected.bar;
         s_chrome.slot=selected.slot;
         s_chrome.error=NULL;
-        s_chrome.pick_scroll=0;
-        s_chrome.pick_drag=false;
-        return READER_STYLE_PICK;
+        return READER_STYLE_REDRAW;
     case READER_CHROME_ACTION_HEIGHT: {
         const bool footer=selected.bar!=0;
         const int height=geometry->heights[footer]+selected.delta*APP_READER_CHROME_HEIGHT_STEP;

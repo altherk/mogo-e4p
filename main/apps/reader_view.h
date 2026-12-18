@@ -29,10 +29,12 @@ typedef struct {
     bool edit,read_error,confirm,delete_error;
 } reader_view_bookmarks_t;
 
+/// 上方无留白且右边距不足时，书签改在页眉右侧绘制。/ Use the header edge when both body gutters are too small.
+bool reader_view_bookmark_in_header(EpdRect body,int top,int screen_width);
 /// 只绘制已有正文之外的书签标记，不改行列位置。/ Paint the bookmark outside the body without moving lines or columns.
 void reader_view_bookmark(uint8_t *fb,EpdRect body,int top,int screen_width);
 /// 仅补画页眉；状态栏下方与全屏顶部共用此位置规则。/ Paint the header with the same positioning in full frames and status-band refreshes.
-void reader_view_header(uint8_t *fb,const reader_chrome_data_t *data,int width,int height,bool statusbar,bool background);
+void reader_view_header(uint8_t *fb,const reader_chrome_data_t *data,int height,bool statusbar);
 /// 仅补画页脚；数据为 NULL 时隐藏文字槽，保留可选进度线。/ Paint only the footer. NULL hides text slots and keeps the optional progress line.
 void reader_view_footer(uint8_t *fb,EpdRect track,bool bar,unsigned progress,const reader_chrome_data_t *data);
 /// 收集达到指定可见面积的已解码插图边界。/ Collect decoded art meeting the requested visible pixel area.
@@ -72,7 +74,7 @@ typedef struct {
     bool statusbar,night,marked,progress_bar,reading_line,dictionary_notice,landscape_muted;
     const reader_chrome_data_t *header,*footer;
     int header_height,leading_top;
-    bool header_background,art_hidden,art_background;
+    bool art_hidden,art_background;
     size_t current_page; ///< 准备插图的可见页 / Visible page for which art was prepared
     const book_highlights_t *highlights;
     const reader_selection_t *selection;

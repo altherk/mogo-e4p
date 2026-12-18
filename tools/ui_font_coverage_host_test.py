@@ -77,7 +77,7 @@ source = (root / "main/apps/app_book.c").read_text(encoding="utf-8")
 first = source.index("static void draw_turn_settings(")
 tap_controls = (root / "main/apps/reader_controls_settings.c").read_text(encoding="utf-8")
 key_controls = (root / "main/apps/reader_controls_ui.c").read_text(encoding="utf-8")
-keys = key_controls[key_controls.index("const char *reader_controls_key_label("):]
+keys = key_controls[key_controls.index("static const app_reader_slot_item_t s_chrome_item_order"):]
 last = source.index("static void draw_font_picker(", first)
 # Covers the reading sheet, its explanations, and the horizontal/vertical page
 # diagrams. Dynamic book text and user font names intentionally use other paths.

@@ -328,13 +328,10 @@ void app_settings_set_book_fonts(bool on);
 /// body layout and illustration pagination are affected.
 bool app_settings_book_vertical(void);
 void app_settings_set_book_vertical(bool on);
-/// 章节题头字号：章名字号 px 八档，编号恒为它的一半，带内几何按它缩放；默认档等于历史尺寸。
-/// 上限受 294 px 题头带约束：84 px 时细线离带底只剩 2 px，78 px 保留 13 px，取 78 为产品上限。
-/// Chapter heading size: eight levels of chapter-title px with the label always half of it, scaling
-/// the geometry inside the heading band; the default level is the historical size. The 294 px band
-/// caps this at 84 px with only 2 px left below the closing rule, so 78 px keeps 13 px and is the cap.
+/// 装饰题头按 6 px 调节，默认沿用 48 px；横排经典样式在 78 px 以上加高题头带。
+/// Decorated headings step by 6 px from the historical 48 px default. Classic horizontal bands grow above 78 px.
 #define APP_BOOK_TITLE_SIZE_MIN 36      ///< 最小章名 px / Smallest chapter-title px
-#define APP_BOOK_TITLE_SIZE_MAX 78      ///< 最大章名 px / Largest chapter-title px
+#define APP_BOOK_TITLE_SIZE_MAX 108     ///< 最大章名 px / Largest chapter-title px
 #define APP_BOOK_TITLE_SIZE_STEP 6      ///< 档位步长 / Step between levels
 #define APP_BOOK_TITLE_SIZE_DEFAULT 48  ///< 历史尺寸，升级不变画面 / Historical size
 /// 阅读页章节题头字号（章名 px）；越界值夹到最近一档，0 视为未设置并回到基准档。
@@ -452,10 +449,10 @@ bool app_settings_set_reader_chrome_item(unsigned bar, unsigned slot, app_reader
 /// 信息条高度，单位 px；bar 0=页眉、1=页脚，按 8px 调节并保持原默认布局。
 /// Bar height in px; bar 0=header, 1=footer, in 8px steps with the original default geometry.
 #define APP_READER_HEADER_HEIGHT_DEFAULT 80
-#define APP_READER_HEADER_HEIGHT_MIN 64
+#define APP_READER_HEADER_HEIGHT_MIN 40
 #define APP_READER_HEADER_HEIGHT_MAX 144
 #define APP_READER_FOOTER_HEIGHT_DEFAULT 57
-#define APP_READER_FOOTER_HEIGHT_MIN 57
+#define APP_READER_FOOTER_HEIGHT_MIN 41
 #define APP_READER_FOOTER_HEIGHT_MAX 121
 #define APP_READER_CHROME_HEIGHT_STEP 8
 uint8_t app_settings_reader_chrome_height(unsigned bar);

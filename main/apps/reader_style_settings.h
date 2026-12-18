@@ -1,6 +1,6 @@
 /*
- * 中文：题头与页眉页脚面板的滚动、选择与设置事务；页面负责版心、画屏及锁。
- * English: Heading and chrome sheet input, scrolling and settings transactions; the caller owns body geometry, locking and presentation.
+ * 中文：题头滚动、页眉页脚预览选择与设置事务；页面负责版心、画屏及锁。
+ * English: Heading scrolling, chrome preview selection and settings transactions; the caller owns body geometry, locking and presentation.
  */
 #pragma once
 #include "reader_controls_ui.h"
@@ -15,8 +15,7 @@ typedef struct {
 typedef enum {
     READER_STYLE_MISS, ///< 空白或越界 / Inert gap or out of range
     READER_STYLE_REDRAW, ///< 留在当前面板并绘制 / Remain on the current sheet and repaint
-    READER_STYLE_PICK, ///< 打开内容选择器 / Open the item picker
-    READER_STYLE_SAVED, ///< 已保存内容项，回主面板 / Item saved; go back to the main sheet
+    READER_STYLE_SAVED, ///< 已原位保存内容项 / Item saved in place
     READER_STYLE_TRIAL, ///< 需要应用布局事务 / Apply a layout transaction
 } reader_style_chrome_event_t;
 
@@ -27,21 +26,16 @@ typedef struct {
     bool (*build)(size_t offset,size_t *page); ///< 重新布局并选中目标页；NULL 表示只恢复布局 / Reflow and resolve page; NULL restores layout only
 } reader_style_chrome_trial_t;
 
-/// 进入页眉页脚面板时清理临时滚动和错误。/ Reset local scroll and errors when opening chrome settings.
+/// 打开编辑页时选中页脚右侧并清除错误。/ Select the right footer and clear errors on entry.
 void reader_style_chrome_begin(void);
-/// 内容选择器题签；不读书源。/ Current item picker title, without reading the book.
-const char *reader_style_chrome_picker_title(void);
-/// 绘制主面板快照或内容选择器。/ Paint the main snapshot or the item picker.
-void reader_style_chrome_paint(uint8_t *fb,bool picker,const reader_style_chrome_geometry_t *geometry);
+/// 用当前书页信息绘制点选预览。/ Paint the interactive preview from current page data.
+void reader_style_chrome_paint(uint8_t *fb,const reader_style_chrome_geometry_t *geometry,const reader_chrome_data_t *data);
 /// 处理一次命中，只有选择内容项会直接保存；布局变更按值交还。/ Handle a hit; item choices save directly, geometry changes return an intent.
-reader_style_chrome_event_t reader_style_chrome_tap(bool picker,int x,int y,const reader_style_chrome_geometry_t *geometry,
+reader_style_chrome_event_t reader_style_chrome_tap(int x,int y,const reader_style_chrome_geometry_t *geometry,
                                                     reader_controls_chrome_action_t *intent);
 /// 持绘制锁应用几何和设置；失败恢复前值。/ Apply geometry and settings under the draw lock, restoring old geometry on failure.
 reader_reflow_trial_result_t reader_style_chrome_apply_locked(const reader_controls_chrome_action_t *intent,
                                                              const reader_style_chrome_trial_t *trial,bool *needs_layout);
-/// 清除拖动闩；移动内容仅返回局刷区域，不推屏。/ Reset drag latches; scrolling returns a dirty band without presenting it.
-void reader_style_chrome_release(void);
-bool reader_style_chrome_scroll(bool picker,const ui_gesture_event_t *event,EpdRect *dirty);
 
 /// 每次打开题头样式面板都回首屏；单独释放手势不改页。/ Reset heading settings on entry; releasing a drag preserves the page.
 void reader_style_heading_begin(void);

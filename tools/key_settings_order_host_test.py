@@ -60,7 +60,7 @@ unit += '#define s_key_tab s_keys.tab\n#define s_key_gesture s_keys.gesture\n#de
 for name in ('reader_controls_key_sheet_top','reader_controls_key_sheet_tap'):
     unit += function(name,key_sheet)+'\n'
 a = function('reader_panel_action',book)
-unit += 'static int hit(app_ctx_t *ctx,int x,int y){\n'+a[a.index('    if (s_reader_panel == READER_PANEL_KEY_SETTINGS ||'):a.index('    if (s_reader_panel == READER_PANEL_CHROME_SETTINGS ||')]+'return APP_REDRAW_NONE;}\n'
+unit += 'static int hit(app_ctx_t *ctx,int x,int y){\n'+a[a.index('    if (s_reader_panel == READER_PANEL_KEY_SETTINGS ||'):a.index('    if (s_reader_panel == READER_PANEL_CHROME_SETTINGS)')]+'return APP_REDRAW_NONE;}\n'
 unit += r'''
 static bool body_visible, night_switch_visible;
 static unsigned night_toggles;

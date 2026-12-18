@@ -871,11 +871,12 @@ static void heading_run(layout_t *l,unsigned a,unsigned b,int px,int x,int cy,bo
 }
 static bool classic_heading(layout_t *l,uint32_t id){
     const re_css_prefs_t *pref=re_css_prefs(l->styles);
-    // 与旧预览的 48 px 基准、176 px 内容块及 294 px 题头带对齐；正文仍按原节点封页。
-    // Match the preview's 48 px reference, 176 px block and 294 px band; keep the original nodes for paging.
-    const int theme=pref->heading_theme,px=pref->heading_px,band=294;
+    // 保留旧档 294 px 带高；新档随内容块加高，上下各留至少 4 px，分页和绘制共用。
+    // Keep the legacy 294 px band; grow with the block plus 4 px on each side for both paging and paint.
+    const int theme=pref->heading_theme,px=pref->heading_px;
+    const int block_h=heading_scale(176,px),band=max(294,block_h+8);
     box_t *parent=box(l);
-    if(theme<RE_HEADING_EMBLEM || theme>RE_HEADING_PLAIN || px<36 || px>78 ||
+    if(theme<RE_HEADING_EMBLEM || theme>RE_HEADING_PLAIN || px<36 || px>108 ||
        bottom(l)-l->g->top<band || parent->w<160 || l->table_row || (node(l,id)->flags&RE_NODE_TAIL_OPEN))return false;
     unsigned n=0,break_at=0;
     if(!heading_items(l,id,&n,&break_at))return false;
@@ -928,7 +929,7 @@ static bool classic_heading(layout_t *l,uint32_t id){
     parent->last_margin=0;
     reserve_y(l,band+normal_line(parent->style)*2);
     if(l->err!=ESP_OK)return true;
-    const int top=l->y+(band-heading_scale(176,px))/2;
+    const int top=l->y+(band-block_h)/2;
     int ly=top+heading_scale(wrapped?26:theme==RE_HEADING_PLAIN?25:mark?46:48,px);
     int ty=top+heading_scale(theme==RE_HEADING_PLAIN?108:label?(mark?132:136):frame?87:103,px);
     if(wrapped)ty=top+heading_scale(label?110:94,px)-pitch/2;

@@ -97,9 +97,18 @@ static void ui_reader_background_paint(uint8_t *frame,EpdRect r,bool blend){asse
 enum EpdDrawError {OK=0,FAULT=1};
 static EpdRect s_area;
 static EpdRect reader_area(void);
+static bool marked;
+static int right_margin=36;
+static unsigned header_marks;
+static bool bookmark_is_current(void){return marked;}
+static EpdRect body_rect(void){return (EpdRect){0,expected_band(),684-right_margin,900};}
+static void reader_view_bookmark(uint8_t *frame,EpdRect body,int top,int width){
+ assert(frame==fb&&body.y==expected_band()&&top==body.y&&width==684);++header_marks;
+}
 static bool s_reader_cleanup,s_water_turn_pending,s_reader_turn_pending,s_reader_image_refresh_pending,s_toolbar,s_clear_confirm,s_reader_footer_pending;
 '''
-for name in ('reader_chrome_fingerprint','reader_status_area','reader_status_visible','reader_status_paint','reader_status_power','reader_status_prepare'):
+unit+=function('reader_view_bookmark_in_header',ROOT/'main/apps/reader_view.c')+'\n'
+for name in ('reader_header_marked','reader_chrome_fingerprint','reader_status_area','reader_status_visible','reader_status_paint','reader_status_power','reader_status_prepare'):
  code=function(name,book)
  if name=='reader_status_prepare':code=code.replace('reader_status_prepare(', 'reader_status_prepare_actual(', 1)
  unit+=code+'\n'
@@ -216,6 +225,14 @@ int main(void){
  s_chrome_visible[0]=true;s_area=reader_area();
  assert(reader_status_prepare(&ctx,APP_REDRAW_AREA,minute,reader_status_power()));
  frame_ack(OK,APP_REDRAW_AREA,false,true,minute,reader_status_power());
+ // 书签只在借用页眉时触发顶部刷新；翻到未标记页时清除。
+ // Only a mark in the header triggers a top refresh; clear it on an unmarked page.
+ marked=true;assert(!reader_status_prepare(&ctx,APP_REDRAW_AREA,minute,reader_status_power()));
+ right_margin=0;assert(reader_status_prepare(&ctx,APP_REDRAW_AREA,minute,reader_status_power())&&header_marks==1);
+ frame_ack(OK,APP_REDRAW_AREA,false,true,minute,reader_status_power());
+ assert(!reader_status_prepare(&ctx,APP_REDRAW_AREA,minute,reader_status_power()));
+ marked=false;assert(reader_status_prepare(&ctx,APP_REDRAW_AREA,minute,reader_status_power())&&header_marks==1);
+ frame_ack(OK,APP_REDRAW_AREA,false,true,minute,reader_status_power());right_margin=36;
  // 图页返回文字不依赖纯文字效果标记；局部设置区域不能触发顶部。
  // Image-to-text turns need no pure-text effect flag; local settings regions never prepare status.
  s_chrome_visible[0]=false;statusbar=true;++minute;

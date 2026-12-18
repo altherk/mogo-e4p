@@ -160,9 +160,10 @@ void reader_typography_weight_paint(uint8_t *fb,int weight) {
     reader_panel_text_vc(fb, 342, 730, 22, "调整阅读文字粗细", EPD_DRAW_ALIGN_CENTER, false);
     int prior_slot=ttf_font_select(TTF_FONT_SLOT_SYSTEM);
     int prior_weight=ttf_get_stroke_adjust_fine();
-    ttf_set_stroke_adjust_fine(weight);
+    ttf_set_stroke_adjust_fine_scoped(weight);
     ttf_draw_text_px(fb, 342, 833, 48, ui_tr("阅读文字 Aa 123"), EPD_DRAW_ALIGN_CENTER, 0, 15);
-    ttf_set_stroke_adjust_fine(prior_weight);
+    ttf_set_stroke_adjust_fine_scoped(prior_weight);
+    ttf_font_select(prior_slot);
     ui_fill_round_rect(fb,(EpdRect){36,895,612,114},57,0xe0);
     ui_draw_control_frame(fb,(EpdRect){36,895,612,114},57,0x30);
     for(int i=0;i<2;++i){EpdRect control=reader_weight_rect(i);epd_fill_circle(control.x+43,952,43,UI_GRAY_WHITE,fb);ui_draw_control_frame(fb,control,43,0x30);}
@@ -174,7 +175,6 @@ void reader_typography_weight_paint(uint8_t *fb,int weight) {
     reader_panel_text_vc(fb,342,975,20,"像素 · 每次 1/16",EPD_DRAW_ALIGN_CENTER,false);
     reader_panel_text_vc(fb, 342, 1030, 20, "标准保留字体原始笔画", EPD_DRAW_ALIGN_CENTER, false);
     reader_panel_text_vc(fb, 342, 1070, 20, "同时适用于导入字体和书内字体", EPD_DRAW_ALIGN_CENTER, false);
-    ttf_font_select(prior_slot);
 }
 
 /* ---- 阅读线 / Reading guides ---- */

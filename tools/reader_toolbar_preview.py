@@ -52,7 +52,7 @@ uint8_t ui_read_pixel(const uint8_t *fb,int x,int y);
     for name in ('clamp_radius', 'draw_arc', 'ui_draw_round_rect_raw', 'ui_draw_round_rect',
                  'ui_fill_round_rect_raw', 'ui_fill_round_rect', 'ui_inset_rect', 'ui_draw_control_frame',
                  'ui_draw_separator', 'ui_hairline', 'icon_row_decode', 'icon_nibble', 'ui_draw_icon', 'ui_read_pixel',
-                 'ui_text_effective_px', 'ui_text_fixed_context_width_px', 'ui_text_fixed_width_px',
+                 'ui_text_effective_px', 'ui_text_use_builtin', 'ui_text_fixed_context_width_px', 'ui_text_fixed_width_px',
                  'ui_text_fixed_context_vc', 'ui_text_fixed_vc', 'ui_text_fit_px', 'ui_text_box_bw'):
         code += host.function(name, KIT) + '\n'
     code += host.function('ui_text_box', KIT).replace('void ui_text_box(', 'static void actual_text_box(') + '\n'
@@ -213,10 +213,14 @@ static bool app_settings_reader_volume_reverse(void){return false;}
         code += f'static void {name}(uint8_t *fb){{(void)fb;}}\n'
     code += 'static void ui_text_set_system_scale(bool enabled){s_system_text_scale=enabled;}\n'
     code += r'''
-typedef struct {int placeholder;} app_lock_font_t;
-static void app_font_begin_lock(app_lock_font_t *saved){(void)saved;}
-static void app_font_end_lock(const app_lock_font_t *saved){(void)saved;}
+typedef struct {int slot, stroke; bool antialias;} app_panel_font_t;
+static const char *panel_path;
+static bool pico_boot_recovery(void){return false;}
+static const char *app_settings_system_font_path(void){return panel_path;}
 '''
+    code += host.function('ui_text_set_reader_panel_font', KIT) + '\n'
+    for name in ('reader_panel_path', 'app_font_prepare_reader_panel', 'app_font_begin_reader_panel', 'app_font_end_reader_panel'):
+        code += host.function(name, ROOT / 'main/services/app_font_context.c') + '\n'
     code += host.function('draw_reader_panel', BOOK) + '\n'
     actions = host.function('reader_panel_action', BOOK)
     first = actions.index('    if (s_reader_panel == READER_PANEL_RULE_SETTINGS) {')
@@ -409,6 +413,18 @@ static void night_guide_ink(uint8_t *fb){
 int main(int argc,char **argv){
  assert(argc==3);assert(ttf_font_open(argv[2])==ESP_OK);assert(ttf_font_ready());
  uint8_t *fb=malloc(684*1216/2);assert(fb);
+ // 内建正文配独立系统字库：控件优先用系统字，绘制后还原正文。/ A separate UI face wins over built-in body glyphs only within panel draws.
+ assert(ttf_font_open_builtin()==ESP_OK);panel_path=argv[2];app_font_prepare_reader_panel();
+ ttf_set_antialias(false);ttf_set_stroke_adjust_fine_scoped(2);
+ app_panel_font_t saved=app_font_begin_reader_panel();
+ assert(s_reader_panel_ttf && !ui_text_use_builtin("Aa") && ttf_font_selected()>=TTF_FONT_SLOTS);
+ assert(ttf_get_antialias() && !ttf_get_stroke_adjust_fine());
+ app_font_end_reader_panel(saved);
+ s_reader_panel=READER_PANEL_FONT_SETTINGS;memset(fb,255,684*1216/2);draw_reader_panel(fb);
+ assert(ttf_font_is_builtin() && !s_reader_panel_ttf && !s_system_text_scale && !ttf_font_selected());
+ assert(!ttf_get_antialias() && ttf_get_stroke_adjust_fine()==2);
+ ttf_set_antialias(true);ttf_set_stroke_adjust_fine_scoped(0);
+ assert(ttf_font_open(argv[2])==ESP_OK);app_font_prepare_reader_panel();
  static const char *const names[]={"toolbar","typography","settings-input","settings-page","settings-refresh","more","book-display"};
  for(font_scale=100;font_scale<=200;font_scale+=50)for(int frame=0;frame<7;++frame){
   background(fb);

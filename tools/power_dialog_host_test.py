@@ -29,7 +29,7 @@ code=r'''
 #include "ui_hanzi.h"
 static uint8_t fb[W*H/2],before[sizeof(fb)],snap[sizeof(fb)];
 static uint8_t system_size=100;
-static bool s_system_text_scale=true, s_system_ttf;
+static bool s_system_text_scale=true, s_system_ttf,s_reader_panel_ttf;
 static int language;
 static unsigned text_pixels;
 static EpdRect text_bounds;
@@ -48,6 +48,7 @@ void *heap_caps_malloc(size_t n,int caps){(void)caps;return malloc(n);}
 void *heap_caps_calloc(size_t n,size_t size,int caps){(void)caps;return calloc(n,size);}
 bool ui_hanzi_has(uint32_t cp){(void)cp;return false;}
 bool ui_hanzi_get(uint32_t cp,uint8_t out[UI_HANZI_RECORD]){(void)cp;(void)out;return false;}
+bool ttf_font_has_text(const char *s){(void)s;return false;}
 bool ttf_font_is_builtin(void){return true;}
 int ttf_text_width_px(int px,const char *s){(void)px;(void)s;abort();}
 void ttf_measure_line_px(int px,const char *s,int *a,int *b){(void)px;(void)s;(void)a;(void)b;abort();}
@@ -71,7 +72,7 @@ for name in ('epd_draw_circle','epd_fill_circle_helper','epd_fill_circle'):
     code+=function('components/epdiy/src/epdiy.c',name)
 for name in ('ui_read_pixel','icon_row_decode', 'icon_nibble','ui_draw_icon','clamp_radius','draw_arc','ui_draw_round_rect_raw','ui_draw_round_rect','ui_inset_rect','ui_draw_control_frame','ui_fill_round_rect_raw','ui_fill_round_rect'):
     code+=function('main/ui/ui_kit.c',name)
-for name in ('ui_text_effective_px','ui_text_fixed_context_width_px','ui_text_fixed_width_px',
+for name in ('ui_text_effective_px','ui_text_use_builtin', 'ui_text_fixed_context_width_px','ui_text_fixed_width_px',
              'ui_text_fixed_context_vc','ui_text_fixed_vc','ui_text_fit_px'):
     code+=function('main/ui/ui_kit.c',name)
 code+=function('main/ui/ui_kit.c','ui_text_box').replace('void ui_text_box(', 'static void firmware_text_box(')

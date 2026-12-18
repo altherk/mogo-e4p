@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include "epdiy.h"
 #include "settings.h"
+#include "book/reader_chrome.h"
 
 // 用户 2026-11-08 修订：取消底部返回按钮后，面板仍占三分之二屏，内容按 230 一槽整槽滚动；视口正好三槽，卡片永远整张可见，
 // 不需要给 ui_kit 加裁剪。槽 0 是说明与字号行，槽 1..6 是原书与五张装饰卡。
@@ -87,31 +88,12 @@ void reader_controls_chapter_scrubber_paint(uint8_t *fb,EpdRect bar,
                                             const reader_controls_chapter_scrubber_t *scrubber);
 void reader_controls_toolbar_paint(uint8_t *fb,EpdRect band,const EpdRect tools[BOOK_TOOL_COUNT],bool marked);
 
-// 显隐与高度共用一行，六槽、两条信息栏、进度条和恢复默认一屏可见。
-// Visibility and height share each bar's row, keeping all six slots, both bars, progress and reset visible.
-#define CHROME_SETTINGS_TOP (UI_LOCK_HEIGHT / 3)
-#define CHROME_ROW_TOP (CHROME_SETTINGS_TOP + 104)
-#define CHROME_ROW_HEIGHT 60
-#define CHROME_ROW_GAP 4
-#define CHROME_ROW_PITCH (CHROME_ROW_HEIGHT + CHROME_ROW_GAP)
-#define CHROME_ROW_VISIBLE 10
-#define CHROME_ROW_VIEW_HEIGHT (CHROME_ROW_VISIBLE * CHROME_ROW_HEIGHT + (CHROME_ROW_VISIBLE - 1) * CHROME_ROW_GAP)
-#define CHROME_PROGRESS_ROW 8
-#define CHROME_ROW_COUNT 10
-#define CHROME_ROW_MAX_SCROLL ((CHROME_ROW_COUNT - CHROME_ROW_VISIBLE) * CHROME_ROW_PITCH)
-#define CHROME_PICK_TOP 390
-#define CHROME_PICK_PITCH 86
-#define CHROME_PICK_HEIGHT 78
-#define CHROME_PICK_VISIBLE 9
-#define CHROME_PICK_VIEW_HEIGHT ((CHROME_PICK_VISIBLE - 1) * CHROME_PICK_PITCH + CHROME_PICK_HEIGHT)
-#define READER_CHROME_ITEM_ROWS 11
-#define CHROME_PICK_MAX_SCROLL ((READER_CHROME_ITEM_ROWS - CHROME_PICK_VISIBLE) * CHROME_PICK_PITCH)
-
 typedef struct {
-    app_reader_slot_item_t item[2][3];
-    int height[2];
-    bool visible[2],progress;
-    const char *error;
+    app_reader_slot_item_t item[2][3]; ///< 两栏六格的已存选项 / Saved choices for both rows
+    unsigned bar,slot;                ///< 预览中选中的位置 / Selected preview cell
+    int height[2];                    ///< 页眉和页脚高度 / Header and footer heights
+    bool visible[2],progress;         ///< 显隐与进度条 / Bar visibility and progress switch
+    const char *error;                ///< 本次保存错误 / Current save error
 } reader_controls_chrome_t;
 
 typedef enum {
@@ -126,15 +108,10 @@ typedef struct {
     app_reader_slot_item_t item;
 } reader_controls_chrome_action_t;
 
-/// 绘制和命中共用整行几何；越界与半张卡均不命中。
-/// Paint and hit testing share full-row geometry; offscreen and partial cards never match.
-EpdRect reader_controls_chrome_row_rect(int scroll,int row);
-EpdRect reader_controls_chrome_pick_rect(int scroll,int index);
-reader_controls_chrome_action_t reader_controls_chrome_hit(bool picker,int scroll,int x,int y);
-/// 只根据传入快照绘制，不读写设置或排版。/ Paint the supplied snapshot without reading or writing settings or reflowing.
-void reader_controls_chrome_paint(uint8_t *fb,const reader_controls_chrome_t *values,int scroll);
-const char *reader_controls_chrome_pick_title(unsigned bar,unsigned slot);
-void reader_controls_chrome_pick_paint(uint8_t *fb,app_reader_slot_item_t selected,const char *error,int scroll);
+/// 预览、选项和开关共用绘制几何。/ Hit test preview cells, choices and switches using their paint geometry.
+reader_controls_chrome_action_t reader_controls_chrome_hit(int x,int y);
+/// 只绘制传入的设置和当前书页数据。/ Paint only the supplied settings and current page data.
+void reader_controls_chrome_paint(uint8_t *fb,const reader_controls_chrome_t *values,const reader_chrome_data_t *data);
 
 #define READER_KEY_SETTINGS_TOP 300
 #define READER_KEY_TABS 4u

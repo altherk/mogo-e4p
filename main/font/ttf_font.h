@@ -39,8 +39,8 @@ typedef struct {
 
 #define TTF_FONT_BUILTIN "builtin"
 
-/// 同时驻留的字体数。0 号槽固定给系统字体，1..N 按需装载书籍内嵌字体。
-/// Resident faces. Slot 0 is always the system face; slots 1..N hold embedded book faces.
+/// 正文可寻址的槽数。0 号为当前主字体，1..N 为书内字体，不含面板私有槽。
+/// Public slots: main face 0 and embedded faces 1..N. Excludes the private reader UI stream.
 #define TTF_FONT_SLOTS 5
 #define TTF_FONT_SLOT_SYSTEM 0
 
@@ -61,16 +61,16 @@ typedef struct ttf_font_chunks ttf_font_chunks_t;
 ttf_font_chunks_t *ttf_font_chunks_begin(size_t bytes, size_t reserve);
 bool ttf_font_chunks_push(ttf_font_chunks_t *chunks, const uint8_t *data, size_t bytes);
 int ttf_font_chunks_finish(ttf_font_chunks_t *chunks, const char *label);
-/// 选定后续 ttf_* 调用作用在哪个槽；越界忽略。返回原槽号。
-/// Pick the slot later ttf_* calls act on; out-of-range is ignored. Returns the previous slot.
+/// 选择公开槽或还原已保存的游标；返回值可能是面板私有游标，不用作数组下标。
+/// Select a public slot or restore a saved cursor. The previous cursor may be private; never use it as an array index.
 int ttf_font_select(int slot);
 int ttf_font_selected(void);
 bool ttf_font_slot_ready(int slot);
 /// 该槽的 cmap 是否覆盖 text 的每个字符；槽未就绪时返回 false。
 /// Whether the slot's cmap covers every character of text; false when the slot is empty.
 bool ttf_font_slot_has_text(int slot, const char* text);
-/// 关闭 0 号以外的所有槽并释放其字节，游标回到系统字体。
-/// Close every slot but 0, free its bytes, and put the cursor back on the system face.
+/// 关闭全部书内槽并释放其字节，游标回到主字体。
+/// Close all embedded slots, free their bytes and return to the main face.
 void ttf_font_close_embedded(void);
 
 /// 字形失败原因。/ Why a glyph could not be rasterized.
@@ -132,6 +132,13 @@ esp_err_t ttf_font_open(const char* path);
 /// 以流式模式（跳过 glyf/gvar 整表映射）打开 0 号槽字体；保留失败回退，用于系统界面快速切字。
 /// Open slot 0 in stream-only mode (skipping whole-table glyf/gvar maps) with fallback for snappy UI font switches.
 esp_err_t ttf_font_open_stream(const char* path);
+/// 绘制前准备阅读设置字库，不改变游标。/ Prepare the reader UI face before drawing without moving the cursor.
+void ttf_font_prepare_panel(const char *path);
+/// 阅读设置临时选择流式字库；同路径复用 0 号槽。失败选择 0 号槽，不卸载正文或嵌字。调用方保存并还原游标。
+/// Select a streamed reader UI face, reusing slot 0 on a path match. Failure selects 0 without evicting any face. Save/restore the cursor.
+bool ttf_font_select_panel(const char *path);
+/// 面板关闭时释放临时字库。/ Drop the temporary face when the reader panel closes.
+void ttf_font_release_panel(void);
 /// 以流式模式（跳过 glyf/gvar 整表映射）临时打开 0 号字体；PSRAM 余量充足时暂存原 0 号槽及字形缓存，
 /// 避免锁屏卸载/重载阅读字体。失败时保持原 0 号槽完整。*stashed 指示是否已暂存旧槽。
 /// Open a temporary slot-0 face in stream-only mode (no whole-table glyf/gvar map). When PSRAM headroom

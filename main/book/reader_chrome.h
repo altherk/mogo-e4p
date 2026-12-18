@@ -16,6 +16,7 @@
  */
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "settings.h"
 
@@ -31,6 +32,8 @@ typedef struct {
     const char *date;    ///< "MM-DD 周X"，未对时为空 / "MM-DD 周X", empty when unsynced
 } reader_chrome_data_t;
 
+/// 预览与正文共用的槽位文字；纯图标和空格返回空串。/ Shared slot text for preview and reading; icon-only and blank slots yield empty text.
+void reader_chrome_slot_text(const reader_chrome_data_t *data, app_reader_slot_item_t item, char *buf, size_t cap);
 /// 槽位内容项的选择器文案。/ Picker label for a slot item.
 const char *reader_chrome_item_label(app_reader_slot_item_t item);
 /// 画页眉三槽；cy 为三格共用视觉中心线，行区固定 36..648。/ Paint the header slots; cy is the shared centerline across 36..648.

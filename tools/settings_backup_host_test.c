@@ -3775,11 +3775,15 @@ int main(void) {
     assert(app_settings_backup_restore()==ESP_OK);
     assert(app_settings_reader_chrome_height(0)==80&&app_settings_reader_chrome_height(1)==57);
     assert(!memcmp(s_reader_chrome,custom_chrome,6));
-    for(int h=64;h<=144;h+=8)for(int f=57;f<=121;f+=8){
+    for(int h=40;h<=144;h+=8)for(int f=41;f<=121;f+=8){
         assert(app_settings_set_reader_chrome_heights(h,f));
         s_reader_chrome_heights[0]=s_reader_chrome_heights[1]=0;app_settings_init();
         assert(app_settings_reader_chrome_height(0)==h&&app_settings_reader_chrome_height(1)==f);
     }
+    assert(!app_settings_set_reader_chrome_heights(32,41)&&!app_settings_set_reader_chrome_heights(40,33));
+    assert(app_settings_set_reader_chrome_heights(40,41)&&app_settings_backup_save()==ESP_OK);
+    assert(app_settings_set_reader_chrome_default()&&app_settings_backup_restore()==ESP_OK);
+    assert(app_settings_reader_chrome_height(0)==40&&app_settings_reader_chrome_height(1)==41);
     loaded_chrome_heights[0]=65;loaded_chrome_heights[1]=122;app_settings_init();
     assert(app_settings_reader_chrome_height(0)==80&&app_settings_reader_chrome_height(1)==57);
     loaded_chrome_heights[0]=loaded_chrome_heights[1]=-1;

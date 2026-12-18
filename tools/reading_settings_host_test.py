@@ -79,9 +79,9 @@ int main(void){
     reading_settings_action(&ctx,keys.x,keys.y);assert(s_reader_panel==READER_PANEL_KEY_SETTINGS&&!s_keys.tab);
     reading_settings_action(&ctx,auto_turn.x,auto_turn.y);assert(s_reader_panel==READER_PANEL_AUTO_TURN_SETTINGS);
     s_reader_settings_group=UI_READER_SETTINGS_PAGE;
-    EpdRect chrome=reading_setting_rect(5);s_chrome.scroll=100;s_chrome.drag=true;s_chrome.error="x";
+    EpdRect chrome=reading_setting_rect(5);s_chrome.bar=0;s_chrome.slot=1;s_chrome.error="x";
     reading_settings_action(&ctx,chrome.x,chrome.y);
-    assert(s_reader_panel==READER_PANEL_CHROME_SETTINGS&&!s_chrome.scroll&&!s_chrome.drag&&!s_chrome.error);
+    assert(s_reader_panel==READER_PANEL_CHROME_SETTINGS&&s_chrome.bar==1&&s_chrome.slot==2&&!s_chrome.error);
     for(int i=0;i<=2;i+=2){EpdRect r=reading_setting_rect(4+i);reading_settings_action(&ctx,r.x,r.y);assert(toggles[i]==1);}
     for(scale=100;scale<=200;++scale){
         s_reader_panel=READER_PANEL_REFRESH_SETTINGS;

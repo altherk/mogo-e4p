@@ -8,6 +8,7 @@
  * English: Compose the body, headings, art, chrome and overlays; adopt prefetched body pixels without clearing.
  */
 #include "reader_view.h"
+#include "services/app_font_context.h"
 #include "reader_typography_ui.h"
 #include "book/reader_art.h"
 #include "ui/ui_kit.h"
@@ -107,12 +108,21 @@ void reader_view_selection(uint8_t *fb,size_t page,bool notice,const reader_sele
     else if (dictionary->open) ui_reader_dictionary_draw(fb,dictionary,result,result->query[0]?result->query:selection->query);
 }
 
+bool reader_view_bookmark_in_header(EpdRect body,int top,int screen_width) {
+    return body.y == top && top >= 20 && screen_width - body.x - body.width < 20;
+}
+
 void reader_view_bookmark(uint8_t *fb,EpdRect body,int top,int screen_width) {
-    const int y=top+2;
+    // 页眉两侧各有 36px 空位。正文没有上边距时，窄边书签紧贴页眉下沿，不占正文。
+    // Header slots leave 36px on either side. With no top gap, tuck the narrow-gutter mark above the body.
+    int y = top + 2;
     int height = 20;
-    // 优先放右侧留白；边距很窄时缩进顶部空隙，不覆盖正文或改变分页。
-    // Prefer the right gutter; with tight margins, fit into the top gap without covering text or reflowing.
-    if (screen_width - body.x - body.width < 20 && body.y - y < height) height = body.y - y;
+    if (reader_view_bookmark_in_header(body, top, screen_width)) {
+        y = top - height;
+    } else if (screen_width - body.x - body.width < 20) {
+        if (body.y - top <= 6) y = top;
+        if (body.y - y < height) height = body.y - y;
+    }
     if (height < 4) return;
     const int width = height * 7 / 10;
     const int x = screen_width - 4 - width;
@@ -135,10 +145,12 @@ void reader_view_footer(uint8_t *fb,EpdRect track,bool bar,unsigned progress,con
         if (fill.width) ui_fill_round_rect(fb,fill,radius,UI_GRAY_BLACK);
     }
     if (data) {
-        // 进度栏收起时分配给正文的 19px 不改变文字顶边。
-        // Reclaim 19 px for the body when progress is hidden without moving the footer text.
-        const int y=track.y+27-(bar?0:READER_FOOTER_PROGRESS_SPACE);
-        reader_chrome_draw_footer_row(fb,data,y,28,track.x,track.x+track.width);
+        // 28 px 文字上下各留 1 px 给充电图标。旧档不下移；收起进度条时仍只回收 19 px，不移动文字。
+        // Allow 1 px around 28 px text for the charging icon. Keep legacy positions and reclaim 19 px without shifting text.
+        const int normal=27-(bar?0:READER_FOOTER_PROGRESS_SPACE);
+        const int max_inset=track.height-30;
+        const int inset=normal<max_inset?normal:max_inset;
+        reader_chrome_draw_footer_row(fb,data,track.y+inset,28,track.x,track.x+track.width);
     }
 }
 
@@ -212,18 +224,16 @@ static void reader_view_images(uint8_t *fb,size_t page,EpdRect body,size_t curre
     }
 }
 
-void reader_view_header(uint8_t *fb,const reader_chrome_data_t *data,int width,int height,bool statusbar,bool background) {
+void reader_view_header(uint8_t *fb,const reader_chrome_data_t *data,int height,bool statusbar) {
     if (!data) return;
-    // 分隔线贴下沿；阅读背景开启时不画线。/ Keep the rule at the lower edge and omit it over a reading background.
     const int top=statusbar?80:0;
     reader_chrome_draw_header(fb,data,top+height/2+1);
-    if (!background) ui_hairline(fb,top+height-2,36,width-72,UI_GRAY_LIGHT);
 }
 
 static void reader_view_composite(uint8_t *fb,const reader_view_page_t *v) {
     ui_text_set_system_scale(false);
     if (v->statusbar) ui_nav_status(fb);
-    reader_view_header(fb,v->header,v->bounds.width,v->header_height,v->statusbar,v->header_background);
+    reader_view_header(fb,v->header,v->header_height,v->statusbar);
     if (!v->night) {
         ui_reader_background_paint(fb,v->bounds,true);
         reader_view_images(fb,v->page,v->body,v->current_page,v->chapter,v->leading_top,v->art_hidden,v->art_background);
@@ -236,9 +246,13 @@ static void reader_view_composite(uint8_t *fb,const reader_view_page_t *v) {
     if (v->panel) v->panel(fb);
     if (v->return_link) v->return_link(fb);
     reader_view_selection(fb,v->page,v->dictionary_notice,v->selection,v->highlight_menu,v->dictionary,v->dictionary_result);
-    if (v->landscape_notice)
-        ui_reader_notice_confirm_draw(fb,v->landscape_notice,"今后不再提示","确认",v->landscape_muted,v->notice_font);
-    ui_reader_notice_draw(fb,v->notice,v->notice_font);
+    if (v->landscape_notice || (v->notice && *v->notice)) {
+        const app_panel_font_t saved_font = app_font_begin_reader_panel();
+        if (v->landscape_notice)
+            ui_reader_notice_confirm_draw(fb,v->landscape_notice,"今后不再提示","确认",v->landscape_muted,v->notice_font);
+        ui_reader_notice_draw(fb,v->notice,v->notice_font);
+        app_font_end_reader_panel(saved_font);
+    }
 }
 
 void reader_view_render(uint8_t *fb,const reader_view_page_t *v,int px,const uint8_t *prepared,size_t bytes) {

@@ -23,11 +23,6 @@ FONT = ROOT / 'main/assets/builtin.ttf'
 # 题头带顶：窗口化 + 状态栏打开的正文首行，与阅读页一致。
 # Band top: the windowed body with the status bar on, matching the reader page.
 BAND_TOP = 176
-CROP = (0, 150, 684, 410)
-# 卡片里贴的是题头带的窗口 [y+4, y+176]：五种样式的内容都落在这 172 像素里（含静页余白的下横线）。
-# Cards hold the band window [y+4, y+176]: all four styles fit in those 172 pixels, hairline included.
-BAND_WINDOW_TOP = 4
-BAND_CROP_HEIGHT = 172
 STYLES = [('0-emblem', '中央章徽', 0), ('1-frame', '边框索引', 1),
           ('2-mark', '左锋题签', 2), ('3-plain', '静页余白', 3),
           ('5-diamond', '菱形章徽', 5)]
@@ -117,7 +112,7 @@ static int ui_font_text_width_px(int px,const char *s){return ttf_text_width_px(
 static void ui_font_measure_line_px(int px,const char *s,int *above,int *below){ttf_measure_line_px(px,s,above,below);}
 static void ui_font_draw_text_px(uint8_t *fb,int x,int baseline,int px,const char *s,int align,uint8_t ink,uint8_t paper,bool aa){(void)aa;ttf_draw_text_px(fb,x,baseline,px,s,align,ink,paper);}
 static char s_chapter_heading_title[128],s_chapter_heading_label[32];
-static bool s_system_text_scale=true,s_system_ttf;
+static bool s_system_text_scale=true,s_system_ttf,s_reader_panel_ttf;
 uint8_t ui_contrast_gray(uint8_t gray);
 void ui_fill_rect_fast(EpdRect rect,uint8_t gray,uint8_t *framebuffer);
 uint8_t ui_contrast_gray(uint8_t gray){return gray;}
@@ -130,7 +125,7 @@ static void save(const char *path,uint8_t *frame){FILE *f=fopen(path,"wb");asser
 def geometry_slices():
     """题头带与五款样式的绘制函数：阅读页与面板预览用的是同一份。"""
     return ''.join(function(n, HEADING) + '\n' for n in (
-        'copy_text', 'reader_heading_band', 'heading_len', 'heading_line', 'reader_heading_fit',
+        'copy_text', 'heading_len', 'reader_heading_band', 'heading_line', 'reader_heading_fit',
         'draw_heading_plain', 'draw_heading_emblem', 'draw_heading_frame', 'draw_heading_mark',
         'draw_heading_single', 'heading_prefix_width', 'heading_wrap_break', 'heading_truncate_px',
         'draw_heading_wrapped', 'draw_reader_title_style'))
@@ -172,11 +167,8 @@ def write_shims(work):
     (work / 'assets.c').write_text(assets)
 
 
-def compile_unit(work, unit):
-    # 仅本预览需要字体目录扩容；不改变共用替身的使用者。/ Only this standalone preview adds the font catalog realloc to the shared shim.
-    with (work / 'esp_heap_caps.h').open('a') as header:
-        header.write('\nvoid *heap_caps_realloc(void *,size_t,int);\n')
-    realloc = r'''
+# 预览和题头回归都按同一容量限制模拟字库扩容。/ Preview and heading tests share the same capped allocator.
+HEAP_REALLOC = r'''
 void *heap_caps_realloc(void *old,size_t n,int caps){
  if(!old)return heap_caps_malloc(n,caps);
  if(!n){heap_caps_free(old);return NULL;}
@@ -189,7 +181,12 @@ void *heap_caps_realloc(void *old,size_t n,int caps){
  abort();
 }
 '''
-    (work / 'test.c').write_text('#define ui_control_gray ui_contrast_gray\n' + unit + realloc)
+
+
+def compile_unit(work, unit):
+    with (work / 'esp_heap_caps.h').open('a') as header:
+        header.write('\nvoid *heap_caps_realloc(void *,size_t,int);\n')
+    (work / 'test.c').write_text('#define ui_control_gray ui_contrast_gray\n' + unit + HEAP_REALLOC)
     env, compiler = toolchain(work)
     flags = compiler + ['-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-variable',
                         '-Wno-unused-function', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
@@ -226,7 +223,7 @@ int main(int argc,char **argv){
  // other number paints what the caller asked for.
  int size=atoi(argv[5]),height=atoi(argv[6]);
  if(size<=0)size=APP_BOOK_TITLE_SIZE_DEFAULT;
- EpdRect band=reader_heading_band(176);
+ EpdRect band=reader_heading_band(176,size);
  if(height>0)band.height=height;
  uint8_t *fb=malloc(684*1216/2);assert(fb);
  char path[256];
@@ -236,7 +233,7 @@ int main(int argc,char **argv){
    snprintf(path,sizeof(path),"%s/style%d.raw",argv[4],style);
    save(path,fb);
  }
- puts("PASS: heading styles rendered");
+ printf("%d\n",band.height);
 }
 '''
     return unit
@@ -254,7 +251,8 @@ static unsigned style_selected=3;
 static bool book_vertical;
 static int book_kind_value=BOOK_KIND_EPUB;
 static unsigned app_settings_book_title_style(void){return style_selected;}
-static unsigned app_settings_book_title_size(void){return APP_BOOK_TITLE_SIZE_DEFAULT;}
+static unsigned title_size=APP_BOOK_TITLE_SIZE_DEFAULT;
+static unsigned app_settings_book_title_size(void){return title_size;}
 static bool app_settings_book_vertical(void){return book_vertical;}
 static bool book_has_chapter_headings(void){return book_kind_value==BOOK_KIND_EPUB;}
 static unsigned app_settings_system_font_size(void){return 100;}
@@ -266,7 +264,7 @@ static void ui_draw_icon(uint8_t *fb,int cx,int cy,int px,int icon,uint8_t gray)
  (void)icon;epd_draw_line(cx-px/6,cy-px/4,cx+px/6,cy,gray,fb);epd_draw_line(cx+px/6,cy,cx-px/6,cy+px/4,gray,fb);}
 '''
     unit += epdiy_slices() + kit_slices()
-    for n in ('ui_text_effective_px', 'ui_text_fixed_context_width_px', 'ui_text_fixed_width_px',
+    for n in ('ui_text_effective_px', 'ui_text_use_builtin', 'ui_text_fixed_context_width_px', 'ui_text_fixed_width_px',
               'ui_text_fixed_context_vc', 'ui_text_fixed_vc', 'ui_text_fit_px', 'ui_text_box'):
         unit += function(n, KIT) + '\n'
     unit += enum_block(ROOT / 'main/settings/settings.h', 'APP_BOOK_TITLE_STYLE_EMBLEM',
@@ -298,7 +296,8 @@ static void ui_draw_icon(uint8_t *fb,int cx,int cy,int px,int icon,uint8_t gray)
         unit += function(n, BOOK) + '\n'
     unit += r'''
 int main(int argc,char **argv){
- assert(argc==7);assert(ttf_font_open(argv[1])==ESP_OK);
+ assert(argc==8);assert(ttf_font_open(argv[1])==ESP_OK);
+ if(atoi(argv[7])>0)title_size=(unsigned)atoi(argv[7]);
  style_selected=(unsigned)atoi(argv[2]);
  book_vertical=atoi(argv[3])!=0;
  book_kind_value=atoi(argv[4]);
@@ -352,17 +351,15 @@ def main():
         work = Path(folder)
         write_shims(work)
         compile_unit(work, style_unit())
-        subprocess.run([str(work / 'test'), str(args.font.resolve()), args.label, args.title,
-                        str(work), str(args.size), str(args.band)], check=True)
-        crops, bands = [], []
+        height = int(subprocess.check_output([str(work / 'test'), str(args.font.resolve()), args.label,
+                                              args.title, str(work), str(args.size), str(args.band)]))
+        crops = []
         for tag, name, style in STYLES:
             page = cropped((work / f'style{style}.raw').read_bytes(), paper)
-            crops.append(page.crop(CROP))
+            crops.append(page.crop((0, BAND_TOP, 684, BAND_TOP + height)))
             crops[-1].save(out.with_name(f'{tag}.png'))
             if args.full:
                 page.save(out.with_name(f'{tag}-page.png'))
-            bands.append(page.crop((36, BAND_TOP + BAND_WINDOW_TOP, 648,
-                                    BAND_TOP + BAND_WINDOW_TOP + BAND_CROP_HEIGHT)))
         sheet = Image.new('L', (684, crops[0].height * len(crops) + 2 * (len(crops) - 1)), 128)
         for i, image in enumerate(crops):
             sheet.paste(image, (0, i * (image.height + 2)))
@@ -378,7 +375,7 @@ def main():
                                               ('picker-vertical-note', 3, 1, 1)):
             target = work / f'panel-{tag}.raw'
             subprocess.run([str(work / 'test'), str(args.font.resolve()), str(selected),
-                            str(vertical), str(kind), str(target), str(args.scroll)], check=True)
+                            str(vertical), str(kind), str(target), str(args.scroll), str(args.size)], check=True)
             suffix = '' if not args.scroll else f'-scroll{args.scroll}'
             paper(Image.frombytes('L', (684, 1216), target.read_bytes())).save(
                 out.with_name(f'{tag}{suffix}.png'))

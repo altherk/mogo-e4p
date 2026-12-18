@@ -154,6 +154,11 @@ int main(void){
  // Exercise size steps, cards in every visible slot, and taps outside the viewport.
  reader_style_heading_begin();
  uint8_t value=0;
+ EpdRect plus=reader_controls_heading_size_rect(0,2);
+ for(title_size=78;title_size<108;title_size+=6){
+  assert(reader_style_heading_tap(plus.x,plus.y,&value)==READER_STYLE_HEADING_SIZE);
+  assert(value==title_size+6);
+ }
  for(int i=0;i<3;++i){
   EpdRect r=reader_controls_heading_size_rect(0,i);
   title_size=i==0?APP_BOOK_TITLE_SIZE_MIN:APP_BOOK_TITLE_SIZE_MAX;

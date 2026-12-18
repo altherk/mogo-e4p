@@ -13,10 +13,22 @@ def run_fixture(name):
     # 沿用原生成、编译和运行步骤，只在两步之间适配内存中的 C 单元。
     # Keep generation, compilation and execution intact; adapt only the intermediate C unit in memory.
     path = TOOLS / f'reader_{name}_host_test.py'
-    generate, boundary, run = path.read_text().partition('\nwith tempfile.TemporaryDirectory() as directory:')
+    generate, boundary, run = path.read_text().partition('\nwith tempfile.TemporaryDirectory() as ')
     assert boundary, path
     scope = {'__file__': str(path), '__name__': '__main__'}
     exec(compile(generate, str(path), 'exec'), scope)
+    if name == 'layout_controls':
+        # 只调整只读上游夹具的预期值，保留双方向、边距与显隐的全部组合。
+        # Update only the read-only fixture's expectations, retaining all orientation, margin and visibility cases.
+        unit = scope['u']
+        for old, new in [('top=outer_top+9', 'top=outer_top+(s_chrome_visible[0]?0:9)'),
+                         ('a.y-outer_top==9+', 'a.y-outer_top==(s_chrome_visible[0]?0:9)+'),
+                         ('9px top/bottom gaps', '0px below a visible header, 9px otherwise and at bottom')]:
+            assert unit.count(old) == 1, old
+            unit = unit.replace(old, new)
+        scope['u'] = unit
+        exec(compile(boundary + run, str(path), 'exec'), scope)
+        return
     unit = scope['unit']
     helpers = '#include "book/book_font_size.h"\n#include "ui/ui_locale.h"\n'
     helpers += function('reader_line_input_for', BOOK) + '\n'
@@ -31,6 +43,14 @@ def run_fixture(name):
                           'line.x+line.width/2-28);assert(s_reader_preview_line==120)')]:
             assert unit.count(old) == 1, old
             unit = unit.replace(old, new)
+    panel = r'''typedef int app_panel_font_t;
+static app_panel_font_t app_font_begin_reader_panel(void){ui_text_set_system_scale(true);return 1;}
+static void app_font_end_reader_panel(app_panel_font_t saved){assert(saved==1);ui_text_set_system_scale(false);}
+'''
+    if name == 'indent_hold':
+        panel += 'static void lock_draw(void){}\nstatic void unlock_draw(void){}\n'
+    at = unit.index('\n', unit.index('static void ui_text_set_system_scale(')) + 1
+    unit = unit[:at] + panel + unit[at:]
     at = unit.index('static int slider_index(')
     scope['unit'] = unit[:at] + helpers + unit[at:]
     exec(compile(boundary + run, str(path), 'exec'), scope)
@@ -39,3 +59,4 @@ def run_fixture(name):
 if __name__ == '__main__':
     run_fixture('spacing')
     run_fixture('indent_hold')
+    run_fixture('layout_controls')

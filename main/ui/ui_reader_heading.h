@@ -24,8 +24,8 @@
 #define READER_HEADING_TITLE_BYTES 128
 #define READER_HEADING_LABEL_BYTES 32
 
-/// 题头带同时供排版预留和绘制使用。/ Shared heading band for layout reservation and painting.
-EpdRect reader_heading_band(int top);
+/// 整页预览与横排引擎按同一规则预留题头带。/ Full-page previews reserve the same band as horizontal layout.
+EpdRect reader_heading_band(int top, int scale_px);
 /// 只绘图，不推屏、不修改设置；保留既有样式与缓冲上限。/ Paint only; no presentation or settings writes, retaining styles and buffer bounds.
 void draw_reader_title_style(uint8_t *fb, EpdRect band, int style, int scale_px,
                               const char *label_sample, const char *title_sample);

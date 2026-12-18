@@ -84,6 +84,7 @@ static bool ttf_font_pop_stashed(void){
  ++pop_calls;if(!stashed_valid)return false;
  snprintf(active,sizeof(active),"%s",stashed_face);stashed_face[0]=0;stashed_valid=false;return true;
 }
+static void app_font_release_reader_panel(void){}
 static void ui_text_set_system_font(bool on){system_face=on;}
 static void ui_text_set_system_scale(bool on){system_scale=on;}
 static void ui_nav_status_font_context(bool reading,bool changed){(void)changed;assert(reading==s_reading);}

@@ -120,6 +120,8 @@ layout += r'''
 static bool s_chapter_scrubber_open,s_chapter_scrubber_presented,s_chapter_scrubber_dragging,s_chapter_scrubber_preview_painted,s_chapter_scrubber_feedback_pending,s_chapter_scrubber_feedback_settle;
 static int64_t s_chapter_scrubber_next_preview_ms;
 #define READER_FOOTER_PROGRESS_SPACE 19
+#define APP_READER_FOOTER_HEIGHT_DEFAULT 57
+#define APP_READER_CHROME_HEIGHT_STEP 8
 #define READER_EDGE_PROGRESS_SPACE 12
 enum {MARGIN_LEFT,MARGIN_RIGHT,MARGIN_TOP,MARGIN_BOTTOM,MARGIN_COUNT};
 enum {READING,SHELF,TOC,OPENING};
@@ -284,7 +286,8 @@ int main(void){
  size_t anchor=reader_page_offset(s_reader_session.position.page)+11;s_jump_offset=anchor;s_jump_page=s_reader_session.position.page;
  // 多次换向及临时系统竖屏往返不漂移字节锚点，覆盖横排/竖排、全屏/窗口及状态栏。
  // Repeated rotation and temporary system portrait preserve the byte anchor across writing modes, fullscreen and status-bar modes.
- for(int vertical=0;vertical<2;++vertical)for(int full=0;full<2;++full)for(int status=0;status<2;++status)for(int progress=0;progress<2;++progress){
+ for(int compact=1;compact>=0;--compact)for(int vertical=0;vertical<2;++vertical)for(int full=0;full<2;++full)for(int status=0;status<2;++status)for(int progress=0;progress<2;++progress){
+  s_chrome_height[0]=compact?40:80;s_chrome_height[1]=compact?41:57;
   book_layout_set_vertical(vertical);s_chrome_visible[0]=s_chrome_visible[1]=!full;statusbar=status;
   s_reader_progress_bar=progress;
   for(int d=1;d<=4;++d){

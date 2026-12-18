@@ -283,6 +283,10 @@ static void invalidate_prep(void) { ++mock_invalidates; }
 static void lock_draw(void) {}
 static void unlock_draw(void) {}
 static void ui_text_set_system_scale(bool on) { (void)on; }
+typedef int app_panel_font_t;
+static app_panel_font_t app_font_begin_reader_panel(void){ui_text_set_system_scale(true);return 1;}
+static void app_font_end_reader_panel(app_panel_font_t saved){assert(saved==1);ui_text_set_system_scale(false);}
+
 static void reader_chapter_scrubber_snapshot(reader_controls_chapter_scrubber_t *out);
 '''
 

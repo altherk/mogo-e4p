@@ -49,7 +49,7 @@ typedef struct {
     uint8_t text_ink;                                 ///< 正文黑度优化 / Darker authored text
     uint8_t book_styles;                              ///< 书内样式开关 / In-book styles
     uint8_t title_style;                              ///< 章节题头样式 / Chapter heading style
-    uint8_t title_size;                               ///< 章节题头字号 36..78 / Chapter heading size
+    uint8_t title_size;                               ///< 章节题头字号（像素）/ Chapter heading size in pixels
     uint8_t reading_line;                             ///< 阅读线样式 0..3 / Reading line style
     uint8_t reading_line_follow;                      ///< 阅读线跟随正文 / Limit guide to text span
     book_guide_t guide;                               ///< 阅读线五档参数 / Reading guide levels

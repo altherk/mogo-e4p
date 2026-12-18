@@ -10,6 +10,7 @@ import struct
 import subprocess
 import tempfile
 from pathlib import Path
+from reader_title_style_preview import HEAP_REALLOC
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -151,7 +152,7 @@ void ui_fill_rect_fast(EpdRect rect,uint8_t gray,uint8_t *framebuffer);
     unit += f'#define BAND_HEIGHT_EXPECTED {band_height}\n'
     unit += ''.join(m + '\n' for m in re.findall(r'#define APP_BOOK_TITLE_SIZE_\w+ \d+',
                                                 settings.read_text()))
-    for n in ('copy_text', 'reader_heading_band', 'heading_len', 'heading_line', 'reader_heading_fit',
+    for n in ('copy_text', 'heading_len', 'reader_heading_band', 'heading_line', 'reader_heading_fit',
               'draw_heading_plain', 'draw_heading_emblem', 'draw_heading_frame', 'draw_heading_mark',
               'draw_heading_single', 'heading_prefix_width', 'heading_wrap_break',
               'heading_truncate_px', 'draw_heading_wrapped', 'draw_reader_title_style'):
@@ -217,7 +218,7 @@ int main(int argc,char **argv){
     assert(argc==2);assert(ttf_font_open(argv[1])==ESP_OK);
     uint8_t *styled=malloc(FB_BYTES),*plain=malloc(FB_BYTES);
     assert(styled&&plain);
-    const EpdRect band=reader_heading_band(176);
+    const EpdRect band=reader_heading_band(176,APP_BOOK_TITLE_SIZE_DEFAULT);
     assert(band.height==READER_HEADING_BAND_HEIGHT);
     assert(band.height==BAND_HEIGHT_EXPECTED);
     unsigned combos=0;
@@ -226,6 +227,8 @@ int main(int argc,char **argv){
         snprintf(s_chapter_heading_title,sizeof(s_chapter_heading_title),"%s",CASES[c].title);
         int previous[APP_BOOK_TITLE_STYLE_COUNT]={0};
         for(int size=APP_BOOK_TITLE_SIZE_MIN;size<=APP_BOOK_TITLE_SIZE_MAX;size+=APP_BOOK_TITLE_SIZE_STEP){
+            const EpdRect band=reader_heading_band(176,size);
+            assert(band.height==(size<=78?294:294+(size-78)/6*22));
             for(int style=0;style<APP_BOOK_TITLE_STYLE_COUNT;++style){
                 if(style==APP_BOOK_TITLE_STYLE_ORIGINAL)continue;
                 memset(styled,0xff,FB_BYTES);
@@ -344,15 +347,16 @@ int main(int argc,char **argv){
         int en=heading_wrap_break(latin,48,180,latin);
         assert(en>0&&latin[en]==' '&&latin[en+1]!=' ');
     }
-    printf("PASS: %u heading combinations (%u inputs x %d styles x %d sizes) inside the %d px band; the default %d px is the historical block shifted %d px to the band's centre, the title is synthetically bold, long titles wrap into two lines, supplement lines stay at level/2\n",
+    printf("PASS: %u heading combinations (%u inputs x %d styles x %d sizes) inside %d–%d px bands; the default %d px is the historical block shifted %d px to the band's centre, the title is synthetically bold, long titles wrap into two lines, supplement lines stay at level/2\n",
            combos,(unsigned)(sizeof(CASES)/sizeof(CASES[0])),APP_BOOK_TITLE_STYLE_COUNT-1,
            (APP_BOOK_TITLE_SIZE_MAX-APP_BOOK_TITLE_SIZE_MIN)/APP_BOOK_TITLE_SIZE_STEP+1,
-           READER_HEADING_BAND_HEIGHT,APP_BOOK_TITLE_SIZE_DEFAULT,CENTER_SHIFT);
+           READER_HEADING_BAND_HEIGHT,reader_heading_band(0,APP_BOOK_TITLE_SIZE_MAX).height,
+           APP_BOOK_TITLE_SIZE_DEFAULT,CENTER_SHIFT);
     free(styled);free(plain);
     return 0;
 }
 '''
-    (p / 'test.c').write_text(unit)
+    (p / 'test.c').write_text(unit + HEAP_REALLOC)
     flags = ['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
              '-I' + str(p), '-I' + str(ROOT / 'main/ui'), '-I' + str(ROOT / 'main/font'),
              '-I' + str(ROOT / 'main'), "-I" + str(ROOT / "main/diagnostics"), "-I" + str(ROOT / "main/settings")]
