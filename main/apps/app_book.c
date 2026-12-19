@@ -4808,6 +4808,45 @@ static app_redraw_t reader_chapter_scrubber_step(app_ctx_t *ctx, int delta) {
     if (next == cur) return APP_REDRAW_NONE;
     return reader_chapter_scrubber_commit_value(ctx, next);
 }
+/* 把当前阅读 settings 同步到排版引擎与页面本地参数。
+   Sync current reader settings into the layout engine and local page parameters.
+   开书应用快照后必须调用：否则只有字号被 reader_open_run 刷新，边距、行距、字重、缩进、
+   阅读线、页眉页脚等仍停留在上一本书/全局遗留的引擎参数，表现为"另一种预设"。
+   Required after applying a per-book snapshot on open: otherwise only the font size is
+   refreshed by reader_open_run, while margins, leading, weight, indent, reading line and
+   chrome stay at the previous book's engine values. */
+static void reader_sync_layout_engine(void) {
+    const bool night = reader_night_active();
+    s_px = app_settings_book_px();
+    s_margin[MARGIN_LEFT] = app_settings_book_margin_left();
+    s_margin[MARGIN_RIGHT] = app_settings_book_margin_right();
+    s_margin[MARGIN_TOP] = app_settings_book_margin_top();
+    s_margin[MARGIN_BOTTOM] = app_settings_book_margin_bottom();
+    s_line_spacing = app_settings_book_line_spacing();
+    s_chrome_visible[0] = app_settings_reader_chrome_visible(0);
+    s_chrome_visible[1] = app_settings_reader_chrome_visible(1);
+    s_chrome_height[0] = app_settings_reader_chrome_height(0);
+    s_chrome_height[1] = app_settings_reader_chrome_height(1);
+    s_reader_progress_bar = app_settings_reader_progress_bar();
+    ttf_set_stroke_adjust_fine(app_settings_book_weight_fine());
+    app_font_suppress_reading_antialias(night);
+    book_layout_set_weak_antialias(!night && app_settings_book_antialias() == APP_BOOK_AA_WEAK);
+    book_layout_set_spacing(s_line_spacing, app_settings_book_paragraph_spacing());
+    book_layout_set_right_slack(s_margin[MARGIN_RIGHT]);
+    book_layout_set_typography(app_settings_book_tracking() + APP_BOOK_TRACK_MIN);
+    book_layout_set_first_line_indent(app_settings_book_indent());
+    book_layout_set_first_line_indent_adjust(app_settings_book_indent_adjust());
+    book_layout_set_vertical(app_settings_book_vertical());
+    book_layout_set_book_styles(app_settings_book_styles());
+    book_layout_set_text_ink(app_settings_book_text_ink());
+    book_layout_set_guide_levels(app_settings_guide_levels());
+    book_layout_set_reading_line(app_settings_book_reading_line());
+    book_layout_set_reading_line_follow_text(app_settings_book_reading_line_follow_text());
+    book_layout_set_reading_line_offset(app_settings_book_reading_line_offset());
+    book_layout_set_reading_line_monochrome(night);
+    book_layout_set_images_visible(!reader_images_hidden());
+}
+
 static void reader_open_replace(void) {
     save_progress();
     free_book();
@@ -4837,6 +4876,13 @@ static void reader_apply_book_layout(const char *path) {
     }
     reader_preset_preview_settings(&snapshot);
     (void)reader_preset_commit_settings(&snapshot, reader_night_active());
+    // 快照已写入 settings；紧接着把全部排版参数同步到引擎，并按新字体重新激活。
+    // 这样开书后无论字体、边距、行距、字重、缩进、阅读线还是页眉页脚，都来自本书快照，
+    // 而不是 replace() 阶段沿用的上一本书/全局遗留值。同路径字体激活会短路，无副作用。
+    // Settings updated; sync the full layout into the engine and re-activate the font so the
+    // opened book uses its own snapshot rather than the previous book's values.
+    reader_sync_layout_engine();
+    app_font_activate_reading();
 }
 static void reader_open_describe(const char *path) {
     // 先应用该书独立排版，再读取字号等全局设置，确保布局按该书参数建立。
@@ -7757,36 +7803,9 @@ static void reader_preset_preview_layout(const reader_preset_t *preset) {
     reader_preset_preview_settings(preset);
     s_book_fonts_applied = app_settings_book_fonts();
     book_set_embedded_fonts(s_book_fonts_applied);
-    s_px = app_settings_book_px();
-    s_margin[MARGIN_LEFT] = app_settings_book_margin_left();
-    s_margin[MARGIN_RIGHT] = app_settings_book_margin_right();
-    s_margin[MARGIN_TOP] = app_settings_book_margin_top();
-    s_margin[MARGIN_BOTTOM] = app_settings_book_margin_bottom();
-    s_line_spacing = app_settings_book_line_spacing();
-    s_chrome_visible[0] = app_settings_reader_chrome_visible(0);
-    s_chrome_visible[1] = app_settings_reader_chrome_visible(1);
-    s_chrome_height[0] = app_settings_reader_chrome_height(0);
-    s_chrome_height[1] = app_settings_reader_chrome_height(1);
-    s_reader_progress_bar = app_settings_reader_progress_bar();
-
-    const bool night = reader_night_active();
-    ttf_set_stroke_adjust_fine(app_settings_book_weight_fine());
-    app_font_suppress_reading_antialias(night);
-    book_layout_set_weak_antialias(!night && app_settings_book_antialias() == APP_BOOK_AA_WEAK);
-    book_layout_set_spacing(s_line_spacing, app_settings_book_paragraph_spacing());
-    book_layout_set_right_slack(s_margin[MARGIN_RIGHT]);
-    book_layout_set_typography(app_settings_book_tracking() + APP_BOOK_TRACK_MIN);
-    book_layout_set_first_line_indent(app_settings_book_indent());
-    book_layout_set_first_line_indent_adjust(app_settings_book_indent_adjust());
-    book_layout_set_vertical(app_settings_book_vertical());
-    book_layout_set_book_styles(app_settings_book_styles());
-    book_layout_set_text_ink(app_settings_book_text_ink());
-    book_layout_set_guide_levels(app_settings_guide_levels());
-    book_layout_set_reading_line(app_settings_book_reading_line());
-    book_layout_set_reading_line_follow_text(app_settings_book_reading_line_follow_text());
-    book_layout_set_reading_line_offset(app_settings_book_reading_line_offset());
-    book_layout_set_reading_line_monochrome(night);
-    book_layout_set_images_visible(!reader_images_hidden());
+    // 与开书共用同一套引擎同步，避免预设预览与开书快照走两条分歧的路径。
+    // Share the engine sync with book open so preset preview and open snapshots cannot diverge.
+    reader_sync_layout_engine();
     book_layout_set_image_bleed_width(reader_background_path()[0] ? 0 : READER_WIDTH);
 }
 
