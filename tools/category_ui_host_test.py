@@ -33,6 +33,8 @@ static book_collection_t s_collection;
 static uint32_t s_collection_bound_generation,s_collection_backup_revision,s_store_revision;
 static book_collection_t s_legacy_collection;
 static bool s_folder_ready=true,s_shelf_cache_valid,physical;
+static int s_turn_cached = -1;
+static const char *s_turn_op;
 static reader_checkpoint_t s_checkpoint;
 static book_folder_plan_t s_folder_preview;
 static struct {struct {char path[288];}book;} s_reader_session;

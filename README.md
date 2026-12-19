@@ -312,6 +312,8 @@ python3 tools/flash_fast.py prepare --build-dir build
 
 ## 致谢与许可
 
+
+
 特别感谢原项目 [kiikoread](https://github.com/wegooo-cell/read-pico-reader)，mogo 在其基础上继续开发与适配。
 
 感谢 [MindReset](https://github.com/MindReset/read_pico_firmware) 的固件基础、Metalio 的 E-INK4 Plus 板级实现，以及 [epdiy](https://github.com/vroland/epdiy) 和其他上游项目。完整来源与许可见[第三方声明](THIRD_PARTY_NOTICES.md)。

@@ -32,3 +32,12 @@ static inline bool app_settings_relocate_book_background(const char *path) {
 }
 static inline void app_settings_set_lock_style(uint8_t style) {test_lock_style = style;}
 static inline uint8_t app_settings_lock_style(void) {return test_lock_style;}
+static unsigned test_wallpaper_mode;
+static inline unsigned app_settings_wallpaper_mode(void) {return test_wallpaper_mode;}
+static inline bool app_settings_select_lock(uint8_t style, const char *path, unsigned option) {
+    if (test_media_setting_fail || !path || strlen(path) >= sizeof(test_wallpaper_path)) return false;
+    app_settings_set_wallpaper_path(path);
+    app_settings_set_lock_style(style);
+    test_wallpaper_mode = option;
+    return true;
+}

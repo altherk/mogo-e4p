@@ -54,6 +54,22 @@ void *heap_caps_malloc(size_t n,int caps){assert(caps==3);if(fail_after==0)retur
 void *heap_caps_calloc(size_t n,size_t z,int caps){if(z&&n>SIZE_MAX/z)return NULL;void *v=heap_caps_malloc(n*z,caps);if(v)memset(v,0,n*z);return v;}
 void host_free(void *v){if(!v)return;for(int i=0;i<8192;++i)if(allocations[i].p==v){live-=allocations[i].bytes;allocations[i].p=NULL;free(v);return;}assert(0);}
 void heap_caps_free(void *v){host_free(v);}
+void *heap_caps_realloc(void *p, size_t n, int caps) {
+    if (!n) { host_free(p); return NULL; }
+    if (!p) return heap_caps_malloc(n, caps);
+    for (unsigned i = 0; i < 8192; ++i) if (allocations[i].p == p) {
+        size_t old = allocations[i].bytes;
+        if (fail_after == 0 || n > capacity - (live - old)) return NULL;
+        if (fail_after > 0) --fail_after;
+        void *next = realloc(p, n);
+        if (!next) return NULL;
+        allocations[i].p = next;
+        allocations[i].bytes = n;
+        live = live - old + n;
+        return next;
+    }
+    abort();
+}
 size_t heap_caps_get_free_size(int c){(void)c;return capacity-live;}
 size_t heap_caps_get_largest_free_block(int c){(void)c;return capacity-live;}
 void lock_pin_wipe(void *p,unsigned n){volatile uint8_t *b=p;while(n--)*b++=0;}

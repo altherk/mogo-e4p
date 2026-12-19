@@ -11,6 +11,7 @@
 const char *ui_locale_tag(void){return "zh-CN";}
 #include <assert.h>
 #include "../components/wifi_transfer/transfer_signature.h"
+int64_t device_local_seconds(int64_t utc) { return utc + 8 * 3600; }
 static bool test_usb_active;
 static esp_err_t test_usb_stop_error;
 esp_err_t usb_storage_start(void) { test_usb_active = true; return ESP_OK; }
