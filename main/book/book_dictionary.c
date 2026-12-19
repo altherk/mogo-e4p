@@ -25,13 +25,17 @@ static bool pick_stardict_ifo(const char *root, char *path, size_t capacity) {
     DIR *dir = opendir(root);
     if (!dir) return false;
     struct dirent *entry;
-    char chosen[192] = {0};
+    /* d_name 最长 255 字节：缓冲取 256 并用定长拷贝，避免 snprintf 触发 -Wformat-truncation。 */
+    /* d_name is at most 255 bytes: size the buffer at 256 and copy by length, so snprintf
+       cannot trip -Wformat-truncation. */
+    char chosen[256] = {0};
     while ((entry = readdir(dir)) != NULL) {
         const char *name = entry->d_name;
         size_t n = strlen(name);
         if (n < 5 || strcasecmp(name + n - 4, ".ifo")) continue;
         if (name[0] == '.' || (chosen[0] && strcmp(name, chosen) >= 0)) continue;
-        snprintf(chosen, sizeof(chosen), "%s", name);
+        if (n >= sizeof(chosen)) continue;
+        memcpy(chosen, name, n + 1);
     }
     closedir(dir);
     if (!chosen[0]) return false;

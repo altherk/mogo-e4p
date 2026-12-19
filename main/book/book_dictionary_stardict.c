@@ -223,7 +223,10 @@ static bool pick_sibling(const char *ifo_path, const char *suffix, char *out, si
     DIR *d = opendir(dir);
     if (!d) return false;
     const size_t suffix_len = strlen(suffix);
-    char best[128] = {0};
+    /* d_name 最长 255 字节：缓冲取 256 并用定长拷贝，避免 snprintf 触发 -Wformat-truncation。 */
+    /* d_name is at most 255 bytes: size the buffer at 256 and copy by length, so snprintf
+       cannot trip -Wformat-truncation. */
+    char best[256] = {0};
     int best_score = 2;
     unsigned matches = 0;
     struct dirent *entry;
@@ -240,7 +243,8 @@ static bool pick_sibling(const char *ifo_path, const char *suffix, char *out, si
         } else {
             matches = 1;
         }
-        snprintf(best, sizeof(best), "%s", cand);
+        if (len >= sizeof(best)) continue;
+        memcpy(best, cand, len + 1);
         best_score = score;
     }
     closedir(d);
