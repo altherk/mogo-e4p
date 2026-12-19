@@ -260,6 +260,24 @@ for name in ("plain_document", "reader_controller_progress_frame", "reader_contr
         layout += ("#undef reader_session_build_layout\n#undef reader_session_reflow_slice\n"
                    "#undef reader_session_build_plain\n")
 layout += re.search(r'^static const char s_landscape_turn_notice\[\] = .+;$', BOOK.read_text(), re.M).group(0) + "\n"
+layout += r'''
+// 每书独立排版的宿主替身：free_book 现在会在关书时按需写快照，这里只记录调用。
+// Host stand-ins for per-book layout: free_book may persist a snapshot on close; only record the calls.
+typedef struct {
+    bool used;
+    char font_path[160];
+    char background_path[288];
+    uint8_t book_px, weight_fine, antialias, book_fonts, margin_left, margin_right;
+} reader_preset_t;
+static reader_preset_t s_book_layout_baseline;
+static bool s_book_layout_baseline_valid;
+unsigned s_orientation_layout_saves;
+static bool reader_preset_matches_current(const reader_preset_t *p) { (void)p; return true; }
+static void reader_preset_capture_current(reader_preset_t *out, const char *name) { (void)name; if (out) *out = (reader_preset_t){0}; }
+static int book_layout_profile_save(const char *path, const reader_preset_t *snap) {
+    (void)path; (void)snap; ++s_orientation_layout_saves; return 0;
+}
+'''
 for name in ("reader_night_active", "reader_night_portrait", "reader_night_switch_visible",
              "reader_background_path", "reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect",
              "reader_status_area", "progress_rect", "reader_tools_area", "reader_chapter_scrubber_reset", "reader_page_offset",

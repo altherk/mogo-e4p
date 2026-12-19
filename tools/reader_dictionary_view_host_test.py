@@ -26,6 +26,9 @@ int epd_rotated_display_height(void) { return rotation & 1 ? 1216 : 684; }
 enum EpdRotation epd_get_rotation(void) { return rotation; }
 static int selected=2;
 int ttf_font_select(int slot) { int previous=selected;selected=slot;return previous; }
+int ttf_font_selected(void) { return selected; }
+bool ttf_font_select_panel(const char *path) { (void)path; return false; }
+const char *app_settings_dictionary_font_path(void) { return ""; }
 int ttf_ascender_px(int px) { return px; }
 int ttf_text_width_px(int px, const char *s) { assert(selected==0);return (int)reader_selection_utf8(s, strlen(s)) * px; }
 static bool latin_only;
@@ -163,11 +166,21 @@ EpdRect ui_rotate_rect_to_fb(EpdRect);
 #include <stdint.h>
 #define TTF_FONT_SLOT_SYSTEM 0
 int ttf_font_select(int);
+int ttf_font_selected(void);
+bool ttf_font_select_panel(const char *);
 int ttf_ascender_px(int);
 int ttf_text_width_px(int,const char *);
 bool ttf_font_has_text(const char *);
 void ttf_draw_text_px(uint8_t *,int,int,int,const char *,int,int,int);
 ''')
+    (work / "settings").mkdir(exist_ok=True)
+    (work / "settings" / "settings.h").write_text("""// 词典独立字体的宿主替身：视图测试不落盘，始终走阅读字体槽。
+// Host stand-in for the dedicated dictionary face: no storage, always fall back to the reader slot.
+#ifndef HOST_SETTINGS_H
+#define HOST_SETTINGS_H
+const char *app_settings_dictionary_font_path(void);
+#endif
+""")
     unit=UNIT.replace('int main(void)', function('ui_rotate_rect_to_fb', ROOT/'main/ui/ui_kit.c')+'\nint main(void)')
     (work / "test.c").write_text(unit)
     subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
