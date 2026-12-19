@@ -586,7 +586,12 @@ static EpdRect system_font_item_rect(int slot) {
     system_font_layout_t l = system_font_layout();
     return (EpdRect){36,l.first + slot * l.row_height,612,l.row_height - 16};
 }
-static EpdRect system_font_sync_button(bool sync) { return (EpdRect){sync ? 351 : 72,683,261,74}; }
+// 三个操作按钮：仅系统 / 同步阅读 / 设为词典。/ Three actions: system only / sync reader / use as dictionary.
+static EpdRect system_font_sync_button(int index) {
+    const int widths[] = {168, 168, 200};
+    const int xs[] = {60, 236, 412};
+    return (EpdRect){xs[index], 683, widths[index], 74};
+}
 static void ios_card(uint8_t *fb, EpdRect rect, int radius);
 static void ios_divider(uint8_t *fb, int y, int x, int width);
 static void ios_pill_button(uint8_t *fb, EpdRect rect, const char *label, bool primary);
@@ -601,12 +606,13 @@ static void draw_system_font_sync(uint8_t *fb) {
         name[n] = 0;
     }
     ui_text_fixed_vc(fb, 342, 516, 27, name, EPD_DRAW_ALIGN_CENTER, false);
-    ui_text_fixed_vc(fb, 342, 570, ui_text_fit_px(24, 532, 42, "是否让阅读正文也使用这个字体？"), "是否让阅读正文也使用这个字体？", EPD_DRAW_ALIGN_CENTER, false);
-    const char *hint = s_notice[0] ? s_notice : "不同步时，保留原来的阅读字体。";
+    ui_text_fixed_vc(fb, 342, 570, ui_text_fit_px(24, 532, 42, "选择这个字体的用途："), "选择这个字体的用途：", EPD_DRAW_ALIGN_CENTER, false);
+    const char *hint = s_notice[0] ? s_notice : "词典字体仅在查词卡片生效。";
     ui_text_fixed_vc(fb, 342, 614, ui_text_fit_px(23, 532, 42, hint), hint, EPD_DRAW_ALIGN_CENTER, false);
-    for (int i = 0; i < 2; ++i) {
+    const char *labels[3] = {"仅系统", "同步阅读", "词典字体"};
+    for (int i = 0; i < 3; ++i) {
         EpdRect r = system_font_sync_button(i);
-        ios_pill_button(fb, r, i ? "同步阅读字体" : "仅系统字体", i != 0);
+        ios_pill_button(fb, r, labels[i], i == 2);
     }
 }
 static int s_year, s_month, s_day, s_hour, s_minute;
@@ -3167,15 +3173,25 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     if (s_haptics_shortcut_back && s_page == SETTINGS_MAIN) s_haptics_shortcut_back = false;
     if (s_page==SETTINGS_SYSTEM_FONT && s_font_sync_confirm) {
         if (ev->type!=UI_GESTURE_TAP) return APP_REDRAW_NONE;
-        for (int i=0;i<2;++i) {
+        for (int i=0;i<3;++i) {
             if (!ui_rect_hit(system_font_sync_button(i),ev->x0,ev->y0)) continue;
-            if (i) {
+            if (i == 1) {
                 app_settings_set_font_path(s_font_sync_path);
                 if (strcmp(app_settings_font_path(),s_font_sync_path)) {
                     snprintf(s_notice,sizeof(s_notice),ui_tr("保存失败，请重试"));return APP_REDRAW_PAGE;
                 }
+                s_notice[0]=0;
+            } else if (i == 2) {
+                app_settings_set_dictionary_font_path(s_font_sync_path);
+                if (strcmp(app_settings_dictionary_font_path(),s_font_sync_path)) {
+                    snprintf(s_notice,sizeof(s_notice),ui_tr("保存失败，请重试"));return APP_REDRAW_PAGE;
+                }
+                snprintf(s_notice,sizeof(s_notice),ui_tr("词典字体已设为「%s」"),
+                         ui_tr(system_font_label(s_font_sync_path)));
+            } else {
+                s_notice[0]=0;
             }
-            s_notice[0]=0;s_font_sync_confirm=false;return APP_REDRAW_PAGE;
+            s_font_sync_confirm=false;return APP_REDRAW_PAGE;
         }
         return APP_REDRAW_NONE;
     }
@@ -3506,7 +3522,9 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
                 snprintf(s_notice,sizeof(s_notice),ui_tr("保存失败，请重试"));return APP_REDRAW_PAGE;
             }
             app_font_activate_system();s_notice[0]=0;
-            s_font_sync_confirm=strcmp(app_settings_font_path(),s_font_sync_path)!=0;
+            // 选字体后总是询问用途，让"设为词典字体"始终可达。
+            // Always ask for the intended use so "use as dictionary font" stays reachable.
+            s_font_sync_confirm=true;
             return APP_REDRAW_PAGE;
         }
         return APP_REDRAW_NONE;

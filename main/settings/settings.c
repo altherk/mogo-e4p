@@ -202,6 +202,7 @@ bool app_settings_set_quick_layout(const app_quick_layout_t *layout) {
 #define NVS_KEY_SYS_LOG "sys_log"
 #define NVS_KEY_HAPTIC_LEVEL "haptic_lvl"
 #define NVS_KEY_FONT "font"
+#define NVS_KEY_DICT_FONT "dict_font"
 #define NVS_KEY_SYS_FONT "sys_font"
 #define NVS_KEY_SYS_SIZE "sys_size"
 #define NVS_KEY_SYS_CONTRAST "sys_contrast"
@@ -336,6 +337,7 @@ static bool s_batt_log;
 // System diagnostic log also defaults off and stays device-local; when on, it flushes asynchronously to TF.
 static bool s_sys_log;
 static char s_font[FONT_PATH_MAX];
+static char s_dict_font[FONT_PATH_MAX];
 static char s_system_font[FONT_PATH_MAX];
 static uint8_t s_system_size = 120;
 static uint8_t s_system_contrast = 100;
@@ -790,6 +792,9 @@ void app_settings_init(void) {
     if (nvs_get_str(h, NVS_KEY_FONT, s_font, &font_len) != ESP_OK) {
         s_font[0] = '\0';
     }
+    font_len = sizeof(s_dict_font);
+    if (nvs_get_str(h, NVS_KEY_DICT_FONT, s_dict_font, &font_len) != ESP_OK)
+        s_dict_font[0] = 0;
     font_len = sizeof(s_system_font);
     if (nvs_get_str(h, NVS_KEY_SYS_FONT, s_system_font, &font_len) != ESP_OK)
         s_system_font[0] = 0;
@@ -1358,7 +1363,7 @@ void app_settings_set_haptic_intensity(uint8_t intensity) {
 static bool omit_empty_text(const char *key, const char *value) {
     if (!value || *value) return false;
     static const char *const optional[] = {NVS_KEY_AVATAR, NVS_KEY_STATUS_SIGNATURE, NVS_KEY_BOOK_BACKGROUND,
-        NVS_KEY_FONT, NVS_KEY_SYS_FONT, NVS_KEY_BOOKMARK, NVS_KEY_WALLPAPER, NVS_KEY_ROTATION};
+        NVS_KEY_FONT, NVS_KEY_DICT_FONT, NVS_KEY_SYS_FONT, NVS_KEY_BOOKMARK, NVS_KEY_WALLPAPER, NVS_KEY_ROTATION};
     for (size_t i = 0; i < sizeof(optional) / sizeof(optional[0]); ++i)
         if (!strcmp(key, optional[i])) return true;
     return false;
@@ -1696,6 +1701,18 @@ void app_settings_set_font_path(const char* path) {
     }
     if(nvs_put_str(NVS_KEY_FONT,path)) strlcpy(s_font,path,sizeof(s_font));
     else log_font_save_failure(NVS_KEY_FONT, "nvs_write_fail", path, len, sizeof(s_font));
+}
+
+const char* app_settings_dictionary_font_path(void) { return s_dict_font; }
+void app_settings_set_dictionary_font_path(const char* path) {
+    if(!path)path="";
+    const size_t len = strnlen(path, sizeof(s_dict_font));
+    if(len>=sizeof(s_dict_font)) {
+        log_font_save_failure(NVS_KEY_DICT_FONT, "path_too_long", path, len, sizeof(s_dict_font));
+        return;
+    }
+    if(nvs_put_str(NVS_KEY_DICT_FONT,path)) strlcpy(s_dict_font,path,sizeof(s_dict_font));
+    else log_font_save_failure(NVS_KEY_DICT_FONT, "nvs_write_fail", path, len, sizeof(s_dict_font));
 }
 
 int8_t app_settings_book_weight(void) { return (int8_t)s_book_weight - 2; }

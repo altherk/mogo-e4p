@@ -6,6 +6,7 @@
 #include "ui_reader_dictionary.h"
 #include "ui_kit.h"
 #include "ttf_font.h"
+#include "settings/settings.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -205,8 +206,10 @@ static size_t content_line(const book_dictionary_result_t *r, size_t offset, cha
 }
 size_t ui_reader_dictionary_next_page(const book_dictionary_result_t *r, size_t offset) {
     if (r->status != BOOK_DICTIONARY_OK) return 0;
-    // 0 号槽在阅读上下文中就是用户阅读字体；不走 ui_text 的内置字库回退。/ Slot zero holds the chosen reader face here; bypass ui_text's built-in fallback.
-    int previous = ttf_font_select(TTF_FONT_SLOT_SYSTEM);
+    // 与绘制保持同一字体，确保分页与落笔一致。/ Use the same face as drawing so paging matches rendering.
+    int previous = ttf_font_selected();
+    const char *dict_font = app_settings_dictionary_font_path();
+    if (!dict_font[0] || !ttf_font_select_panel(dict_font)) ttf_font_select(TTF_FONT_SLOT_SYSTEM);
     char line[512]; size_t length = ui_reader_dictionary_content_size(r);
     const size_t start = offset;
     for (int i = 0; i < DICTIONARY_PAGE_LINES && offset < length; ++i) offset = content_line(r, offset, line);
@@ -255,7 +258,11 @@ static void mode_tab(uint8_t *fb, int x, int top, const char *label, bool active
 void ui_reader_dictionary_draw(uint8_t *fb, const ui_reader_dictionary_t *v,
     const book_dictionary_result_t *r, const char *query) {
     if (!v->open) return;
-    int previous = ttf_font_select(TTF_FONT_SLOT_SYSTEM);
+    // 词典卡片优先用独立字体（面板私有槽），否则沿用当前阅读字体（槽 0）。
+    // Prefer the dedicated dictionary face (panel slot); otherwise the current reader face (slot 0).
+    int previous = ttf_font_selected();
+    const char *dict_font = app_settings_dictionary_font_path();
+    if (!dict_font[0] || !ttf_font_select_panel(dict_font)) ttf_font_select(TTF_FONT_SLOT_SYSTEM);
     int top = v->top;
     bool english = v->kind != BOOK_DICTIONARY_CHINESE;
     ui_fill_rect_fast((EpdRect){0,top,UI_LOCK_WIDTH,584},UI_GRAY_WHITE,fb);

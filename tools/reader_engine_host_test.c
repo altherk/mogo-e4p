@@ -2931,6 +2931,50 @@ static void native_line_breaks(void) {
     free(v);reset(&computed);reset(&rules);reset(&arena);assert(!blocks);
 }
 
+static uint64_t latin_break_mask(const char *word,size_t bytes) {
+    // 只允许在 hyphenation 的第 5 个字母后断开，模拟真实断词表给出的单个音节边界。
+    return bytes==11 && !memcmp(word,"hyphenation",bytes) ? UINT64_C(1)<<5 : 0;
+}
+
+// 英文行靠连字符填满行尾，词间距保持原样；不再为避免跨行把整词推走再拉长空格。
+// English lines fill with a hyphen and keep natural word spacing instead of stretching gaps.
+static void latin_hyphen_without_stretch(void) {
+    static const char html[]="<p id=w style='text-align:justify'>ab cd hyphenation ef</p>";
+    re_arena_t arena,rules,computed;init(&arena);init(&rules);init(&computed);
+    re_dom_t *dom;
+    assert(parse(&arena,html,sizeof(html)-1,RE_FRAGMENT_HTML_UTF8,19,&dom)==ESP_OK);
+    re_css_t *css=re_css_create(&rules);
+    re_css_styles_t *styles=NULL;
+    re_css_prefs_t prefs={.book_style=true,.font_px=10};
+    assert(css && re_css_compute(&computed,css,dom,&prefs,&styles)==ESP_OK);
+    re_layout_geometry_t g={.width=70,.height=180,.english_hyphen=true};
+    re_layout_metrics_t m={.hyphen=latin_break_mask,.glyph=test_break_glyph};
+    geometry_test_t *v=calloc(1,sizeof(*v));assert(v);
+    assert(re_layout_h(dom,styles,0,NULL,&g,&m,page_capture,v)==ESP_OK && v->pages==1);
+    const uint32_t id=node(dom,anchor(dom,"w"))->first_child;
+    int first_base=-1,width_sum=0,dashes=0;
+    uint32_t source=0;
+    for (unsigned i=0;i<v->used;++i) {
+        const re_paint_cmd_t *c=&v->cmd[i];
+        if (c->kind!=RE_PAINT_TEXT_RUN || c->node!=id) continue;
+        if (first_base<0) first_base=c->baseline;
+        if (c->baseline!=first_base) continue;
+        width_sum+=c->box.w;
+        if (c->flags&RE_PAINT_GENERATED_HYPHEN) {
+            assert(c->offset==11 && c->length==0 && c->box.w==2 && source==11);
+            ++dashes;
+        } else {
+            assert(c->offset==source);
+            source+=c->length;
+        }
+    }
+    // 首行 11 个字形加连字符共 57 px。若回退到两端对齐，词间距会被拉开使整行填满行宽。
+    // Eleven glyphs plus the dash is 57 px; falling back to justification would stretch the gaps to the full line.
+    assert(dashes==1 && source==11 && width_sum==57);
+    free(v);reset(&computed);reset(&rules);reset(&arena);assert(!blocks);
+    puts("PASS: Latin lines hyphenate instead of stretching word spacing");
+}
+
 // 检查全部合法标量及故意非法序列；失败不能推进读端或改输出。
 // Check every valid scalar and representative malformed forms; failures never advance or mutate output.
 static void utf8_units(void) {
@@ -3082,5 +3126,5 @@ static void note_superscript_and_hits(void) {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
-    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); reader_margins(); prose_ink(); typographic_em_lengths(); css_shorthands_and_borders(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); classic_headings(); horizontal_boxes(); prose_indent(); body_closers(); body_last_line(); justify_mixed_without_spaces(); inline_bg_auto_margin_and_mixed_justify(); table_grid(); narrow_dividers(); authored_rows(); flex_rows(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages(); note_superscript_and_hits();
+    utf8_units(); markup_lexing(); css_lexing(); css_selector_walk(); markup_buffers(); legacy_window_stream(); line_edges(); line_breaks(); native_line_breaks(); latin_hyphen_without_stretch(); entities(argv[1]); heading_prefix(); fixtures(); failures(); fuzz(); pointers(); large_fragments(); cascade(); reader_margins(); prose_ink(); typographic_em_lengths(); css_shorthands_and_borders(); css_torture(); css_slices(); woff(); notes_and_history(); commands(); small_cache(); classic_headings(); horizontal_boxes(); prose_indent(); body_closers(); body_last_line(); justify_mixed_without_spaces(); inline_bg_auto_margin_and_mixed_justify(); table_grid(); narrow_dividers(); authored_rows(); flex_rows(); vertical_columns(); vertical_decorated_heading(); chapter_transactions(); projected_chapter(); index_pressure_keeps_source(); bounded_page_index(); replay_bank_transactions(); full_page_index_limit(); extended_page_origin(); borrowed_dom_text(); positioned_slices(); legacy_coordinates(); legacy_fragment_parts(); legacy_sliced_coordinates(); position_map_pages(); note_superscript_and_hits();
 }

@@ -3,6 +3,7 @@
  * 中文：校验定长索引与独立压缩词条，所有偏移和长度先检查再读。
  * English: Validate fixed index rows and independent compressed entries before reading offsets. */
 #include "book_dictionary.h"
+#include "book_dictionary_stardict.h"
 #include "reader_selection.h"
 #include <errno.h>
 #include <stdio.h>
@@ -10,19 +11,52 @@
 #include <string.h>
 #include <zlib.h>
 #include <sys/stat.h>
+#include <dirent.h>
+#include <strings.h>
 
 static uint32_t u32(const unsigned char *p) { return (uint32_t)p[0] | (uint32_t)p[1]<<8 | (uint32_t)p[2]<<16 | (uint32_t)p[3]<<24; }
 static unsigned u16(const unsigned char *p) { return p[0] | (unsigned)p[1]<<8; }
 static bool read_at(FILE *f, uint32_t off, void *p, size_t n) { return !fseek(f, (long)off, SEEK_SET) && fread(p, 1, n, f) == n; }
 static bool range(uint32_t off, uint32_t n, uint32_t end) { return off <= end && n <= end - off; }
+/* 在词库根目录里挑一个 StarDict 入口：排除隐藏与临时项，多个时取字典序最小者保证结果稳定。
+   Pick a StarDict entry under the dictionary root; hidden and temp items are skipped and the
+   lexicographically smallest name wins so repeated lookups resolve to the same file. */
+static bool pick_stardict_ifo(const char *root, char *path, size_t capacity) {
+    DIR *dir = opendir(root);
+    if (!dir) return false;
+    struct dirent *entry;
+    char chosen[192] = {0};
+    while ((entry = readdir(dir)) != NULL) {
+        const char *name = entry->d_name;
+        size_t n = strlen(name);
+        if (n < 5 || strcasecmp(name + n - 4, ".ifo")) continue;
+        if (name[0] == '.' || (chosen[0] && strcmp(name, chosen) >= 0)) continue;
+        snprintf(chosen, sizeof(chosen), "%s", name);
+    }
+    closedir(dir);
+    if (!chosen[0]) return false;
+    const int length = snprintf(path, capacity, "%s/%s", root, chosen);
+    return length >= 0 && (size_t)length < capacity;
+}
+
+static bool regular_file(const char *path) {
+    struct stat info;
+    return !stat(path, &info) && S_ISREG(info.st_mode);
+}
+
 bool book_dictionary_path(const char *root, book_dictionary_kind_t kind, char *path, size_t capacity) {
     if (!root || !path || !capacity) return false;
     if (kind != BOOK_DICTIONARY_CHINESE) {
         const char *file = kind == BOOK_DICTIONARY_EN_ZH ? "english-zh.mgdict" :
                            kind == BOOK_DICTIONARY_EN_EN ? "english-en.mgdict" : NULL;
         int length = file ? snprintf(path, capacity, "%s/%s", root, file) : -1;
-        if (length >= 0 && (size_t)length < capacity) return true;
-        path[0] = 0; return false;
+        if (length < 0 || (size_t)length >= capacity) { path[0] = 0; return false; }
+        /* 手工英文包优先；缺失时回退到同目录的 StarDict .ifo，英汉/英英都能直接用。
+           The manual English package wins; when absent fall back to a StarDict .ifo beside it. */
+        if (regular_file(path)) return true;
+        if (pick_stardict_ifo(root, path, capacity)) return true;
+        const int fallback = snprintf(path, capacity, "%s/%s", root, file);
+        return fallback >= 0 && (size_t)fallback < capacity;
     }
     const char *names[] = {"chinese.mgdict", "installed/chinese.mgdict", ".previous/chinese.mgdict"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
@@ -32,6 +66,9 @@ bool book_dictionary_path(const char *root, book_dictionary_kind_t kind, char *p
         if (!stat(path, &info)) { if (S_ISREG(info.st_mode)) return true; }
         else if (errno != ENOENT && errno != ENOTDIR) return true;
     }
+    /* MGDICT 均未安装时，扫描 dictionaries 目录下的 StarDict .ifo。
+       Fall back to a StarDict .ifo in the dictionaries folder when no MGDICT exists. */
+    if (pick_stardict_ifo(root, path, capacity)) return true;
     int length = snprintf(path, capacity, "%s/%s", root, names[0]);
     return length >= 0 && (size_t)length < capacity;
 }
@@ -43,6 +80,9 @@ book_dictionary_status_t book_dictionary_lookup(const char *path, const char *qu
     if (!path || !qn || qn > 128 || !reader_selection_utf8(query, qn)) return r->status;
     memcpy(r->query, query, qn + 1);
     if (cancelled && cancelled(context)) return r->status = BOOK_DICTIONARY_CANCELLED;
+    /* 按路径后缀分发：.ifo 为 StarDict，其余为 MGDICT。保持旧包校验语义不变。 */
+    if (book_stardict_is_ifo(path))
+        return book_stardict_lookup(path, query, r, cancelled, context);
     FILE *f = fopen(path, "rb");
     if (!f) return r->status = errno == ENOENT ? BOOK_DICTIONARY_MISSING : BOOK_DICTIONARY_IO;
     unsigned char header[64], row[20]; unsigned char *compressed = NULL, *raw = NULL;

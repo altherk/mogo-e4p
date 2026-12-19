@@ -339,6 +339,8 @@ idf_component_register(
         "book/html_text.c"
         "book/reader_selection.c"
         "book/book_dictionary.c"
+        "book/book_dictionary_stardict.c"
+        "book/book_layout_profile.c"
         "book/reader_dictionary.c"
         "ui/ui_reader_dictionary.c"
         "ui/ui_reader_highlight.c"

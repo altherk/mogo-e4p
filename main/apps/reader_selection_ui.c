@@ -9,11 +9,14 @@
  */
 #include "reader_selection_ui.h"
 #include "book/reader_dictionary.h"
+#include "font/ttf_font.h"
+#include "settings/settings.h"
 #include <string.h>
 
 void reader_selection_ui_cancel(reader_selection_ui_t *state) {
     reader_dictionary_cancel();
     reader_selection_cancel(state->selection);
+    ttf_font_release_panel();
     *state->dictionary = (ui_reader_dictionary_t){0};
     *state->menu = (ui_reader_highlight_menu_t){0};
     *state->highlight_id = 0;
@@ -31,6 +34,11 @@ static app_redraw_t dictionary_dismiss(reader_selection_ui_t *state,const reader
 static void dictionary_query(reader_selection_ui_t *state,size_t chapter,
     const reader_selection_ui_hooks_t *hooks,const char *query,book_dictionary_kind_t kind) {
     char saved[129]; hooks->copy_text(saved, sizeof(saved), query);
+    // 词典卡片打开时预载独立字体到面板槽；空设置时释放旧面板字体。
+    // Preload the dedicated dictionary face into the panel slot on open; release it when unset.
+    const char *dict_font = app_settings_dictionary_font_path();
+    if (dict_font[0]) ttf_font_prepare_panel(dict_font);
+    else ttf_font_release_panel();
     memset(state->result, 0, sizeof*state->result);
     hooks->copy_text(state->result->query, sizeof(state->result->query), saved);
     state->result->kind = state->dictionary->kind = kind;

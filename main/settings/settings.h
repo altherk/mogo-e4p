@@ -155,6 +155,9 @@ void app_settings_set_status_signature(const char *signature);
 /// 空路径表示固件内建字体；非空为 SD 上的 TTF。/ Empty path is the built-in font; non-empty is a TTF on the SD card.
 const char* app_settings_font_path(void);
 void app_settings_set_font_path(const char* path);
+/// 词典卡片字体；空值表示跟随当前阅读字体。/ Dictionary card font; empty follows the current reader face.
+const char* app_settings_dictionary_font_path(void);
+void app_settings_set_dictionary_font_path(const char* path);
 /// 系统界面字体；空值使用内建思源黑体并从 TF 卡补字。/ UI font; empty uses built-in Source Han Sans with SD fallback.
 const char* app_settings_system_font_path(void);
 void app_settings_set_system_font_path(const char* path);

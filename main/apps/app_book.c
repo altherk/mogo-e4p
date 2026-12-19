@@ -313,6 +313,7 @@
 #include "reader_orientation.h"
 #include "reader_motion.h"
 #include "reader_open.h"
+#include "book/book_layout_profile.h"
 #include "reader_progress_queue.h"
 #include "reader_session_layout.h"
 #include "reader_chapter.h"
@@ -4099,7 +4100,19 @@ static void reader_bind_chapter(void) {
     s_images = content->images;
     s_image_count = content->image_count;
 }
+/* 打开书时的排版基准，用于判断本书排版是否被改动过。/ Baseline layout at open, to detect per-book edits. */
+static reader_preset_t s_book_layout_baseline;
+static bool s_book_layout_baseline_valid;
 static void free_book(void) {
+    // 仅当本书排版被用户改动过时才写入快照；未改动的书继续跟随全局默认。
+    // Only persist when this book's layout was actually edited; untouched books keep following global defaults.
+    if (s_reader_session.book.path[0] && s_book_layout_baseline_valid &&
+        !reader_preset_matches_current(&s_book_layout_baseline)) {
+        reader_preset_t snapshot;
+        reader_preset_capture_current(&snapshot, NULL);
+        (void)book_layout_profile_save(s_reader_session.book.path, &snapshot);
+    }
+    s_book_layout_baseline_valid = false;
 #ifdef ESP_PLATFORM
     reader_close_rich_note();
     re_nav_clear(&s_reader_controller.links);
@@ -4800,7 +4813,35 @@ static void reader_open_replace(void) {
     free_book();
     app_font_activate_reading();
 }
+/* 打开书时应用该书的独立排版快照；没有快照则回退到全局默认。
+   Apply this book's own layout snapshot on open; without one, fall back to the global default. */
+static void reader_apply_book_layout(const char *path) {
+    reader_preset_t snapshot;
+    const bool has_own = book_layout_profile_load(path, &snapshot) == ESP_OK && snapshot.used;
+    if (!has_own) {
+        /* 没有独立排版的书必须回到全局默认，否则会继承上一本带快照的书。 */
+        reader_preset_t fallback;
+        if (book_layout_profile_load(BOOK_LAYOUT_DEFAULT_KEY, &fallback) != ESP_OK || !fallback.used) return;
+        snapshot = fallback;
+    } else if (!book_layout_profile_has(BOOK_LAYOUT_DEFAULT_KEY)) {
+        /* 首次应用某书快照前，先把当前全局设置固化为默认，避免被本书覆盖。 */
+        reader_preset_t current;
+        reader_preset_capture_current(&current, NULL);
+        (void)book_layout_profile_save(BOOK_LAYOUT_DEFAULT_KEY, &current);
+    }
+    reader_preset_sanitize(&snapshot);
+    const char *font = snapshot.font_path[0] ? snapshot.font_path : NULL;
+    if (font && !ttf_font_path_is_builtin(font) && ttf_font_open(font) != ESP_OK) {
+        // 字体缺失时保留其他排版参数，仅把字体退回内置。/ Keep other fields; fall back to built-in font.
+        snapshot.font_path[0] = 0;
+    }
+    reader_preset_preview_settings(&snapshot);
+    (void)reader_preset_commit_settings(&snapshot, reader_night_active());
+}
 static void reader_open_describe(const char *path) {
+    // 先应用该书独立排版，再读取字号等全局设置，确保布局按该书参数建立。
+    // Apply the book's own layout before global settings are read for layout.
+    reader_apply_book_layout(path);
     // 书源打开后再把书内字体开关接上：EPUB 才有效，TXT 是空操作。
     // Wire the embedded-face switch only after the source is open: it only applies to EPUB,
     // and is a no-op for TXT.
@@ -4819,6 +4860,10 @@ static void reader_open_describe(const char *path) {
     filename = filename ? filename + 1 : path;
     if (!book_title_from_path(path, s_reader_session.book.title, sizeof(s_reader_session.book.title)))
         clean_filename(s_reader_session.book.title, sizeof(s_reader_session.book.title), filename);
+    // 记录基准：此后本书排版若被改动，关书时才会写快照。
+    // Record the baseline: only write a snapshot on close if this book's layout changed.
+    reader_preset_capture_current(&s_book_layout_baseline, NULL);
+    s_book_layout_baseline_valid = true;
 }
 #ifdef ESP_PLATFORM
 static void reader_apply_saved_structure(const re_xpointer_t *position) {

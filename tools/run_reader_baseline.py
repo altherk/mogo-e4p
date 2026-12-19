@@ -38,6 +38,8 @@ SUITES = {
     "ticket_settings_ui": [sys.executable, "tools/ticket_background_ui_host_test.py"],
     "excerpt": [sys.executable, "tools/book_excerpt_host_test.py"],
     "dictionary": ["bash", "tools/run_dictionary_host_tests.sh"],
+    "stardict": [sys.executable, "tools/reader_stardict_host_test.py"],
+    "book_layout_profile": [sys.executable, "tools/reader_book_layout_profile_host_test.py"],
     "highlight": [sys.executable, "tools/reader_highlight_host_test.py"],
     "reader_presets": [sys.executable, "tools/reader_presets_host_test.py"],
     "flash_fast": [sys.executable, "tools/flash_fast_host_test.py"],

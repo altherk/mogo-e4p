@@ -35,6 +35,61 @@ jobs:
           . $IDF_PATH/export.sh
           idf.py --preview size
 
+      # 打包可离线烧录的产物：整片镜像按 flasher_args.json 的偏移合并，nvs(0xFF8000) 与
+      # storage(0xA10000) 都在 app 末尾之后，整片写入不会触碰书库与设置。
+      # Package an offline-flashable image: offsets come from flasher_args.json; nvs (0xFF8000) and
+      # storage (0xA10000) sit past the app end, so a full write leaves the library and settings alone.
+      - name: Package flashable firmware
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py --preview merge-bin
+          merged=$(ls build/*merged*.bin | head -n 1)
+          cp "$merged" build/mogo-e4p-merged.bin
+          python3 - <<'PY'
+          import json, pathlib
+          build = pathlib.Path('build')
+          args = json.loads((build / 'flasher_args.json').read_text())
+          lines = ['# 离线烧录 / Offline flashing', '',
+                   '本目录由 GitHub Actions 构建，无需本机安装 ESP-IDF。',
+                   'Built by GitHub Actions; no local ESP-IDF installation required.', '',
+                   '## 整片烧录（推荐）/ Full image (recommended)', '',
+                   '```bash',
+                   'pip install -U esptool   # 需支持 ESP32-S31 的版本 / needs ESP32-S31 support',
+                   'esptool --chip esp32s31 write_flash 0x0 mogo-e4p-merged.bin',
+                   '# 省略 --chip 可让 esptool 自动识别 / omit --chip to auto-detect',
+                   '```', '',
+                   '写入范围 0x0 .. app 末尾，只覆盖 bootloader、分区表、otadata 与 ota_0；',
+                   'storage(0xA10000) 与 nvs(0xFF8000) 不受影响。',
+                   'The write spans 0x0 .. app end and only touches bootloader, partition table,',
+                   'otadata and ota_0; storage (0xA10000) and nvs (0xFF8000) stay intact.', '',
+                   '## 分片偏移 / Per-file offsets', '']
+          for offset, name in args['flash_files'].items():
+              lines.append(f'- `{offset}` → `{name}`')
+          (build / 'FLASH.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+          print('\n'.join(lines))
+          PY
+          ls -l build/mogo-e4p-merged.bin build/FLASH.md
+
+      # 固件在宿主回归之前上传：即便后续宿主测试失败，也能拿到当次构建的镜像用于定位。
+      # Firmware is uploaded before the host regressions so a later test failure still leaves the
+      # image of this exact build available for diagnosis. 产物存在不等于宿主测试全绿。
+      - name: Upload flashable firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: mogo-e4p-firmware
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            build/mogo-e4p-merged.bin
+            build/FLASH.md
+            build/flasher_args.json
+            build/bootloader/bootloader.bin
+            build/partition_table/partition-table.bin
+            build/*.bin
+            build/*.elf
+            build/*.map
+
       - name: Prepare strict host compiler
         shell: bash
         run: |
