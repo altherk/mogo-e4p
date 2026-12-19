@@ -440,16 +440,6 @@ static unsigned hyphen_at(layout_t *l,unsigned fit) {
     size_t best=re_line_hyphen_fit(l->m->hyphen(word,b-a),1,fit-a,room(l),native_hyphen_width,&state,NULL);
     return best?a+(unsigned)best:0;
 }
-/* 溢出词仍贴着缓冲末端时断词表看不到完整单词；此时先等后续输入，而不是把整词推到下一行。
-   The overflow word still touches the buffer edge, so the hyphenation table cannot see it whole;
-   wait for more input instead of pushing the whole word down and leaving a gap. */
-static bool hyphen_pending(layout_t *l,unsigned fit) {
-    if(!l->g->english_hyphen||!l->m||!l->m->hyphen||!fit||fit>=l->count||!re_line_ascii_letter(l->line[fit].cp))return false;
-    unsigned a=fit,b=fit;
-    while(a&&l->line[a-1].kind==I_TEXT&&re_line_ascii_letter(l->line[a-1].cp))--a;
-    while(b<l->count&&l->line[b].kind==I_TEXT&&re_line_ascii_letter(l->line[b].cp))++b;
-    return b==l->count && b-a<=RE_LINE_ENGLISH_LIMIT;
-}
 // 只在溢出时查询标点的实际字框。先试算整串，失败时不改变下一行的字格。
 // Query real bounds only on overflow. Plan the whole cluster before changing any cell.
 static bool fit_closers(layout_t *l,unsigned first,unsigned end,int excess){
@@ -576,11 +566,8 @@ static void wrap(layout_t *l,bool finish) {
         unsigned split=0;
         for(unsigned k=fit;k;--k) if(can_break(&l->line[k-1],&l->line[k])){split=k;break;}
         // 延迟纯拉丁词，直到有词尾可供语言层断词，或达到缓冲上限。
-        // 行内已有空格断点但溢出词仍贴缓冲末端时也要等，否则断词永远用不上、整词被推走。
         // Hold a Latin word until a delimiter makes hyphenation possible, or the buffer cap is reached.
-        // Also hold when an earlier space break exists but the overflow word still touches the buffer edge.
-        if(!finish && l->count<LINE_LIMIT && re_line_ascii_letter(l->line[l->count-1].cp) &&
-           l->count-fit<=RE_LINE_ENGLISH_LIMIT && (!split || hyphen_pending(l,fit)))break;
+        if(!split && !finish && l->count<LINE_LIMIT && re_line_ascii_letter(l->line[l->count-1].cp) && l->count-fit <= RE_LINE_ENGLISH_LIMIT)break;
         unsigned hyp=hyphen_at(l,fit);
         if(hyp>split){emit_line(l,hyp,true,true,false);continue;}
         if(!split){split=fit;while(split>1 && l->line[split-1].edge==RE_LINE_OPEN)--split;}

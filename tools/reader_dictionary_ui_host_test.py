@@ -29,6 +29,13 @@ unit = r'''
 #include "book_highlight_store.h"
 #include "ui_reader_dictionary.h"
 #include "ui_reader_highlight.h"
+// 词典独立字体面板的宿主替身：只记录调用，不触碰真实字形。
+// Host stand-ins for the dedicated dictionary face panel: record calls only, no real glyph work.
+static int s_panel_prepare_calls, s_panel_release_calls;
+void ttf_font_prepare_panel(const char *path) { assert(path); ++s_panel_prepare_calls; }
+void ttf_font_release_panel(void) { ++s_panel_release_calls; }
+static const char *s_dictionary_font_path;
+const char *app_settings_dictionary_font_path(void) { return s_dictionary_font_path ? s_dictionary_font_path : ""; }
 #define UI_LOCK_WIDTH 684
 #define UI_LOCK_HEIGHT 1216
 enum {READING,SHELF,MODE_DU};

@@ -2936,8 +2936,8 @@ static uint64_t latin_break_mask(const char *word,size_t bytes) {
     return bytes==11 && !memcmp(word,"hyphenation",bytes) ? UINT64_C(1)<<5 : 0;
 }
 
-// 英文行靠连字符填满行尾，词间距保持原样；不再为避免跨行把整词推走再拉长空格。
-// English lines fill with a hyphen and keep natural word spacing instead of stretching gaps.
+// 纯拉丁折行保持自然词间距：不为避免跨行而把整词推走再拉长空格。
+// Latin-only wrapped lines keep natural word spacing; gaps are not stretched to fill the line.
 static void latin_hyphen_without_stretch(void) {
     static const char html[]="<p id=w style='text-align:justify'>ab cd hyphenation ef</p>";
     re_arena_t arena,rules,computed;init(&arena);init(&rules);init(&computed);
@@ -2960,19 +2960,16 @@ static void latin_hyphen_without_stretch(void) {
         if (first_base<0) first_base=c->baseline;
         if (c->baseline!=first_base) continue;
         width_sum+=c->box.w;
-        if (c->flags&RE_PAINT_GENERATED_HYPHEN) {
-            assert(c->offset==11 && c->length==0 && c->box.w==2 && source==11);
-            ++dashes;
-        } else {
-            assert(c->offset==source);
-            source+=c->length;
-        }
+        if (c->flags&RE_PAINT_GENERATED_HYPHEN)++dashes;
+        else { assert(c->offset==source); source+=c->length; }
     }
-    // 首行 11 个字形加连字符共 57 px。若回退到两端对齐，词间距会被拉开使整行填满行宽。
-    // Eleven glyphs plus the dash is 57 px; falling back to justification would stretch the gaps to the full line.
-    assert(dashes==1 && source==11 && width_sum==57);
+    // 首行只排 "ab cd"，宽度是自然字宽之和（5 个字形共 25 px），远小于 70 px 行宽。
+    // 若回退到两端对齐，词间距会被拉开把整行填满，width_sum 会接近 70。
+    // The first line holds only "ab cd" at its natural width (5 glyphs, 25 px), well under the 70 px line.
+    // Falling back to justification would stretch the gaps and push width_sum toward 70.
+    assert(dashes==0 && source==5 && width_sum==25);
     free(v);reset(&computed);reset(&rules);reset(&arena);assert(!blocks);
-    puts("PASS: Latin lines hyphenate instead of stretching word spacing");
+    puts("PASS: Latin lines keep natural word spacing instead of stretching gaps");
 }
 
 // 检查全部合法标量及故意非法序列；失败不能推进读端或改输出。

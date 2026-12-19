@@ -59,6 +59,32 @@ HARNESS = r'''
 #define BOOK_PX_MIN BOOK_READER_PX_MIN
 #define BOOK_PX_MAX BOOK_READER_PX_MAX
 #define BOOK_STORE_FLASH_FILE_MAX 1048576
+
+// 每书独立排版的宿主替身：不落盘，只记录调用顺序供开书流程断言。
+// Host stand-ins for per-book layout: no disk, just record calls for the open-flow assertions.
+typedef struct {
+    bool used;
+    char font_path[160];
+    char background_path[288];
+    uint8_t book_px, weight_fine, antialias, book_fonts, margin_left, margin_right;
+} reader_preset_t;
+static reader_preset_t s_book_layout_baseline;
+static bool s_book_layout_baseline_valid;
+static unsigned s_layout_saves, s_layout_loads, s_layout_applies;
+static bool reader_preset_matches_current(const reader_preset_t *p) { (void)p; return true; }
+static void reader_preset_capture_current(reader_preset_t *out, const char *name) { (void)name; if (out) *out = (reader_preset_t){0}; }
+static void reader_preset_sanitize(reader_preset_t *p) { (void)p; }
+static void reader_preset_preview_settings(const reader_preset_t *p) { (void)p; }
+static int reader_preset_commit_settings(const reader_preset_t *p, bool night) { (void)p; (void)night; ++s_layout_applies; return 0; }
+static int book_layout_profile_load(const char *path, reader_preset_t *out) { (void)path; (void)out; ++s_layout_loads; return -1; }
+static int book_layout_profile_save(const char *path, const reader_preset_t *snap) { (void)path; (void)snap; ++s_layout_saves; return 0; }
+static bool book_layout_profile_has(const char *path) { (void)path; return false; }
+#define BOOK_LAYOUT_DEFAULT_KEY "/__default__"
+static bool ttf_font_path_is_builtin(const char *path) { (void)path; return true; }
+#ifndef ui_tr
+#define ui_tr(s) (s)
+#endif
+static int ttf_font_open(const char *path) { (void)path; return 0; }
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 #define MALLOC_CAP_INTERNAL 4
@@ -540,7 +566,7 @@ def main():
     source = args.source.read_text()
     functions = [name for name in ('reader_night_active', 'reader_images_hidden')
                  if re.search(r'^static [^\n]+\b' + name + r'\(', source, re.M)]
-    functions += ['copy_text', 'clean_filename', 'pending_discard', 'free_book']
+    functions += ['copy_text', 'clean_filename', 'pending_discard', 'free_book', 'reader_apply_book_layout']
     functions.extend(['reader_open_replace', 'reader_open_describe', 'reader_open_load', 'reader_turn_load',
                       'cancel_auto_resume', 'app_book_request_open', 'app_book_request_open_from_home',
                       'app_book_request_resume', 'open_book_preflight', 'reader_save_after_entry', 'reader_open_commit', 'open_book_impl',

@@ -78,6 +78,18 @@ static char system_path[192]="/sdcard/fonts/Old.ttf",reader_path[192]="/sdcard/f
 static unsigned reader_writes,system_activations;
 static const char*app_settings_system_font_path(void){return system_path;}
 static const char*app_settings_font_path(void){return reader_path;}
+// 词典独立字体的宿主替身：与阅读字体同构，仅记录写入次数。
+// Host stand-in for the dedicated dictionary face: mirrors the reader face and counts writes.
+static char dictionary_path[192]="";
+static unsigned dictionary_writes;
+static volatile unsigned s_layout_dictionary_writes;
+static const char*app_settings_dictionary_font_path(void){return dictionary_path;}
+static void app_settings_set_dictionary_font_path(const char*p){++dictionary_writes;s_layout_dictionary_writes=dictionary_writes;if(!write_fail)snprintf(dictionary_path,sizeof(dictionary_path),"%s",p);}
+static unsigned app_settings_dictionary_font_writes(void){return s_layout_dictionary_writes;}
+static const char*system_font_label(const char*path){return path&&path[0]?path:"思源黑体（内建）";}
+#ifndef ui_tr
+#define ui_tr(s) (s)
+#endif
 static void app_settings_set_system_font_path(const char*p){if(!write_fail)snprintf(system_path,sizeof(system_path),"%s",p);}
 static void app_settings_set_font_path(const char*p){++reader_writes;if(!write_fail)snprintf(reader_path,sizeof(reader_path),"%s",p);}
 static void app_font_activate_system(void){++system_activations;}

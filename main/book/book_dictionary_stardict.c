@@ -25,6 +25,16 @@
 #define STARDICT_CACHE_MAGIC    0x53544332u /* "STC2"，索引已按 strcmp 排序 / index sorted by strcmp */
 #define STARDICT_TRUNCATE_MARK  "\xe2\x80\xa6" /* … */
 
+/* PSRAM 清零分配。宿主替身头只提供 malloc/realloc，故不直接用 heap_caps_calloc，
+   避免与各宿主测试自带的堆替身重复定义。/ Zeroed PSRAM allocation. Host shims only provide
+   malloc/realloc, so heap_caps_calloc is avoided to keep host shims free of duplicate definitions. */
+static void *stardict_calloc(size_t count, size_t size) {
+    if (size && count > SIZE_MAX / size) return NULL;
+    void *p = heap_caps_malloc(count * size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p) memset(p, 0, count * size);
+    return p;
+}
+
 typedef struct { const char *key; uint32_t off, len; } stardict_row_t;
 
 /* 缓存的词条表：按 .ifo 路径缓存，词头已排序，可直接二分；词头与偏移都在 PSRAM。
@@ -282,11 +292,11 @@ static const stardict_cache_t *idx_cache(const char *ifo_path, uint32_t word_cou
         c->idx_size == idx_size && !strcmp(c->path, ifo_path)) return c;
     if (word_count == 0 || word_count > (idx_size / STARDICT_IDX_REC_EXTRA)) return NULL;
     cache_release();
-    c = heap_caps_calloc(1, sizeof(*c), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    c = stardict_calloc(1, sizeof(*c));
     if (!c) return NULL;
-    c->key_ptr = heap_caps_calloc(word_count, sizeof(*c->key_ptr), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    c->data_off = heap_caps_calloc(word_count, sizeof(*c->data_off), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    c->data_len = heap_caps_calloc(word_count, sizeof(*c->data_len), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    c->key_ptr = stardict_calloc(word_count, sizeof(*c->key_ptr));
+    c->data_off = stardict_calloc(word_count, sizeof(*c->data_off));
+    c->data_len = stardict_calloc(word_count, sizeof(*c->data_len));
     if (!c->key_ptr || !c->data_off || !c->data_len) { cache_free(c); return NULL; }
     char idx_path[256], dict_unused[256];
     if (!book_stardict_data_paths(ifo_path, idx_path, sizeof(idx_path), dict_unused, sizeof(dict_unused))) {

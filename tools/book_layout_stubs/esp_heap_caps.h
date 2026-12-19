@@ -17,10 +17,3 @@ static inline int test_heap_fail(void) {
 }
 static inline void* heap_caps_malloc(size_t n, int caps) { (void)caps; if(n>test_heap_largest)test_heap_largest=n; return test_heap_fail() ? NULL : malloc(n); }
 static inline void* heap_caps_realloc(void* p, size_t n, int caps) { (void)caps; if(n>test_heap_largest)test_heap_largest=n; return test_heap_fail() ? NULL : realloc(p, n); }
-static inline void* heap_caps_calloc(size_t count, size_t size, int caps) {
-    (void)caps;
-    size_t n = count * size;
-    if (n / size != count) return NULL;
-    if (n > test_heap_largest) test_heap_largest = n;
-    return test_heap_fail() ? NULL : calloc(count, size);
-}

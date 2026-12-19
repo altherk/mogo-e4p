@@ -27,6 +27,16 @@
 #define BOOK_LAYOUT_MAGIC UINT32_C(0x424c5031) /* "BLP1" */
 #define BOOK_LAYOUT_PATH_MAX 288u
 
+/* PSRAM 清零分配。宿主替身头只提供 malloc/realloc，故不直接用 heap_caps_calloc，
+   避免与各宿主测试自带的堆替身重复定义。/ Zeroed PSRAM allocation. Host shims only provide
+   malloc/realloc, so heap_caps_calloc is avoided to keep host shims free of duplicate definitions. */
+static void *layout_calloc(size_t count, size_t size) {
+    if (size && count > SIZE_MAX / size) return NULL;
+    void *p = heap_caps_malloc(count * size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p) memset(p, 0, count * size);
+    return p;
+}
+
 /* 磁盘上的紧凑快照：语义字段（不经 NVS 偏移编码），字符串定长。 */
 typedef struct __attribute__((packed)) {
     uint64_t path_hash;
@@ -216,7 +226,7 @@ static esp_err_t read_store(layout_disk_t *items, uint32_t *count_out) {
 
 /* 读取全部记录到数组，做增删改后整体原子重写。 */
 static esp_err_t rewrite(const char *book_path, const reader_preset_t *snapshot, bool remove) {
-    layout_disk_t *items = heap_caps_calloc(BOOK_LAYOUT_PROFILE_MAX, sizeof(layout_disk_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    layout_disk_t *items = layout_calloc(BOOK_LAYOUT_PROFILE_MAX, sizeof(layout_disk_t));
     if (!items) return ESP_ERR_NO_MEM;
     uint32_t count = 0;
     const esp_err_t loaded = read_store(items, &count);
