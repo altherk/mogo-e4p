@@ -215,11 +215,20 @@ int main(void){
  assert(!strcmp(system_path,fonts[0].path)&&!strcmp(reader_path,"/sdcard/fonts/Reader.ttf")&&!reader_writes&&system_activations==1);
  assert(modal_swipe()==APP_REDRAW_NONE&&s_font_sync_confirm);
  assert(font_tap(300,220)==APP_REDRAW_NONE&&s_font_sync_confirm&&scale==100);
- assert(font_tap(202,720)==APP_REDRAW_PAGE&&!s_font_sync_confirm&&!reader_writes);
+ // 「仅系统」：关闭弹窗，不写阅读字体。/ System only: dismiss without touching the reader face.
+ assert(font_tap(144,720)==APP_REDRAW_PAGE&&!s_font_sync_confirm&&!reader_writes);
  assert(font_tap(300,r.y+r.height/2)==APP_REDRAW_PAGE&&s_font_sync_confirm);
- write_fail=true;assert(font_tap(481,720)==APP_REDRAW_PAGE&&s_font_sync_confirm&&s_notice[0]&&reader_writes==1);
- write_fail=false;assert(font_tap(481,720)==APP_REDRAW_PAGE&&!s_font_sync_confirm&&reader_writes==2&&!strcmp(reader_path,system_path));
- assert(font_tap(300,r.y+r.height/2)==APP_REDRAW_PAGE&&!s_font_sync_confirm);
+ // 「同步阅读」保存失败：提示并保持弹窗。/ Sync reader save fails: notice and keep the modal open.
+ write_fail=true;assert(font_tap(320,720)==APP_REDRAW_PAGE&&s_font_sync_confirm&&s_notice[0]&&reader_writes==1);
+ write_fail=false;assert(font_tap(320,720)==APP_REDRAW_PAGE&&!s_font_sync_confirm&&reader_writes==2&&!strcmp(reader_path,system_path));
+ // 再次选同一字体仍会询问用途，保证「词典字体」始终可达。
+ // Re-selecting the same face still asks, so "use as dictionary font" stays reachable.
+ assert(font_tap(300,r.y+r.height/2)==APP_REDRAW_PAGE&&s_font_sync_confirm);
+ assert(font_tap(144,720)==APP_REDRAW_PAGE&&!s_font_sync_confirm&&reader_writes==2);
+ // 「词典字体」：只写词典路径，不动阅读字体。/ Dictionary face: writes only the dictionary path.
+ assert(font_tap(300,r.y+r.height/2)==APP_REDRAW_PAGE&&s_font_sync_confirm);
+ write_fail=true;assert(font_tap(512,720)==APP_REDRAW_PAGE&&s_font_sync_confirm&&s_notice[0]&&!dictionary_path[0]);
+ write_fail=false;assert(font_tap(512,720)==APP_REDRAW_PAGE&&!s_font_sync_confirm&&s_notice[0]&&!strcmp(dictionary_path,system_path)&&reader_writes==2);
  write_fail=true;unsigned before=system_activations;r=system_font_item_rect(2);
  assert(font_tap(300,r.y+r.height/2)==APP_REDRAW_PAGE&&!s_font_sync_confirm&&system_activations==before&&!strcmp(system_path,fonts[0].path));
  write_fail=false;assert(font_tap(300,r.y+r.height+7)==APP_REDRAW_NONE);
