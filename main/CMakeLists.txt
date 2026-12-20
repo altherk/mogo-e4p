@@ -338,6 +338,7 @@ idf_component_register(
         "reader_engine/re_font_obfuscation.c"
         "book/html_text.c"
         "book/reader_selection.c"
+        "book/reader_sweep.c"
         "book/book_dictionary.c"
         "book/book_dictionary_stardict.c"
         "book/book_layout_profile.c"

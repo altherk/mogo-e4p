@@ -247,6 +247,8 @@ bool app_settings_set_quick_layout(const app_quick_layout_t *layout) {
 #define NVS_KEY_DOUBLE_ACTION "rd_key_dbl"
 #define NVS_KEY_UP_ACTION "rd_key_up"
 #define NVS_KEY_READER_KEYS_V2 "rd_keys_v2"
+// AI键（上键）划线模式开关：开启后单击上键进入滑动划线模式。/ AI (upper) key highlight mode toggle.
+#define NVS_KEY_AI_HIGHLIGHT "rd_ai_hl"
 // 页眉页脚三段槽位：页眉左/中/右、页脚左/中/右各存一个内容枚举。
 // Header/footer three-slot chrome: one content enum per slot across both bars.
 #define NVS_KEY_CHROME_HEADER_L "rd_hdr_l"
@@ -380,6 +382,7 @@ static bool s_reader_landscape_notice_muted;
 static bool s_reader_shake_turn;
 static uint8_t s_reader_auto_turn_sec = APP_READER_AUTO_TURN_DEFAULT_SEC;
 static bool s_reader_touch_disabled;
+static bool s_reader_ai_highlight; ///< AI键划线模式开关 / AI-key highlight mode toggle
 static bool s_reader_statusbar = true;
 static bool s_reader_hide_images;
 static bool s_reader_hold_refresh;
@@ -934,6 +937,8 @@ void app_settings_init(void) {
     uint8_t touch_disabled = 0;
     s_reader_touch_disabled = nvs_get_u8(h, NVS_KEY_TOUCH_DISABLED, &touch_disabled) == ESP_OK &&
         touch_disabled == 1 && app_settings_reader_touch_toggle_bound();
+    uint8_t ai_highlight = 0;
+    s_reader_ai_highlight = nvs_get_u8(h, NVS_KEY_AI_HIGHLIGHT, &ai_highlight) == ESP_OK && ai_highlight == 1;
     // 槽位内容逐格校验；缺键或越界都保留默认布局，无需迁移标记。
     // Validate slots one by one; missing or out-of-range keys keep the default layout, no migration marker.
     for (unsigned i = 0; i < 6; ++i) {
@@ -1861,6 +1866,18 @@ bool app_settings_set_reader_touch_disabled(bool on) {
     if (err == ESP_OK) err = nvs_commit(h);
     settings_write_close(h);
     if (err == ESP_OK) s_reader_touch_disabled = on;
+    return err == ESP_OK;
+}
+
+bool app_settings_reader_ai_highlight(void) { return s_reader_ai_highlight; }
+bool app_settings_set_reader_ai_highlight(bool on) {
+    if (s_reader_ai_highlight == on) return true;
+    nvs_handle_t h;
+    if (settings_write_open(&h) != ESP_OK) return false;
+    esp_err_t err = nvs_set_u8(h, NVS_KEY_AI_HIGHLIGHT, on ? 1 : 0);
+    if (err == ESP_OK) err = nvs_commit(h);
+    settings_write_close(h);
+    if (err == ESP_OK) s_reader_ai_highlight = on;
     return err == ESP_OK;
 }
 void app_settings_set_reader_statusbar(bool on) {

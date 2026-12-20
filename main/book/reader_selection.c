@@ -224,6 +224,15 @@ bool reader_selection_hit_byte(const book_layout_glyph_t *g, size_t count, int x
     if (byte_off) *byte_off = g[i].start;
     return true;
 }
+bool reader_selection_hit_span(const book_layout_glyph_t *g, size_t count, int x, int y, bool nearest,
+    uint32_t *start, uint32_t *end) {
+    if (!g || !count) return false;
+    size_t i = hit(g, count, x, y, nearest);
+    if (i == SIZE_MAX || !g[i].length) return false;
+    if (start) *start = g[i].start;
+    if (end) *end = g[i].start + g[i].length;
+    return true;
+}
 bool reader_selection_select_range(reader_selection_t *s, const char *text, size_t length,
     const book_layout_glyph_t *g, size_t count, size_t page, uint32_t generation,
     uint32_t start_byte, uint32_t end_byte) {
@@ -244,3 +253,74 @@ bool reader_selection_select_range(reader_selection_t *s, const char *text, size
     return false;
 }
 void reader_selection_cancel(reader_selection_t *s) { if (s) memset(s, 0, sizeof(*s)); }
+
+/* ---- 划线模式的句/段边界扩展 / Sentence/paragraph boundary expansion for sweep highlight ---- */
+// 句末标点；闭合引号与右括号归入前一句。/ Sentence-ending punctuation; trailing quotes/brackets join the sentence.
+static bool clause_end(uint32_t cp) {
+    return cp == 0x3002 || cp == 0xff01 || cp == 0xff1f || cp == 0xff1b || /* 。！？； */
+           cp == 0x2026 || /* … */
+           cp == '.' || cp == '!' || cp == '?' || cp == ';';
+}
+static bool clause_tail(uint32_t cp) {
+    return cp == 0x201d || cp == 0x2019 || cp == 0x300d || cp == 0x300f || /* ”’」』 */
+           cp == 0xff09 || cp == ')' || cp == '"' || cp == '\'' || cp == 0xbb;
+}
+static bool line_break(uint32_t cp) { return cp == '\n' || cp == '\r'; }
+
+// 把 [start,end) 向外扩到完整句或完整段落。句子扩展不跨段落边界。
+// Expand [start,end) to whole sentences or paragraphs; sentence expansion never crosses a line break.
+bool reader_selection_expand_clause(const char *text, size_t len, uint32_t start, uint32_t end,
+    bool paragraph, uint32_t *out_start, uint32_t *out_end) {
+    if (!text || !len || !out_start || !out_end || start >= end || start >= len) return false;
+    if (end > len) end = (uint32_t)len;
+
+    // 一次正向扫描：记录起点前的最后边界，并向后扩到覆盖 end 后的首个句/段边界。
+    // Single forward pass: remember the last boundary before start, then extend to the first
+    // sentence/paragraph boundary whose end reaches or exceeds the requested end.
+    uint32_t last_para_start = 0, last_sentence_start = 0;
+    uint32_t finish = len;
+    bool finished = false;
+    for (size_t at = 0; at < len;) {
+        uint32_t cp; size_t n = scalar(text + at, len - at, &cp);
+        if (!n) { at += 1; continue; }
+        size_t after = at + n;
+        if (after <= start) {
+            if (line_break(cp)) last_para_start = (uint32_t)after;
+            if (clause_end(cp)) last_sentence_start = (uint32_t)after;
+        }
+        if (!finished && after >= end) {
+            if (paragraph) {
+                if (line_break(cp)) { finish = (uint32_t)at; finished = true; }
+                else if (after >= len) { finish = (uint32_t)len; finished = true; }
+            } else {
+                if (line_break(cp)) { finish = (uint32_t)at; finished = true; }
+                else if (clause_end(cp)) {
+                    // 吞掉句末标点紧随的闭合引号/括号。
+                    size_t tail = after;
+                    while (tail < len) {
+                        uint32_t t; size_t tn = scalar(text + tail, len - tail, &t);
+                        if (!tn || !clause_tail(t)) break;
+                        tail += tn;
+                    }
+                    finish = (uint32_t)tail; finished = true;
+                }
+            }
+        }
+        at = after;
+    }
+    if (!finished) finish = (uint32_t)len;
+
+    uint32_t begin = paragraph ? last_para_start : last_sentence_start;
+    // 跳过边界后的空白（换行、全角空格），不把分隔字符划进去。
+    while (begin < start) {
+        uint32_t cp; size_t n = scalar(text + begin, start - begin, &cp);
+        if (!n || !whitespace(cp)) break;
+        begin += (uint32_t)n;
+    }
+    // 若区间整体落在起始句/段内（end 已越过 start 所在句的句末），避免扩到下一句：
+    // 上面的向后扫描已保证 finish 是覆盖 end 的首个边界，直接采用即可。
+    if (begin >= finish) return false;
+    *out_start = begin;
+    *out_end = finish;
+    return true;
+}

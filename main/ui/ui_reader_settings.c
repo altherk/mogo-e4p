@@ -90,8 +90,8 @@ EpdRect ui_book_display_rect(unsigned scale, int row) {
 }
 
 void ui_book_display_draw(uint8_t *fb, unsigned scale, const bool values[UI_BOOK_DISPLAY_COUNT], bool night) {
-    static const char *const titles[] = {"书内样式", "书内字体", "正文黑度优化", "隐藏插图"};
-    static const char *const details[] = {"关闭后使用统一排版", "使用书中自带的字体", "加深书内样式中的灰色文字", "跳过正文图片，保留原书文件"};
+    static const char *const titles[] = {"书内样式", "书内字体", "正文黑度优化", "隐藏插图", "AI键划线模式"};
+    static const char *const details[] = {"关闭后使用统一排版", "使用书中自带的字体", "加深书内样式中的灰色文字", "跳过正文图片，保留原书文件", "按AI键后滑动划线，可跨页"};
     for (int i = 0; i < UI_BOOK_DISPLAY_COUNT; ++i)
         draw_reading_toggle(fb, ui_book_display_rect(scale, i), titles[i], details[i], values[i],
                             night && i == UI_BOOK_HIDE_IMAGES);

@@ -3,6 +3,7 @@
  * 中文：真实 UTF-8 选区的正反向、跨行、上限与字格命中测试。
  * English: Actual UTF-8 selection tests for reverse/cross-line ranges, limits and cell hits. */
 #include "reader_selection.h"
+#include "reader_sweep.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -67,5 +68,69 @@ int main(void) {
     assert(!reader_selection_english_key("take…off",one));
     assert(!reader_selection_english_key("中hello",one));
     assert(!reader_selection_english_key("123",one));
-    puts("PASS: actual UTF-8 selection, exact/reverse/cross-line ranges, extension codepoint, variation cluster and bounded rejection");
+
+    // 划线模式句/段边界扩展 / Sweep-highlight sentence and paragraph expansion.
+    {
+        const char *t="第一句内容。第二句内容！第三段开头\n第四段句子。";
+        uint32_t bs,be;
+        // 句中点到句末标点（含"。"）。/ Mid-sentence expands to the sentence-ending punctuation.
+        uint32_t p1=(uint32_t)strlen("第一句内");
+        assert(reader_selection_expand_clause(t,strlen(t),p1,p1+3,false,&bs,&be));
+        assert(bs==0 && be==strlen("第一句内容。"));
+        // 句子扩展不跨段：第二段到"！"止。/ Sentence expansion stops at the paragraph line break.
+        uint32_t p2=(uint32_t)strlen("第一句内容。第二句");
+        assert(reader_selection_expand_clause(t,strlen(t),p2,p2+3,false,&bs,&be));
+        assert(bs==strlen("第一句内容。") && be==strlen("第一句内容。第二句内容！"));
+        // 段落扩展到整行（含句末标点，止于换行）。/ Paragraph expansion covers the whole line up to the newline.
+        assert(reader_selection_expand_clause(t,strlen(t),p2,p2+3,true,&bs,&be));
+        assert(bs==0 && be==strlen("第一句内容。第二句内容！第三段开头"));
+        // 英文句末标点与闭合引号。/ English sentence punctuation and trailing quote.
+        const char *e="Hello there. \"Next one!\" done";
+        uint32_t e1=(uint32_t)strlen("Hello th");
+        assert(reader_selection_expand_clause(e,strlen(e),e1,e1+3,false,&bs,&be));
+        assert(bs==0 && be==strlen("Hello there."));
+        uint32_t e2=(uint32_t)strlen("Hello there. \"Next");
+        assert(reader_selection_expand_clause(e,strlen(e),e2,e2+3,false,&bs,&be));
+        assert(bs==strlen("Hello there. ") && be==strlen("Hello there. \"Next one!\""));
+    }
+    // AI键划线模式状态机 / AI-key sweep highlight state machine.
+    {
+        uint32_t hs=0,he=0;
+        assert(reader_selection_hit_span(g,6,25,25,false,&hs,&he) && hs==0 && he==3);
+        assert(!reader_selection_hit_span(g,6,0,0,false,&hs,&he));
+        assert(reader_selection_hit_span(g,6,0,0,true,&hs,&he) && hs==0 && he==3);
+        const char *t="第一句内容。第二句内容！第三段开头\n第四段句子。";
+        const uint32_t sp=(uint32_t)strlen("第一句内");
+        reader_sweep_t sw; reader_sweep_reset(&sw);
+        assert(!sw.active && !sw.dragging);
+        assert(reader_sweep_toggle(&sw) && sw.active);
+        reader_sweep_begin(&sw, 0, sp, sp+3);
+        assert(sw.dragging && sw.start==sp && sw.end==sp+3);
+        reader_sweep_update(&sw, 0, sp+3, sp+6); // 正向划到句号 / forward to the period
+        assert(sw.start==sp && sw.end==sp+6);
+        reader_sweep_update(&sw, 1, 999, 1000); // 跨章不累积 / cross-chapter ignored
+        assert(sw.start==sp && sw.end==sp+6 && sw.chapter==0);
+        reader_sweep_update(&sw, 0, 0, 3); // 反向划到句首 / backward to the sentence start
+        assert(sw.start==0 && sw.end==sp+3);
+        reader_sweep_update(&sw, 0, sp+3, sp+6); // 回到句尾 / back to the period
+        assert(sw.start==sp && sw.end==sp+6);
+        reader_sweep_end(&sw); assert(!sw.dragging);
+        uint32_t bs,be;
+        assert(reader_sweep_resolved(&sw,t,strlen(t),false,&bs,&be));
+        assert(bs==0 && be==strlen("第一句内容。"));
+        assert(reader_sweep_resolved(&sw,t,strlen(t),true,&bs,&be));
+        assert(bs==0 && be==strlen("第一句内容。第二句内容！第三段开头"));
+        // 跨段滑动（含换行）按段落扩到整段 / A sweep across a line break expands to paragraphs.
+        const uint32_t p3=(uint32_t)strlen("第一句内容。第二句内容！");
+        const uint32_t p4=(uint32_t)strlen("第一句内容。第二句内容！第三段开头\n");
+        reader_sweep_begin(&sw, 0, p3, p3+3);
+        reader_sweep_update(&sw, 0, p4, p4+3);
+        reader_sweep_end(&sw);
+        assert(reader_sweep_resolved(&sw,t,strlen(t),true,&bs,&be));
+        assert(bs==0 && be==strlen(t));
+        // 退出划线模式 / Leave sweep mode.
+        assert(!reader_sweep_toggle(&sw) && !sw.active);
+        reader_sweep_begin(&sw, 0, 3, 6); assert(!sw.dragging); // 未激活时不能再划 / cannot begin while inactive
+    }
+    puts("PASS: actual UTF-8 selection, exact/reverse/cross-line ranges, extension codepoint, variation cluster, bounded rejection, clause expansion and sweep state machine");
 }

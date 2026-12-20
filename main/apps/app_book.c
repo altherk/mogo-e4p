@@ -242,6 +242,7 @@
 #include "../ui/ui_locale.h"
 #include "../app/app_screenshot.h"
 #include "../book/reader_selection.h"
+#include "../book/reader_sweep.h"
 #include "../book/book_highlight_store.h"
 #include "../ui/ui_reader_dictionary.h"
 #include "../ui/ui_reader_highlight.h"
@@ -595,6 +596,16 @@ static reader_session_t s_reader_session;
 // Keep borrowed page views during migration; only the session frees adopted chapters and handoffs rebind together.
 static char* s_text;
 static reader_selection_t s_dictionary_selection;
+// AI键划线模式：按AI键进入，滑动划线（可跨页），抬手弹"确认划线"。
+// AI-key sweep highlight: armed by AI key, sweep to select (cross-page), confirm on release.
+static reader_sweep_t s_sweep;
+static reader_selection_t s_sweep_selection; ///< 划线预览选区（独立于查词选区）/ Sweep preview selection, separate from dictionary
+static bool s_sweep_confirm;      ///< 确认划线弹窗 / Confirm-highlight dialog
+static uint32_t s_sweep_sel_start, s_sweep_sel_end; ///< 扩到句/段后的待确认区间 / Resolved pending range
+static int64_t s_sweep_turn_ms;   ///< 边缘自动翻页节流 / Edge auto-turn throttle
+static int64_t s_sweep_preview_ms; ///< 拖动预览节流 / Drag preview throttle
+static int s_sweep_x0, s_sweep_y0; ///< 本次划线起点 / Stroke press origin
+static bool s_sweep_moved;        ///< 本次划线已超过点击容差 / Stroke moved past tap slop
 static ui_reader_dictionary_t s_dictionary_view;
 // 只把界面持有的查词结果放在 PSRAM，不改变后台查询的交还顺序。
 // Place only the UI-owned dictionary result in PSRAM; keep worker handoff unchanged.
@@ -614,7 +625,7 @@ static bool s_landscape_notice_open;
 static bool s_landscape_notice_mute;
 bool app_book_reader_body_visible(void) {
     return s_view == READING && s_text && s_reader_panel == READER_PANEL_NONE && !s_clear_confirm &&
-        !s_dictionary_selection.active && !s_landscape_notice_open;
+        !s_dictionary_selection.active && !s_landscape_notice_open && !s_sweep_confirm && !s_sweep.active;
 }
 #ifdef ESP_PLATFORM
 static reader_footnote_ui_t s_rich_note;
@@ -2415,6 +2426,12 @@ static bool reader_prepare_page(size_t page) {
 // The directory uses the system face; join painting before switching and restore the reader face on return.
 static void set_reader_view(book_view_t view) {
     dictionary_cancel();
+    // 离开阅读页即退出划线模式并丢弃待确认弹窗。
+    // Leaving the reading page exits sweep mode and drops any pending dialog.
+    reader_sweep_reset(&s_sweep);
+    reader_selection_cancel(&s_sweep_selection);
+    s_sweep_confirm = false;
+    s_sweep_sel_start = s_sweep_sel_end = 0;
     reader_indent_hold_cancel();
     if (view != READING) {
         const bool had_text = s_text != NULL;
@@ -2724,6 +2741,7 @@ static void draw_book_display(uint8_t *fb) {
     const bool values[UI_BOOK_DISPLAY_COUNT] = {
         [UI_BOOK_STYLES] = app_settings_book_styles(), [UI_BOOK_FONTS] = app_settings_book_fonts(),
         [UI_BOOK_TEXT_INK] = app_settings_book_text_ink(), [UI_BOOK_HIDE_IMAGES] = reader_images_hidden(),
+        [UI_BOOK_AI_HIGHLIGHT] = app_settings_reader_ai_highlight(),
     };
     ui_book_display_draw(fb, scale, values, reader_night_active());
 }
@@ -3142,7 +3160,7 @@ static void draw_reader_frame(uint8_t *fb,size_t page,const uint8_t *prepared) {
         .highlights=reader_annotations_view(),
         .selected_highlight=s_dictionary_selection.active?s_highlight_active_id:0,
         .reading_line=app_settings_book_reading_line()!=0,.dictionary_notice=s_dictionary_notice_until!=0,
-        .selection=&s_dictionary_selection,.highlight_menu=&s_highlight_menu,
+        .selection=s_sweep.active?&s_sweep_selection:&s_dictionary_selection,.highlight_menu=&s_highlight_menu,
         .dictionary=&s_dictionary_view,.dictionary_result=&s_dictionary_result,
         .notice=s_reader_notice,.notice_font=app_settings_system_font_size(),
         .landscape_notice=s_landscape_notice_open?s_landscape_turn_notice:NULL,.landscape_muted=s_landscape_notice_mute,
@@ -3164,7 +3182,7 @@ static bool s_prefetch_reverse_edge;
 // The page authorizes prefetch; the worker borrows stable geometry and layout for this presentation.
 static bool reader_prefetch_target(size_t *target) {
     if (s_view != READING || !s_text || s_toolbar || s_clear_confirm || s_landscape_notice_open ||
-        s_reader_panel != READER_PANEL_NONE || s_dictionary_selection.active) return false;
+        s_reader_panel != READER_PANEL_NONE || s_dictionary_selection.active || s_sweep.active) return false;
     const size_t page = s_reader_session.position.page, pages = book_layout_page_count();
     if (page >= pages) return false;
 #ifdef ESP_PLATFORM
@@ -3380,6 +3398,31 @@ static void draw_open_error(uint8_t *fb) {
     ui_fill_round_rect(fb, button, 14, UI_GRAY_BLACK);
     ui_text_box(fb, button, 32, "确定", EPD_DRAW_ALIGN_CENTER, true);
 }
+// “确认划线”弹窗：点按按钮保存，点按其他位置取消；几何在绘制与命中共用。
+// Confirm-highlight dialog: tap the button to save, tap elsewhere to cancel; shared geometry for paint and hit.
+static EpdRect sweep_confirm_panel(void) {
+    int width = READER_WIDTH - 88;
+    if (width > 520) width = 520;
+    if (width < 240) width = READER_WIDTH - 24;
+    return (EpdRect){(READER_WIDTH - width) / 2, (READER_HEIGHT - 236) / 2, width, 236};
+}
+static EpdRect sweep_confirm_button(void) {
+    const EpdRect panel = sweep_confirm_panel();
+    return (EpdRect){panel.x + 56, panel.y + panel.height - 92, panel.width - 112, 64};
+}
+static void draw_sweep_confirm(uint8_t *fb) {
+    if (!s_sweep_confirm) return;
+    const EpdRect panel = sweep_confirm_panel();
+    const EpdRect button = sweep_confirm_button();
+    ui_fill_round_rect(fb, panel, 18, UI_GRAY_WHITE);
+    ui_draw_control_frame(fb, panel, 18, UI_GRAY_BLACK);
+    ui_text_box(fb, (EpdRect){panel.x + 24, panel.y + 24, panel.width - 48, 54},
+                32, "确认划线", EPD_DRAW_ALIGN_CENTER, false);
+    ui_text_box(fb, (EpdRect){panel.x + 24, panel.y + 84, panel.width - 48, 40},
+                22, "点按下方按钮保存，点按其他位置取消", EPD_DRAW_ALIGN_CENTER, false);
+    ui_fill_round_rect(fb, button, 14, UI_GRAY_BLACK);
+    ui_text_box(fb, button, 30, "确认划线", EPD_DRAW_ALIGN_CENTER, true);
+}
 static void render(app_ctx_t* ctx, uint8_t* fb) {
 #if CONFIG_READER_PERF
     READER_PERF_SCOPE(READER_PERF_PAINT);
@@ -3438,6 +3481,7 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
         if (s_reader_panel==READER_PANEL_CHROME_SETTINGS && !s_reader_notice[0] && !s_landscape_notice_open)
             draw_reader_panel(fb);
         else draw_reader_frame(fb,s_reader_session.position.page,NULL);
+        if (s_sweep_confirm) draw_sweep_confirm(fb);
         unlock_draw();
         return;
     }
@@ -4124,6 +4168,10 @@ static void free_book(void) {
     highlights_snapshot_clear();
     book_ticket_set_live(NULL);
     dictionary_cancel();
+    reader_sweep_reset(&s_sweep);
+    reader_selection_cancel(&s_sweep_selection);
+    s_sweep_confirm = false;
+    s_sweep_sel_start = s_sweep_sel_end = 0;
     (void)book_excerpt_flush(s_reader_session.book.path);
     book_excerpt_reset(); s_excerpt_forward = false;
     flush_ticket_stats();
@@ -4869,11 +4917,13 @@ static void reader_apply_book_layout(const char *path) {
         (void)book_layout_profile_save(BOOK_LAYOUT_DEFAULT_KEY, &current);
     }
     reader_preset_sanitize(&snapshot);
-    const char *font = snapshot.font_path[0] ? snapshot.font_path : NULL;
-    if (font && !ttf_font_path_is_builtin(font) && ttf_font_open(font) != ESP_OK) {
-        // 字体缺失时保留其他排版参数，仅把字体退回内置。/ Keep other fields; fall back to built-in font.
-        snapshot.font_path[0] = 0;
-    }
+    // 不要用 ttf_font_open 探测字体有效性：它会卸载当前字体槽，失败时回退内置并返回非 ESP_OK，
+    // 把瞬时读错误当成"字体文件无效"，进而清空快照字体、把空值写进 NVS，导致本书字体永久变回内置。
+    // 换书时当前字体是上一本的脸，这个探测尤其容易触发。字体有效性交给 app_font_activate_reading()
+    // 的容错处理（stat 判存在、瞬时错误保留当前脸、失败路径拉黑可过期），快照字体路径原样保留。
+    // Do not probe with ttf_font_open: it unloads the active slot and returns non-OK on fallback,
+    // turning a transient read error into an erased snapshot font committed to NVS. Keep the path;
+    // app_font_activate_reading() already handles missing/transient fonts robustly.
     reader_preset_preview_settings(&snapshot);
     (void)reader_preset_commit_settings(&snapshot, reader_night_active());
     // 快照已写入 settings；紧接着把全部排版参数同步到引擎，并按新字体重新激活。
@@ -5906,7 +5956,11 @@ static EXT_RAM_BSS_ATTR reader_jump_origin_t s_turn_origin;
 static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
     s_excerpt_forward = false;
     reader_auto_turn_reset();
+    if (s_sweep_confirm) return APP_REDRAW_NONE;
     if (s_dictionary_selection.active) return dictionary_dismiss();
+    // 划线模式的预览选区不拦截翻页（边缘自动跨页要用），但翻页前先清掉旧页预览。
+    // The sweep preview selection never blocks a turn (used for edge cross-page sweeping); clear the old-page preview first.
+    if (s_sweep.active && s_sweep_selection.active) reader_selection_cancel(&s_sweep_selection);
 #if CONFIG_READER_PERF
     reader_perf_request("turn");
     READER_PERF_SCOPE(READER_PERF_ACTION);
@@ -6664,6 +6718,10 @@ static bool dictionary_handle(const book_layout_glyph_t *g,size_t count,int x,in
 }
 
 static bool book_gesture_capture_drag(const app_ctx_t *ctx, int x, int y) {
+    // 划线模式：按住即捕获完整 PRESS→MOVE→RELEASE，用于滑动划线（弹窗走普通点按）。
+    // Sweep mode captures the whole PRESS→MOVE→RELEASE for a sweep stroke; the dialog uses plain taps.
+    if (s_view == READING && s_text && !s_open_error[0] && !s_clear_confirm && !s_landscape_notice_open &&
+        s_sweep.active && !s_sweep_confirm) return true;
     if (s_view == READING && s_dictionary_selection.active && s_highlight_rehighlight_mode &&
         !s_dictionary_selection.dragging) {
         size_t gcount = 0;
@@ -7038,6 +7096,19 @@ static app_redraw_t book_display_action(app_ctx_t *ctx, uint16_t x, uint16_t y) 
         unlock_draw();
         if (!ok) {
             copy_text(s_reader_notice, sizeof(s_reader_notice), "保存失败，请重试");
+            s_reader_notice_until = esp_timer_get_time() / 1000 + 1800;
+        }
+        return APP_REDRAW_PAGE;
+    } else if (ui_rect_hit(ui_book_display_rect(scale, UI_BOOK_AI_HIGHLIGHT), x, y)) {
+        const bool next = !app_settings_reader_ai_highlight();
+        if (!app_settings_set_reader_ai_highlight(next)) {
+            copy_text(s_reader_notice, sizeof(s_reader_notice), "保存失败，请重试");
+            s_reader_notice_until = esp_timer_get_time() / 1000 + 1800;
+        } else if (next) {
+            copy_text(s_reader_notice, sizeof(s_reader_notice), "已开启：按AI键后滑动划线");
+            s_reader_notice_until = esp_timer_get_time() / 1000 + 2200;
+        } else {
+            copy_text(s_reader_notice, sizeof(s_reader_notice), "已关闭：AI键恢复原功能");
             s_reader_notice_until = esp_timer_get_time() / 1000 + 1800;
         }
         return APP_REDRAW_PAGE;
@@ -8926,6 +8997,269 @@ static app_redraw_t dictionary_tick(app_ctx_t *ctx) {
     return reader_selection_ui_tick(&s_selection_ui,&frame,&s_selection_hooks,ctx);
 }
 
+/* ---- AI键划线模式 / AI-key sweep highlight ---- */
+#define SWEEP_TURN_EDGE_PX 56
+#define SWEEP_TURN_DELAY_MS 700
+#define SWEEP_PREVIEW_MS 140
+#define SWEEP_DRAG_SLOP_PX 12 // 小于该位移视为轻点，不产生划线 / Below this displacement a contact is a tap, not a stroke
+
+// 命中当前页最近字格，给出章节字节区间；无可用字格返回 false。
+// Hit the nearest glyph on the current page and return its chapter byte span.
+static bool sweep_hit_span(int x, int y, uint32_t *start, uint32_t *end) {
+    size_t count = 0;
+    const book_layout_glyph_t *g = s_text ? book_layout_glyphs(s_reader_session.position.page, &count) : NULL;
+    if (!g || !count) return false;
+    uint32_t gs = 0, ge = 0;
+    if (!reader_selection_hit_span(g, count, x, y, true, &gs, &ge)) return false;
+    if (ge > s_text_len) ge = (uint32_t)s_text_len;
+    if (ge <= gs) return false;
+    if (start) *start = gs;
+    if (end) *end = ge;
+    return true;
+}
+
+// 按字节区间在当前页重建划线预览选区；返回可见预览是否变化。
+// Rebuild the preview selection for the current page from the byte range; reports whether it changed.
+static bool sweep_preview_sync(uint32_t start, uint32_t end) {
+    const reader_selection_t old = s_sweep_selection;
+    reader_selection_cancel(&s_sweep_selection);
+    size_t count = 0;
+    const book_layout_glyph_t *g = s_text ? book_layout_glyphs(s_reader_session.position.page, &count) : NULL;
+    if (s_text && g && count && start < end &&
+        !reader_selection_select_range(&s_sweep_selection, s_text, s_text_len, g, count,
+            s_reader_session.position.page, book_layout_generation(), start, end))
+        reader_selection_cancel(&s_sweep_selection);
+    return old.active != s_sweep_selection.active ||
+        (old.active && (old.page != s_sweep_selection.page || old.generation != s_sweep_selection.generation ||
+                        old.anchor != s_sweep_selection.anchor || old.focus != s_sweep_selection.focus));
+}
+
+static void sweep_disarm(void) {
+    reader_sweep_reset(&s_sweep);
+    reader_selection_cancel(&s_sweep_selection);
+    s_sweep_confirm = false;
+    s_sweep_sel_start = s_sweep_sel_end = 0;
+    s_sweep_moved = false;
+    invalidate_prep();
+}
+
+static app_redraw_t sweep_cancel_confirm(app_ctx_t *ctx) {
+    (void)ctx;
+    if (!s_sweep_confirm) return APP_REDRAW_NONE;
+    s_sweep_confirm = false;
+    s_sweep_sel_start = s_sweep_sel_end = 0;
+    reader_selection_cancel(&s_sweep_selection);
+    invalidate_prep();
+    return APP_REDRAW_PAGE;
+}
+
+// 保存待确认的划线区间；不弹查词或写注释菜单。
+// Save the pending range; no dictionary or note menu follows.
+static app_redraw_t sweep_confirm_save(app_ctx_t *ctx) {
+    const uint32_t start = s_sweep_sel_start, end = s_sweep_sel_end;
+    s_sweep_confirm = false;
+    s_sweep_sel_start = s_sweep_sel_end = 0;
+    reader_selection_cancel(&s_sweep_selection);
+    invalidate_prep();
+    if (!highlight_card_book()) {
+        copy_text(s_reader_notice, sizeof(s_reader_notice), "当前书籍不支持划线");
+        s_reader_notice_until = ctx->now_ms + 2200;
+        return APP_REDRAW_PAGE;
+    }
+    if (!dictionary_highlights_loaded()) highlights_snapshot_load();
+    uint32_t new_id = 0;
+    if (!reader_annotations_change(&s_reader_session, 0, start, end, &new_id) || !new_id) {
+        copy_text(s_reader_notice, sizeof(s_reader_notice), "保存划线失败，请检查 TF 卡");
+        s_reader_notice_until = ctx->now_ms + 2200;
+        return APP_REDRAW_PAGE;
+    }
+    s_highlight_active_id = 0;
+    copy_text(s_reader_notice, sizeof(s_reader_notice), "已保存划线");
+    s_reader_notice_until = ctx->now_ms + 1600;
+    return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t sweep_set_active(app_ctx_t *ctx, bool on) {
+    if (on) {
+        if (s_view != READING || !s_text) return APP_REDRAW_NONE;
+        dictionary_cancel();
+        s_highlight_menu = (ui_reader_highlight_menu_t){0};
+        s_highlight_active_id = 0;
+        s_highlight_rehighlight_mode = false;
+        reader_selection_cancel(&s_sweep_selection);
+        s_sweep_confirm = false;
+        s_sweep_sel_start = s_sweep_sel_end = 0;
+        s_sweep_moved = false;
+        reader_sweep_reset(&s_sweep);
+        (void)reader_sweep_toggle(&s_sweep);
+        copy_text(s_reader_notice, sizeof(s_reader_notice), "划线模式：滑动选择文字，再按AI键退出");
+    } else {
+        reader_sweep_reset(&s_sweep);
+        reader_selection_cancel(&s_sweep_selection);
+        s_sweep_confirm = false;
+        s_sweep_sel_start = s_sweep_sel_end = 0;
+        copy_text(s_reader_notice, sizeof(s_reader_notice), "已退出划线模式");
+    }
+    s_reader_notice_until = ctx->now_ms + 2200;
+    invalidate_prep();
+    return APP_REDRAW_PAGE;
+}
+
+// 抬手结算：按是否跨段扩成整句或整段，并弹出确认框。
+// Release settlement: expand to whole sentences or paragraphs (by whether it crosses a line break), then open the confirm dialog.
+static app_redraw_t sweep_finish_stroke(app_ctx_t *ctx) {
+    (void)ctx;
+    if (s_sweep.end <= s_sweep.start) {
+        // 没有实际滑动（轻点）：只结束本次划线，保持划线模式。
+        // No real drag (a tap): end this stroke and stay in sweep mode.
+        reader_selection_cancel(&s_sweep_selection);
+        invalidate_prep();
+        return APP_REDRAW_PAGE;
+    }
+    bool paragraph = false;
+    for (uint32_t i = s_sweep.start; i < s_sweep.end && i < s_text_len; ++i)
+        if (s_text[i] == '\n' || s_text[i] == '\r') { paragraph = true; break; }
+    uint32_t start = 0, end = 0;
+    if (!reader_sweep_resolved(&s_sweep, s_text, s_text_len, paragraph, &start, &end)) {
+        reader_selection_cancel(&s_sweep_selection);
+        invalidate_prep();
+        return APP_REDRAW_PAGE;
+    }
+    s_sweep_sel_start = start;
+    s_sweep_sel_end = end;
+    s_sweep_confirm = true;
+    s_highlight_menu = (ui_reader_highlight_menu_t){0};
+    (void)sweep_preview_sync(start, end);
+    invalidate_prep();
+    return APP_REDRAW_PAGE;
+}
+
+static app_redraw_t sweep_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev, bool *handled) {
+    *handled = false;
+    if (s_view != READING || !s_text) return APP_REDRAW_NONE;
+    if (s_sweep_confirm) {
+        *handled = true;
+        if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
+        if (ui_rect_hit(sweep_confirm_button(), ev->x0, ev->y0)) return sweep_confirm_save(ctx);
+        return sweep_cancel_confirm(ctx);
+    }
+    if (!s_sweep.active) return APP_REDRAW_NONE;
+    *handled = true;
+    switch (ev->type) {
+        case UI_GESTURE_PRESS: {
+            uint32_t gs = 0, ge = 0;
+            reader_selection_cancel(&s_sweep_selection);
+            if (!sweep_hit_span(ev->x0, ev->y0, &gs, &ge)) return APP_REDRAW_NONE;
+            reader_sweep_begin(&s_sweep, (uint16_t)s_reader_session.position.chapter, gs, ge);
+            s_sweep_x0 = ev->x0;
+            s_sweep_y0 = ev->y0;
+            s_sweep_moved = false;
+            s_sweep_turn_ms = ctx->now_ms + SWEEP_TURN_DELAY_MS;
+            s_sweep_preview_ms = ctx->now_ms;
+            (void)sweep_preview_sync(s_sweep.start, s_sweep.end);
+            // 不能返回 PAGE：推屏会取消已捕获的拖动手势；预览由下一次 tick 刷出。
+            // Never return PAGE here: presenting would cancel the captured drag; the tick paints the preview.
+            return APP_REDRAW_NONE;
+        }
+        case UI_GESTURE_MOVE:
+            // 逐帧跟手在 sweep_tick 里按触摸坐标更新（捕获手势只在横向位移时发 MOVE）。
+            // Tracking happens in sweep_tick from touch coordinates (a captured gesture emits MOVE only on horizontal motion).
+            return APP_REDRAW_NONE;
+        case UI_GESTURE_RELEASE: {
+            if (!s_sweep.dragging) return APP_REDRAW_NONE;
+            int dx = (int)ev->x - (int)ev->x0, dy = (int)ev->y - (int)ev->y0;
+            if (dx < 0) dx = -dx;
+            if (dy < 0) dy = -dy;
+            // 轻点（没有滑动）只结束本次接触并清掉预览，不弹确认框，保持划线模式。
+            // A tap (no drag) only ends the contact and clears the preview, keeping sweep mode with no dialog.
+            if (!s_sweep_moved && dx + dy < SWEEP_DRAG_SLOP_PX) {
+                reader_sweep_end(&s_sweep);
+                reader_selection_cancel(&s_sweep_selection);
+                invalidate_prep();
+                return APP_REDRAW_PAGE;
+            }
+            if ((uint16_t)s_reader_session.position.chapter == s_sweep.chapter) {
+                uint32_t gs = 0, ge = 0;
+                if (sweep_hit_span(ev->x, ev->y, &gs, &ge))
+                    reader_sweep_update(&s_sweep, s_sweep.chapter, gs, ge);
+            }
+            reader_sweep_end(&s_sweep);
+            return sweep_finish_stroke(ctx);
+        }
+        case UI_GESTURE_CANCEL:
+            reader_sweep_end(&s_sweep);
+            reader_selection_cancel(&s_sweep_selection);
+            invalidate_prep();
+            return APP_REDRAW_PAGE;
+        default:
+            return APP_REDRAW_NONE;
+    }
+}
+
+// 拖动中不能用 PAGE/FULL 推屏：推屏会取消已捕获的手势；改用正文区域刷新（同翻页绘制路径）。
+// Never present PAGE/FULL during a captured drag (it cancels the gesture); refresh the body area via the turn paint path.
+static app_redraw_t sweep_present_body(app_ctx_t *ctx) {
+    return paint_reading(ctx, MODE_GL16);
+}
+
+// 拖动跟手与边缘跨页自动翻页：捕获手势期间每个 tick 读取触摸坐标。
+// Drag tracking and edge cross-page auto-turn: read touch coordinates every tick during a captured stroke.
+static app_redraw_t sweep_tick(app_ctx_t *ctx) {
+    if (s_view != READING || !s_text || s_open_error[0] || s_clear_confirm || s_landscape_notice_open)
+        return APP_REDRAW_NONE;
+    if (s_sweep_confirm) return APP_REDRAW_NONE;
+    if (!s_sweep.active) return APP_REDRAW_NONE;
+    if (!s_sweep.dragging) {
+        if (s_sweep_selection.active) {
+            reader_selection_cancel(&s_sweep_selection);
+            return sweep_present_body(ctx);
+        }
+        return APP_REDRAW_NONE;
+    }
+    const app_touch_t *touch = ctx->touch;
+    if (!touch || !touch->touched) return APP_REDRAW_NONE;
+    const int tx = touch->x, ty = touch->y;
+    if (!s_sweep_moved) {
+        int dx = tx - s_sweep_x0, dy = ty - s_sweep_y0;
+        if (dx < 0) dx = -dx;
+        if (dy < 0) dy = -dy;
+        if (dx + dy >= SWEEP_DRAG_SLOP_PX) s_sweep_moved = true;
+    }
+    uint32_t gs = 0, ge = 0;
+    if (sweep_hit_span(tx, ty, &gs, &ge))
+        reader_sweep_update(&s_sweep, (uint16_t)s_reader_session.position.chapter, gs, ge);
+    // 边缘自动翻页：只在当前章内跨页，节流触发；必须是真实滑动而非按住边缘。
+    // Edge auto-turn: cross pages only within the current chapter, throttled, and only after a real drag starts.
+    const EpdRect area = reader_area();
+    int dir = 0;
+    if (ty >= area.y + area.height - SWEEP_TURN_EDGE_PX) dir = 1;
+    else if (ty <= area.y + SWEEP_TURN_EDGE_PX) dir = -1;
+    if (s_sweep_moved && dir && ctx->now_ms >= s_sweep_turn_ms) {
+        const size_t page = s_reader_session.position.page;
+        const uint16_t chapter = (uint16_t)s_reader_session.position.chapter;
+        const bool can = dir > 0 ? page + 1 < book_layout_page_count() : page > 0;
+        s_sweep_turn_ms = ctx->now_ms + SWEEP_TURN_DELAY_MS;
+        if (can) {
+            reader_selection_cancel(&s_sweep_selection);
+            (void)turn_page(ctx, dir);
+            if (s_view != READING || !s_text) {
+                sweep_disarm();
+                return APP_REDRAW_PAGE;
+            }
+            if ((uint16_t)s_reader_session.position.chapter == chapter &&
+                sweep_hit_span(tx, ty, &gs, &ge))
+                reader_sweep_update(&s_sweep, s_sweep.chapter, gs, ge);
+            (void)sweep_preview_sync(s_sweep.start, s_sweep.end);
+            return sweep_present_body(ctx);
+        }
+    }
+    if (ctx->now_ms - s_sweep_preview_ms >= SWEEP_PREVIEW_MS) {
+        s_sweep_preview_ms = ctx->now_ms;
+        if (sweep_preview_sync(s_sweep.start, s_sweep.end)) return sweep_present_body(ctx);
+    }
+    return APP_REDRAW_NONE;
+}
+
 static app_redraw_t shelf_initials_paint_control(app_ctx_t *ctx, int control) {
     if (control < 0 || control >= UI_SHELF_INITIALS_CONTROL_COUNT) return APP_REDRAW_NONE;
     const ui_shelf_initials_view_t view = shelf_initials_view();
@@ -9095,6 +9429,11 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
     }
     if (s_open_error[0]) return open_error_gesture(ev);
     if (s_view == READING && s_landscape_notice_open) return reader_landscape_notice_gesture(ctx, ev);
+    if (s_view == READING && (s_sweep_confirm || s_sweep.active)) {
+        bool sweep_handled = false;
+        const app_redraw_t sweep = sweep_gesture(ctx, ev, &sweep_handled);
+        if (sweep_handled) return sweep;
+    }
     if (ev->type == UI_GESTURE_PRESS || ev->type == UI_GESTURE_TAP) cancel_auto_resume();
     bool dictionary_handled = false;
     app_redraw_t dictionary = dictionary_gesture(ctx, ev, &dictionary_handled);
@@ -9352,6 +9691,9 @@ static void toggle_reader_tools_panel(void) {
     if (pure) s_reader_tools_toggle = true;
 }
 static app_redraw_t reader_key_action(app_ctx_t *ctx, app_reader_key_action_t action) {
+    // 其他按键/遥控动作一律先退出划线模式，避免模式锁住后续面板与翻页交互。
+    // Any other key/remote action first leaves sweep mode so it never locks later panels or turns.
+    if (s_sweep.active) sweep_disarm();
     if (action == APP_READER_KEY_TOUCH) return reader_toggle_touch(ctx);
     if (action == APP_READER_KEY_SCREENSHOT) {
         (void)app_screenshot_capture(ctx);
@@ -9499,10 +9841,12 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
 }
 bool app_book_power_short_turns_page(void) {
     return s_view == READING && s_text && !s_clear_confirm && !s_landscape_notice_open &&
-        !s_dictionary_selection.active && app_settings_reader_power_turn();
+        !s_dictionary_selection.active && !s_sweep.active && !s_sweep_confirm &&
+        app_settings_reader_power_turn();
 }
 
 static app_redraw_t on_power_short(app_ctx_t* ctx) {
+    if (s_sweep_confirm) return sweep_cancel_confirm(ctx);
     if (s_dictionary_selection.active) { dictionary_cancel(); return APP_REDRAW_NONE; }
     if (!app_book_power_short_turns_page()) return APP_REDRAW_NONE;
     s_stats_activity_ms = ctx->now_ms;
@@ -9518,6 +9862,7 @@ static app_redraw_t on_key_long(app_ctx_t* ctx, int key) {
             return reader_toggle_touch(ctx);
         return APP_REDRAW_NONE;
     }
+    if (s_sweep_confirm) return sweep_cancel_confirm(ctx);
     if (s_dictionary_selection.active) return dictionary_dismiss();
     reader_indent_hold_cancel();
     if (key != UI_KEY_2) return APP_REDRAW_NONE;
@@ -9621,10 +9966,35 @@ bool app_book_reader_keys_active(void) { return s_view == READING; }
 
 app_redraw_t app_book_key_gesture(app_ctx_t *ctx, unsigned key, app_key_gesture_t gesture) {
     if (!app_book_reader_keys_active() || s_open_error[0]) return APP_REDRAW_NONE;
+    const bool blocked = s_scan_pending || s_clear_confirm || s_landscape_notice_open;
+    // AI键（上键）单击：开启的“AI键划线模式”下进入/退出划线模式；弹窗打开时退出并丢弃待确认。
+    // AI key (Up) single press: under the enabled "AI-key highlight mode" toggles sweep mode; with the dialog open it exits and drops the pending range.
+    if (key == APP_KEY_UP && gesture == APP_KEY_SINGLE && app_settings_reader_ai_highlight()) {
+        if (s_sweep_confirm || s_sweep.active) {
+            ctx->user_activity = true;
+            s_stats_activity_ms = ctx->now_ms;
+            return sweep_set_active(ctx, false);
+        }
+        if (!blocked && s_text && s_reader_panel == READER_PANEL_NONE && !s_toolbar) {
+            ctx->user_activity = true;
+            s_stats_activity_ms = ctx->now_ms;
+            return sweep_set_active(ctx, true);
+        }
+    }
+    // 确认弹窗打开时只接受返回/取消，其余按键不穿透到翻页或面板。
+    // While the confirm dialog is open only Back stops it; other keys never fall through to turns or panels.
+    if (s_sweep_confirm) {
+        ctx->user_activity = true;
+        s_stats_activity_ms = ctx->now_ms;
+        const app_reader_key_action_t confirm_action = app_settings_key_binding(key, gesture);
+        if (confirm_action == APP_READER_KEY_BACK || confirm_action == APP_READER_KEY_HOME ||
+            (key == UI_KEY_2 && gesture == APP_KEY_SINGLE))
+            return sweep_cancel_confirm(ctx);
+        return APP_REDRAW_NONE;
+    }
     const app_reader_key_action_t action = app_settings_key_binding(key, gesture);
     ctx->user_activity = true;
     s_stats_activity_ms = ctx->now_ms;
-    const bool blocked = s_scan_pending || s_clear_confirm || s_landscape_notice_open;
     const bool up_hidden = key == APP_KEY_UP && !app_settings_reader_touch_disabled() &&
         !app_book_reader_body_visible() && !s_dictionary_selection.active;
     switch (reader_controller_key_route(key, gesture, action, blocked, up_hidden)) {
@@ -9639,7 +10009,8 @@ static app_redraw_t reader_shake_tick(app_ctx_t *ctx) {
     reader_motion_action_t action=reader_motion_poll((reader_motion_input_t){
         .sensor=ctx->acc,.now_ms=ctx->now_ms,.orientation_retry_ms=s_orientation_retry_ms,
         .screen=display_orientation_get(),.touched=ctx->touch && ctx->touch->touched,
-        .visible=app_book_reader_body_visible() || (s_view==READING && s_text && s_dictionary_view.open),
+        .visible=!s_sweep.active && !s_sweep_confirm &&
+            (app_book_reader_body_visible() || (s_view==READING && s_text && s_dictionary_view.open)),
         .dictionary_open=s_dictionary_view.open,.shake=app_settings_reader_shake_turn(),
     },&s_orientation);
     if (action.rotate) {
@@ -9654,7 +10025,8 @@ static app_redraw_t reader_shake_tick(app_ctx_t *ctx) {
 }
 static app_redraw_t reader_auto_turn_tick(app_ctx_t *ctx) {
     const bool eligible = app_book_reader_body_visible() && !s_dictionary_selection.active &&
-        !s_dictionary_view.open && !(ctx->touch && ctx->touch->touched) && s_reader_slider < 0;
+        !s_dictionary_view.open && !(ctx->touch && ctx->touch->touched) && s_reader_slider < 0 &&
+        !s_sweep.active && !s_sweep_confirm;
     if (!reader_auto_turn_step(&s_auto_turn, ctx->now_ms, app_settings_reader_auto_turn_sec(), eligible))
         return APP_REDRAW_NONE;
     const size_t before_chapter = s_reader_session.position.chapter;
@@ -9775,6 +10147,8 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
     }
     app_redraw_t dictionary = dictionary_tick(ctx);
     if (dictionary != APP_REDRAW_NONE) return dictionary;
+    app_redraw_t sweep = sweep_tick(ctx);
+    if (sweep != APP_REDRAW_NONE) return sweep;
     if (s_view == CATEGORIES) return category_tick(ctx);
     app_redraw_t indent=reader_indent_hold_tick(ctx);
     if(indent!=APP_REDRAW_NONE)return indent;
@@ -9998,6 +10372,7 @@ static app_back_result_t book_edge_back(app_ctx_t *ctx) {
     if (s_open_error[0]) return (app_back_result_t){dismiss_open_error(), true};
     if (s_view == READING && s_landscape_notice_open)
         return (app_back_result_t){reader_landscape_notice_dismiss(ctx, false), true};
+    if (s_sweep_confirm) return (app_back_result_t){sweep_cancel_confirm(ctx), true};
     if (s_dictionary_selection.active) return (app_back_result_t){dictionary_dismiss(), true};
     if (s_clear_confirm) { s_clear_confirm = false; return (app_back_result_t){APP_REDRAW_PAGE, true}; }
     if (s_batch_confirm) { s_batch_confirm = false; return (app_back_result_t){APP_REDRAW_PAGE, true}; }

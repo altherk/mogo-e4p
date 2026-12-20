@@ -19,6 +19,10 @@ typedef struct {
 } reader_selection_t;
 /// 命中字格并返回其章节起始字节偏移。/ Hit-test a glyph cell and return its chapter start byte offset.
 bool reader_selection_hit_byte(const book_layout_glyph_t *glyphs, size_t count, int x, int y, uint32_t *byte_off);
+/// 命中字格并给出其章节字节区间 [start,end)；nearest 为真时取最近字格，否则必须落在字格内。
+/// Hit-test a glyph cell and return its chapter byte span; nearest picks the closest cell, otherwise the point must be inside one.
+bool reader_selection_hit_span(const book_layout_glyph_t *glyphs, size_t count, int x, int y, bool nearest,
+    uint32_t *start, uint32_t *end);
 /// 按已知章节字节区间选中当前页内对应字格（用于长按已有划线）。/ Select glyphs matching a byte range on the current page.
 bool reader_selection_select_range(reader_selection_t *selection, const char *text, size_t length,
     const book_layout_glyph_t *glyphs, size_t count, size_t page, uint32_t generation,
@@ -31,6 +35,11 @@ bool reader_selection_move(reader_selection_t *selection, const char *text, size
 bool reader_selection_range(const reader_selection_t *selection, const book_layout_glyph_t *glyphs,
     size_t count, uint32_t *start, uint32_t *end);
 void reader_selection_cancel(reader_selection_t *selection);
+/// 把章节内字节区间 [start,end) 向外扩到完整句（paragraph=false）或完整段落（paragraph=true）。
+/// 句末标点：。！？；!? 及引号/括号；段落边界：换行。返回是否成功并给出新区间。
+/// Expand a chapter byte range to whole sentences or whole paragraphs using the source text.
+bool reader_selection_expand_clause(const char *text, size_t len, uint32_t start, uint32_t end,
+    bool paragraph, uint32_t *out_start, uint32_t *out_end);
 /// 严格 UTF-8 检查并计数；错误返回 0。/ Strict UTF-8 validation and scalar count; zero on failure.
 size_t reader_selection_utf8(const char *text, size_t bytes);
 /// 逐字查询保留组合符，返回下一个字节位置；末尾返回 0。/ Per-character lookup keeps combining marks and returns the next byte offset, or zero at the end.

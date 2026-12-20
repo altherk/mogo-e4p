@@ -82,11 +82,9 @@ static bool book_layout_profile_has(const char *path) { (void)path; return false
 // 开书快照成功应用后的引擎同步替身；本套件 load 恒失败走提前 return，不会触发。
 static void reader_sync_layout_engine(void) { ++s_layout_applies; }
 #define BOOK_LAYOUT_DEFAULT_KEY "/__default__"
-static bool ttf_font_path_is_builtin(const char *path) { (void)path; return true; }
 #ifndef ui_tr
 #define ui_tr(s) (s)
 #endif
-static int ttf_font_open(const char *path) { (void)path; return 0; }
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 #define MALLOC_CAP_INTERNAL 4

@@ -315,6 +315,9 @@ bool app_settings_reader_touch_disabled(void);
 bool app_settings_reader_touch_toggle_bound(void);
 /// 保存失败或缺少恢复快捷键时返回 false，保持原值。/ Keep the old value on persistence failure or a missing recovery binding.
 bool app_settings_set_reader_touch_disabled(bool on);
+/// AI键（上键）划线模式：开启后单击上键进入滑动划线。/ AI (upper) key highlight mode: single press enters sweep highlighting.
+bool app_settings_reader_ai_highlight(void);
+bool app_settings_set_reader_ai_highlight(bool on);
 /// 阅读页顶部状态栏显隐；与页眉页脚分别控制。/ Reader status visibility is independent of header and footer.
 bool app_settings_reader_statusbar(void);
 void app_settings_set_reader_statusbar(bool on);
