@@ -37,9 +37,9 @@ static void join(char *out, size_t cap, const char *dir, const char *name) {
     assert(n > 0 && (size_t)n < cap);
 }
 
-/* 写一份 StarDict 三件套；dict_name 允许与 ifo 词干不同，用于验证同目录后缀扫描。 */
-static void write_trio(const char *dir, const char *stem, const char *dict_name, const char *version,
-                      const char *same_seq, const entry_t *entries, size_t count) {
+/* 写一份 StarDict 三件套并指定书名；dict_name 允许与 ifo 词干不同，用于验证同目录后缀扫描。 */
+static void write_trio_named(const char *dir, const char *stem, const char *dict_name, const char *version,
+                             const char *same_seq, const char *book_name, const entry_t *entries, size_t count) {
     char ifo[WORK_CAP], idx[WORK_CAP], dict[WORK_CAP];
     join(ifo, sizeof(ifo), dir, stem); strncat(ifo, ".ifo", sizeof(ifo) - strlen(ifo) - 1);
     join(idx, sizeof(idx), dir, stem); strncat(idx, ".idx", sizeof(idx) - strlen(idx) - 1);
@@ -70,10 +70,14 @@ static void write_trio(const char *dir, const char *stem, const char *dict_name,
 
     f = fopen(ifo, "wb");
     assert(f);
-    fprintf(f, "StarDict's dict ifo file\nversion=%s\nwordcount=%zu\nidxfilesize=%zu\nbookname=Host Fixture\n",
-            version, count, idx_bytes);
+    fprintf(f, "StarDict's dict ifo file\nversion=%s\nwordcount=%zu\nidxfilesize=%zu\nbookname=%s\n",
+            version, count, idx_bytes, book_name);
     if (same_seq) fprintf(f, "sametypesequence=%s\n", same_seq);
     assert(fclose(f) == 0);
+}
+static void write_trio(const char *dir, const char *stem, const char *dict_name, const char *version,
+                       const char *same_seq, const entry_t *entries, size_t count) {
+    write_trio_named(dir, stem, dict_name, version, same_seq, "Host Fixture", entries, count);
 }
 
 static char *repeat(const char *unit, size_t times, size_t *out_len) {
@@ -263,11 +267,43 @@ static void case_path(const char *root) {
     assert(book_dictionary_path(dir, BOOK_DICTIONARY_EN_ZH, path, sizeof(path)) && !strcmp(path, manual));
     /* 英英仍无手工包，继续回退到 .ifo。 */
     assert(book_dictionary_path(dir, BOOK_DICTIONARY_EN_EN, path, sizeof(path)) && !strcmp(path, expected));
+    /* 手工包之后的候选是目录内 .ifo；没有更多词库时返回 false。 */
+    assert(book_dictionary_candidate_path(dir, BOOK_DICTIONARY_EN_ZH, 0, path, sizeof(path)) && !strcmp(path, manual));
+    assert(book_dictionary_candidate_path(dir, BOOK_DICTIONARY_EN_ZH, 1, path, sizeof(path)) && !strcmp(path, expected));
+    assert(!book_dictionary_candidate_path(dir, BOOK_DICTIONARY_EN_ZH, 2, path, sizeof(path)));
+    assert(!book_dictionary_candidate_path(dir, BOOK_DICTIONARY_EN_EN, 1, path, sizeof(path)));
 
     /* 缓冲不足必须失败，不能截断出半个路径。 */
     assert(!book_dictionary_path(dir, BOOK_DICTIONARY_EN_ZH, path, 4));
     assert(!book_dictionary_path(dir, BOOK_DICTIONARY_CHINESE, path, 4));
     assert(!book_dictionary_path(NULL, BOOK_DICTIONARY_CHINESE, path, sizeof(path)));
+}
+
+static void case_chain(const char *root) {
+    /* 同一语种存在多个 StarDict 时按字典序形成候选列表，未命中的词库由下一个词库继续查询。 */
+    char dir[WORK_CAP];
+    join(dir, sizeof(dir), root, "chain");
+    assert(!make_dir(dir));
+    const entry_t first[] = {{"alpha", "from first", sizeof("from first") - 1}};
+    const entry_t second[] = {{"beta", "from second", sizeof("from second") - 1}};
+    write_trio_named(dir, "a-first", "a-first.dict", "2.4.2", "m", "First Fixture", first, 1);
+    write_trio_named(dir, "b-second", "b-second.dict", "2.4.2", "m", "Second Fixture", second, 1);
+    char path[WORK_CAP], first_ifo[WORK_CAP], second_ifo[WORK_CAP];
+    join(first_ifo, sizeof(first_ifo), dir, "a-first.ifo");
+    join(second_ifo, sizeof(second_ifo), dir, "b-second.ifo");
+    for (int k = 0; k < 3; ++k) {
+        const book_dictionary_kind_t kind = (book_dictionary_kind_t)k;
+        assert(book_dictionary_candidate_path(dir, kind, 0, path, sizeof(path)) && !strcmp(path, first_ifo));
+        assert(book_dictionary_candidate_path(dir, kind, 1, path, sizeof(path)) && !strcmp(path, second_ifo));
+        assert(!book_dictionary_candidate_path(dir, kind, 2, path, sizeof(path)));
+    }
+    assert(!book_dictionary_candidate_path(dir, BOOK_DICTIONARY_CHINESE, 0, path, 4));
+    book_dictionary_result_t r;
+    assert(book_dictionary_lookup(first_ifo, "beta", &r, NULL, NULL) == BOOK_DICTIONARY_NOT_FOUND);
+    assert(book_dictionary_lookup(second_ifo, "beta", &r, NULL, NULL) == BOOK_DICTIONARY_OK);
+    assert(!strcmp(r.definition, "from second") && !strcmp(r.source, "Second Fixture"));
+    assert(book_dictionary_lookup(first_ifo, "alpha", &r, NULL, NULL) == BOOK_DICTIONARY_OK);
+    assert(!strcmp(r.source, "First Fixture"));
 }
 
 int main(int argc, char **argv) {
@@ -282,7 +318,8 @@ int main(int argc, char **argv) {
     case_bad_headword(dir);
     case_version(dir);
     case_path(dir);
+    case_chain(dir);
     puts("PASS: StarDict exact/folded lookup, index re-sort, UTF-8 truncation, renamed .dict, dictzip, "
-         "bad headwords, version gate and English path fallback");
+         "bad headwords, version gate, path fallback and ordered multi-dictionary candidates");
     return 0;
 }

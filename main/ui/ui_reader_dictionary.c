@@ -255,6 +255,15 @@ static void mode_tab(uint8_t *fb, int x, int top, const char *label, bool active
     if (active) ui_fill_rect_fast((EpdRect){x - 63, top + 476, 126, 48}, UI_GRAY_BLACK, fb);
     ui_text_fixed(fb, x, top + 483, 28, label, EPD_DRAW_ALIGN_CENTER, active);
 }
+// 标注命中的来源词典：固定前缀加来源名，定长拷贝避免格式化截断告警。
+// Annotate the matched source dictionary: fixed prefix plus source name, copied with bounds to avoid truncation warnings.
+static void source_text(char *out, size_t capacity, const char *prefix, const char *name) {
+    if (!out || !capacity) return;
+    size_t used = 0;
+    if (prefix) for (const char *p = prefix; *p && used + 1 < capacity; ++p) out[used++] = *p;
+    if (name) for (const char *p = name; *p && used + 1 < capacity; ++p) out[used++] = *p;
+    out[used] = 0;
+}
 void ui_reader_dictionary_draw(uint8_t *fb, const ui_reader_dictionary_t *v,
     const book_dictionary_result_t *r, const char *query) {
     if (!v->open) return;
@@ -313,14 +322,19 @@ void ui_reader_dictionary_draw(uint8_t *fb, const ui_reader_dictionary_t *v,
         if (v->next_offset) ui_text_fixed(fb, 586, top + 483, 28, "下一页", EPD_DRAW_ALIGN_CENTER, false);
         mode_tab(fb,269,top,"英汉",v->kind == BOOK_DICTIONARY_EN_ZH);
         mode_tab(fb,415,top,"英英",v->kind == BOOK_DICTIONARY_EN_EN);
-        (void)wrap(r->source[0]?r->source:ui_tr("离线英文词典"),0,line,588,22,true);
+        char source[256];
+        source_text(source, sizeof(source), ui_tr("来源："), r->source[0] ? r->source : ui_tr("离线英文词典"));
+        (void)wrap(source,0,line,588,22,true);
         ui_copy(fb,40,top+550,22,line);
     } else {
         if (title_missing) text(fb,40,top+438,22,"当前字体缺字，可更换 TF 卡字体");
         if (v->offset) text(fb,50,top+490,28,"上一页");
         if (v->can_character) text(fb,300,top+490,28,"逐字");
         if (v->next_offset) text(fb,520,top+490,28,"下一页");
-        (void)wrap(r->source[0]?r->source:ui_tr("离线中文词典"),0,line,588,22,false);text(fb,40,top+550,22,line);
+        char source[256];
+        source_text(source, sizeof(source), ui_tr("来源："), r->source[0] ? r->source : ui_tr("离线中文词典"));
+        (void)wrap(source,0,line,588,22,false);
+        text(fb,40,top+550,22,line);
     }
     ttf_font_select(previous);
 }

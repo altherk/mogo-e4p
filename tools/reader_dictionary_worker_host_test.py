@@ -37,10 +37,16 @@ UNIT = r'''
 struct host_sem { pthread_mutex_t lock; pthread_cond_t ready; bool signalled; };
 static atomic_int tasks, semaphores, mode, entered;
 static bool fail_sem, fail_task;
-bool book_dictionary_path(const char *root, book_dictionary_kind_t kind, char *path, size_t capacity) {
+bool book_dictionary_candidate_path(const char *root, book_dictionary_kind_t kind, size_t index,
+    char *path, size_t capacity) {
     assert(!strcmp(root, "/sdcard/dictionaries"));
-    snprintf(path, capacity, "%s/%s", root, kind == BOOK_DICTIONARY_EN_EN ? "english-en.mgdict" :
-             kind == BOOK_DICTIONARY_EN_ZH ? "english-zh.mgdict" : "chinese.mgdict"); return true;
+    const char *name = kind == BOOK_DICTIONARY_EN_EN ? "english-en.mgdict" :
+                       kind == BOOK_DICTIONARY_EN_ZH ? "english-zh.mgdict" : "chinese.mgdict";
+    if (index == 0) { snprintf(path, capacity, "%s/%s", root, name); return true; }
+    if (index == 1 && kind == BOOK_DICTIONARY_CHINESE) {
+        snprintf(path, capacity, "%s/backup.mgdict", root); return true;
+    }
+    return false;
 }
 SemaphoreHandle_t xSemaphoreCreateBinary(void) {
     if (fail_sem) return NULL;
@@ -78,6 +84,19 @@ void vTaskDelete(void *handle) { assert(!handle); atomic_fetch_sub(&tasks, 1); p
 book_dictionary_status_t book_dictionary_lookup(const char *path, const char *query,
     book_dictionary_result_t *result, book_dictionary_cancel_fn cancelled, void *context) {
     const char *name = strrchr(path, '/') + 1;
+    // 模拟第一个词库未收录、第二个词库命中的回退，以及全部词库均未收录。
+    // Simulate a miss in the first dictionary then a hit in the second, plus an all-miss lookup.
+    if (!strcmp(query, "顺次词典") || !strcmp(query, "都未收录")) {
+        atomic_fetch_add(&entered, 1);
+        snprintf(result->query, sizeof(result->query), "%s", query);
+        snprintf(result->source, sizeof(result->source), "%s", name);
+        if (!strcmp(name, "chinese.mgdict")) {
+            result->status = BOOK_DICTIONARY_NOT_FOUND; return result->status;
+        }
+        result->status = !strcmp(query, "都未收录") ? BOOK_DICTIONARY_NOT_FOUND : BOOK_DICTIONARY_OK;
+        snprintf(result->definition, sizeof(result->definition), "%s:%s", name, query);
+        return result->status;
+    }
     if (strcmp(name, "chinese.mgdict")) assert(!strcmp(query, "don't"));
     atomic_fetch_add(&entered, 1);
     while (atomic_load(&mode) && !cancelled(context)) usleep(100);
@@ -106,6 +125,13 @@ int main(void) {
     for (unsigned i = 0; !reader_dictionary_poll(&result); ++i) { assert(i < 10000); usleep(100); }
     assert(result.status == BOOK_DICTIONARY_OK && !strcmp(result.query, "踽踽独行"));
     assert(!reader_dictionary_poll(&result)); wait_idle();
+    assert(reader_dictionary_start(BOOK_DICTIONARY_CHINESE, "顺次词典"));
+    while (!reader_dictionary_poll(&result)) usleep(100);
+    assert(result.status == BOOK_DICTIONARY_OK && !strcmp(result.source, "backup.mgdict"));
+    assert(!strcmp(result.definition, "backup.mgdict:顺次词典")); wait_idle();
+    assert(reader_dictionary_start(BOOK_DICTIONARY_CHINESE, "都未收录"));
+    while (!reader_dictionary_poll(&result)) usleep(100);
+    assert(result.status == BOOK_DICTIONARY_NOT_FOUND && !result.source[0]); wait_idle();
     for (unsigned i = 0; i < 100; ++i) {
         atomic_store(&mode, 1); int next = atomic_load(&entered) + 1;
         assert(reader_dictionary_start(BOOK_DICTIONARY_CHINESE, "旧查询")); wait_entered(next);
@@ -125,7 +151,7 @@ int main(void) {
     assert(!strcmp(result.query, "Don’t!") && !strcmp(result.definition, "english-en.mgdict:don't"));
     wait_idle();
     reader_dictionary_cancel();
-    puts("PASS: actual worker, copied query, task/semaphore failures, 100 replacement/cancel cycles, no stale results or live handles");
+    puts("PASS: actual worker, copied query, task/semaphore failures, dictionary fallback, 100 replacement/cancel cycles, no stale results or live handles");
 }
 '''
 with tempfile.TemporaryDirectory(dir=ROOT / "build") as folder:

@@ -1487,6 +1487,7 @@
 {"机内配置空间不足，无法恢复","機內設定空間不足，無法恢復","Not enough internal settings space to restore"},
 {"机内阅读存储无法挂载","機內閱讀儲存無法掛載","Internal reading storage cannot mount"},
 {"机内阅读数据不可用，无法备份","機內閱讀資料無法使用，無法備份","Cannot back up: internal reading data unavailable"},
+{"来源：","來源：","Source: "},
 {"松","松","Loose"},
 {"极简居中标题，以细线收束留白","極簡居中標題，以細線收束留白","An extremely simple middle title, with a thin line to store white"},
 {"柏林","柏林","Berlin"},

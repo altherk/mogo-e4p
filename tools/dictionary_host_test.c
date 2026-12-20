@@ -27,21 +27,28 @@ int main(int argc,char **argv){
         char directory[1024];snprintf(directory,sizeof(directory),"%s/.previous",argv[2]);assert(!mkdir(directory,0700));
         FILE *f=fopen(previous,"wb");assert(f);fclose(f);
         assert(book_dictionary_path(argv[2],BOOK_DICTIONARY_CHINESE,path,sizeof(path))&&!strcmp(path,previous));
+        assert(!book_dictionary_candidate_path(argv[2],BOOK_DICTIONARY_CHINESE,1,path,sizeof(path)));
         snprintf(directory,sizeof(directory),"%s/installed",argv[2]);assert(!mkdir(directory,0700));
         f=fopen(installed,"wb");assert(f);fclose(f);
         assert(book_dictionary_path(argv[2],BOOK_DICTIONARY_CHINESE,path,sizeof(path))&&!strcmp(path,installed));
+        assert(book_dictionary_candidate_path(argv[2],BOOK_DICTIONARY_CHINESE,1,path,sizeof(path))&&!strcmp(path,previous));
         f=fopen(manual,"wb");assert(f);fclose(f);
         assert(book_dictionary_path(argv[2],BOOK_DICTIONARY_CHINESE,path,sizeof(path))&&!strcmp(path,manual));
+        assert(book_dictionary_candidate_path(argv[2],BOOK_DICTIONARY_CHINESE,1,path,sizeof(path))&&!strcmp(path,installed));
+        assert(book_dictionary_candidate_path(argv[2],BOOK_DICTIONARY_CHINESE,2,path,sizeof(path))&&!strcmp(path,previous));
+        assert(!book_dictionary_candidate_path(argv[2],BOOK_DICTIONARY_CHINESE,3,path,sizeof(path)));
         char english[512];
         snprintf(english,sizeof(english),"%s/english-zh.mgdict",argv[2]);
         assert(book_dictionary_path(argv[2],BOOK_DICTIONARY_EN_ZH,path,sizeof(path))&&!strcmp(path,english));
+        assert(!book_dictionary_candidate_path(argv[2],BOOK_DICTIONARY_EN_ZH,1,path,sizeof(path)));
         assert(book_dictionary_lookup(path,"run",&r,NULL,NULL)==BOOK_DICTIONARY_MISSING);
         snprintf(english,sizeof(english),"%s/english-en.mgdict",argv[2]);
         assert(book_dictionary_path(argv[2],BOOK_DICTIONARY_EN_EN,path,sizeof(path))&&!strcmp(path,english));
         FILE *bad=fopen(path,"wb");assert(bad);fputs("bad",bad);assert(fclose(bad)==0);
         assert(book_dictionary_lookup(path,"run",&r,NULL,NULL)==BOOK_DICTIONARY_CORRUPT);
         assert(!book_dictionary_path(argv[2],BOOK_DICTIONARY_CHINESE,path,2));assert(!book_dictionary_path(NULL,BOOK_DICTIONARY_CHINESE,path,sizeof(path)));
-        puts("PASS: manual file precedence, both legacy fallbacks, missing file and bounded path");return 0;
+        assert(!book_dictionary_candidate_path(argv[2],BOOK_DICTIONARY_EN_EN,3,path,sizeof(path)));
+        puts("PASS: manual file precedence, legacy fallbacks, ordered candidate paths, missing file and bounded path");return 0;
     }
     if(!strcmp(argv[1],"bad")) {assert(book_dictionary_lookup(argv[2],"踽",&r,NULL,NULL)!=BOOK_DICTIONARY_OK);return 0;}
     if(!strcmp(argv[1],"feedback")){

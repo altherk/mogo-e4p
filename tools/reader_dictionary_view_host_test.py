@@ -112,6 +112,7 @@ int main(void) {
     drawn[0]=0;ui_reader_dictionary_draw(fb,&v,&r,"青铜");
     assert_nav(&v,false,false);
     assert(strstr(drawn,"六")&&ui_reader_dictionary_action(&v,300,1130)==UI_DICTIONARY_CHARACTER);
+    assert(strstr(drawn,"来源：离线中文词典"));
     v.can_character=false;assert(ui_reader_dictionary_action(&v,300,1130)==UI_DICTIONARY_NONE);
     for(int status=BOOK_DICTIONARY_MISSING;status<=BOOK_DICTIONARY_CORRUPT;++status) {
         if(status==BOOK_DICTIONARY_NOT_FOUND)continue;
@@ -136,8 +137,10 @@ int main(void) {
     assert(strstr(drawn,"阅读字体缺少汉字")&&strstr(drawn,"书籍")&&!strstr(drawn,"未收录"));
     assert_nav(&v,false,false);
     v.kind=r.kind=BOOK_DICTIONARY_EN_EN;strcpy(r.definition,"the quick brown fox jumps over the lazy dog");
+    strcpy(r.source,"Second Fixture");
     drawn[0]=0;ui_reader_dictionary_draw(fb,&v,&r,"Book");
     assert(strstr(drawn,"the quick brown\n")&&!strstr(drawn,"阅读字体缺少汉字"));
+    assert(strstr(drawn,"来源：Second Fixture"));
     strcpy(r.definition,"one\ntwo\nthree\nfour\nfive\nsix\nseven");
     v.next_offset=ui_reader_dictionary_next_page(&r,v.offset);
     drawn[0]=0;ui_reader_dictionary_draw(fb,&v,&r,"Book");assert_nav(&v,false,true);

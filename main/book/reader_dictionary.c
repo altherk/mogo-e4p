@@ -24,12 +24,29 @@ static void query_task(void *context) {
     dictionary_job_t *job = context;
     char path[192];
     char key[BOOK_DICTIONARY_QUERY_MAX + 1];
-    if (job->kind != BOOK_DICTIONARY_CHINESE && !reader_selection_english_key(job->query, key))
-        job->result.status = BOOK_DICTIONARY_NOT_FOUND;
-    else if (book_dictionary_path("/sdcard/dictionaries", job->kind, path, sizeof(path)))
-        book_dictionary_lookup(path, job->kind == BOOK_DICTIONARY_CHINESE ? job->query : key,
-                               &job->result, cancelled, job);
-    else job->result.status = BOOK_DICTIONARY_IO;
+    book_dictionary_status_t status = BOOK_DICTIONARY_MISSING;
+    if (job->kind != BOOK_DICTIONARY_CHINESE && !reader_selection_english_key(job->query, key)) {
+        status = BOOK_DICTIONARY_NOT_FOUND;
+    } else if (cancelled(job)) {
+        status = BOOK_DICTIONARY_CANCELLED;
+    } else {
+        const char *query = job->kind == BOOK_DICTIONARY_CHINESE ? job->query : key;
+        bool looked = false;
+        // 按顺序查询各候选词库：只有“本词库未收录”才继续下一个，损坏/版本/读卡错误保留原状态。
+        // Query candidate dictionaries in order: only a miss advances to the next; corrupt/unsupported/IO keep their error.
+        for (size_t index = 0; index < BOOK_DICTIONARY_CANDIDATE_MAX; ++index) {
+            if (!book_dictionary_candidate_path("/sdcard/dictionaries", job->kind, index, path, sizeof(path)))
+                break;
+            looked = true;
+            status = book_dictionary_lookup(path, query, &job->result, cancelled, job);
+            if (status != BOOK_DICTIONARY_NOT_FOUND) break;
+        }
+        if (!looked) status = BOOK_DICTIONARY_IO;
+        // 全部词库都未收录时不保留最后一个词库的来源，卡片回退到通用离线词典文案。
+        // With every dictionary missing the word, drop the last source so the card uses its generic offline label.
+        if (status == BOOK_DICTIONARY_NOT_FOUND) job->result.source[0] = 0;
+    }
+    job->result.status = status;
     job->result.kind = job->kind;
     memcpy(job->result.query, job->query, strlen(job->query) + 1);
     xSemaphoreGive(job->done);

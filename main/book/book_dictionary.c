@@ -18,64 +18,99 @@ static uint32_t u32(const unsigned char *p) { return (uint32_t)p[0] | (uint32_t)
 static unsigned u16(const unsigned char *p) { return p[0] | (unsigned)p[1]<<8; }
 static bool read_at(FILE *f, uint32_t off, void *p, size_t n) { return !fseek(f, (long)off, SEEK_SET) && fread(p, 1, n, f) == n; }
 static bool range(uint32_t off, uint32_t n, uint32_t end) { return off <= end && n <= end - off; }
-/* 在词库根目录里挑一个 StarDict 入口：排除隐藏与临时项，多个时取字典序最小者保证结果稳定。
-   Pick a StarDict entry under the dictionary root; hidden and temp items are skipped and the
-   lexicographically smallest name wins so repeated lookups resolve to the same file. */
-static bool pick_stardict_ifo(const char *root, char *path, size_t capacity) {
+/* 词库文件存在性：1 存在常规文件，0 不存在，-1 其它 stat 错误（保留为候选以便报告读卡错误）。
+   Dictionary file presence: 1 regular file, 0 absent, -1 other stat error (kept as a candidate so lookup reports it). */
+static int path_state(const char *path) {
+    struct stat info;
+    if (!stat(path, &info)) return S_ISREG(info.st_mode) ? 1 : 0;
+    return errno == ENOENT || errno == ENOTDIR ? 0 : -1;
+}
+
+/* 是否为可候选的 StarDict 入口：排除隐藏项与非 .ifo 后缀。/ Whether a directory entry is a candidate .ifo. */
+static bool stardict_entry(const char *name) {
+    const size_t n = strlen(name);
+    return n >= 5 && name[0] != '.' && !strcasecmp(name + n - 4, ".ifo");
+}
+
+/* 按字典序取目录内第 rank 个 StarDict 入口；隐藏项跳过，保证多次扫描顺序稳定。
+   Pick the rank-th StarDict entry in lexicographic order; hidden names are skipped for stable order. */
+static bool nth_stardict_ifo(const char *root, size_t rank, char *path, size_t capacity) {
     DIR *dir = opendir(root);
     if (!dir) return false;
-    struct dirent *entry;
     /* d_name 最长 255 字节：缓冲取 256 并用定长拷贝，避免 snprintf 触发 -Wformat-truncation。 */
     /* d_name is at most 255 bytes: size the buffer at 256 and copy by length, so snprintf
        cannot trip -Wformat-truncation. */
-    char chosen[256] = {0};
-    while ((entry = readdir(dir)) != NULL) {
-        const char *name = entry->d_name;
-        size_t n = strlen(name);
-        if (n < 5 || strcasecmp(name + n - 4, ".ifo")) continue;
-        if (name[0] == '.' || (chosen[0] && strcmp(name, chosen) >= 0)) continue;
-        if (n >= sizeof(chosen)) continue;
-        memcpy(chosen, name, n + 1);
+    char floor[256] = {0}, chosen[256] = {0};
+    bool found = true;
+    for (size_t pass = 0; pass <= rank; ++pass) {
+        chosen[0] = 0;
+        rewinddir(dir);
+        struct dirent *entry;
+        while ((entry = readdir(dir)) != NULL) {
+            const char *name = entry->d_name;
+            if (!stardict_entry(name)) continue;
+            const size_t n = strlen(name);
+            if (n >= sizeof(chosen)) continue;
+            if (floor[0] && strcmp(name, floor) <= 0) continue;
+            if (chosen[0] && strcmp(name, chosen) >= 0) continue;
+            memcpy(chosen, name, n + 1);
+        }
+        if (!chosen[0]) { found = false; break; }
+        memcpy(floor, chosen, strlen(chosen) + 1);
     }
     closedir(dir);
-    if (!chosen[0]) return false;
+    if (!found) return false;
     const int length = snprintf(path, capacity, "%s/%s", root, chosen);
-    return length >= 0 && (size_t)length < capacity;
+    if (length < 0 || (size_t)length >= capacity) { path[0] = 0; return false; }
+    return true;
 }
 
-static bool regular_file(const char *path) {
-    struct stat info;
-    return !stat(path, &info) && S_ISREG(info.st_mode);
-}
-
-bool book_dictionary_path(const char *root, book_dictionary_kind_t kind, char *path, size_t capacity) {
+bool book_dictionary_candidate_path(const char *root, book_dictionary_kind_t kind, size_t index,
+    char *path, size_t capacity) {
     if (!root || !path || !capacity) return false;
+    path[0] = 0;
+    size_t ordinal = index;
     if (kind != BOOK_DICTIONARY_CHINESE) {
         const char *file = kind == BOOK_DICTIONARY_EN_ZH ? "english-zh.mgdict" :
                            kind == BOOK_DICTIONARY_EN_EN ? "english-en.mgdict" : NULL;
-        int length = file ? snprintf(path, capacity, "%s/%s", root, file) : -1;
+        if (!file) return false;
+        int length = snprintf(path, capacity, "%s/%s", root, file);
         if (length < 0 || (size_t)length >= capacity) { path[0] = 0; return false; }
-        /* 手工英文包优先；缺失时回退到同目录的 StarDict .ifo，英汉/英英都能直接用。
-           The manual English package wins; when absent fall back to a StarDict .ifo beside it. */
-        if (regular_file(path)) return true;
-        if (pick_stardict_ifo(root, path, capacity)) return true;
-        const int fallback = snprintf(path, capacity, "%s/%s", root, file);
-        return fallback >= 0 && (size_t)fallback < capacity;
+        /* 手工英文包优先；随后是目录内全部 StarDict .ifo，英汉/英英都能依次使用。
+           The manual English package wins; every StarDict .ifo follows and serves both EN-ZH and EN-EN. */
+        if (path_state(path) != 0) {
+            if (ordinal == 0) return true;
+            --ordinal;
+        }
+        if (nth_stardict_ifo(root, ordinal, path, capacity)) return true;
+        if (index != 0) return false;
+        /* 未安装任何该语种词库时返回默认手工路径，供卡片给出安装指引。
+           With no dictionary for this language, return the manual path so the card shows the install hint. */
+        length = snprintf(path, capacity, "%s/%s", root, file);
+        if (length < 0 || (size_t)length >= capacity) { path[0] = 0; return false; }
+        return true;
     }
-    const char *names[] = {"chinese.mgdict", "installed/chinese.mgdict", ".previous/chinese.mgdict"};
+    static const char *const names[] = {"chinese.mgdict", "installed/chinese.mgdict", ".previous/chinese.mgdict"};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         int length = snprintf(path, capacity, "%s/%s", root, names[i]);
         if (length < 0 || (size_t)length >= capacity) { path[0] = 0; return false; }
-        struct stat info;
-        if (!stat(path, &info)) { if (S_ISREG(info.st_mode)) return true; }
-        else if (errno != ENOENT && errno != ENOTDIR) return true;
+        if (path_state(path) == 0) continue;
+        if (ordinal == 0) return true;
+        --ordinal;
     }
-    /* MGDICT 均未安装时，扫描 dictionaries 目录下的 StarDict .ifo。
-       Fall back to a StarDict .ifo in the dictionaries folder when no MGDICT exists. */
-    if (pick_stardict_ifo(root, path, capacity)) return true;
-    int length = snprintf(path, capacity, "%s/%s", root, names[0]);
-    return length >= 0 && (size_t)length < capacity;
+    /* MGDICT 之后依次使用目录内按字典序排列的 StarDict .ifo。
+       After MGDICT, query the StarDict .ifo files in lexicographic order. */
+    if (nth_stardict_ifo(root, ordinal, path, capacity)) return true;
+    if (index != 0) return false;
+    const int length = snprintf(path, capacity, "%s/%s", root, names[0]);
+    if (length < 0 || (size_t)length >= capacity) { path[0] = 0; return false; }
+    return true;
 }
+
+bool book_dictionary_path(const char *root, book_dictionary_kind_t kind, char *path, size_t capacity) {
+    return book_dictionary_candidate_path(root, kind, 0, path, capacity);
+}
+
 book_dictionary_status_t book_dictionary_lookup(const char *path, const char *query,
     book_dictionary_result_t *r, book_dictionary_cancel_fn cancelled, void *context) {
     if (!r) return BOOK_DICTIONARY_CORRUPT;
