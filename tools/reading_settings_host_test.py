@@ -28,9 +28,10 @@ static bool night,fonts,ink,draw_locked,s_fonts_reload_pending;
 static int s_reader_notice_until;
 static char s_reader_notice[128];
 static bool fail_save;
-static bool ai_highlight;
-static bool app_settings_reader_ai_highlight(void){return ai_highlight;}
-static bool app_settings_set_reader_ai_highlight(bool on){if(fail_save)return false;ai_highlight=on;return true;}
+typedef enum {APP_ANNOTATION_STYLE_HIGHLIGHT=0,APP_ANNOTATION_STYLE_UNDERLINE=1} app_annotation_style_t;
+static app_annotation_style_t annotation_style=APP_ANNOTATION_STYLE_UNDERLINE;
+static app_annotation_style_t app_settings_annotation_style(void){return annotation_style;}
+static bool app_settings_set_annotation_style(app_annotation_style_t style){if(fail_save)return false;annotation_style=style;return true;}
 static int esp_timer_get_time(void){return 1000;}
 static void copy_text(char *to,size_t cap,const char *from){snprintf(to,cap,"%s",from);}
 static void lock_draw(void){assert(!draw_locked);draw_locked=true;}
@@ -104,6 +105,15 @@ int main(void){
         fail_save=true;assert(book_display_action(&ctx,contrast.x,contrast.y)==APP_REDRAW_PAGE);fail_save=false;
         assert(ink==fonts && s_reader_notice_until==1801 && *s_reader_notice);
         assert(!draw_locked && s_fonts_reload_pending);s_fonts_reload_pending=false;
+        EpdRect annotation=ui_book_display_rect(scale,UI_BOOK_ANNOTATION_UNDERLINE);
+        app_annotation_style_t ann=annotation_style;
+        fail_save=true;assert(book_display_action(&ctx,annotation.x,annotation.y)==APP_REDRAW_PAGE);fail_save=false;
+        assert(annotation_style==ann && s_reader_notice_until==1801 && !strcmp(s_reader_notice,"保存失败，请重试"));
+        int ann_invalidates=invalidates;
+        assert(book_display_action(&ctx,annotation.x,annotation.y)==APP_REDRAW_PAGE);
+        assert(annotation_style!=ann && invalidates==ann_invalidates+1);
+        assert(!strcmp(s_reader_notice,annotation_style==APP_ANNOTATION_STYLE_UNDERLINE?"已切换为划线":"已切换为高亮"));
+        assert(book_display_action(&ctx,annotation.x,annotation.y)==APP_REDRAW_PAGE&&annotation_style==ann);
         EpdRect images=ui_book_display_rect(scale,UI_BOOK_HIDE_IMAGES);
         night=true;assert(book_display_action(&ctx,images.x,images.y)==APP_REDRAW_NONE);night=false;
         assert(book_display_action(&ctx,64,top+55)==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_FONT_SETTINGS);

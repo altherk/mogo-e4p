@@ -74,6 +74,7 @@ static unsigned s_layout_saves, s_layout_loads, s_layout_applies;
 static bool reader_preset_matches_current(const reader_preset_t *p) { (void)p; return true; }
 static void reader_preset_capture_current(reader_preset_t *out, const char *name) { (void)name; if (out) *out = (reader_preset_t){0}; }
 static void reader_preset_sanitize(reader_preset_t *p) { (void)p; }
+static void reader_preset_factory_default(reader_preset_t *out) { if (out) *out = (reader_preset_t){0}; }
 static void reader_preset_preview_settings(const reader_preset_t *p) { (void)p; }
 static int reader_preset_commit_settings(const reader_preset_t *p, bool night) { (void)p; (void)night; ++s_layout_applies; return 0; }
 static int book_layout_profile_load(const char *path, reader_preset_t *out) { (void)path; (void)out; ++s_layout_loads; return -1; }

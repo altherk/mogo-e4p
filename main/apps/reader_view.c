@@ -90,11 +90,12 @@ void reader_view_illustration(uint8_t *fb,EpdRect slot,EpdRect notice,int leadin
 }
 
 void reader_view_saved_marks(uint8_t *fb,size_t page,const book_highlights_t *marks,uint16_t chapter,
-    uint32_t skip_id,bool reading_line,ui_highlight_range_fn project) {
+    uint32_t skip_id,bool reading_line,bool annotation_underline,ui_highlight_range_fn project) {
     if (!marks || !marks->count) return;
     size_t count=0;
     const book_layout_glyph_t *glyphs=book_layout_glyphs(page,&count);
-    ui_reader_highlight_draw_projected(fb,marks,chapter,skip_id,glyphs,count,book_layout_vertical(),reading_line,project);
+    ui_reader_highlight_draw_projected(fb,marks,chapter,skip_id,glyphs,count,book_layout_vertical(),
+                                       reading_line,project,!annotation_underline);
 }
 
 void reader_view_selection(uint8_t *fb,size_t page,bool notice,const reader_selection_t *selection,
@@ -238,7 +239,8 @@ static void reader_view_composite(uint8_t *fb,const reader_view_page_t *v) {
         ui_reader_background_paint(fb,v->bounds,true);
         reader_view_images(fb,v->page,v->body,v->current_page,v->chapter,v->leading_top,v->art_hidden,v->art_background);
     }
-    reader_view_saved_marks(fb,v->page,v->highlights,(uint16_t)v->chapter,v->selected_highlight,v->reading_line,v->project_highlight);
+    reader_view_saved_marks(fb,v->page,v->highlights,(uint16_t)v->chapter,v->selected_highlight,v->reading_line,
+                            v->annotation_underline,v->project_highlight);
     if (v->marked) reader_view_bookmark(fb,v->body,v->bookmark_top,v->bounds.width);
     reader_view_footer(fb,v->progress_track,v->progress_bar,v->progress,v->footer);
     // 反色只处理底层正文、页眉页脚和书签；控件及提示不反色。 / Invert the whole reading surface but not controls or notices.

@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: GPL-3.0-only
- * 中文：AI键划线模式的无绘图状态机：持有章节字节区间，可跨页累积，抬手后扩到句/段边界。
- * English: Draw-free state machine for the AI-key sweep highlight: holds a chapter byte range,
+ * 中文：划线模式的无绘图状态机：持有章节字节区间，可跨页累积，抬手后扩到句/段边界。
+ * English: Draw-free state machine for sweep highlighting: holds a chapter byte range,
  * accumulates across pages, and expands to sentence/paragraph boundaries on release. */
 #pragma once
 #include <stdbool.h>
@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 typedef struct {
-    bool active;      ///< 划线模式已激活（按AI键后）/ Sweep mode armed by the AI key
+    bool active;      ///< 划线模式已激活（绑定「划线模式」的按键触发）/ Sweep mode armed by the Highlight binding
     bool dragging;    ///< 正在滑动划线 / A sweep stroke is in progress
     uint16_t chapter; ///< 划线所属章节 / Owning chapter of the range
     uint32_t start;   ///< 区间起点（含，章节字节偏移）/ Range start (inclusive chapter byte offset)
@@ -19,7 +19,7 @@ typedef struct {
 } reader_sweep_t;
 
 void reader_sweep_reset(reader_sweep_t *s);
-/// 按AI键：进入/退出划线模式。返回切换后的激活态。/ Toggle sweep mode; returns the new armed state.
+/// 切换划线模式：进入/退出。返回切换后的激活态。/ Toggle sweep mode; returns the new armed state.
 bool reader_sweep_toggle(reader_sweep_t *s);
 /// 开始一次划线，起笔字格区间为 [start,end)。/ Begin a stroke anchored on the glyph span [start,end).
 void reader_sweep_begin(reader_sweep_t *s, uint16_t chapter, uint32_t start, uint32_t end);

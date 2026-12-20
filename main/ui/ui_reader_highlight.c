@@ -36,9 +36,44 @@ static void draw_clamped_rect(uint8_t *fb, int x0, int y0, int x1, int y1, int w
     if (x1 > x0 && y1 > y0) ui_fill_rect_fast((EpdRect){x0, y0, x1 - x0, y1 - y0}, gray, fb);
 }
 
+#define HL_BAND_GRAY 0xC0
+
+// 浅灰高亮底色：只把比底色更亮的纸面像素压到浅灰，保留更深的墨迹与抗锯齿字边。
+// Light-gray band: darken only pixels lighter than the band so ink and antialiased glyph edges stay intact.
+static void blend_clamped_band(uint8_t *fb, int x0, int y0, int x1, int y1, int w, int h) {
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > w) x1 = w;
+    if (y1 > h) y1 = h;
+    if (x1 <= x0 || y1 <= y0) return;
+    const uint8_t nib = HL_BAND_GRAY >> 4;
+    const EpdRect physical = ui_rotate_rect_to_fb((EpdRect){x0, y0, x1 - x0, y1 - y0});
+    const size_t stride = (size_t)epd_width() / 2;
+    const int start = physical.x, end = physical.x + physical.width;
+    if (physical.width <= 0 || physical.height <= 0) return;
+    for (int y = physical.y; y < physical.y + physical.height; ++y) {
+        uint8_t *row = fb + (size_t)y * stride;
+        int x = start;
+        if (x & 1) {
+            if ((row[x / 2] >> 4) > nib) row[x / 2] = (uint8_t)((row[x / 2] & 0x0F) | (nib << 4));
+            ++x;
+        }
+        while (x + 1 < end) {
+            uint8_t b = row[x / 2], hi = b >> 4, lo = b & 0x0F;
+            if (hi > nib) hi = nib;
+            if (lo > nib) lo = nib;
+            row[x / 2] = (uint8_t)((hi << 4) | lo);
+            x += 2;
+        }
+        if (x < end && (row[x / 2] & 0x0F) > nib)
+            row[x / 2] = (uint8_t)((row[x / 2] & 0xF0) | nib);
+    }
+}
+
 void ui_reader_highlight_draw_projected(uint8_t *fb, const book_highlights_t *highlights, uint16_t chapter,
                                     uint32_t skip_id, const book_layout_glyph_t *glyphs, size_t glyph_count,
-                                    bool vertical, bool reading_line_active,ui_highlight_range_fn project) {
+                                    bool vertical, bool reading_line_active, ui_highlight_range_fn project,
+                                    bool fill_band) {
     if (!fb || !highlights || !highlights->count || !glyphs || !glyph_count) return;
     const int width = epd_rotated_display_width();
     const int height = epd_rotated_display_height();
@@ -53,14 +88,15 @@ void ui_reader_highlight_draw_projected(uint8_t *fb, const book_highlights_t *hi
         uint32_t start=e->start_byte,end=e->end_byte;
         if (project) project(e,&start,&end);
         if (start>=end) continue;
-        hl_span_t spans[64];
-        size_t span_count = 0;
+        hl_span_t spans[64], bands[64];
+        size_t span_count = 0, band_count = 0;
         for (size_t i = 0; i < glyph_count; ++i) {
             uint32_t gs = glyphs[i].start, ge = gs + glyphs[i].length;
             if (ge<=start || gs>=end) continue;
             if (!vertical) {
                 int gx0 = glyphs[i].x, gx1 = glyphs[i].x + glyphs[i].width;
-                int base = glyphs[i].y + glyphs[i].height;
+                int gy0 = glyphs[i].y, gy1 = glyphs[i].y + glyphs[i].height;
+                int base = gy1;
                 int tol = glyphs[i].height / 2 + 8;
                 if (span_count > 0 && hl_abs((spans[span_count - 1].y0 - h_off) - base) <= tol &&
                     gx0 >= spans[span_count - 1].x0 - 8) {
@@ -73,6 +109,15 @@ void ui_reader_highlight_draw_projected(uint8_t *fb, const book_highlights_t *hi
                 } else if (span_count < 64) {
                     spans[span_count++] = (hl_span_t){gx0, base + h_off, gx1, base + h_off + 2};
                 }
+                if (band_count > 0 && hl_abs(bands[band_count - 1].y0 - gy0) <= 4 &&
+                    gx0 >= bands[band_count - 1].x0 - 8) {
+                    if (gx0 < bands[band_count - 1].x0) bands[band_count - 1].x0 = gx0;
+                    if (gx1 > bands[band_count - 1].x1) bands[band_count - 1].x1 = gx1;
+                    if (gy0 < bands[band_count - 1].y0) bands[band_count - 1].y0 = gy0;
+                    if (gy1 > bands[band_count - 1].y1) bands[band_count - 1].y1 = gy1;
+                } else if (band_count < 64) {
+                    bands[band_count++] = (hl_span_t){gx0, gy0, gx1, gy1};
+                }
             } else {
                 int gy0 = glyphs[i].y, gy1 = glyphs[i].y + glyphs[i].height;
                 int col_x = glyphs[i].x >= 6 ? glyphs[i].x - 4 : glyphs[i].x + glyphs[i].width + 2;
@@ -84,12 +129,30 @@ void ui_reader_highlight_draw_projected(uint8_t *fb, const book_highlights_t *hi
                 } else if (span_count < 64) {
                     spans[span_count++] = (hl_span_t){col_x, gy0, col_x + 2, gy1};
                 }
+                int bx0 = glyphs[i].x, bx1 = glyphs[i].x + glyphs[i].width;
+                if (band_count > 0 && hl_abs(bands[band_count - 1].x0 - bx0) <= 4 &&
+                    gy0 >= bands[band_count - 1].y0 - 8) {
+                    if (bx0 < bands[band_count - 1].x0) bands[band_count - 1].x0 = bx0;
+                    if (bx1 > bands[band_count - 1].x1) bands[band_count - 1].x1 = bx1;
+                    if (gy0 < bands[band_count - 1].y0) bands[band_count - 1].y0 = gy0;
+                    if (gy1 > bands[band_count - 1].y1) bands[band_count - 1].y1 = gy1;
+                } else if (band_count < 64) {
+                    bands[band_count++] = (hl_span_t){bx0, gy0, bx1, gy1};
+                }
             }
         }
         if (!span_count) continue;
 
-        // 无论是否附带注释，已保存划线统一使用双实线加尾部小圆/方点样式。
-        // Draw every saved highlight with the double solid line + trailing dot style regardless of notes.
+        if (fill_band) {
+            // 高亮模式：在字形行段铺浅灰底色，不覆盖已有墨迹。
+            // Highlight style: wash light gray behind glyph runs without covering existing ink.
+            for (size_t s = 0; s < band_count; ++s)
+                blend_clamped_band(fb, bands[s].x0, bands[s].y0, bands[s].x1, bands[s].y1, width, height);
+            continue;
+        }
+
+        // 划线模式：双实线加尾部小圆/方点样式。
+        // Underline style: double solid line with a trailing dot.
         for (size_t s = 0; s < span_count; ++s) {
             draw_clamped_rect(fb, spans[s].x0, spans[s].y0, spans[s].x1, spans[s].y1, width, height, UI_GRAY_BLACK);
             if (!vertical) {
@@ -100,23 +163,28 @@ void ui_reader_highlight_draw_projected(uint8_t *fb, const book_highlights_t *hi
                 draw_clamped_rect(fb, x2, spans[s].y0, x2 + 1, spans[s].y1, width, height, UI_GRAY_BLACK);
             }
         }
-        {
+        if (!vertical) {
             const hl_span_t *last = &spans[span_count - 1];
-            if (!vertical) {
-                draw_clamped_rect(fb, last->x1 + 2, last->y0 - 1, last->x1 + 7, last->y0 + 4,
-                                  width, height, UI_GRAY_BLACK);
-            } else {
-                draw_clamped_rect(fb, last->x0 - 1, last->y1 + 2, last->x0 + 4, last->y1 + 7,
-                                  width, height, UI_GRAY_BLACK);
-            }
+            draw_clamped_rect(fb, last->x1 + 2, last->y0 - 1, last->x1 + 7, last->y0 + 4,
+                              width, height, UI_GRAY_BLACK);
+        } else {
+            // 竖排的末端点标跟随最后一行所在列 / Vertical trailing dot follows the last column
+            const hl_span_t *last = &spans[span_count - 1];
+            const int x0 = last->x0;
+            int last_y1 = last->y1;
+            for (size_t s = 0; s < span_count; ++s)
+                if (spans[s].x0 == x0 && spans[s].y1 > last_y1) last_y1 = spans[s].y1;
+            draw_clamped_rect(fb, x0 - 1, last_y1 + 2, x0 + 4, last_y1 + 7,
+                              width, height, UI_GRAY_BLACK);
         }
     }
 }
 
 void ui_reader_highlight_draw_saved(uint8_t *fb,const book_highlights_t *highlights,uint16_t chapter,
                                     uint32_t skip_id,const book_layout_glyph_t *glyphs,size_t glyph_count,
-                                    bool vertical,bool reading_line_active) {
-    ui_reader_highlight_draw_projected(fb,highlights,chapter,skip_id,glyphs,glyph_count,vertical,reading_line_active,NULL);
+                                    bool vertical,bool reading_line_active,bool fill_band) {
+    ui_reader_highlight_draw_projected(fb,highlights,chapter,skip_id,glyphs,glyph_count,vertical,
+                                       reading_line_active,NULL,fill_band);
 }
 
 /* ---- 悬浮操作框 / Floating action popup ---- */

@@ -45,7 +45,6 @@ static bool s_sweep_confirm;
 static void sweep_disarm(void){s_sweep.active=false;}
 static app_redraw_t sweep_set_active(app_ctx_t *ctx,bool on){(void)ctx;s_sweep.active=on;return APP_REDRAW_PAGE;}
 static app_redraw_t sweep_cancel_confirm(app_ctx_t *ctx){(void)ctx;s_sweep_confirm=false;return APP_REDRAW_PAGE;}
-static bool app_settings_reader_ai_highlight(void){return false;}
 #define UI_KEY_2 1
 static const char *s_text;
 #define s_toolbar (s_reader_panel != READER_PANEL_NONE)

@@ -247,8 +247,11 @@ bool app_settings_set_quick_layout(const app_quick_layout_t *layout) {
 #define NVS_KEY_DOUBLE_ACTION "rd_key_dbl"
 #define NVS_KEY_UP_ACTION "rd_key_up"
 #define NVS_KEY_READER_KEYS_V2 "rd_keys_v2"
-// AI键（上键）划线模式开关：开启后单击上键进入滑动划线模式。/ AI (upper) key highlight mode toggle.
+// 旧「AI键划线模式」开关：只用于升级时迁移成上键单击绑定「划线模式」。
+// Legacy AI-key highlight toggle: only read at load to migrate into an Up single-press Highlight binding.
 #define NVS_KEY_AI_HIGHLIGHT "rd_ai_hl"
+// 全系统标注显示样式：0 高亮底色，1 文字下方划线。/ System-wide annotation style: 0 highlight band, 1 underline.
+#define NVS_KEY_ANNOTATION_STYLE "rd_hl_style"
 // 页眉页脚三段槽位：页眉左/中/右、页脚左/中/右各存一个内容枚举。
 // Header/footer three-slot chrome: one content enum per slot across both bars.
 #define NVS_KEY_CHROME_HEADER_L "rd_hdr_l"
@@ -382,7 +385,7 @@ static bool s_reader_landscape_notice_muted;
 static bool s_reader_shake_turn;
 static uint8_t s_reader_auto_turn_sec = APP_READER_AUTO_TURN_DEFAULT_SEC;
 static bool s_reader_touch_disabled;
-static bool s_reader_ai_highlight; ///< AI键划线模式开关 / AI-key highlight mode toggle
+static app_annotation_style_t s_annotation_style = APP_ANNOTATION_STYLE_UNDERLINE;
 static bool s_reader_statusbar = true;
 static bool s_reader_hide_images;
 static bool s_reader_hold_refresh;
@@ -424,7 +427,8 @@ static uint8_t reader_action_migrate(uint8_t action) {
 }
 static bool reader_key_stored_valid(uint8_t action) {
     return action < APP_READER_KEY_BINDING_COUNT ||
-           action == APP_READER_KEY_SCREENSHOT || action == APP_READER_KEY_NIGHT;
+           action == APP_READER_KEY_SCREENSHOT || action == APP_READER_KEY_NIGHT ||
+           action == APP_READER_KEY_HIGHLIGHT;
 }
 static bool up_key_stored_valid(uint8_t action) {
     return reader_key_stored_valid(action) || action == APP_READER_KEY_LOCK;
@@ -937,8 +941,18 @@ void app_settings_init(void) {
     uint8_t touch_disabled = 0;
     s_reader_touch_disabled = nvs_get_u8(h, NVS_KEY_TOUCH_DISABLED, &touch_disabled) == ESP_OK &&
         touch_disabled == 1 && app_settings_reader_touch_toggle_bound();
+    // 旧开关若曾打开，上键单击当时实际被用于开关划线模式；迁移为显式绑定「划线模式」并清掉旧键。
+    // If the legacy toggle was on, Up single effectively toggled sweep mode; migrate it into an explicit binding.
+    bool migrate_ai_highlight = false;
     uint8_t ai_highlight = 0;
-    s_reader_ai_highlight = nvs_get_u8(h, NVS_KEY_AI_HIGHLIGHT, &ai_highlight) == ESP_OK && ai_highlight == 1;
+    if (nvs_get_u8(h, NVS_KEY_AI_HIGHLIGHT, &ai_highlight) == ESP_OK && ai_highlight == 1) {
+        s_reader_up_action = APP_READER_KEY_HIGHLIGHT;
+        migrate_ai_highlight = true;
+    }
+    uint8_t annotation_style = (uint8_t)APP_ANNOTATION_STYLE_UNDERLINE;
+    s_annotation_style = nvs_get_u8(h, NVS_KEY_ANNOTATION_STYLE, &annotation_style) == ESP_OK &&
+            annotation_style <= (uint8_t)APP_ANNOTATION_STYLE_UNDERLINE
+        ? (app_annotation_style_t)annotation_style : APP_ANNOTATION_STYLE_UNDERLINE;
     // 槽位内容逐格校验；缺键或越界都保留默认布局，无需迁移标记。
     // Validate slots one by one; missing or out-of-range keys keep the default layout, no migration marker.
     for (unsigned i = 0; i < 6; ++i) {
@@ -1088,6 +1102,15 @@ void app_settings_init(void) {
     if (retire_offset && settings_write_open(&h) == ESP_OK) {
         if (nvs_erase_key(h, NVS_KEY_SCREEN_OFFSET) == ESP_OK) (void)nvs_commit(h);
         settings_write_close(h);
+    }
+    if (migrate_ai_highlight && settings_write_open(&h) == ESP_OK) {
+        // 一次性迁移旧「AI键划线模式」开关；清掉旧键后用户以后改绑上键不会被再次覆盖。
+        // One-time legacy highlight migration; clearing the old key keeps later rebinds intact.
+        esp_err_t saved = nvs_set_u8(h, NVS_KEY_UP_ACTION, APP_READER_KEY_HIGHLIGHT);
+        if (saved == ESP_OK) saved = nvs_set_u8(h, NVS_KEY_AI_HIGHLIGHT, 0);
+        if (saved == ESP_OK) saved = nvs_commit(h);
+        settings_write_close(h);
+        if (saved != ESP_OK) ESP_LOGW(TAG, "legacy highlight migration %s", esp_err_to_name(saved));
     }
     if ((migrate_shelf || retired_shelf) && settings_write_open(&h) == ESP_OK) {
         // 首次刷入此版只切换书架外观；随后尊重用户手动选择。/ Set acrylic once on upgrade, then preserve manual choices.
@@ -1869,15 +1892,16 @@ bool app_settings_set_reader_touch_disabled(bool on) {
     return err == ESP_OK;
 }
 
-bool app_settings_reader_ai_highlight(void) { return s_reader_ai_highlight; }
-bool app_settings_set_reader_ai_highlight(bool on) {
-    if (s_reader_ai_highlight == on) return true;
+app_annotation_style_t app_settings_annotation_style(void) { return s_annotation_style; }
+bool app_settings_set_annotation_style(app_annotation_style_t style) {
+    if (style != APP_ANNOTATION_STYLE_HIGHLIGHT && style != APP_ANNOTATION_STYLE_UNDERLINE) return false;
+    if (s_annotation_style == style) return true;
     nvs_handle_t h;
     if (settings_write_open(&h) != ESP_OK) return false;
-    esp_err_t err = nvs_set_u8(h, NVS_KEY_AI_HIGHLIGHT, on ? 1 : 0);
+    esp_err_t err = nvs_set_u8(h, NVS_KEY_ANNOTATION_STYLE, (uint8_t)style);
     if (err == ESP_OK) err = nvs_commit(h);
     settings_write_close(h);
-    if (err == ESP_OK) s_reader_ai_highlight = on;
+    if (err == ESP_OK) s_annotation_style = style;
     return err == ESP_OK;
 }
 void app_settings_set_reader_statusbar(bool on) {
@@ -2363,7 +2387,7 @@ void app_settings_set_book_paragraph_spacing(uint8_t percent) {
     X(NVS_KEY_BOOK_RULE, s_book_reading_line, reading_line, 0) \
     X(NVS_KEY_BOOK_RULE_TEXT, s_book_reading_line_follow_text, reading_line_follow, 0) \
     X(NVS_KEY_HIDE_IMAGES, s_reader_hide_images, hide_images, 0) \
-    X(NVS_KEY_STATUS, s_reader_statusbar, statusbar, preset->statusbar) \
+    X(NVS_KEY_STATUS, s_reader_statusbar, statusbar, 1) \
     X(NVS_KEY_CHROME_HEADER_H, s_reader_chrome_heights[0], chrome_height[0], APP_READER_HEADER_HEIGHT_DEFAULT) \
     X(NVS_KEY_CHROME_FOOTER_H, s_reader_chrome_heights[1], chrome_height[1], APP_READER_FOOTER_HEIGHT_DEFAULT) \
     X(NVS_KEY_READER_PROGRESS, s_reader_progress_bar, progress_bar, 1)

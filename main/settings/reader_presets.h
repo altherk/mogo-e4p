@@ -73,6 +73,10 @@ void reader_preset_store_init(reader_preset_store_t *store);
 /// Normalize and clamp all fields of one preset, ensuring NUL-terminated valid UTF-8 strings.
 void reader_preset_sanitize(reader_preset_t *preset);
 
+/// 采集中性出厂默认排版（与全新设备一致），不读 NVS 或任何旧存档。
+/// Fill the neutral factory-default layout matching a fresh device, without reading NVS or legacy data.
+void reader_preset_factory_default(reader_preset_t *out);
+
 /// 采集当前真实日间阅读设置到 out（name 为 NULL 或空串时保留默认名称语义）。
 /// Capture current daytime reader settings into out (NULL or empty name keeps default naming).
 void reader_preset_capture_current(reader_preset_t *out, const char *name);

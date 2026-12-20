@@ -18,7 +18,7 @@ unit=r'''
 #include "home_components.h"
 #include "weather_service.h"
 typedef struct {int x,y,width,height;} EpdRect;
-typedef struct {int now_ms,leaf;} app_ctx_t;
+typedef struct {int now_ms,leaf;bool user_activity;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE,APP_REDRAW_FULL} app_redraw_t;
 typedef struct {app_redraw_t redraw; bool accepted;} app_back_result_t;
 static app_back_result_t book_edge_back(app_ctx_t *ctx){(void)ctx;return (app_back_result_t){APP_REDRAW_PAGE,true};}
@@ -102,7 +102,12 @@ static app_redraw_t reader_toggle_touch(app_ctx_t *ctx){(void)ctx;return APP_RED
 static struct {bool active;} s_dictionary_selection;
 typedef struct{bool active;}reader_sweep_t;
 static reader_sweep_t s_sweep;
+static bool s_sweep_confirm,s_scan_pending,s_clear_confirm,s_landscape_notice_open;
+static const char *s_text;
+#define s_toolbar 0
 static void sweep_disarm(void){s_sweep.active=false;}
+static app_redraw_t sweep_set_active(app_ctx_t *ctx,bool on){(void)ctx;s_sweep.active=on;return APP_REDRAW_PAGE;}
+static app_redraw_t sweep_cancel_confirm(app_ctx_t *ctx){(void)ctx;s_sweep_confirm=false;return APP_REDRAW_PAGE;}
 static app_redraw_t dictionary_dismiss(void){s_dictionary_selection.active=false;return APP_REDRAW_PAGE;}
 static bool s_fl_on;
 static int s_fl_applies;

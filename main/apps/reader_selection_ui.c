@@ -11,6 +11,7 @@
 #include "book/reader_dictionary.h"
 #include "font/ttf_font.h"
 #include "settings/settings.h"
+#include <stdint.h>
 #include <string.h>
 
 void reader_selection_ui_cancel(reader_selection_ui_t *state) {
@@ -82,10 +83,57 @@ static void highlight_open_dictionary(reader_selection_ui_t *state,const reader_
     state->character = 0;
     dictionary_query(state,frame->chapter,hooks,state->selection->query, kind);
 }
+// 再次点击/长按划线区域时的宽松命中半径：覆盖字格间隙、行距与行首行尾附近，不必精准按在字上。
+// Generous hit radius for re-tapping/holding a highlighted area: covers glyph gaps, line spacing and line edges.
+#define READER_HIGHLIGHT_HIT_RADIUS 40
+static uint32_t highlight_hit_at(const reader_selection_ui_hooks_t *hooks, uint16_t chapter,
+    const reader_selection_ui_frame_t *frame, const book_layout_glyph_t *g, size_t count, int x, int y,
+    uint32_t *from, uint32_t *to) {
+    uint32_t best_id = 0;
+    int64_t best = INT64_MAX;
+    for (size_t i = 0; i < count; ++i) {
+        if (g[i].start >= frame->len) continue;
+        int dx = x < g[i].x ? g[i].x - x : x >= g[i].x + g[i].width ? x - (g[i].x + g[i].width - 1) : 0;
+        int dy = y < g[i].y ? g[i].y - y : y >= g[i].y + g[i].height ? y - (g[i].y + g[i].height - 1) : 0;
+        if (dx > READER_HIGHLIGHT_HIT_RADIUS || dy > READER_HIGHLIGHT_HIT_RADIUS) continue;
+        const int64_t d = (int64_t)dx * dx + (int64_t)dy * dy;
+        if (d >= best) continue;
+        uint32_t f = 0, t = 0;
+        const uint32_t id = hooks->hit(chapter, g[i].start, &f, &t);
+        if (!id) continue;
+        best = d;
+        best_id = id;
+        if (from) *from = f;
+        if (to) *to = t;
+    }
+    return best_id;
+}
 app_redraw_t reader_selection_ui_gesture(reader_selection_ui_t *state,const reader_selection_ui_frame_t *frame,
     const reader_selection_ui_hooks_t *hooks,app_ctx_t *ctx,const ui_gesture_event_t *ev,bool *handled,EpdRect *area) {
     if (!frame->reading || !frame->text) return APP_REDRAW_NONE;
     bool active = state->selection->active;
+    // 未进入选区时再次轻点已划线区域：直接弹出已有划线操作框（注释/重新划线/删除）。
+    // Tapping an existing highlight while no selection is open pops the existing-highlight menu.
+    if (!active && ev->type == UI_GESTURE_TAP && !frame->blocked) {
+        size_t tap_count = 0;
+        const book_layout_glyph_t *tap_g = book_layout_glyphs(frame->page, &tap_count);
+        if (tap_g && tap_count && hooks->card_book() && hooks->highlights_loaded()) {
+            uint32_t from = 0, to = 0;
+            const uint32_t id = highlight_hit_at(hooks, (uint16_t)frame->chapter, frame, tap_g, tap_count,
+                                                 ev->x0, ev->y0, &from, &to);
+            if (id && reader_selection_select_range(state->selection, frame->text, frame->len, tap_g, tap_count,
+                    frame->page, book_layout_generation(), from, to)) {
+                state->chapter = frame->chapter;
+                *state->highlight_id = id;
+                state->existing_hold = false;
+                *state->rehighlight = false;
+                highlight_open_menu(state, frame, hooks, UI_HL_MENU_EXISTING, tap_g, tap_count);
+                *handled = true;
+                hooks->invalidate();
+                return APP_REDRAW_PAGE;
+            }
+        }
+    }
     if (!active && (ev->type != UI_GESTURE_LONG_PRESS || frame->blocked)) return APP_REDRAW_NONE;
     *handled = true;
     size_t count = 0;
@@ -142,22 +190,20 @@ app_redraw_t reader_selection_ui_gesture(reader_selection_ui_t *state,const read
         // 长按命中已划线内容时，自动框选整条划线供重划、写注释或删除。
         // Holding an existing highlight selects the whole highlight for re-highlighting, notes or deletion.
         if (hooks->card_book() && hooks->highlights_loaded()) {
-            uint32_t hit_byte = 0;
-            if (reader_selection_hit_byte(g, count, ev->x0, ev->y0, &hit_byte)) {
-                uint32_t from,to;
-                const uint32_t id = hooks->hit((uint16_t)frame->chapter,hit_byte,&from,&to);
-                if (id && reader_selection_select_range(state->selection,frame->text,frame->len,g,count,
-                        frame->page,book_layout_generation(),from,to)) {
-                    state->chapter = frame->chapter;
-                    *state->highlight_id = id;
-                    state->existing_hold = true;
-                    *state->rehighlight = false;
-                    *state->menu = (ui_reader_highlight_menu_t){0};
-                    hooks->render(ctx, ctx->fb);
-                    *area = (EpdRect){0, 0, frame->width, frame->height};
-                    *state->feedback = true;
-                    return APP_REDRAW_AREA;
-                }
+            uint32_t from = 0, to = 0;
+            const uint32_t id = highlight_hit_at(hooks, (uint16_t)frame->chapter, frame, g, count,
+                                                 ev->x0, ev->y0, &from, &to);
+            if (id && reader_selection_select_range(state->selection,frame->text,frame->len,g,count,
+                    frame->page,book_layout_generation(),from,to)) {
+                state->chapter = frame->chapter;
+                *state->highlight_id = id;
+                state->existing_hold = true;
+                *state->rehighlight = false;
+                *state->menu = (ui_reader_highlight_menu_t){0};
+                hooks->render(ctx, ctx->fb);
+                *area = (EpdRect){0, 0, frame->width, frame->height};
+                *state->feedback = true;
+                return APP_REDRAW_AREA;
             }
         }
         if (!reader_selection_begin(state->selection, frame->text, frame->len, g, count,

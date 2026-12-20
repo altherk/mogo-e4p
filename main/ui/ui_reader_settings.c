@@ -90,11 +90,15 @@ EpdRect ui_book_display_rect(unsigned scale, int row) {
 }
 
 void ui_book_display_draw(uint8_t *fb, unsigned scale, const bool values[UI_BOOK_DISPLAY_COUNT], bool night) {
-    static const char *const titles[] = {"书内样式", "书内字体", "正文黑度优化", "隐藏插图", "AI键划线模式"};
-    static const char *const details[] = {"关闭后使用统一排版", "使用书中自带的字体", "加深书内样式中的灰色文字", "跳过正文图片，保留原书文件", "按AI键后滑动划线，可跨页"};
-    for (int i = 0; i < UI_BOOK_DISPLAY_COUNT; ++i)
-        draw_reading_toggle(fb, ui_book_display_rect(scale, i), titles[i], details[i], values[i],
+    static const char *const titles[] = {"书内样式", "书内字体", "正文黑度优化", "隐藏插图", "标注样式"};
+    static const char *const details[] = {"关闭后使用统一排版", "使用书中自带的字体", "加深书内样式中的灰色文字", "跳过正文图片，保留原书文件", ""};
+    for (int i = 0; i < UI_BOOK_DISPLAY_COUNT; ++i) {
+        // 标注样式跟随同一系统开关：开是文字下方划线，关是浅灰底色高亮。/ Annotation style: on draws underline, off fills a light-gray highlight band.
+        const char *detail = i == UI_BOOK_ANNOTATION_UNDERLINE
+            ? (values[i] ? "划线：文字下方画线" : "高亮：文字浅灰底色") : details[i];
+        draw_reading_toggle(fb, ui_book_display_rect(scale, i), titles[i], detail, values[i],
                             night && i == UI_BOOK_HIDE_IMAGES);
+    }
 }
 
 void ui_reader_settings_draw(uint8_t *fb, const ui_reader_settings_values_t *values) {

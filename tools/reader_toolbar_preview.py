@@ -119,7 +119,8 @@ static bool app_settings_reader_statusbar(void){return true;}
 static bool reader_night_active(void){return guide_night;}
 static bool reader_images_hidden(void){return false;}
 static bool app_settings_book_vertical(void){return false;}
-static bool app_settings_reader_ai_highlight(void){return false;}
+typedef enum {APP_ANNOTATION_STYLE_HIGHLIGHT=0,APP_ANNOTATION_STYLE_UNDERLINE=1} app_annotation_style_t;
+static app_annotation_style_t app_settings_annotation_style(void){return APP_ANNOTATION_STYLE_UNDERLINE;}
 static bool app_settings_book_styles(void){return true;}
 static bool app_settings_reader_touch_disabled(void){return false;}
 static bool bookmark_is_current(void){return false;}

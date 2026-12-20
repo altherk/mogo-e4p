@@ -224,13 +224,15 @@ enum {UI_HL_MENU_NONE = 0};
 static ui_reader_highlight_menu_t s_highlight_menu;
 static bool book_layout_vertical(void){return false;}
 static unsigned app_settings_book_reading_line(void){return 0;}
+typedef enum {APP_ANNOTATION_STYLE_HIGHLIGHT=0,APP_ANNOTATION_STYLE_UNDERLINE=1} app_annotation_style_t;
+static app_annotation_style_t app_settings_annotation_style(void){return APP_ANNOTATION_STYLE_UNDERLINE;}
 static const book_layout_glyph_t *book_layout_glyphs(size_t page,size_t *count){(void)page;*count=0;return NULL;}
 static unsigned overlay_trace;
 #define record_overlay(digit) (overlay_trace=overlay_trace*10+(digit))
 static void ui_reader_dictionary_notice(uint8_t *fb){(void)fb;record_overlay(2);}
 #define ui_reader_dictionary_selection_ex(f,s,g,c,v) ((void)(f),(void)(s),(void)(g),(void)(c),(void)(v),record_overlay(3))
 #define ui_reader_dictionary_draw(f,d,r,q) ((void)(f),(void)(d),(void)(r),assert(!strcmp((q),"fallback")),record_overlay(4))
-#define ui_reader_highlight_draw_projected(f,m,ch,skip,g,n,v,l,p) ((void)(f),(void)(m),(void)(ch),(void)(g),(void)(n),(void)(v),(void)(l),(void)(p),assert((skip)==9),record_overlay(1))
+#define ui_reader_highlight_draw_projected(f,m,ch,skip,g,n,v,l,p,b) ((void)(f),(void)(m),(void)(ch),(void)(g),(void)(n),(void)(v),(void)(l),(void)(p),(void)(b),assert((skip)==9),record_overlay(1))
 #define ui_reader_highlight_menu_draw(f,m) ((void)(f),(void)(m),record_overlay(5))
 '''
 for name in ('chrome_copy', 'cut_last_utf8', 'reader_chrome_slot_text', 'chrome_face_ready', 'chrome_face_width',

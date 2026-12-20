@@ -697,6 +697,7 @@ const char *reader_controls_key_label(app_reader_key_action_t action) {
         [APP_READER_KEY_SCREENSHOT] = "截屏",
         [APP_READER_KEY_LOCK] = "锁屏",
         [APP_READER_KEY_NIGHT] = "夜间模式",
+        [APP_READER_KEY_HIGHLIGHT] = "划线模式",
     };
     return labels[action >= 0 && action < APP_READER_KEY_COUNT ? action : APP_READER_KEY_NONE];
 }
@@ -762,11 +763,13 @@ static const app_reader_key_action_t s_reader_key_order[] = {
     APP_READER_KEY_BACK, APP_READER_KEY_HOME,
     APP_READER_KEY_TOOLS, APP_READER_KEY_REFRESH,
     APP_READER_KEY_FRONTLIGHT, APP_READER_KEY_TOUCH,
-    APP_READER_KEY_SCREENSHOT,
+    APP_READER_KEY_HIGHLIGHT, APP_READER_KEY_SCREENSHOT,
 #if MOGO_READER_NIGHT_27
-    APP_READER_KEY_NIGHT,
+    APP_READER_KEY_NIGHT, APP_READER_KEY_NONE,
+#else
+    APP_READER_KEY_NONE,
 #endif
-    APP_READER_KEY_NONE, APP_READER_KEY_LOCK,
+    APP_READER_KEY_LOCK,
 };
 #define KEY_ACTION_COUNT ((int)(sizeof(s_reader_key_order) / sizeof(s_reader_key_order[0])))
 
@@ -779,13 +782,17 @@ int reader_controls_key_picker_top(unsigned tab) {
 }
 // 同一矩形用于绘制与点击；分组留白和列间距不接受点击。
 // Share paint and hit bounds; gutters and group spacing are not tap targets.
+// 最多九行两列的动作选择器：60px 卡高、62px 行距，末行底边停在底部提示上方。
+// Action picker with two columns, up to nine rows: 60 px cards on a 62 px pitch keep the last row above the footer hint.
+#define KEY_PICKER_CARD_HEIGHT 60
+#define KEY_PICKER_ROW_STEP 62
 static EpdRect reader_key_action_card(unsigned tab,int index) {
     const int row = index / 2;
-    const int y = reader_controls_key_picker_top(tab) + 100 + row * 72 + (row >= 2 ? 14 : 0);
+    const int y = reader_controls_key_picker_top(tab) + 100 + row * KEY_PICKER_ROW_STEP + (row >= 2 ? 14 : 0);
     const int margin = 36, gap = 16, width = UI_LOCK_WIDTH - 2 * margin;
     const int column = (width - gap) / 2;
     const bool full_row = index % 2 == 0 && s_reader_key_order[index] == APP_READER_KEY_LOCK;
-    return (EpdRect){margin + (index % 2) * (column + gap), y, full_row ? width : column, 64};
+    return (EpdRect){margin + (index % 2) * (column + gap), y, full_row ? width : column, KEY_PICKER_CARD_HEIGHT};
 }
 unsigned reader_controls_key_slot(unsigned tab) {
     return tab<READER_KEY_TABS?s_reader_key_slots[tab]:APP_KEY_UP;

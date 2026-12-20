@@ -44,7 +44,7 @@ typedef enum {
     UI_BOOK_FONTS,    ///< 书内字体 / Embedded fonts
     UI_BOOK_TEXT_INK, ///< 正文黑度优化 / Text contrast
     UI_BOOK_HIDE_IMAGES, ///< 隐藏插图 / Hide illustrations
-    UI_BOOK_AI_HIGHLIGHT, ///< AI键划线模式 / AI-key highlight mode
+    UI_BOOK_ANNOTATION_UNDERLINE, ///< 全系统标注样式：开为划线、关为高亮底色 / System annotation style: on underline, off highlight band
     UI_BOOK_DISPLAY_COUNT
 } ui_book_display_row_t;
 

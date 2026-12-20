@@ -688,11 +688,9 @@ static void up_key_cancel(up_key_state_t *state) {
 static app_redraw_t up_key_tick(app_ctx_t *ctx, const app_desc_t *app, up_key_state_t *state,
                                 bool *lock_requested) {
     const bool reader = uses_reader_keys(app);
-    // 阅读页开启“AI键划线模式”后，上键单击即使未绑定动作也要派发给阅读器（用于开关划线模式）。
-    // With the reader's "AI-key highlight mode" on, an unbound Up single press still goes to the reader to toggle sweep mode.
-    const bool ai_sweep = reader && app_settings_reader_ai_highlight();
     const bool double_bound = mapped_gesture(APP_KEY_UP, APP_KEY_DOUBLE, reader);
-    if (!global_keys_allowed(ctx, app) || (!double_bound && !ai_sweep && !mapped_gesture(APP_KEY_UP, APP_KEY_SINGLE, reader) &&
+    if (!global_keys_allowed(ctx, app) || (!double_bound &&
+        !mapped_gesture(APP_KEY_UP, APP_KEY_SINGLE, reader) &&
         !mapped_gesture(APP_KEY_UP, APP_KEY_HOLD, reader))) {
         up_key_cancel(state);
         return APP_REDRAW_NONE;
@@ -707,8 +705,7 @@ static app_redraw_t up_key_tick(app_ctx_t *ctx, const app_desc_t *app, up_key_st
     if (board_read_up_key(&pressed) != ESP_OK) { up_key_cancel(state); return APP_REDRAW_NONE; }
     if (!state->gesture.wait_release && (pressed || state->gesture.down)) ctx->user_activity = true;
     const app_key_gesture_t gesture = up_key_gesture_feed(&state->gesture, ctx->now_ms, pressed, double_bound);
-    const bool ai_single = ai_sweep && gesture == APP_KEY_SINGLE;
-    if (gesture == APP_KEY_GESTURES || (!ai_single && !mapped_gesture(APP_KEY_UP, gesture, reader)))
+    if (gesture == APP_KEY_GESTURES || !mapped_gesture(APP_KEY_UP, gesture, reader))
         return APP_REDRAW_NONE;
     if (app_settings_key_binding(APP_KEY_UP, gesture) == APP_READER_KEY_LOCK) {
         *lock_requested = true;

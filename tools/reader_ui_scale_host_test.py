@@ -117,7 +117,8 @@ static uint8_t app_settings_reader_auto_turn_sec(void){return 15;}
 
 static bool app_settings_reader_shake_turn(void){return true;}
 static bool app_settings_reader_statusbar(void){return true;}
-static bool app_settings_reader_ai_highlight(void){return false;}
+typedef enum {APP_ANNOTATION_STYLE_HIGHLIGHT=0,APP_ANNOTATION_STYLE_UNDERLINE=1} app_annotation_style_t;
+static app_annotation_style_t app_settings_annotation_style(void){return APP_ANNOTATION_STYLE_UNDERLINE;}
 #define MOGO_READER_NIGHT_27 1
 static bool night;
 static bool reader_night_active(void){return night;}

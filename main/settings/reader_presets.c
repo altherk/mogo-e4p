@@ -254,6 +254,51 @@ void reader_preset_sanitize(reader_preset_t *preset) {
     preset->progress_bar = preset->progress_bar ? 1 : 0;
 }
 
+// 出厂默认排版：与全新设备首次开机的阅读设置一致，不读取 NVS、预置或任何旧存档。
+// Factory default layout: identical to a fresh device's initial reader settings; reads no NVS, preset or legacy data.
+void reader_preset_factory_default(reader_preset_t *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->used = true;
+    out->book_px = READER_PRESET_PX_DEFAULT;
+    out->weight_fine = 0;
+    out->antialias = APP_BOOK_AA_STANDARD;
+    out->book_fonts = 1;
+    out->margin_left = 24;
+    out->margin_right = 24;
+    out->margin_top = 0;
+    out->margin_bottom = 0;
+    out->line_spacing = BOOK_READER_LINE_DEFAULT;
+    out->paragraph_spacing = 50;
+    out->tracking = (uint8_t)(-APP_BOOK_TRACK_MIN);
+    out->indent = 2;
+    out->indent_adjust = 0;
+    out->vertical_text = 0;
+    out->text_ink = 1;
+    out->book_styles = 1;
+    out->title_style = APP_BOOK_TITLE_STYLE_DEFAULT;
+    out->title_size = APP_BOOK_TITLE_SIZE_DEFAULT;
+    out->reading_line = 0;
+    out->reading_line_follow = 0;
+    const book_guide_t guide_default = BOOK_GUIDE_DEFAULT;
+    out->guide = guide_default;
+    out->reading_line_offset = 0;
+    out->hide_images = 0;
+    out->statusbar = 1;
+    out->chrome_visible[0] = 0;
+    out->chrome_visible[1] = 0;
+    out->chrome_height[0] = APP_READER_HEADER_HEIGHT_DEFAULT;
+    out->chrome_height[1] = APP_READER_FOOTER_HEIGHT_DEFAULT;
+    out->chrome_items[0][0] = APP_READER_SLOT_TITLE;
+    out->chrome_items[0][1] = APP_READER_SLOT_CLOCK;
+    out->chrome_items[0][2] = APP_READER_SLOT_ICON_BATTERY;
+    out->chrome_items[1][0] = APP_READER_SLOT_CHAPTER;
+    out->chrome_items[1][1] = APP_READER_SLOT_BLANK;
+    out->chrome_items[1][2] = APP_READER_SLOT_PAGE_PROGRESS;
+    out->progress_bar = 1;
+    reader_preset_sanitize(out);
+}
+
 void reader_preset_capture_current(reader_preset_t *out, const char *name) {
     if (!out) return;
     memset(out, 0, sizeof(*out));

@@ -278,7 +278,9 @@ UI_TEST = r'''
 
 int epd_rotated_display_width(void) { return 684; }
 int epd_rotated_display_height(void) { return 1216; }
-bool ui_rect_hit(EpdRect r, int x, int y) { return x>=r.x && x<r.x+r.width && y>=r.y && y<r.y+r.height; }
+int epd_width(void) { return 684; }
+EpdRect ui_rotate_rect_to_fb(EpdRect r) { return r; }
+bool ui_rect_hit(EpdRect r, uint16_t x, uint16_t y) { return x>=r.x && x<r.x+r.width && y>=r.y && y<r.y+r.height; }
 static unsigned rect_draws, pixel_draws, text_draws;
 static int last_vc_px, last_fit_h;
 void ui_fill_rect_fast(EpdRect r, uint8_t gray, uint8_t *fb) { (void)gray; (void)fb; assert(r.x>=0&&r.y>=0&&r.width>0&&r.height>0); ++rect_draws; }
@@ -347,11 +349,22 @@ int main(void) {
     book_layout_glyph_t g[6];
     for (int i = 0; i < 6; ++i) g[i] = (book_layout_glyph_t){(uint32_t)i, 1, (int16_t)(40 + i * 20), 200, 20, 32};
     rect_draws = 0;
-    ui_reader_highlight_draw_saved(fb, &list, 0, 0, g, 6, false, false);
+    ui_reader_highlight_draw_saved(fb, &list, 0, 0, g, 6, false, false, false);
     assert(rect_draws == 6); // 两条划线均画双线 + 末端点标（各 3 个矩形）
     rect_draws = 0;
-    ui_reader_highlight_draw_saved(fb, &list, 0, id2, g, 6, false, false);
+    ui_reader_highlight_draw_saved(fb, &list, 0, id2, g, 6, false, false, false);
     assert(rect_draws == 3); // 跳过 id2 后只画 id1（双线 + 点标）
+
+    // 2b) 高亮模式：铺浅灰底色但不覆盖已有墨迹像素，也不画下划线矩形。
+    static uint8_t band_fb[684 * 1216 / 2];
+    memset(band_fb, 0xff, sizeof(band_fb));
+    band_fb[225 * 342 + 20] = 0x00; // 墨迹像素 (x=41,y=225) 保持黑
+    rect_draws = 0;
+    ui_reader_highlight_draw_saved(band_fb, &list, 0, id2, g, 6, false, false, true);
+    assert(rect_draws == 0);
+    assert(band_fb[225 * 342 + 30] == 0xcc); // 两个像素均为浅灰底色 0xC
+    assert(band_fb[225 * 342 + 20] == 0x00);
+    assert(band_fb[100 * 342 + 30] == 0xff); // 行外保持白色
 
     // 3) 多行注释编辑绘制与轻点定位光标。
     char note_buf[BOOK_HIGHLIGHT_NOTE_MAX + 1] = "第一行测试\n第二行测试";
@@ -424,6 +437,8 @@ void ui_text_fixed(uint8_t *, int, int, int, const char *, enum EpdFontFlags, bo
 void ui_text_fixed_vc(uint8_t *, int, int, int, const char *, enum EpdFontFlags, bool);
 int epd_rotated_display_width(void);
 int epd_rotated_display_height(void);
+int epd_width(void);
+EpdRect ui_rotate_rect_to_fb(EpdRect);
 ''')
     (work / "ui_nav.h").write_text("#pragma once\n#include <stdint.h>\nvoid ui_nav_status(uint8_t *);\n")
     (work / "ui_keyboard.h").write_text("#pragma once\n#include <stdint.h>\nvoid ui_keyboard_draw(uint8_t *, int);\n")

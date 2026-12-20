@@ -315,9 +315,14 @@ bool app_settings_reader_touch_disabled(void);
 bool app_settings_reader_touch_toggle_bound(void);
 /// 保存失败或缺少恢复快捷键时返回 false，保持原值。/ Keep the old value on persistence failure or a missing recovery binding.
 bool app_settings_set_reader_touch_disabled(bool on);
-/// AI键（上键）划线模式：开启后单击上键进入滑动划线。/ AI (upper) key highlight mode: single press enters sweep highlighting.
-bool app_settings_reader_ai_highlight(void);
-bool app_settings_set_reader_ai_highlight(bool on);
+/// 系统统一的已保存标注显示样式：高亮底色 / 文字下方划线。/ System-wide saved annotation style: highlight band or underline.
+typedef enum {
+    APP_ANNOTATION_STYLE_HIGHLIGHT = 0, ///< 高亮：文字浅灰底色 / Highlight: light-gray band behind the text
+    APP_ANNOTATION_STYLE_UNDERLINE = 1, ///< 划线：文字下方划线 / Underline below the text
+} app_annotation_style_t;
+app_annotation_style_t app_settings_annotation_style(void);
+/// 保存失败保持原值。/ Keep the old value on persistence failure.
+bool app_settings_set_annotation_style(app_annotation_style_t style);
 /// 阅读页顶部状态栏显隐；与页眉页脚分别控制。/ Reader status visibility is independent of header and footer.
 bool app_settings_reader_statusbar(void);
 void app_settings_set_reader_statusbar(bool on);
@@ -383,6 +388,7 @@ typedef enum {
     APP_READER_KEY_SCREENSHOT, ///< 截屏（编号 15，按键控制与九宫格共用）。/ Screenshot (ID 15, shared by keys and tap grid).
     APP_READER_KEY_LOCK, ///< 仅实体上键（编号 16）：锁屏及待机唤醒。/ Physical Up only (ID 16): lock and wake from standby.
     APP_READER_KEY_NIGHT, ///< 夜间模式开关（编号 17，仅按键）。/ Night mode toggle (ID 17, keys only).
+    APP_READER_KEY_HIGHLIGHT, ///< 划线模式（编号 18）：进入/退出滑动划线。/ Sweep highlight mode (ID 18).
     APP_READER_KEY_COUNT
 } app_reader_key_action_t;
 
@@ -425,8 +431,8 @@ bool app_settings_set_reader_hold_action(app_reader_key_action_t action);
 /// 中键双击，默认不操作；绑定后单击需等双击窗口结束才生效。/ Middle double press defaults to no action; once bound, a single click waits for the double-press window.
 app_reader_key_action_t app_settings_reader_double_action(void);
 bool app_settings_set_reader_double_action(app_reader_key_action_t action);
-/// 上键（AI键）单击默认不操作；所有按键映射中的返回、返回主页、手动全刷和前光开关在普通页面全局生效。
-/// The AI key defaults to no action; mapped Back, Home, full refresh and frontlight actions are global on ordinary pages.
+/// 上键单击默认不操作；所有按键映射中的返回、返回主页、手动全刷和前光开关在普通页面全局生效。
+/// The upper key defaults to no action; mapped Back, Home, full refresh and frontlight actions are global on ordinary pages.
 app_reader_key_action_t app_settings_reader_up_action(void);
 bool app_settings_set_reader_up_action(app_reader_key_action_t action);
 /// 一次提交整套推荐设置，1为翻页，2为首页/工具栏/工具栏。/ Commit preset 1 (page turns) or 2 (Home/tools/tools) together.

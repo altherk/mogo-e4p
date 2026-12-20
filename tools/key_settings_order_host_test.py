@@ -21,7 +21,7 @@ unit = '''
 #include <string.h>
 #include <stdio.h>
 typedef struct {int x,y,width,height;} EpdRect;
-typedef struct {int64_t now_ms;} app_ctx_t;
+typedef struct {int64_t now_ms;bool user_activity;} app_ctx_t;
 typedef enum {APP_REDRAW_NONE, APP_REDRAW_PAGE, APP_REDRAW_FULL} app_redraw_t;
 enum {READER_PANEL_NONE, READER_PANEL_KEY_SETTINGS, READER_PANEL_KEY_PICKER, READER_PANEL_REFRESH_SETTINGS};
 #define APP_KEY_UP 3
@@ -69,7 +69,15 @@ static int s_reader_slider;
 static struct {bool active;} s_dictionary_selection;
 typedef struct{bool active;}reader_sweep_t;
 static reader_sweep_t s_sweep;
+static bool s_sweep_confirm;
 static void sweep_disarm(void){s_sweep.active=false;}
+static app_redraw_t sweep_set_active(app_ctx_t *ctx,bool on){(void)ctx;s_sweep.active=on;return APP_REDRAW_PAGE;}
+static app_redraw_t sweep_cancel_confirm(app_ctx_t *ctx){(void)ctx;s_sweep_confirm=false;return APP_REDRAW_PAGE;}
+static bool s_scan_pending,s_clear_confirm,s_landscape_notice_open;
+enum {SHELF,READING};
+static int s_view=READING;
+static const char *s_text="";
+#define s_toolbar 0
 static bool app_book_reader_body_visible(void){return body_visible;}
 #if MOGO_READER_NIGHT_27
 static bool reader_night_switch_visible(void){return night_switch_visible;}
@@ -111,9 +119,9 @@ int main(void){
    assert(picked==(index==2?APP_READER_KEY_PREV_CHAPTER:APP_READER_KEY_NEXT_CHAPTER));
    EpdRect lock=reader_key_action_card(s_key_tab,KEY_ACTION_COUNT-1);
    s_reader_panel=READER_PANEL_KEY_PICKER;
-   assert(reader_key_action_count(s_key_tab)==12+MOGO_READER_NIGHT_27+(t==3));
+   assert(reader_key_action_count(s_key_tab)==13+MOGO_READER_NIGHT_27+(t==3));
 #if MOGO_READER_NIGHT_27
-   EpdRect night=reader_key_action_card(s_key_tab,11);
+   EpdRect night=reader_key_action_card(s_key_tab,12);
    assert(hit(&ctx,night.x+1,night.y+1)==APP_REDRAW_PAGE);
    assert(picked==APP_READER_KEY_NIGHT&&seen[order[t]][g]==2);
    s_reader_panel=READER_PANEL_KEY_PICKER;
@@ -129,12 +137,12 @@ int main(void){
   for(int i=0;i<reader_key_action_count(s_key_tab);++i){
    s_reader_panel=READER_PANEL_KEY_PICKER;EpdRect r=reader_key_action_card(s_key_tab,i);
    assert(r.y>reader_sheet_back_rect(reader_controls_key_picker_top(s_key_tab)).y+64 && r.y+r.height<=1164);
-   assert(r.height>=64 && hit(&ctx,r.x+r.width-1,r.y+r.height-1)==APP_REDRAW_PAGE && picked==s_reader_key_order[i]);
+   assert(r.height>=60 && hit(&ctx,r.x+r.width-1,r.y+r.height-1)==APP_REDRAW_PAGE && picked==s_reader_key_order[i]);
    if(i%2==0 && i+1<reader_key_action_count(s_key_tab)){EpdRect next=reader_key_action_card(s_key_tab,i+1);s_reader_panel=READER_PANEL_KEY_PICKER;
     assert(r.y==next.y && r.x+r.width<next.x && hit(&ctx,r.x+r.width,r.y+1)==APP_REDRAW_NONE);}
   }
  }
- assert(s_reader_key_order[10]==APP_READER_KEY_SCREENSHOT && s_reader_key_order[11+MOGO_READER_NIGHT_27]==APP_READER_KEY_NONE);
+ assert(s_reader_key_order[10]==APP_READER_KEY_HIGHLIGHT && s_reader_key_order[11]==APP_READER_KEY_SCREENSHOT && s_reader_key_order[12+MOGO_READER_NIGHT_27]==APP_READER_KEY_NONE);
  night_switch_visible=true;
  assert(reader_key_action(&ctx,APP_READER_KEY_NIGHT)==APP_REDRAW_NONE && night_toggles==0);
  body_visible=true;night_switch_visible=false;

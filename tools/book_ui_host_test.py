@@ -120,7 +120,9 @@ static void sweep_disarm(void){s_sweep.active=false;s_sweep_confirm=false;}
 static app_redraw_t sweep_cancel_confirm(app_ctx_t *ctx){(void)ctx;s_sweep_confirm=false;return APP_REDRAW_PAGE;}
 static app_redraw_t sweep_set_active(app_ctx_t *ctx,bool on){(void)ctx;s_sweep.active=on;return APP_REDRAW_PAGE;}
 static void draw_sweep_confirm(uint8_t *fb){(void)fb;}
-static bool app_settings_reader_ai_highlight(void){return false;}
+typedef enum {APP_ANNOTATION_STYLE_HIGHLIGHT=0,APP_ANNOTATION_STYLE_UNDERLINE=1} app_annotation_style_t;
+static app_annotation_style_t app_settings_annotation_style(void){return APP_ANNOTATION_STYLE_UNDERLINE;}
+static bool app_settings_set_annotation_style(app_annotation_style_t style){(void)style;return true;}
 static struct {bool open;} s_dictionary_view;
 static int64_t s_dictionary_notice_until;
 static void dictionary_cancel(void){s_dictionary_selection.active=false;}

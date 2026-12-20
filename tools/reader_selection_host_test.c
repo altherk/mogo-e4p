@@ -93,7 +93,7 @@ int main(void) {
         assert(reader_selection_expand_clause(e,strlen(e),e2,e2+3,false,&bs,&be));
         assert(bs==strlen("Hello there. ") && be==strlen("Hello there. \"Next one!\""));
     }
-    // AI键划线模式状态机 / AI-key sweep highlight state machine.
+    // 划线模式状态机 / Sweep highlight mode state machine.
     {
         uint32_t hs=0,he=0;
         assert(reader_selection_hit_span(g,6,25,25,false,&hs,&he) && hs==0 && he==3);

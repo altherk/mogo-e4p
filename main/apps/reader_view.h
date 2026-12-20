@@ -46,7 +46,7 @@ void reader_view_illustration(uint8_t *fb,EpdRect slot,EpdRect notice,int leadin
     const uint8_t *gray,int width,int height,bool comic);
 /// 在正文反色前绘制已保存划线，可由当前章投影坐标。/ Paint saved highlights before body inversion, optionally projecting onto the active chapter.
 void reader_view_saved_marks(uint8_t *fb,size_t page,const book_highlights_t *marks,uint16_t chapter,
-    uint32_t skip_id,bool reading_line,ui_highlight_range_fn project);
+    uint32_t skip_id,bool reading_line,bool annotation_underline,ui_highlight_range_fn project);
 /// 反色后补选区及字典卡片；划线菜单优先于释义。/ Add selection and dictionary sheet after inversion, prioritizing the highlight menu.
 void reader_view_selection(uint8_t *fb,size_t page,bool notice,const reader_selection_t *selection,
     const ui_reader_highlight_menu_t *menu,const ui_reader_dictionary_t *dictionary,const book_dictionary_result_t *result);
@@ -71,7 +71,7 @@ typedef struct {
     size_t chapter;
     unsigned progress,notice_font;
     uint32_t selected_highlight;
-    bool statusbar,night,marked,progress_bar,reading_line,dictionary_notice,landscape_muted;
+    bool statusbar,night,marked,progress_bar,reading_line,annotation_underline,dictionary_notice,landscape_muted;
     const reader_chrome_data_t *header,*footer;
     int header_height,leading_top;
     bool art_hidden,art_background;

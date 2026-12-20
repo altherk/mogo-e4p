@@ -5,6 +5,11 @@ User-visible changes by release; see [README](../README.md) for usage.
 
 ## v1.3.6 · 2026-12-18
 
+- 「划线模式」入口移至「设置 → 操作 → 按键控制」，可绑定到任一按键的单击、双击或长按；精排设置不再保留「AI键划线模式」开关。滑动选字抬手后弹窗提供「保存」和「取消」，点选任意一项或点弹窗外即自动退出划线模式，无需再按一次键。/ Sweep highlighting is now bound under Settings → Controls → Key controls (any key, single/double/hold) instead of the formatting sheet. Release opens Save / Cancel; either choice, or tapping outside, leaves sweep mode automatically.
+- 再次轻点或长按已有划线时扩大命中范围，不必精准点在文字或线条上即可打开已有划线的编辑操作框。/ Re-tapping or long-pressing an existing highlight now uses a generous hit radius instead of requiring a precise tap on the text or line.
+- 新增全系统「标注样式」（排版 → 精排设置），可在「高亮：文字浅灰底色」与「划线：文字下方画线」之间切换，所有已保存标注统一生效。/ Added a system-wide Annotation style under Book formatting, switching all saved annotations between a light-gray highlight band and an underline.
+- 修复开书默认套用「预设 2」等旧排版的问题：每本书只优先使用本书排版快照，没有快照时使用中性出厂默认排版，不再读取 TF 卡 `/__default__` 或残留的 NVS 排版；同时修复状态栏默认值回退错误。/ Fixed stale layouts (such as Preset 2) leaking into book opens: each book now uses only its own snapshot, falling back to the neutral factory default instead of TF `/__default__` or leftover NVS layout; also fixed the status-bar default fallback.
+
 - 系统日志减少滑动和翻页时的重复记录，刷屏欠载时补充阅读操作、扫描现场与恢复结果。/ System logs reduce swipe and page-turn noise and show reader actions, scan failures and recovery details on underruns.
 
 - 阅读 EPUB 时，临近章界和打开工具栏时的邻章预排版都改在推屏后空闲时进行，降低刷屏欠载风险。同章翻页仍保留预绘。/ EPUB chapter boundaries and the reader toolbar defer neighboring chapter layout until idle after refresh to reduce underrun risk. Same-chapter page prefetch remains enabled.
