@@ -41,6 +41,10 @@ const char *app_settings_dictionary_font_path(void) { return s_dictionary_font_p
 enum {READING,SHELF,MODE_DU};
 static int s_view=READING,s_mode;static const char *s_text="踽踽独行";static size_t s_text_len=12;
 static bool s_toolbar,s_clear_confirm,s_landscape_notice_open,storage;
+// 面板互斥：真实 app_book.c 用 s_reader_panel 判断是否有面板打开，夹具默认无面板。
+// Panel exclusion: real app_book.c checks s_reader_panel for any open panel; the fixture keeps none open.
+typedef enum { READER_PANEL_NONE } reader_panel_t;
+static reader_panel_t s_reader_panel;
 static reader_selection_t s_dictionary_selection;static ui_reader_dictionary_t s_dictionary_view;
 static book_dictionary_result_t s_dictionary_result;
 static bool s_dictionary_feedback_pending,s_dictionary_presented;static EpdRect s_area;

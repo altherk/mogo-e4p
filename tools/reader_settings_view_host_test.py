@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # 分组设置三页与翻页模式的绘制基准。/ Drawing baseline for three grouped settings pages and turn mode.
 LEGACY_EXPECTED = 'e7505b2b4d4f68496928912eb860e0f127fe3b926351886d3f3bbb6a3e116625'
 LEGACY_LAYOUT_EXPECTED = 'f4cd5f17b9dff9276e437339aa958bccb80b22b7bc93c025f04ecc6b15475bea'
-EXPECTED = '49029ebfda49df8bb1acacd47d4da9d9ff97c314e0c74522192e2e427a315845'
+EXPECTED = '9d6ec11d603e3719188a5164524ef9ea2fb47a9b860cc331670e86136bd86eca'
 LAYOUT_EXPECTED = '31943cb5b376d1972277fb93f306436a4e5b39eff8e0cd7d77da2093c5245487'
 
 
@@ -46,6 +46,9 @@ def main():
         command += ['-o', str(folder / 'test')]
         subprocess.run(command, check=True)
         output = subprocess.check_output([str(folder / 'test')])
+        # 统一换行：Windows 文本模式会把 \n 写成 \r\n，摘要只覆盖绘制内容本身。
+        # Normalize newlines: Windows text mode emits \r\n; the digest covers drawing content only.
+        output = output.replace(b'\r\n', b'\n')
         digest = hashlib.sha256(output).hexdigest()
         print(f'reader settings: {len(output.splitlines())} drawing records, SHA256 {digest}')
         # 独立保留原布局、文字与顺序，只排除绘图颜色末字段。
