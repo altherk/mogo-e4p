@@ -78,7 +78,7 @@ static void reader_preset_preview_settings(const reader_preset_t *p) { (void)p; 
 static int reader_preset_commit_settings(const reader_preset_t *p, bool night) { (void)p; (void)night; ++s_layout_applies; return 0; }
 static int book_layout_profile_load(const char *path, reader_preset_t *out) { (void)path; (void)out; ++s_layout_loads; return -1; }
 static int book_layout_profile_save(const char *path, const reader_preset_t *snap) { (void)path; (void)snap; ++s_layout_saves; return 0; }
-static bool book_layout_profile_has(const char *path) { (void)path; return false; }
+static bool __attribute__((unused)) book_layout_profile_has(const char *path) { (void)path; return false; }
 // 开书快照成功应用后的引擎同步替身；本套件 load 恒失败走提前 return，不会触发。
 static void reader_sync_layout_engine(void) { ++s_layout_applies; }
 #define BOOK_LAYOUT_DEFAULT_KEY "/__default__"

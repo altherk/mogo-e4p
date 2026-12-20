@@ -4,12 +4,14 @@
  *
  * 中文：每书独立排版快照存储（book_layout_profile.c）的宿主回归。覆盖首次写入建目录、
  *      全字段往返、多书隔离与覆盖、参数校验、哈希与完整路径双重匹配、CRC 与头部损坏、
- *      截断、空仓库、容量上限、删除幂等与 .tmp 不残留。
+ *      截断、空仓库、容量上限、删除幂等、.tmp 不残留，
+ *      以及 FatFs 兼容的主文件→.bak→新主文件发布与中断恢复。
  *      磁盘格式在本文件里独立重算（魔数/版本/FNV-1a/CRC），因此同时是对落盘布局的交叉校验。
  * English: Host regression for the per-book layout snapshot store. Covers first-write parent creation,
  *          full-field round trip, per-book isolation and overwrite, argument validation, hash plus
  *          full-path matching, CRC and header corruption, truncation, empty store, capacity limit,
- *          idempotent removal and no leftover .tmp. The wire format is recomputed independently here
+ *          idempotent removal, no leftover .tmp, and FatFs-safe primary→.bak→new-primary publishing with
+ *          interrupted-publish recovery. The wire format is recomputed independently here
  *          (magic/version/FNV-1a/CRC), so this doubles as a cross-check of the on-disk layout.
  */
 #include "book/book_layout_profile.h"
@@ -316,6 +318,45 @@ static void case_args(void) {
     assert(!book_layout_profile_has(overlong));
 }
 
+/* 发布路径必须兼容 FatFs「rename 不能覆盖已存在目标」：旧主文件先改名为 .bak，再发布 .tmp，
+   成功后删除 .bak；发布中断只剩 .bak 时读侧要能恢复。 */
+/* Publishing must work on FatFs, where rename cannot replace an existing target: move the old
+   primary to .bak, publish .tmp, then drop .bak; an interrupted publish leaving only .bak must
+   still be readable. */
+static void case_publish_backup(void) {
+    const char *book = "/sdcard/books/backup.epub";
+    const reader_preset_t first = make_preset(71), second = make_preset(72), third = make_preset(73);
+    char bak[512];
+    join(bak, sizeof(bak), g_parent, "book-layouts.bin.bak");
+
+    assert(book_layout_profile_save(book, &first) == ESP_OK);
+    assert(!file_exists(bak));
+    /* 覆盖已有仓库（目标已存在）同样必须成功。 */
+    assert(book_layout_profile_save(book, &second) == ESP_OK);
+    expect_loads(book, &second);
+    assert(!file_exists(bak));
+
+    /* 模拟发布中断：旧主文件已改名为 .bak、新主文件尚未就位。 */
+    assert(rename(g_store, bak) == 0);
+    expect_loads(book, &second);
+    /* 下一次保存以 .bak 为底稿继续，成功后清掉 .bak。 */
+    assert(book_layout_profile_save(book, &third) == ESP_OK);
+    expect_loads(book, &third);
+    assert(file_exists(g_store));
+    assert(!file_exists(bak));
+
+    /* 连续覆盖多次与删除都不得残留 .bak。 */
+    for (unsigned seed = 74; seed < 78; ++seed) {
+        const reader_preset_t again = make_preset(seed);
+        assert(book_layout_profile_save(book, &again) == ESP_OK);
+        expect_loads(book, &again);
+        assert(!file_exists(bak));
+    }
+    assert(book_layout_profile_remove(book) == ESP_OK);
+    expect_absent(book);
+    assert(!file_exists(bak));
+}
+
 /* 把仓库收敛到只剩一条记录，后续的磁盘格式用例才能精确定位被改的字节。 */
 static void reduce_to_single(const char *keep) {
     const char *others[] = {
@@ -550,6 +591,7 @@ int main(int argc, char **argv) {
     TRACE("first_write_creates_parent"); case_first_write_creates_parent();
     TRACE("roundtrip"); case_roundtrip();
     TRACE("isolation_and_update"); case_isolation_and_update();
+    TRACE("publish_backup"); case_publish_backup();
     TRACE("args"); case_args();
     TRACE("hash_and_path_match"); case_hash_and_path_match();
     TRACE("corruption"); case_corruption();

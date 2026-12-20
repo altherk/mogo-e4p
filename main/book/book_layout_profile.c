@@ -3,9 +3,11 @@
  * SPDX-License-Identifier: GPL-3.0-only
  *
  * 中文：每本书独立排版快照存储。文件 /sdcard/.readpico/book-layouts.bin，
- *      FNV-1a 路径哈希匹配 + 完整路径校验碰撞，CRC 校验、.tmp 原子发布。
+ *      FNV-1a 路径哈希匹配 + 完整路径校验碰撞，CRC 校验；.tmp 暂存、经 .bak 中转发布
+ *      （FatFs 不能 rename 覆盖已有目标），中断留下的 .bak 可读回。
  * English: Per-book typography snapshot store at /sdcard/.readpico/book-layouts.bin,
- *          FNV-1a path hash with full-path collision check, CRC and atomic .tmp publish.
+ *          FNV-1a path hash with full-path collision check, CRC; .tmp staged and published
+ *          through .bak (FatFs cannot rename over an existing target), readable after interruption.
  */
 #include "book_layout_profile.h"
 #include "esp_heap_caps.h"
@@ -24,6 +26,11 @@
 #define BOOK_LAYOUT_PATH BOOK_LAYOUT_PARENT "/book-layouts.bin"
 #endif
 #define BOOK_LAYOUT_TMP BOOK_LAYOUT_PATH ".tmp"
+/* FatFs 不能让 rename 覆盖已存在目标：发布时主文件先改名为 .bak，再改名 .tmp，成功后才删 .bak。
+   中断留下的 .bak 由读侧兜底。/ FatFs cannot rename over an existing target: publish moves the
+   primary to .bak first, then the .tmp into place and removes .bak only after success; readers
+   fall back to a leftover .bak from an interrupted publish. */
+#define BOOK_LAYOUT_BAK BOOK_LAYOUT_PATH ".bak"
 #define BOOK_LAYOUT_MAGIC UINT32_C(0x424c5031) /* "BLP1" */
 #define BOOK_LAYOUT_PATH_MAX 288u
 
@@ -153,9 +160,8 @@ static bool path_valid(const char *path) {
     return path && path[0] && strnlen(path, BOOK_LAYOUT_PATH_MAX) < BOOK_LAYOUT_PATH_MAX;
 }
 
-esp_err_t book_layout_profile_load(const char *book_path, reader_preset_t *out) {
-    if (!path_valid(book_path) || !out) return ESP_ERR_INVALID_ARG;
-    FILE *f = fopen(BOOK_LAYOUT_PATH, "rb");
+static esp_err_t load_from(const char *file, const char *book_path, reader_preset_t *out) {
+    FILE *f = fopen(file, "rb");
     if (!f) return errno == ENOENT ? ESP_ERR_NOT_FOUND : ESP_FAIL;
     layout_header_t hdr;
     esp_err_t err = ESP_ERR_NOT_FOUND;
@@ -189,6 +195,19 @@ done:
     return err;
 }
 
+esp_err_t book_layout_profile_load(const char *book_path, reader_preset_t *out) {
+    if (!path_valid(book_path) || !out) return ESP_ERR_INVALID_ARG;
+    const esp_err_t err = load_from(BOOK_LAYOUT_PATH, book_path, out);
+    // 主文件缺失可能是上次发布中断（已改名为 .bak、新文件尚未就位）：回退读 .bak 恢复。
+    // A missing primary may be an interrupted publish (renamed to .bak before the new file landed):
+    // recover from .bak. A present but corrupt primary still reports corruption, never a stale backup.
+    if (err == ESP_ERR_NOT_FOUND) {
+        const esp_err_t bak = load_from(BOOK_LAYOUT_BAK, book_path, out);
+        if (bak != ESP_ERR_NOT_FOUND) return bak;
+    }
+    return err;
+}
+
 bool book_layout_profile_has(const char *book_path) {
     reader_preset_t p;
     return book_layout_profile_load(book_path, &p) == ESP_OK;
@@ -201,7 +220,13 @@ bool book_layout_profile_has(const char *book_path) {
 static esp_err_t read_store(layout_disk_t *items, uint32_t *count_out) {
     *count_out = 0;
     FILE *f = fopen(BOOK_LAYOUT_PATH, "rb");
-    if (!f) return errno == ENOENT ? ESP_OK : ESP_FAIL;
+    if (!f) {
+        if (errno != ENOENT) return ESP_FAIL;
+        // 上次发布中断只留下 .bak 时，以它为当前仓库继续读写，避免静默丢掉旧快照。
+        // After an interrupted publish only .bak exists: treat it as the current store so its records survive.
+        f = fopen(BOOK_LAYOUT_BAK, "rb");
+        if (!f) return errno == ENOENT ? ESP_OK : ESP_FAIL;
+    }
     layout_header_t hdr;
     esp_err_t err = ESP_OK;
     uint32_t count = 0;
@@ -225,7 +250,7 @@ static esp_err_t read_store(layout_disk_t *items, uint32_t *count_out) {
 }
 
 /* 读取全部记录到数组，做增删改后整体原子重写。 */
-static esp_err_t rewrite(const char *book_path, const reader_preset_t *snapshot, bool remove) {
+static esp_err_t rewrite(const char *book_path, const reader_preset_t *snapshot, bool erase) {
     layout_disk_t *items = layout_calloc(BOOK_LAYOUT_PROFILE_MAX, sizeof(layout_disk_t));
     if (!items) return ESP_ERR_NO_MEM;
     uint32_t count = 0;
@@ -235,7 +260,7 @@ static esp_err_t rewrite(const char *book_path, const reader_preset_t *snapshot,
     uint32_t found = count;
     for (uint32_t i = 0; i < count; ++i)
         if (items[i].path_hash == hash && !strcmp(items[i].path, book_path)) { found = i; break; }
-    if (remove) {
+    if (erase) {
         if (found < count) { memmove(&items[found], &items[found + 1], (count - found - 1) * sizeof(layout_disk_t)); --count; }
     } else {
         layout_disk_t d;
@@ -262,10 +287,24 @@ static esp_err_t rewrite(const char *book_path, const reader_preset_t *snapshot,
     bool ok = fwrite(&hdr, 1, sizeof(hdr), out) == sizeof(hdr);
     for (uint32_t i = 0; ok && i < count; ++i)
         ok = fwrite(&items[i], 1, sizeof(items[i]), out) == sizeof(items[i]);
-    ok = !fclose(out) && ok;
-    if (ok) ok = !rename(BOOK_LAYOUT_TMP, BOOK_LAYOUT_PATH);
+    const bool closed = fclose(out) == 0;
     free(items);
-    if (!ok) { unlink(BOOK_LAYOUT_TMP); return ESP_FAIL; }
+    if (!ok || !closed) { (void)remove(BOOK_LAYOUT_TMP); return ESP_FAIL; }
+    // FatFs 上 rename 不能覆盖已有目标：旧主文件先挪到 .bak 再发布；发布失败回滚，成功才删 .bak。
+    // FatFs cannot rename onto an existing target: move the old primary to .bak, then publish;
+    // roll back on failure and drop .bak only after success.
+    struct stat st;
+    const bool had_primary = stat(BOOK_LAYOUT_PATH, &st) == 0;
+    if (had_primary) {
+        (void)remove(BOOK_LAYOUT_BAK);
+        if (rename(BOOK_LAYOUT_PATH, BOOK_LAYOUT_BAK) != 0) { (void)remove(BOOK_LAYOUT_TMP); return ESP_FAIL; }
+    }
+    if (rename(BOOK_LAYOUT_TMP, BOOK_LAYOUT_PATH) != 0) {
+        (void)remove(BOOK_LAYOUT_TMP);
+        if (had_primary) (void)rename(BOOK_LAYOUT_BAK, BOOK_LAYOUT_PATH);
+        return ESP_FAIL;
+    }
+    (void)remove(BOOK_LAYOUT_BAK);
     return ESP_OK;
 }
 

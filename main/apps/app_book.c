@@ -4905,16 +4905,23 @@ static void reader_open_replace(void) {
 static void reader_apply_book_layout(const char *path) {
     reader_preset_t snapshot;
     const bool has_own = book_layout_profile_load(path, &snapshot) == ESP_OK && snapshot.used;
-    if (!has_own) {
-        /* 没有独立排版的书必须回到全局默认，否则会继承上一本带快照的书。 */
-        reader_preset_t fallback;
-        if (book_layout_profile_load(BOOK_LAYOUT_DEFAULT_KEY, &fallback) != ESP_OK || !fallback.used) return;
-        snapshot = fallback;
-    } else if (!book_layout_profile_has(BOOK_LAYOUT_DEFAULT_KEY)) {
-        /* 首次应用某书快照前，先把当前全局设置固化为默认，避免被本书覆盖。 */
+    /* 全局默认只在仓库里还没有它时固化一次：必须在应用任何书的快照之前采集，否则会被上一本书
+       写进 NVS 的排版污染。没有独立快照的书一律回到这份默认，绝不继承上一本书的字体或排版。
+       The global default is frozen once, before any book snapshot is applied; books without
+       their own snapshot always return to it instead of inheriting the previous book's layout. */
+    reader_preset_t fallback;
+    bool has_default = book_layout_profile_load(BOOK_LAYOUT_DEFAULT_KEY, &fallback) == ESP_OK && fallback.used;
+    if (!has_default) {
         reader_preset_t current;
         reader_preset_capture_current(&current, NULL);
-        (void)book_layout_profile_save(BOOK_LAYOUT_DEFAULT_KEY, &current);
+        if (book_layout_profile_save(BOOK_LAYOUT_DEFAULT_KEY, &current) == ESP_OK) {
+            fallback = current;
+            has_default = true;
+        }
+    }
+    if (!has_own) {
+        if (!has_default) return;
+        snapshot = fallback;
     }
     reader_preset_sanitize(&snapshot);
     // 不要用 ttf_font_open 探测字体有效性：它会卸载当前字体槽，失败时回退内置并返回非 ESP_OK，
