@@ -100,6 +100,9 @@ static app_redraw_t reader_manual_refresh(app_ctx_t *ctx){(void)ctx;return APP_R
 static void invalidate_prep(void){}
 static app_redraw_t reader_toggle_touch(app_ctx_t *ctx){(void)ctx;return APP_REDRAW_PAGE;}
 static struct {bool active;} s_dictionary_selection;
+typedef struct{bool active;}reader_sweep_t;
+static reader_sweep_t s_sweep;
+static void sweep_disarm(void){s_sweep.active=false;}
 static app_redraw_t dictionary_dismiss(void){s_dictionary_selection.active=false;return APP_REDRAW_PAGE;}
 static bool s_fl_on;
 static int s_fl_applies;

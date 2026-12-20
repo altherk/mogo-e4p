@@ -46,6 +46,11 @@ static const char *s_text="text";
 static size_t s_text_len=900,s_block_count,s_jump_offset;
 static void *s_blocks;
 static struct {bool active;} s_dictionary_selection;
+typedef struct{bool active;}reader_sweep_t;
+static reader_sweep_t s_sweep;
+static struct{bool active;} s_sweep_selection;
+static bool s_sweep_confirm;
+static void reader_selection_cancel(void *sel){(void)sel;}
 static app_redraw_t dictionary_dismiss(void){s_dictionary_selection.active=false;return APP_REDRAW_PAGE;}
 static int s_px=48,s_reader_panel=READER_PANEL_NONE,s_reader_slider=-1,s_view=READING;
 #define s_toolbar (s_reader_panel!=READER_PANEL_NONE)

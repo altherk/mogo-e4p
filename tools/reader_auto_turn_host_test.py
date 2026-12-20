@@ -36,6 +36,9 @@ static int s_view = READING, s_reader_panel = READER_PANEL_NONE, s_reader_slider
 static char *s_text = "text";
 static bool s_clear_confirm, s_landscape_notice_open, s_scan_pending;
 static struct { bool active; } s_dictionary_selection;
+typedef struct { bool active; } reader_sweep_t;
+static reader_sweep_t s_sweep;
+static bool s_sweep_confirm;
 static struct { bool open; } s_dictionary_view;
 static struct { struct { size_t chapter, page; } position; } s_reader_session;
 static struct { struct { int direction; } hidden; } s_reader_controller;

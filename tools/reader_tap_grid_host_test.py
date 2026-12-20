@@ -45,6 +45,11 @@ static char s_reader_notice[128];
 static bool s_reader_tools_toggle, s_clear_confirm, s_landscape_notice_open;
 static char *s_text="book";
 static struct {bool active;} s_dictionary_selection;
+typedef struct{bool active;}reader_sweep_t;
+static reader_sweep_t s_sweep;
+static bool s_sweep_confirm;
+static void sweep_disarm(void){s_sweep.active=false;s_sweep_confirm=false;}
+static app_redraw_t sweep_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev,bool *handled){(void)ctx;(void)ev;*handled=false;return APP_REDRAW_NONE;}
 static EpdRect current_body={36,96,612,1104};
 static bool status_bar, s_chrome_visible[2], s_reader_progress_bar=true;
 static int screen_height=1216, s_chrome_height[2]={80,100};

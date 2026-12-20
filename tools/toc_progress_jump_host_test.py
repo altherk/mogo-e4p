@@ -85,6 +85,9 @@ static bool s_reader_chrome_fp_valid, s_reader_footer_pending, s_reader_image_re
 static bool s_reader_footer_strong, s_water_turn_pending, s_reader_turn_pending;
 static bool s_reader_text_frame, s_reader_stable_frame, s_reader_tools_toggle;
 static struct { bool active, dragging; } s_dictionary_selection;
+typedef struct{bool active;}reader_sweep_t;
+static reader_sweep_t s_sweep;
+static bool s_sweep_confirm,s_landscape_notice_open;
 static bool s_highlight_rehighlight_mode;
 typedef struct { int unused; } book_layout_glyph_t;
 static const book_layout_glyph_t *book_layout_glyphs(size_t page, size_t *count) {

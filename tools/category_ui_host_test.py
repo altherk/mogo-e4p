@@ -150,6 +150,10 @@ static bool s_dictionary_feedback_pending;
 static app_redraw_t dictionary_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev,bool *handled){
     (void)ctx;(void)ev;*handled=false;return APP_REDRAW_NONE;
 }
+typedef struct{bool active;}reader_sweep_t;
+static reader_sweep_t s_sweep;
+static bool s_sweep_confirm;
+static app_redraw_t sweep_gesture(app_ctx_t *ctx,const ui_gesture_event_t *ev,bool *handled){(void)ctx;(void)ev;*handled=false;return APP_REDRAW_NONE;}
 static bool s_shelf_key_mode;
 static int s_shelf_key_pressed;
 #define UI_HEADER_BG_HEIGHT 200

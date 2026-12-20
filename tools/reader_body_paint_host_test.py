@@ -196,6 +196,9 @@ typedef struct {size_t count;book_highlight_entry_t *entries;} book_highlights_t
 typedef void (*ui_highlight_range_fn)(void);
 typedef struct {int mode;} ui_reader_highlight_menu_t;
 static reader_selection_t s_dictionary_selection;
+typedef struct{bool active;}reader_sweep_t;
+static reader_sweep_t s_sweep;
+static reader_selection_t s_sweep_selection;
 static ui_reader_dictionary_t s_dictionary_view;
 static book_dictionary_result_t s_dictionary_result;
 '''

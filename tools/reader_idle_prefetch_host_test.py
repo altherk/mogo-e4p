@@ -46,6 +46,8 @@ static int xTaskCreatePinnedToCore(void(*run)(void*),const char *name,int stack,
 static void xTaskNotifyGive(task_t *task){xSemaphoreGive(&task->notify);}
 static void vTaskDelete(task_t *task){pthread_mutex_lock(&task->notify.lock);task->quit=true;pthread_cond_signal(&task->notify.cond);pthread_mutex_unlock(&task->notify.lock);pthread_join(task->thread,NULL);pthread_mutex_destroy(&task->notify.lock);pthread_cond_destroy(&task->notify.cond);free(task);}
 static struct {bool active;} s_dictionary_selection;
+typedef struct{bool active;}reader_sweep_t;
+static reader_sweep_t s_sweep;
 static int s_view=READING,s_reader_panel=READER_PANEL_NONE;static const char *s_text="text";
 static bool s_toolbar,s_clear_confirm,s_landscape_notice_open;
 static uint32_t generation=1;

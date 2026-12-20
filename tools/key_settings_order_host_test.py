@@ -67,6 +67,9 @@ static unsigned night_toggles;
 static int64_t s_stats_activity_ms;
 static int s_reader_slider;
 static struct {bool active;} s_dictionary_selection;
+typedef struct{bool active;}reader_sweep_t;
+static reader_sweep_t s_sweep;
+static void sweep_disarm(void){s_sweep.active=false;}
 static bool app_book_reader_body_visible(void){return body_visible;}
 #if MOGO_READER_NIGHT_27
 static bool reader_night_switch_visible(void){return night_switch_visible;}

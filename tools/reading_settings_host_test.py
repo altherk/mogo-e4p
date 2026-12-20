@@ -28,6 +28,9 @@ static bool night,fonts,ink,draw_locked,s_fonts_reload_pending;
 static int s_reader_notice_until;
 static char s_reader_notice[128];
 static bool fail_save;
+static bool ai_highlight;
+static bool app_settings_reader_ai_highlight(void){return ai_highlight;}
+static bool app_settings_set_reader_ai_highlight(bool on){if(fail_save)return false;ai_highlight=on;return true;}
 static int esp_timer_get_time(void){return 1000;}
 static void copy_text(char *to,size_t cap,const char *from){snprintf(to,cap,"%s",from);}
 static void lock_draw(void){assert(!draw_locked);draw_locked=true;}

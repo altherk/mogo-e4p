@@ -232,6 +232,13 @@ static bool orientation_no_flat(reader_session_t *session,const html_text_t *con
 
 static void render(app_ctx_t *ctx,uint8_t *fb){assert(ctx->fb==fb);++rendered;}
 static void dictionary_cancel(void){}
+typedef struct{bool active;}reader_sweep_t;
+static reader_sweep_t s_sweep;
+static struct{bool active;} s_sweep_selection;
+static bool s_sweep_confirm;
+static uint32_t s_sweep_sel_start,s_sweep_sel_end;
+static void reader_selection_cancel(void *sel){(void)sel;}
+static void reader_sweep_reset(reader_sweep_t *sw){(void)sw;}
 static void ui_reader_bg_sheet_close(void){}
 static int book_excerpt_flush(const char *path){(void)path;return 0;}
 static void book_excerpt_reset(void){}

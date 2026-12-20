@@ -84,6 +84,7 @@ static bool app_settings_book_fonts(void) { ++setting_reads; return (flags & 1) 
 static bool app_settings_book_text_ink(void) { ++setting_reads; return (flags & 2) != 0; }
 static bool app_settings_book_styles(void) { ++setting_reads; return (flags & 64) != 0; }
 static bool app_settings_reader_touch_disabled(void) { ++setting_reads; return (flags & 128) != 0; }
+static bool app_settings_reader_ai_highlight(void) { return false; }
 #endif
 static void draw_sheet(uint8_t *fb, int top, const char *title) {
     assert(fb == framebuffer);

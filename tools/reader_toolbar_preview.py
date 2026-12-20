@@ -119,6 +119,7 @@ static bool app_settings_reader_statusbar(void){return true;}
 static bool reader_night_active(void){return guide_night;}
 static bool reader_images_hidden(void){return false;}
 static bool app_settings_book_vertical(void){return false;}
+static bool app_settings_reader_ai_highlight(void){return false;}
 static bool app_settings_book_styles(void){return true;}
 static bool app_settings_reader_touch_disabled(void){return false;}
 static bool bookmark_is_current(void){return false;}

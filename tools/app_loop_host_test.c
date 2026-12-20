@@ -481,6 +481,7 @@ void app_restart_host(void) {++restarts;longjmp(done,1);}
 void epd_poweroff(void) {}
 const char* app_settings_font_path(void) {return "builtin";}
 bool app_settings_reader_power_turn(void) {return reader_power_turn;}
+bool app_settings_reader_ai_highlight(void) {return false;}
 bool app_settings_power_double_lock(void) {return power_double_lock;}
 bool app_book_power_short_turns_page(void) {return reader_power_turn && reader_body;}
 static app_redraw_t reader_power_short(app_ctx_t *ctx) {

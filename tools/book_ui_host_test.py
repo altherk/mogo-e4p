@@ -109,6 +109,18 @@ static app_back_result_t book_edge_back(app_ctx_t *ctx){(void)ctx;return (app_ba
 static int app_screenshot_capture(app_ctx_t *ctx){(void)ctx;return 0;}
 typedef struct {ui_gesture_type_t type;int x0,y0;} ui_gesture_event_t;
 static struct {bool active;} s_dictionary_selection;
+typedef struct{bool active;}reader_sweep_t;
+static reader_sweep_t s_sweep;
+static struct{bool active;} s_sweep_selection;
+static bool s_sweep_confirm,s_sweep_moved;
+static uint32_t s_sweep_sel_start,s_sweep_sel_end;
+static void reader_selection_cancel(void *sel){(void)sel;}
+static void reader_sweep_reset(reader_sweep_t *sw){(void)sw;}
+static void sweep_disarm(void){s_sweep.active=false;s_sweep_confirm=false;}
+static app_redraw_t sweep_cancel_confirm(app_ctx_t *ctx){(void)ctx;s_sweep_confirm=false;return APP_REDRAW_PAGE;}
+static app_redraw_t sweep_set_active(app_ctx_t *ctx,bool on){(void)ctx;s_sweep.active=on;return APP_REDRAW_PAGE;}
+static void draw_sweep_confirm(uint8_t *fb){(void)fb;}
+static bool app_settings_reader_ai_highlight(void){return false;}
 static struct {bool open;} s_dictionary_view;
 static int64_t s_dictionary_notice_until;
 static void dictionary_cancel(void){s_dictionary_selection.active=false;}

@@ -261,6 +261,13 @@ static void app_reading_journal_record(const char *path,const char *title,uint32
 static void e0470_page_turn_release(void){}
 static void reader_prefetch_invalidate(void){assert(!prefetch_borrowed);}
 static void dictionary_cancel(void){}
+typedef struct{bool active;}reader_sweep_t;
+static reader_sweep_t s_sweep;
+static struct{bool active;} s_sweep_selection;
+static bool s_sweep_confirm;
+static uint32_t s_sweep_sel_start,s_sweep_sel_end;
+static void reader_selection_cancel(void *sel){(void)sel;}
+static void reader_sweep_reset(reader_sweep_t *sw){(void)sw;}
 static void ui_reader_bg_sheet_close(void){}
 static unsigned excerpt_begins;
 static void book_excerpt_begin(const char *path){assert(!prefetch_borrowed&&s_reader_session.content.utf8&&!strcmp(path,s_reader_session.book.path));++excerpt_begins;}

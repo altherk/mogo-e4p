@@ -117,6 +117,7 @@ static uint8_t app_settings_reader_auto_turn_sec(void){return 15;}
 
 static bool app_settings_reader_shake_turn(void){return true;}
 static bool app_settings_reader_statusbar(void){return true;}
+static bool app_settings_reader_ai_highlight(void){return false;}
 #define MOGO_READER_NIGHT_27 1
 static bool night;
 static bool reader_night_active(void){return night;}

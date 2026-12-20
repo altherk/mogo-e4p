@@ -52,6 +52,10 @@ static unsigned opening_cancels;
 static app_redraw_t reader_open_cancel(app_ctx_t *ctx){assert(ctx->target==-1);++opening_cancels;s_view=SHELF;return APP_REDRAW_PAGE;}
 static app_redraw_t dismiss_open_error(void){s_open_error[0]=false;return APP_REDRAW_PAGE;}
 static app_redraw_t dictionary_dismiss(void){s_dictionary_selection.active=false;return APP_REDRAW_PAGE;}
+typedef struct{bool active;}reader_sweep_t;
+static reader_sweep_t s_sweep;
+static bool s_sweep_confirm;
+static app_redraw_t sweep_cancel_confirm(app_ctx_t *ctx){(void)ctx;s_sweep_confirm=false;return APP_REDRAW_PAGE;}
 static app_redraw_t reader_landscape_notice_dismiss(app_ctx_t *ctx,bool confirm){(void)ctx;s_landscape_notice_open=false;landscape_confirmed=confirm;return APP_REDRAW_PAGE;}
 static app_redraw_t shelf_back_level(app_ctx_t *ctx){(void)ctx;assert(false);return APP_REDRAW_NONE;}
 typedef struct { int x,y,width,height; } EpdRect;

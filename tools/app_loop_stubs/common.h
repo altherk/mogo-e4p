@@ -89,6 +89,7 @@ app_reader_key_action_t app_settings_reader_key_action(unsigned key);
 app_reader_key_action_t app_settings_reader_hold_action(void);
 app_reader_key_action_t app_settings_reader_double_action(void);
 app_reader_key_action_t app_settings_reader_up_action(void);
+bool app_settings_reader_ai_highlight(void);
 esp_err_t board_read_up_key(bool* pressed);
 typedef enum { APP_SHUTDOWN_FULL, APP_SHUTDOWN_STAGED, APP_SHUTDOWN_LIGHT } app_shutdown_style_t;
 app_shutdown_style_t app_settings_shutdown_style(void);
