@@ -79,7 +79,8 @@ static int reader_preset_commit_settings(const reader_preset_t *p, bool night) {
 static int book_layout_profile_load(const char *path, reader_preset_t *out) { (void)path; (void)out; ++s_layout_loads; return -1; }
 static int book_layout_profile_save(const char *path, const reader_preset_t *snap) { (void)path; (void)snap; ++s_layout_saves; return 0; }
 static bool __attribute__((unused)) book_layout_profile_has(const char *path) { (void)path; return false; }
-// 开书快照成功应用后的引擎同步替身；本套件 load 恒失败走提前 return，不会触发。
+// 开书快照应用后同步引擎的替身：load 恒失败时先固化默认再回退应用，仍会调用同步与字体激活。
+// Engine sync stand-in after applying the open snapshot; even when load fails the default is frozen and applied.
 static void reader_sync_layout_engine(void) { ++s_layout_applies; }
 #define BOOK_LAYOUT_DEFAULT_KEY "/__default__"
 #ifndef ui_tr
@@ -470,7 +471,9 @@ int main(void){
     reset();assert(open_checked(&ctx,a));assert(!strcmp(s_reader_session.book.title,"测试书"));
     assert(loaded_chapter==0&&loaded_offset==0&&s_px==59&&s_view==READING);
     assert(s_reader_entry_full&&s_reader_image_refresh_pending&&s_stats_last_ms==ctx.now_ms);
-    assert(!strcmp(events,"RSFYAROETPXLSB"));
+    // 换书不在 replace 阶段预载阅读字体：'A' 只在 describe 应用本书快照后出现一次。
+    // The replace step no longer preloads the reading face: 'A' appears exactly once after describe applies the book snapshot.
+    assert(!strcmp(events,"RSFYROAETPXLSB"));
     assert(cover_quiesces==1&&cover_cancels==1&&checkpoints==1);report("first");
     // 同书重开会交还干净预留；第二次预留不能合并。/ Reopening drops a clean reservation, so the second reserve cannot be merged.
     reserve_calls=0;fail_reserve=2;events[0]=0;assert(!open_checked(&ctx,a));

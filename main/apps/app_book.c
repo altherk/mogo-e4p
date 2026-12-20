@@ -4898,7 +4898,11 @@ static void reader_sync_layout_engine(void) {
 static void reader_open_replace(void) {
     save_progress();
     free_book();
-    app_font_activate_reading();
+    /* 不在这里按旧的全局设置预载阅读字体：本书快照可能换字体，预载会多一次整表映射读卡。
+       阅读字体统一由 describe 阶段的 reader_apply_book_layout 在确定本书快照后激活一次。
+       Do not preload the reading face from the stale global setting here: the book's snapshot may
+       pick another face and the preload would add a whole-table card read. Activation happens once
+       in reader_apply_book_layout after the snapshot is known. */
 }
 /* 打开书时应用该书的独立排版快照；没有快照则回退到全局默认。
    Apply this book's own layout snapshot on open; without one, fall back to the global default. */
@@ -4919,25 +4923,23 @@ static void reader_apply_book_layout(const char *path) {
             has_default = true;
         }
     }
-    if (!has_own) {
-        if (!has_default) return;
-        snapshot = fallback;
+    if (has_own || has_default) {
+        if (!has_own) snapshot = fallback;
+        reader_preset_sanitize(&snapshot);
+        // 不要用 ttf_font_open 探测字体有效性：它会卸载当前字体槽，失败时回退内置并返回非 ESP_OK，
+        // 把瞬时读错误当成"字体文件无效"，进而清空快照字体、把空值写进 NVS，导致本书字体永久变回内置。
+        // 换书时当前字体是上一本的脸，这个探测尤其容易触发。字体有效性交给 app_font_activate_reading()
+        // 的容错处理（stat 判存在、瞬时错误保留当前脸、失败路径拉黑可过期），快照字体路径原样保留。
+        // Do not probe with ttf_font_open: it unloads the active slot and returns non-OK on fallback,
+        // turning a transient read error into an erased snapshot font committed to NVS. Keep the path;
+        // app_font_activate_reading() already handles missing/transient fonts robustly.
+        reader_preset_preview_settings(&snapshot);
+        (void)reader_preset_commit_settings(&snapshot, reader_night_active());
     }
-    reader_preset_sanitize(&snapshot);
-    // 不要用 ttf_font_open 探测字体有效性：它会卸载当前字体槽，失败时回退内置并返回非 ESP_OK，
-    // 把瞬时读错误当成"字体文件无效"，进而清空快照字体、把空值写进 NVS，导致本书字体永久变回内置。
-    // 换书时当前字体是上一本的脸，这个探测尤其容易触发。字体有效性交给 app_font_activate_reading()
-    // 的容错处理（stat 判存在、瞬时错误保留当前脸、失败路径拉黑可过期），快照字体路径原样保留。
-    // Do not probe with ttf_font_open: it unloads the active slot and returns non-OK on fallback,
-    // turning a transient read error into an erased snapshot font committed to NVS. Keep the path;
-    // app_font_activate_reading() already handles missing/transient fonts robustly.
-    reader_preset_preview_settings(&snapshot);
-    (void)reader_preset_commit_settings(&snapshot, reader_night_active());
-    // 快照已写入 settings；紧接着把全部排版参数同步到引擎，并按新字体重新激活。
-    // 这样开书后无论字体、边距、行距、字重、缩进、阅读线还是页眉页脚，都来自本书快照，
-    // 而不是 replace() 阶段沿用的上一本书/全局遗留值。同路径字体激活会短路，无副作用。
-    // Settings updated; sync the full layout into the engine and re-activate the font so the
-    // opened book uses its own snapshot rather than the previous book's values.
+    // 快照已写入 settings（没有快照时沿用当前全局设置）；紧接着把全部排版参数同步到引擎，
+    // 并按最终字体激活一次，既覆盖上一本书遗留的引擎参数，也避免 replace() 阶段重复加载字体。
+    // Settings updated (or kept with no snapshot); sync the full layout into the engine and
+    // activate the reading face once for the final font, without a redundant second font load.
     reader_sync_layout_engine();
     app_font_activate_reading();
 }
