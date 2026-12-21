@@ -149,14 +149,55 @@ jobs:
         run: |
           . "$IDF_PATH/export.sh"
           mkdir -p build/book-tests
-          python3 tools/run_reader_baseline.py
-          python3 tools/boot_settings_tabs_host_test.py
-          python3 tools/lock_pin_host_test.py
-          python3 tools/lock_screen_host_test.py
-          python3 tools/reader_line_controls_host_test.py
-          python3 tools/test_book_toc.py
-          python3 tools/vertical_punctuation_host_test.py
-          python3 tools/vertical_number_host_test.py
+          : > /tmp/host_failed.log
+          : > /tmp/host.log
+          run_host() {
+            echo "=== RUN $*" | tee -a /tmp/host.log
+            "$@" 2>&1 | tee -a /tmp/host.log
+            local rc=${PIPESTATUS[0]}
+            if [ "$rc" -ne 0 ]; then echo "FAILED($rc): $*" | tee -a /tmp/host_failed.log; fi
+            return 0
+          }
+          run_host python3 tools/run_reader_baseline.py
+          run_host python3 tools/boot_settings_tabs_host_test.py
+          run_host python3 tools/lock_pin_host_test.py
+          run_host python3 tools/lock_screen_host_test.py
+          run_host python3 tools/reader_line_controls_host_test.py
+          run_host python3 tools/test_book_toc.py
+          run_host python3 tools/vertical_punctuation_host_test.py
+          run_host python3 tools/vertical_number_host_test.py
+          test ! -s /tmp/host_failed.log
+
+      # 临时诊断：宿主测试失败时把失败用例与关键输出写入 check-run 注解。
+      - name: Report host test errors
+        if: failure()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, pathlib, re
+          root = pathlib.Path('/__w/mogo-e4p/mogo-e4p')
+          parts = []
+          fail = pathlib.Path('/tmp/host_failed.log')
+          if fail.exists():
+              parts.append('FAILED COMMANDS://n' + fail.read_text(errors='ignore'))
+          res = root / 'build/reader-baseline/results.json'
+          if res.exists():
+              data = json.loads(res.read_text())
+              for name, r in data.get('suites', {}).items():
+                  if r.get('exit_code'):
+                      parts.append('BASELINE SUITE FAIL: %s (exit %s)' % (name, r.get('exit_code')))
+                      log = root / 'build/reader-baseline' / (name + '.log')
+                      if log.exists():
+                          lines = log.read_text(errors='ignore').splitlines()
+                          keys = [l for l in lines if re.search(r'assert|Assertion|Traceback|Error|error:|FAIL|failed|^\./|PASS', l)]
+                          parts.append('  ' + '\n  '.join(keys[-25:]))
+          for line in pathlib.Path('/tmp/host.log').read_text(errors='ignore').splitlines()[-200:]:
+              if re.search(r'FAIL|Traceback|Error|assert', line):
+                  parts.append('LOG: ' + line[:400])
+          msg = '\n'.join(parts)[:60000] or 'no host error details captured'
+          esc = msg.replace('%', '%25').replace('\r', '').replace('\n', '%0A')
+          print('::error title=Host test failure::' + esc)
+          PY
       - name: Preserve host regression diagnostics
         if: failure()
         uses: actions/upload-artifact@v4

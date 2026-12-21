@@ -675,7 +675,7 @@ static void render_reading(uint8_t *fb,unsigned slot) {
         label_on(fb,272,top+268,21,"已读",EPD_DRAW_ALIGN_LEFT,0,UI_GRAY_WHITE);
         char value[16];snprintf(value,sizeof(value),"%u%%",pct);
         int px=68;while(px>34&&ui_text_fixed_width_px(px,value)>240)--px;
-        label_on(fb,272,top+306,px,value,EPD_DRAW_ALIGN_LEFT,0,UI_GRAY_WHITE);
+        label_on(fb,272,top+312,px,value,EPD_DRAW_ALIGN_LEFT,0,UI_GRAY_WHITE);
         EpdRect track={272,top+362,352,8};ui_fill_rect_fast(track,UI_GRAY_LIGHT,fb);
         track.width=352*pct/100;
         if(track.width)ui_fill_rect_fast(track,0,fb);

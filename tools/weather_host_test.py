@@ -128,7 +128,10 @@ for name, path, following in (
 quick = function("quick_toggle_network", ROOT / "main/app/app_quick_layer.c")
 assert "network_service_set_enabled" in quick and "app_weather_cancel_join" not in quick
 loop = (ROOT / "main/app/app_loop.c").read_text()
-assert "pico_ota_auto_poll(!app_weather_busy()" in loop
+# 貉在 Where：不再自动检测上游更新，主循环不再主动驱动 OTA 轮询（源码保留）。
+# Where stopped automatic upstream update checks; the loop no longer drives OTA polling (source retained).
+assert "pico_ota_auto_poll(!app_weather_busy()" not in loop
+assert "// pico_ota_auto_poll(" in loop
 assert "app_time_service_poll(!log_upload_busy() && !app_weather_busy()" in loop
 for page in ("main/apps/app_dashboard.c", "main/apps/app_components.c"):
     assert ".on_before_lock=" in (ROOT / page).read_text()

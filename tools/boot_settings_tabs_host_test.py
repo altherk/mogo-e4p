@@ -27,7 +27,8 @@ def system_unit():
     root = render[render.index('paint_main_tab(fb);'):]
     assert root.index('ui_fill_rect_fast((EpdRect){0,0,UI_LOCK_WIDTH,160},UI_GRAY_WHITE,fb);') < root.index('if(s_notice[0])')
     tab = re.sub(r'\s+', '', function('paint_main_tab', SETTINGS))
-    assert 'g1_labels[]={"系统语言","开机引导","保存与恢复","系统升级"};' in tab
+    # 貉在 Where：系统升级入口已去除，系统页只保留三项。/ Where removed the system-update entry; system tab has three rows.
+    assert 'g1_labels[]={"系统语言","开机引导","保存与恢复"};' in tab
     assert re.search(r'settings_ios_group\(fb,\d+,"通用与维护",SETTINGS_SYS_CARD1_Y,SETTINGS_SYS_ROW_H,'
                      r'g1_icons,g1_labels,g1_values,NULL,SETTINGS_SYS_GROUP1_ROWS\);', tab)
     source = SETTINGS.read_text()
@@ -56,7 +57,7 @@ static int tap(int y) {
     return APP_REDRAW_NONE;
 }
 int main(void) {
-    assert(SETTINGS_SYS_GROUP1_ROWS == 4);
+    assert(SETTINGS_SYS_GROUP1_ROWS == 3);
     const int top = SETTINGS_SYS_CARD1_Y, h = SETTINGS_SYS_ROW_H;
     assert(tap(top - 1) == APP_REDRAW_NONE);
     assert(tap(top) == APP_REDRAW_PAGE && state.request_app == APP_SETUP_LANGUAGE_ONLY);
@@ -67,10 +68,12 @@ int main(void) {
     assert(tap(top + 2*h) == APP_REDRAW_PAGE && s_page == SETTINGS_CONFIG);
     assert(!s_config_confirm && !s_notice[0] && !upgrade_opens);
     s_page = SETTINGS_MAIN;
-    assert(tap(top + 3*h) == APP_REDRAW_PAGE && s_page == SETTINGS_UPGRADE && upgrade_opens == 1);
-    assert(tap(top + 4*h - 1) == APP_REDRAW_PAGE && upgrade_opens == 2);
-    assert(tap(top + 4*h) == APP_REDRAW_NONE && upgrade_opens == 2);
-    puts("PASS: System tab setup, restore, upgrade and group boundaries");
+    // 系统升级入口已去除：原第 4 行以及组外区域都不再触发升级页。/ Update entry removed: no row triggers upgrade.
+    assert(tap(top + 3*h) == APP_REDRAW_NONE && s_page == SETTINGS_MAIN && !upgrade_opens);
+    assert(tap(top + 3*h - 1) == APP_REDRAW_PAGE && s_page == SETTINGS_CONFIG);
+    s_page = SETTINGS_MAIN;
+    assert(tap(top + 4*h) == APP_REDRAW_NONE && !upgrade_opens);
+    puts("PASS: System tab setup, restore and group boundaries (no update entry)");
 }
 '''
 

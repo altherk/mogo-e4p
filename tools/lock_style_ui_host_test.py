@@ -217,7 +217,13 @@ static bool control(row_kind_t kind,int option){
  return false;
 }
 static bool album(void){return control(ROW_IMAGE,-1)&&s_album;}
-static bool style(int i){return tap_rect(style_rect(i));}
+// 按逻辑样式索引点击其可见槽位；已隐藏的样式（待机关闭日历/时钟、关机隐藏日历）返回 false。
+// Tap the visible slot for a logical style index; removed entries return false.
+static bool style(int i){
+ int count=visible_style_count();
+ for(int slot=0;slot<count;++slot)if(visible_style_at(slot)==i)return tap_rect(style_rect(slot));
+ return false;
+}
 static bool pick(int i){return tap_rect(image_rect(i));}
 static bool swipe(int type,int x,int y){ui_gesture_event_t e={.type=type,.x0=x,.y0=y};return ui_lock_style_gesture(&e);}
 static void check_cover_panel(uint8_t *fb,bool shutdown,bool has_cover){
@@ -253,7 +259,10 @@ int main(int argc,char **argv){
  for(font_percent=100;font_percent<=200;font_percent+=10){
   ui_lock_style_open(fb);pump();assert(s_count==13&&s_catalogue_ready&&!s_album);
   char file[1024];
-  for(int tab=0;tab<STANDBY_STYLE_COUNT;++tab){
+  // 貉在 Where：壁纸页隐藏日历(4)与简约时钟(5)，只保留 5 个可见样式。
+  assert(STANDBY_VISIBLE_COUNT==5&&!style(4)&&!style(5));
+  for(int slot=0;slot<STANDBY_VISIBLE_COUNT;++slot){
+   int tab=standby_visible[slot];
    assert(style(tab)&&s_tab==tab);pump();
    if(tab==0||tab==3){
     assert(!hold(120,440)&&!tap(480,110));
@@ -280,22 +289,18 @@ int main(int argc,char **argv){
     assert(ui_lock_style_back()&&!s_rotation_open&&!s_album);
    }else assert(!control(ROW_ROTATION,-1));
    if(tab==1||tab==4)assert(control(ROW_VARIANT,0));
-   if(tab==5){
-    pump();assert(!clock_landscape&&s_face_done[4]);
-    failed_save=true;assert(control(ROW_VARIANT,1)&&!clock_landscape&&s_face_done[4]);failed_save=false;
-    assert(control(ROW_VARIANT,1)&&clock_landscape&&!s_face_done[4]);pump();assert(s_face_done[4]);
-    assert(style(2)&&style(5)&&clock_landscape);
-    assert(control(ROW_VARIANT,0)&&!clock_landscape&&!s_face_done[4]);
-   }
+   // 简约时钟入口已隐藏：其变体控件不再出现在列表中。/ Minimal-clock entry hidden; its variant control is gone.
+   assert(tab!=5);
    if(tab==TAB_BOOK_COVER){
     assert(selected_style==APP_LOCK_STYLE_BOOK_COVER&&!tap(36,762));
-    assert(style(5)&&selected_style==APP_LOCK_STYLE_CLOCK);
-    failed_save=true;assert(style(tab)&&selected_style==APP_LOCK_STYLE_CLOCK);failed_save=false;
+    // 切换到可见的拼贴样式，验证保存失败时保留原选择。/ Switch to visible collage style to verify failed saves keep selection.
+    assert(style(2)&&selected_style==values[standby_visible[2]]);
+    failed_save=true;assert(style(tab)&&selected_style!=APP_LOCK_STYLE_BOOK_COVER);failed_save=false;
     assert(style(tab)&&selected_style==APP_LOCK_STYLE_BOOK_COVER);
     check_cover_panel(fb,false,true);unsigned before_mode=wallpaper_mode;
     assert(tap(392,861)&&lock_cover_crop&&wallpaper_mode==before_mode);
     pump();check_cover_panel(fb,false,true);
-    assert(style(5)&&style(tab)&&lock_cover_crop);
+    assert(style(2)&&style(tab)&&lock_cover_crop);
     assert(control(ROW_FIT,1)&&!lock_cover_crop);
    }
    pump();ui_lock_style_render(fb);snprintf(file,sizeof(file),"%s/inline-%d-%u.raw",argv[1],tab,font_percent);save(file,fb);
@@ -311,7 +316,10 @@ int main(int argc,char **argv){
   assert(ui_lock_style_back()&&!s_album&&s_off_thumb);
   ui_lock_style_render(fb);snprintf(file,sizeof(file),"%s/shutdown-custom-%u.raw",argv[1],font_percent);save(file,fb);
   unsigned ticket_before=ticket_choice,calendar_before=calendar_choice;
-  for(int mode=1;mode<OFF_STYLE_COUNT;++mode){
+  // 关机壁纸隐藏日历(3)，保留 5 个可见样式。/ Shutdown wallpaper hides calendar (3): 5 visible styles.
+  assert(OFF_VISIBLE_COUNT==5&&!style(3));
+  for(int slot=1;slot<OFF_VISIBLE_COUNT;++slot){
+   int mode=off_visible[slot];
    assert(style(mode)&&s_off_browse==off_values[mode]);pump();
    if(mode==1||mode==3){
     assert(off_value.style!=off_values[mode]);
@@ -342,10 +350,9 @@ int main(int argc,char **argv){
   assert(pick(0)&&off_job&&ui_lock_style_back()&&!off_job&&!s_album&&off_value.style==APP_OFF_SYSTEM);
   assert(album()&&pick(0)&&off_job);assert(tap(166,190)&&!s_off_tab&&!off_job&&!s_album);
   assert(selected_style==lock_before&&writes==writes_before);
-  assert(style(4)&&s_tab==4);unsigned before=writes;
-  assert(!tap(309,861)&&!tap(648,861)&&writes==before);
-  assert(tap(580,861)&&selected_style==4&&calendar_choice==1);
-  failed_save=true;assert(control(ROW_VARIANT,0)&&calendar_choice==1&&strstr(s_notice,"保存失败"));failed_save=false;
+  // 日历入口已隐藏：不可选中，也不存在其变体控件。/ Calendar entry hidden: not selectable and no variant controls.
+  unsigned before=writes;
+  assert(!style(4)&&selected_style==lock_before);
   assert(style(1)&&s_tab==1);assert(control(ROW_VARIANT,1)&&selected_style==0&&ticket_choice==1);
   assert(style(0)&&s_tab==0);assert(tap(590,986)&&wallpaper_mode==1&&image_mode()==LOCK_IMAGE_FIT);
   failed_save=true;assert(control(ROW_FIT,0)&&wallpaper_mode==1&&strstr(s_notice,"保存失败"));failed_save=false;
@@ -441,15 +448,13 @@ int main(int argc,char **argv){
  assert(ui_lock_style_back());unsigned before_faces=face_prepares,before_scans=scans;
  ui_lock_style_close();ui_lock_style_open(fb);ui_lock_style_render(fb);
  assert(!pump()&&face_prepares==before_faces&&scans==before_scans+1);
- assert(style(4)&&control(ROW_VARIANT,0)&&pump()==1);uint8_t *retained=s_faces[2];assert(retained);
- ui_lock_style_close();ui_lock_style_open(fb);assert(s_faces[2]==retained&&s_count==13&&!pump());
- assert(style(5)&&pump()==1);before_faces=face_prepares;
- ui_lock_style_close();fake_time+=60;ui_lock_style_open(fb);assert(pump()==1&&face_prepares==before_faces+1);
+ // 可见样式（书籍封面）缓存复用，再切到拼贴与票根验证依赖变化只重绘一次。/ Visible cover face reuse, then collage/ticket invalidation.
+ assert(style(6)&&pump()==1);uint8_t *retained=s_faces[FACE_BOOK_COVER];assert(retained);
+ ui_lock_style_close();ui_lock_style_open(fb);assert(s_faces[FACE_BOOK_COVER]==retained&&s_count==13&&!pump());
  assert(style(2)&&pump()==1);before_faces=face_prepares;
  ui_lock_style_close();++collage_revision;ui_lock_style_open(fb);assert(pump()==1&&face_prepares==before_faces+1);
  assert(style(1)&&control(ROW_VARIANT,0)&&pump()==1);before_faces=face_prepares;
  ui_lock_style_close();++progress_revision;ui_lock_style_open(fb);assert(pump()==1&&face_prepares==before_faces+1);
- ui_lock_style_close();fake_time+=86400;ui_lock_style_open(fb);assert(pump()==1&&style(4)&&pump()==1);
  ui_lock_style_close();++progress_revision;ticket_preview_failed=true;ui_lock_style_open(fb);assert(style(1)&&pump()==1&&!s_faces[0]);
  assert(control(ROW_VARIANT,1)&&pump()==1&&!s_faces[1]);
  ui_lock_style_close();ticket_preview_failed=false;ui_lock_style_open(fb);assert(pump()==1&&s_faces[1]);

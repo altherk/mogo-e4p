@@ -57,7 +57,7 @@ static void checked_home_text(uint8_t *fb,int x,int y,int px,const char *text,co
 '''
     code += host.function('ui_text_title_ink_vc', native.KIT) + '\n'
     names = ('home_region', 'reading_cover_rect', 'continue_card_pressed', 'fit', 'label', 'label_on',
-             'home_frame', 'featured', 'draw_cover_mode', 'draw_cover', 'title_lines',
+             'home_frame', 'featured', 'draw_cover_mode', 'draw_cover',
              'reading_closing_punct', 'reading_wrap_text_widths', 'reading_draw_solid_cta',
              'render_reading_gallery', 'render_reading_layered', 'render_reading')
     for name in names:
