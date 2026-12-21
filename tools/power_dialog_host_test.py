@@ -46,8 +46,10 @@ static const char *ui_tr(const char *s){
 uint8_t app_settings_system_font_size(void){return system_size;}
 void *heap_caps_malloc(size_t n,int caps){(void)caps;return malloc(n);}
 void *heap_caps_calloc(size_t n,size_t size,int caps){(void)caps;return calloc(n,size);}
-bool ui_hanzi_has(uint32_t cp){(void)cp;return false;}
-bool ui_hanzi_get(uint32_t cp,uint8_t out[UI_HANZI_RECORD]){(void)cp;(void)out;return false;}
+// 貉在 Where 的「貉」只在内置 24px 补充点阵里；这里提供最小合法记录让内建字库路径生效。
+// Where's 「貉」 lives only in the built-in 24 px supplement; provide a minimal valid record.
+bool ui_hanzi_has(uint32_t cp){return cp==0x8C89u;}
+bool ui_hanzi_get(uint32_t cp,uint8_t out[UI_HANZI_RECORD]){if(cp!=0x8C89u)return false;memset(out,0,UI_HANZI_RECORD);out[2]=1;out[3]=1;out[4]=24;return true;}
 bool ttf_font_has_text(const char *s){(void)s;return false;}
 bool ttf_font_is_builtin(void){return true;}
 int ttf_text_width_px(int px,const char *s){(void)px;(void)s;abort();}

@@ -318,10 +318,11 @@ static void cover_feedback(app_ctx_t *ctx){
         s_current.cover_width=format==2?0:w;s_current.cover_height=format==2?0:h;
         strcpy(s_current.path,"/book.epub");slots[slot]=APP_HOME_WIDGET_READING;
         slots[1-slot]=APP_HOME_WIDGET_WEATHER;
-        EpdRect region=home_region(slot),box={36,region.y+84,178,242};
+        // 貉在 Where：最近阅读默认样式封面放大为 212x356（顶部 y+58）。/ Where enlarged the Editorial cover to 212x356 at y+58.
+        EpdRect region=home_region(slot),box={36,region.y+58,212,356};
         if(format!=2){
-            if(w*242>h*178)box.height=178*h/w;else box.width=242*w/h;
-            box.x=36+(178-box.width)/2;box.y=region.y+84+242-box.height;
+            if(w*356>h*212)box.height=212*h/w;else box.width=356*w/h;
+            box.x=36+(212-box.width)/2;box.y=region.y+58+356-box.height;
         }
         for(unsigned action=0;action<sizeof(actions)/sizeof(*actions);++action){
             ++cases;s_press_pending=s_clock_pending=false;s_widget_dirty=0;

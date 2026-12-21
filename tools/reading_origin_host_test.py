@@ -144,7 +144,7 @@ int main(void){app_ctx_t ctx={0};consume_s_reader_tap();
     s_view=HOME_ROOT;nav=-1;int old=open_calls;
     ui_gesture_event_t ev={UI_GESTURE_PRESS,x,y,x,y};
     assert(on_gesture(&ctx,&ev)==APP_REDRAW_AREA&&continue_card_pressed(slot)&&!continue_card_pressed(1-slot));
-    assert(s_area.x==32&&s_area.y==top+80&&s_area.width==186&&s_area.height==250);
+    assert(s_area.x==32&&s_area.y==top+54&&s_area.width==220&&s_area.height==364);
     ev.type=UI_GESTURE_TAP;assert(on_gesture(&ctx,&ev)==APP_REDRAW_NONE);
     assert(open_calls==old+1&&nav==1&&!s_press_pending);++points;
    }

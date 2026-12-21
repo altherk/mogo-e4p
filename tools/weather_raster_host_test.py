@@ -67,6 +67,12 @@ else:
 KIT = ROOT / "main/ui/ui_kit.c"
 with TTFont(ROOT / "main/assets/builtin.ttf") as font:
     codepoints = set(font.getBestCmap())
+# 内置 24px 补充点阵同样属于内建 UI 字库（貉在 Where 的「貉」等字由此覆盖）。
+# The built-in 24 px supplement bitmap is part of the built-in UI font too (covers e.g. Where's 「貉」).
+import struct as _struct
+_hanzi = (ROOT / "main/assets/ui-hanzi.bin").read_bytes()
+_hanzi_count = _struct.unpack_from("<I", _hanzi, 4)[0]
+codepoints.update(_struct.unpack_from("<" + "H" * _hanzi_count, _hanzi, 16))
 assert all(ord(ch) in codepoints for ch in "石家庄河北省"), "missing default-font weather-city glyphs"
 assert all(ord(ch) in codepoints for sample in samples for ch in sample[2]), "missing weather-preview glyphs"
 for source in ("main/ui/ui_weather.c", "main/apps/app_components.c", "main/services/weather_service.c"):

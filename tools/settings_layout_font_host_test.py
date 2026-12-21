@@ -127,7 +127,6 @@ static void app_transfer_request_wifi_setup(void){++wifi_requests;}
 static void settings_bluetooth_open(void){}
 static bool app_settings_home_full_refresh(void){return home_full;}
 static void app_settings_set_home_full_refresh(bool v){home_full=v;}
-static void profile_editor_open(bool signature){assert(signature);++profile_edits;}
 static bool haptics_available(void){return true;}
 typedef struct {
  bool cellular_capability_known,cellular_capable,cellular_enabled,cellular_ready;
@@ -145,7 +144,6 @@ unit += layout+fn('system_font_layout')+'\n'+fn('system_font_item_rect')+'\n'+fn
 unit+='static app_redraw_t font_tap(int x,int y){app_ctx_t *ctx=&font_ctx;ui_gesture_event_t e={UI_GESTURE_TAP,x,y};const ui_gesture_event_t*ev=&e;'+modal+choose+'return APP_REDRAW_NONE;}\n'
 unit+='static app_redraw_t modal_swipe(void){ui_gesture_event_t e={UI_GESTURE_SWIPE_U,400,700};const ui_gesture_event_t*ev=&e;'+modal+'return APP_REDRAW_NONE;}\n'
 unit+=fn('power_log_enter')+'\n'
-unit+='static void upgrade_open(void){s_page=SETTINGS_UPGRADE;}\n'
 unit+='static app_redraw_t main_tap(app_ctx_t*ctx,int x,int y){ui_gesture_event_t e={UI_GESTURE_TAP,x,y};const ui_gesture_event_t*ev=&e;'+main+'}\n'
 unit+=r'''
 int main(void){
