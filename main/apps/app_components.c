@@ -2,8 +2,8 @@
  * SPDX-FileCopyrightText: 2026 mindreset
  * SPDX-License-Identifier: Apache-2.0
  *
- * 中文：内置首页组件库、天气选城与多主题背景双层管理页，复用共用键盘；不直接访问外部供应商。
- * English: Built-in Home component library, weather city picker and two-tier multi-pack header theme pages using the shared keyboard, never external providers directly.
+ * 中文：内置首页组件库、天气选城与主题背景页，复用共用键盘；不直接访问外部供应商。貉在 Where 起主题背景页改为从 /sdcard/pictures/ 选择本地图片，原在线主题系列与同步目录入口已移除（源码保留）。
+ * English: Built-in Home component library, weather city picker and header theme page using the shared keyboard, never external providers directly. Since Where, the theme page picks local images from /sdcard/pictures/; online theme catalog and sync entries are removed (source retained).
  *
  * 冻结：render() 必须纯绘制，绝不在绘制中访问 TF 卡、网络或动态分配；主题目录/包视图快照仅在 enter/gesture/tick/back 中刷新。
  * 用户2026-12-14修订：首页组件主页、主题背景总览与主题系列详情均采用左右滑动翻页（取消上下滚动）：主页分为「区域布局」「外观与样式」双标签页并循环切换，主题列表与画廊/24节气固定顶部预览或控制卡、下半区左右翻页；正文字号跟随系统字号并上限钳位至 130%；主题联网期间启用 bulk I/O 扫描余量，离页或完成后恢复。
@@ -67,6 +67,7 @@ enum {
     COMP_THEME_LIST_PER_PAGE = 3,
     COMP_THEME_SOLAR_PER_PAGE = 12,
     COMP_THEME_GALLERY_PER_PAGE = 6,
+    COMP_CUSTOM_PER_PAGE = 6,
     COMP_FONT_SCALE_MIN = 100,
     COMP_FONT_SCALE_MAX = 130,
 };
@@ -107,6 +108,11 @@ static EXT_RAM_BSS_ATTR theme_bg_catalog_view_t s_cat_view;
 static EXT_RAM_BSS_ATTR theme_bg_pack_view_t s_pack_view;
 static EXT_RAM_BSS_ATTR theme_bg_active_detail_t s_active_detail;
 static theme_bg_status_t s_theme_status;
+
+// 用户自定义本地图片列表快照（貉在 Where）。/ User-provided local image list snapshot (Where).
+static theme_bg_custom_item_t s_custom_items[THEME_BG_CUSTOM_MAX_ITEMS];
+static uint8_t s_custom_count;
+static unsigned s_custom_page;
 
 static const app_home_widget_t s_choices[] = {
     APP_HOME_WIDGET_READING,
@@ -283,7 +289,7 @@ static void draw_landscape_icon(uint8_t *fb, int cx, int cy) {
     fill_iso_triangle(fb, cx + 6, cy + 2, cy + 8, 5, 0x60);
 }
 
-static void draw_pack_emblem(uint8_t *fb, EpdRect box, const theme_bg_pack_summary_t *pack, unsigned index) {
+static void __attribute__((unused)) draw_pack_emblem(uint8_t *fb, EpdRect box, const theme_bg_pack_summary_t *pack, unsigned index) {
     ui_fill_round_rect_raw(fb, box, 12, 0xe0);
     draw_stroke_rect(fb, box, 12, 1, 0xb0);
     int base_y = box.y + box.height - 20;
@@ -439,18 +445,38 @@ static EpdRect theme_hero_manage_button(void) {
 
 static int theme_list_sec_cy(void) { return 456; }
 
-static EpdRect theme_sync_catalog_button(void) {
+static __attribute__((unused)) EpdRect theme_sync_catalog_button(void) {
     int cy = theme_list_sec_cy();
     return (EpdRect){448, cy - 24, 200, 48};
 }
 
-static const char *theme_list_notice_text(void) {
+// 本地图片列表（貉在 Where）：标题行 + 每行一张 + 刷新/清除按钮。
+static EpdRect theme_custom_refresh_button(void) {
+    int cy = theme_list_sec_cy();
+    return (EpdRect){416, cy - 24, 108, 48};
+}
+static EpdRect theme_custom_clear_button(void) {
+    int cy = theme_list_sec_cy();
+    return (EpdRect){540, cy - 24, 108, 48};
+}
+static EpdRect theme_custom_row(unsigned slot_on_page) {
+    return (EpdRect){36, 500 + (int)slot_on_page * 84, 612, 76};
+}
+static unsigned theme_custom_page_count(void) {
+    return s_custom_count ? (s_custom_count + COMP_CUSTOM_PER_PAGE - 1u) / COMP_CUSTOM_PER_PAGE : 1u;
+}
+static void theme_custom_clamp_page(void) {
+    unsigned pages = theme_custom_page_count();
+    if (s_custom_page >= pages) s_custom_page = pages - 1u;
+}
+
+static __attribute__((unused)) const char *theme_list_notice_text(void) {
     if (s_notice[0]) return s_notice;
     if (s_theme_status.notice[0]) return s_theme_status.notice;
     return "";
 }
 
-static EpdRect theme_pack_card_rect(unsigned slot_on_page) {
+static __attribute__((unused)) EpdRect theme_pack_card_rect(unsigned slot_on_page) {
     return (EpdRect){36, 514 + (int)slot_on_page * 172, 612, 158};
 }
 
@@ -548,6 +574,8 @@ static void refresh_theme_views(void) {
     s_theme_bg_rev = s_theme_status.revision;
     sync_bulk_io(s_theme_status.busy);
     theme_bg_get_catalog(&s_cat_view);
+    s_custom_count = theme_bg_custom_list(s_custom_items, THEME_BG_CUSTOM_MAX_ITEMS);
+    theme_custom_clamp_page();
     (void)theme_bg_resolve_active_detail(&s_active_detail);
     theme_bg_mode_t mode = theme_bg_mode();
     if (mode != THEME_BG_MODE_OFF) s_theme_last_on_mode = mode;
@@ -561,7 +589,7 @@ static void refresh_theme_views(void) {
     clamp_pages();
 }
 
-static void open_theme_pack(const char *pack_code) {
+static __attribute__((unused)) void open_theme_pack(const char *pack_code) {
     snprintf(s_theme_pack_code, sizeof(s_theme_pack_code), "%s",
              (pack_code && pack_code[0]) ? pack_code : theme_bg_active_pack_code());
     s_theme_pack_page = 0;
@@ -674,6 +702,7 @@ static void enter(app_ctx_t *ctx) {
     s_pending_job = THEME_PENDING_NONE;
     s_home_tab = COMP_HOME_TAB_LAYOUT;
     s_theme_list_page = 0;
+    s_custom_page = 0;
     s_theme_pack_page = 0;
     s_theme_pack_code[0] = 0;
     s_page = COMP_PAGE_HOME;
@@ -967,7 +996,7 @@ static void render_theme_list_header(uint8_t *fb) {
 }
 
 static void render_theme_list(uint8_t *fb) {
-    clamp_pages();
+    theme_custom_clamp_page();
     render_theme_list_header(fb);
     theme_bg_mode_t mode = theme_bg_mode();
     bool enabled = (mode != THEME_BG_MODE_OFF);
@@ -985,40 +1014,30 @@ static void render_theme_list(uint8_t *fb) {
         EpdRect brand_pill = {294, preview.y + 10, 96, brand_h};
         ui_fill_round_rect_raw(fb, brand_pill, brand_h / 2, UI_GRAY_WHITE);
         ui_text_fixed_vc(fb, brand_pill.x + brand_pill.width / 2, brand_pill.y + brand_pill.height / 2,
-                         brand_px, "mogo", EPD_DRAW_ALIGN_CENTER, false);
+                         brand_px, "貉在", EPD_DRAW_ALIGN_CENTER, false);
         int act_px = comp_px_cap(16, 21);
         draw_pill_tag(fb, preview.x + 12, preview.y + preview.height - 22, act_px + 10, act_px, "当前生效", true, NULL);
     } else {
         ui_fill_round_rect_raw(fb, preview, 14, 0xe0);
         draw_stroke_rect(fb, preview, 14, 1, 0xa0);
         ui_text_fixed_vc(fb, 342, preview.y + 62, comp_px_cap(24, 31),
-                         enabled ? "尚未下载主题画面" : "主题背景已关闭", EPD_DRAW_ALIGN_CENTER, false);
+                         enabled ? "尚未选择背景图片" : "主题背景已关闭", EPD_DRAW_ALIGN_CENTER, false);
         fitted_align(fb, 342, preview.y + 108, comp_px_cap(18, 24),
-                     enabled ? "点下方系列进入并在线下载背景图" : "打开右上角开关即可恢复顶部背景",
+                     enabled ? "从下方「本地图片」选择一张生效" : "打开右上角开关即可恢复顶部背景",
                      548, EPD_DRAW_ALIGN_CENTER, false);
     }
 
-    const theme_bg_pack_summary_t *active_pack = find_active_catalog_pack();
     char hero_title[128];
     char hero_sub[128];
     if (!enabled) {
         snprintf(hero_title, sizeof(hero_title), "%s", ui_tr("当前未启用顶部背景"));
         snprintf(hero_sub, sizeof(hero_sub), "%s", ui_tr("首页与书架顶部将保持纯白"));
+    } else if (s_active_detail.active && s_active_detail.item_name[0]) {
+        snprintf(hero_title, sizeof(hero_title), "%s", ui_tr(s_active_detail.item_name));
+        snprintf(hero_sub, sizeof(hero_sub), "%s", ui_tr("当前生效 · 本地图片"));
     } else {
-        if (s_active_detail.active && s_active_detail.pack_name[0] && s_active_detail.item_name[0]) {
-            snprintf(hero_title, sizeof(hero_title), "%s · %s",
-                     ui_tr(s_active_detail.pack_name), ui_tr(s_active_detail.item_name));
-        } else if (active_pack && active_pack->name[0]) {
-            snprintf(hero_title, sizeof(hero_title), "%s", ui_tr(active_pack->name));
-        } else {
-            snprintf(hero_title, sizeof(hero_title), "%s", ui_tr("二十四节气"));
-        }
-        const char *mode_desc = mode == THEME_BG_MODE_FIXED ? ui_tr("固定单张显示")
-            : (active_pack && active_pack->rotation == THEME_BG_ROTATION_DAILY)
-                ? ui_tr("每日自动轮换") : ui_tr("节气自动轮转");
-        unsigned inst = active_pack ? active_pack->installed_count : s_active_detail.installed_count;
-        unsigned tot = active_pack ? active_pack->total_count : s_active_detail.total_count;
-        snprintf(hero_sub, sizeof(hero_sub), ui_tr("%s · 已装 %u / %u 张"), mode_desc, inst, tot);
+        snprintf(hero_title, sizeof(hero_title), "%s", ui_tr("未选择背景图片"));
+        snprintf(hero_sub, sizeof(hero_sub), "%s", ui_tr("从下方本地图片中选择一张"));
     }
 
     EpdRect manage_btn = theme_hero_manage_button();
@@ -1028,113 +1047,81 @@ static void render_theme_list(uint8_t *fb) {
     fitted(fb, hero.x + 18, meta_top + (meta_h * 33) / 100, comp_px_cap(24, 30), hero_title, text_w);
     fitted(fb, hero.x + 18, meta_top + (meta_h * 73) / 100, comp_px_cap(18, 23), hero_sub, text_w);
 
+    // 管理按钮改为「选择」提示，指向下方本地图片区（在线主题系列已移除）。
     draw_stroke_rect(fb, manage_btn, 14, 2, 0x30);
     int mcy = manage_btn.y + manage_btn.height / 2;
     ui_text_fixed_vc(fb, manage_btn.x + manage_btn.width / 2 - 10, mcy, comp_px_cap(21, 26),
-                     "管理", EPD_DRAW_ALIGN_CENTER, false);
+                     "选择", EPD_DRAW_ALIGN_CENTER, false);
     ui_draw_icon(fb, manage_btn.x + manage_btn.width - 22, mcy, 20, UI_ICON_CHEVRON_RIGHT, UI_GRAY_BLACK);
 
-    // 主题系列栏与同步目录按钮 / Theme packs header and catalog sync action.
+    // 本地图片标题行 + 刷新/清除按钮（不再有主题系列与同步目录）。
     int sec_cy = theme_list_sec_cy();
-    text(fb, 36, sec_cy, comp_px_cap(23, 29), "主题系列", EPD_DRAW_ALIGN_LEFT);
-    EpdRect sync_cat = theme_sync_catalog_button();
-    bool cat_busy = (s_theme_status.busy && !s_theme_status.busy_pack[0]) ||
-                    s_pending_job == THEME_PENDING_CATALOG;
-    const char *cat_lbl = ui_tr(cat_busy ? "同步中…" : "同步目录");
-    int cat_px = comp_px_cap(20, 26);
-    int cw = ui_text_fixed_width_px(cat_px, cat_lbl);
-    ui_draw_icon(fb, sync_cat.x + sync_cat.width - cw - 18, sec_cy, 22, UI_ICON_REFRESH_CW, UI_GRAY_BLACK);
-    ui_text_fixed_vc(fb, sync_cat.x + sync_cat.width, sec_cy, cat_px, cat_lbl, EPD_DRAW_ALIGN_RIGHT, false);
+    char sec_title[64];
+    snprintf(sec_title, sizeof(sec_title), "%s %u", ui_tr("本地图片"), (unsigned)s_custom_count);
+    text(fb, 36, sec_cy, comp_px_cap(23, 29), sec_title, EPD_DRAW_ALIGN_LEFT);
 
-    // 同步状态条固定在系列标题下方 / Fixed sync status line below section heading.
-    const char *list_notice = theme_list_notice_text();
-    if (list_notice[0]) {
-        epd_fill_circle(44, 490, 4, theme_job_active() ? UI_GRAY_BLACK : 0x70, fb);
-        fitted(fb, 58, 490, comp_px_cap(18, 23), list_notice, 590);
-    }
+    EpdRect refresh_btn = theme_custom_refresh_button();
+    draw_stroke_rect(fb, refresh_btn, 12, 2, 0x40);
+    int rb_px = comp_px_cap(18, 23);
+    int rcx = refresh_btn.x + refresh_btn.width / 2;
+    int rcy = refresh_btn.y + refresh_btn.height / 2;
+    ui_draw_icon(fb, rcx - 30, rcy, 18, UI_ICON_REFRESH_CW, UI_GRAY_BLACK);
+    ui_text_fixed_vc(fb, rcx + 14, rcy, rb_px, "刷新", EPD_DRAW_ALIGN_CENTER, false);
 
-    // 当前页主题系列卡片（每页最多 3 张） / Current page of theme pack cards (up to 3 per page).
-    int p_title_px = comp_px_cap(25, 31);
-    int p_pill_px = comp_px_cap(15, 19);
-    int p_desc_px = comp_px_cap(18, 23);
-    int p_meta_px = comp_px_cap(18, 23);
-    unsigned start = s_theme_list_page * COMP_THEME_LIST_PER_PAGE;
-    unsigned end = start + COMP_THEME_LIST_PER_PAGE;
-    if (end > s_cat_view.count) end = s_cat_view.count;
+    EpdRect clear_btn = theme_custom_clear_button();
+    draw_stroke_rect(fb, clear_btn, 12, 2, 0x40);
+    ui_text_fixed_vc(fb, clear_btn.x + clear_btn.width / 2, clear_btn.y + clear_btn.height / 2,
+                     rb_px, "恢复默认", EPD_DRAW_ALIGN_CENTER, false);
+
+    // 本地图片列表（每页最多 6 张）。/ Local image list (up to 6 per page).
+    const char *selected = s_active_detail.active && strcmp(s_active_detail.pack_code, "custom") == 0
+                               ? s_active_detail.item_key : "";
+    unsigned start = s_custom_page * COMP_CUSTOM_PER_PAGE;
+    unsigned end = start + COMP_CUSTOM_PER_PAGE;
+    if (end > s_custom_count) end = s_custom_count;
+    int row_px = comp_px_cap(20, 26);
     for (unsigned idx = start; idx < end; ++idx) {
-        const theme_bg_pack_summary_t *p = &s_cat_view.packs[idx];
-        EpdRect card = theme_pack_card_rect(idx - start);
-        bool is_active = enabled && p->active;
-        if (is_active) draw_stroke_rect(fb, card, 20, 3, UI_GRAY_BLACK);
-        else draw_stroke_rect(fb, card, 20, 2, 0x80);
-
-        EpdRect thumb = {card.x + 16, card.y + 16, 124, card.height - 32};
-        if (is_active && enabled && s_active_detail.active &&
-            ui_header_bg_draw_preview(fb, thumb, 12, 24)) {
-            draw_stroke_rect(fb, thumb, 12, 1, 0x80);
-        } else {
-            draw_pack_emblem(fb, thumb, p, idx);
-        }
-
-        int tx = card.x + 156;
-        int ty = card.y + (card.height * 24) / 100;
-        const char *pname = p->name[0] ? ui_tr(p->name) : p->code;
-        char shown_name[THEME_BG_NAME_MAX];
-        snprintf(shown_name, sizeof(shown_name), "%s", pname);
-        int max_title_w = is_active ? 194 : 272;
-        while (*shown_name && ui_text_fixed_width_px(p_title_px, shown_name) > max_title_w) {
-            size_t n = strlen(shown_name) - 1;
-            while (n && ((unsigned char)shown_name[n] & 192u) == 128u) --n;
-            shown_name[n] = 0;
-        }
-        ui_text_fixed_vc(fb, tx, ty, p_title_px, shown_name, EPD_DRAW_ALIGN_LEFT, false);
-        int pill_x = tx + ui_text_fixed_width_px(p_title_px, shown_name) + 10;
-        int pill_h = p_pill_px + 10;
+        const theme_bg_custom_item_t *item = &s_custom_items[idx];
+        EpdRect row = theme_custom_row(idx - start);
+        bool is_active = enabled && selected[0] && strcmp(selected, item->name) == 0;
+        ui_fill_round_rect_raw(fb, row, 14, is_active ? 0xe8 : 0xf4);
+        draw_stroke_rect(fb, row, 14, is_active ? 3 : 1, is_active ? UI_GRAY_BLACK : 0xb0);
+        int cy = row.y + row.height / 2;
+        // 序号圆点。/ Index dot.
+        epd_fill_circle(row.x + 30, cy, is_active ? 11 : 9, is_active ? UI_GRAY_BLACK : 0x70, fb);
         if (is_active) {
-            int pw = 0;
-            draw_pill_tag(fb, pill_x, ty, pill_h, p_pill_px, "使用中", true, &pw);
-            pill_x += pw + 8;
+            ui_text_fixed_vc(fb, row.x + 30, cy, comp_px_cap(14, 18), "✓", EPD_DRAW_ALIGN_CENTER, true);
         }
-        const char *rot_lbl = p->rotation == THEME_BG_ROTATION_SOLAR_TERM ? "节气轮转" : "每日轮换";
-        int rot_w = measure_pill_w(p_pill_px, rot_lbl, 64);
-        if (pill_x + rot_w < card.x + card.width - 38) {
-            draw_pill_tag(fb, pill_x, ty, pill_h, p_pill_px, rot_lbl, false, NULL);
+        char shown[THEME_BG_CUSTOM_NAME_MAX];
+        snprintf(shown, sizeof(shown), "%s", item->name);
+        while (*shown && ui_text_fixed_width_px(row_px, shown) > 430) {
+            size_t n = strlen(shown) - 1;
+            while (n && ((unsigned char)shown[n] & 192u) == 128u) --n;
+            shown[n] = 0;
         }
-
-        const char *desc = p->description[0] ? p->description
-            : (p->rotation == THEME_BG_ROTATION_SOLAR_TERM
-                ? "传统水墨风，随节气日历自动切换" : "云端主题系列，按日自动轮换");
-        fitted(fb, tx, card.y + (card.height * 53) / 100, p_desc_px, desc, 408);
-
-        int bar_cy = card.y + (card.height * 79) / 100;
-        if (p->installed_count > 0 && p->total_count > 0) {
-            EpdRect track = {tx, bar_cy - 5, 272, 10};
-            ui_fill_round_rect_raw(fb, track, 5, 0xd0);
-            int fill_w = (track.width * (int)p->installed_count) / (int)p->total_count;
-            if (fill_w < 10) fill_w = 10;
-            if (fill_w > track.width) fill_w = track.width;
-            ui_fill_round_rect_raw(fb, (EpdRect){track.x, track.y, fill_w, track.height}, 5, UI_GRAY_BLACK);
-            char ratio[32];
-            snprintf(ratio, sizeof(ratio), "%u / %u", (unsigned)p->installed_count, (unsigned)p->total_count);
-            text(fb, tx + 286, bar_cy, p_meta_px, ratio, EPD_DRAW_ALIGN_LEFT);
-        } else if (p->total_count > 0) {
-            char uninst[64];
-            snprintf(uninst, sizeof(uninst), ui_tr("未下载 · 共 %u 张，点击进入在线安装"), (unsigned)p->total_count);
-            fitted(fb, tx, bar_cy, p_meta_px, uninst, 408);
-        } else {
-            fitted(fb, tx, bar_cy, p_meta_px, "点此进入查看并同步画面", 408);
+        if (strcmp(shown, item->name) != 0) snprintf(shown + strlen(shown), sizeof(shown) - strlen(shown), "…");
+        fitted(fb, row.x + 54, cy, row_px, shown, 430);
+        if (is_active) {
+            int pill_px = comp_px_cap(14, 18);
+            int pw = measure_pill_w(pill_px, "使用中", 48);
+            draw_pill_tag(fb, row.x + row.width - 10 - pw, cy, 34, pill_px, "使用中", true, NULL);
         }
-
-        ui_draw_icon(fb, card.x + card.width - 26, card.y + card.height / 2, 26, UI_ICON_CHEVRON_RIGHT, UI_GRAY_BLACK);
+    }
+    if (s_custom_count == 0) {
+        fitted_align(fb, 342, 540, comp_px_cap(19, 24),
+                     "/sdcard/pictures/ 中没有可用的 PNG 图片", 612, EPD_DRAW_ALIGN_CENTER, false);
     }
 
-    unsigned total_pages = theme_list_page_count();
-    if (total_pages > 1u) {
-        draw_pager_bar(fb, s_theme_list_page, total_pages, NULL);
+    // 格式说明与分页。/ Format hint and pagination.
+    if (theme_custom_page_count() > 1u) {
+        draw_pager_bar(fb, s_custom_page, theme_custom_page_count(), NULL);
     } else {
-        fitted_align(fb, 342, 1072, comp_px_cap(18, 23),
-                     "未来新主题可由平台下发，点「同步目录」即可发现与安装",
+        fitted_align(fb, 342, 1064, comp_px_cap(15, 19),
+                     "图片规格：684×200 灰度 PNG · 通过网页传文件放入 /sdcard/pictures/",
                      612, EPD_DRAW_ALIGN_CENTER, false);
+    }
+    if (s_notice[0]) {
+        fitted_align(fb, 342, 1088, comp_px_cap(16, 20), s_notice, 612, EPD_DRAW_ALIGN_CENTER, false);
     }
 }
 
@@ -1515,10 +1502,10 @@ static app_redraw_t comp_step_page(int delta) {
         return APP_REDRAW_PAGE;
     }
     if (s_page == COMP_PAGE_THEME_LIST) {
-        unsigned pages = theme_list_page_count();
-        int next = (int)s_theme_list_page + step;
+        unsigned pages = theme_custom_page_count();
+        int next = (int)s_custom_page + step;
         if (next < 0 || next >= (int)pages) return APP_REDRAW_NONE;
-        s_theme_list_page = (unsigned)next;
+        s_custom_page = (unsigned)next;
         return APP_REDRAW_PAGE;
     }
     if (s_page == COMP_PAGE_THEME_PACK) {
@@ -1648,37 +1635,62 @@ static app_redraw_t gesture_theme_list(app_ctx_t *ctx, const ui_gesture_event_t 
         return APP_REDRAW_NONE;
     }
 
-    if (theme_list_page_count() > 1u) {
+    if (theme_custom_page_count() > 1u) {
         if (ui_rect_hit(pager_prev_rect(), x, y)) return comp_step_page(-1);
         if (ui_rect_hit(pager_next_rect(), x, y)) return comp_step_page(1);
     }
 
+    // 「选择」提示按钮：跳到下方本地图片区首行（在线主题系列已移除）。
     if (ui_rect_hit(theme_hero_manage_button(), x, y)) {
-        open_theme_pack(theme_bg_active_pack_code());
+        s_custom_page = 0;
         return APP_REDRAW_PAGE;
     }
 
-    if (ui_rect_hit(theme_sync_catalog_button(), x, y)) {
-        if (theme_job_active()) {
-            s_pending_job = THEME_PENDING_NONE;
-            s_notice[0] = 0;
-            theme_bg_cancel();
-            refresh_theme_views();
+    // 刷新本地图片列表。/ Refresh the local image list.
+    if (ui_rect_hit(theme_custom_refresh_button(), x, y)) {
+        theme_bg_custom_scan();
+        s_custom_count = theme_bg_custom_list(s_custom_items, THEME_BG_CUSTOM_MAX_ITEMS);
+        theme_custom_clamp_page();
+        snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("已刷新本地图片"));
+        refresh_theme_views();
+        return APP_REDRAW_PAGE;
+    }
+
+    // 恢复默认：清除自定义选择，回到原内置背景。/ Restore default: clear custom selection.
+    if (ui_rect_hit(theme_custom_clear_button(), x, y)) {
+        if (theme_bg_custom_selected()[0]) {
+            if (theme_bg_custom_select("")) {
+                snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("已恢复默认背景"));
+            } else {
+                snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("设置保存失败，请稍后重试"));
+            }
         } else {
-            // 先完成「同步中…」首帧 EPD 刷屏，再在下一轮 tick() 才启动 WiFi/PHY，避免初始化撞车欠载。
-            // Present the syncing state first; start WiFi/PHY on the next tick() so esp_wifi_init never collides with EPD scan.
-            s_pending_job = THEME_PENDING_CATALOG;
-            snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("正在同步云端主题目录…"));
+            snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("尚未设置自定义背景"));
         }
+        ui_header_bg_sync();
+        refresh_theme_views();
         return APP_REDRAW_PAGE;
     }
 
-    unsigned start = s_theme_list_page * COMP_THEME_LIST_PER_PAGE;
-    unsigned end = start + COMP_THEME_LIST_PER_PAGE;
-    if (end > s_cat_view.count) end = s_cat_view.count;
+    unsigned start = s_custom_page * COMP_CUSTOM_PER_PAGE;
+    unsigned end = start + COMP_CUSTOM_PER_PAGE;
+    if (end > s_custom_count) end = s_custom_count;
     for (unsigned idx = start; idx < end; ++idx) {
-        if (ui_rect_hit(theme_pack_card_rect(idx - start), x, y)) {
-            open_theme_pack(s_cat_view.packs[idx].code);
+        if (ui_rect_hit(theme_custom_row(idx - start), x, y)) {
+            if (theme_bg_custom_select(s_custom_items[idx].name)) {
+                theme_bg_mode_t cur = theme_bg_mode();
+                if (cur == THEME_BG_MODE_OFF) {
+                    theme_bg_select(theme_bg_active_pack_code(),
+                                    s_theme_last_on_mode == THEME_BG_MODE_FIXED
+                                        ? THEME_BG_MODE_FIXED : THEME_BG_MODE_AUTO,
+                                    theme_bg_active_fixed_key());
+                }
+                snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("背景已切换"));
+            } else {
+                snprintf(s_notice, sizeof(s_notice), "%s", ui_tr("设置保存失败，请稍后重试"));
+            }
+            ui_header_bg_sync();
+            refresh_theme_views();
             return APP_REDRAW_PAGE;
         }
     }
@@ -1962,7 +1974,7 @@ static app_redraw_t gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             ui_header_bg_sync();
             s_theme_clear_confirm = false;
             s_notice[0] = 0;
-            s_theme_list_page = 0;
+            s_custom_page = 0;
             s_page = COMP_PAGE_THEME_LIST;
             refresh_theme_views();
             return APP_REDRAW_PAGE;

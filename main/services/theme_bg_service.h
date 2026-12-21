@@ -148,6 +148,32 @@ bool theme_bg_quiesce(unsigned timeout_ms);
 bool theme_bg_clear_pack_cache(const char *pack_code);
 bool theme_bg_clear_cache(void);
 
+// ---- 用户自定义本地背景图 / User-provided local header background ----
+// 貉在 Where 不再提供原 MOGO 在线主题系列与同步目录；用户通过网页传文件把
+// 符合规格的 PNG 放入 /sdcard/pictures/，在此选择即可作为顶部背景。
+// Where no longer ships the original MOGO online theme catalog/sync. Users upload
+// spec-compliant PNGs into /sdcard/pictures/ (via the web file transfer) and pick one here.
+#define THEME_BG_CUSTOM_DIR        "/sdcard/pictures"
+#define THEME_BG_CUSTOM_NAME_MAX   96u
+#define THEME_BG_CUSTOM_MAX_ITEMS  24u
+#define THEME_BG_CUSTOM_SELECT_FILE THEME_BG_ROOT_DIR "/custom.selected"
+
+typedef struct {
+    char name[THEME_BG_CUSTOM_NAME_MAX];  ///< 图片文件名（不含目录）/ Image file name (no directory)
+} theme_bg_custom_item_t;
+
+/// 扫描 /sdcard/pictures/ 下符合规格的 PNG，刷新本地图片列表（非绘制路径调用）。
+/// Scan spec-compliant PNGs in /sdcard/pictures/ and refresh the local image list (call outside render()).
+uint8_t theme_bg_custom_scan(void);
+/// 读取本地图片列表快照（只读，可在绘制路径调用）。/ Read-only list snapshot (safe in render()).
+uint8_t theme_bg_custom_list(theme_bg_custom_item_t *out, uint8_t cap);
+/// 选中或清除自定义背景（name 为空表示清除）。/ Select or clear the custom background (empty name clears).
+bool theme_bg_custom_select(const char *name);
+/// 当前选中的文件名（空串表示未选，只读）。/ Currently selected file name (empty if none, read-only).
+const char *theme_bg_custom_selected(void);
+/// 当前生效的自定义背景完整路径（空串表示无）。/ Full path of the active custom background (empty if none).
+void theme_bg_custom_path(char *out, size_t cap);
+
 #ifdef __cplusplus
 }
 #endif

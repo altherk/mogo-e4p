@@ -47,6 +47,17 @@ enum {
     STANDBY_STYLE_COUNT = sizeof(values) / sizeof(values[0]),
     OFF_STYLE_COUNT = sizeof(off_values) / sizeof(off_values[0])
 };
+// 用户要求去除壁纸页的日历与时钟入口，但保留其源码：这里只做可见项过滤。
+// 待机壁纸隐藏日历(索引4)、简约时钟(索引5)；关机壁纸隐藏日历(索引3)。
+// Hide calendar/clock entries from the wallpaper UI while keeping their implementation intact.
+static const uint8_t standby_visible[] = { 0, 1, 2, 3, 6 };
+static const uint8_t off_visible[] = { 0, 1, 2, 4, 5 };
+enum {
+    STANDBY_VISIBLE_COUNT = sizeof(standby_visible) / sizeof(standby_visible[0]),
+    OFF_VISIBLE_COUNT = sizeof(off_visible) / sizeof(off_visible[0])
+};
+static int visible_style_count(void) { return s_off_tab ? OFF_VISIBLE_COUNT : STANDBY_VISIBLE_COUNT; }
+static uint8_t visible_style_at(int slot) { return s_off_tab ? off_visible[slot] : standby_visible[slot]; }
 static bool s_album, s_rotation_open, s_rotation_current;
 static int s_rotation_items[3], s_rotation_count;
 static unsigned s_rotation_used;
@@ -78,7 +89,7 @@ static EpdRect purpose_rect(int i) {
     return (EpdRect){ 36 + i * 306, 148, 306, 82 };
 }
 static EpdRect style_rect(int i) {
-    int n = s_off_tab ? OFF_STYLE_COUNT : STANDBY_STYLE_COUNT;
+    int n = visible_style_count();
     int top = i * hero.height / n;
     return (EpdRect){ 356, hero.y + top, 292, (i + 1) * hero.height / n - top };
 }
@@ -377,8 +388,10 @@ void ui_lock_style_open(const uint8_t* background) {
     s_off_tab = false;
     s_show_all_wall = s_show_all_cover = s_show_all_off = false;
     s_off_browse = app_settings_shutdown_wallpaper()->style;
-    for (int i = 0; i < STANDBY_STYLE_COUNT; ++i)
-        if (values[i] == app_settings_lock_style()) s_tab = i;
+    for (int slot = 0; slot < STANDBY_VISIBLE_COUNT; ++slot) {
+        int i = visible_style_at(slot);
+        if (values[i] == app_settings_lock_style()) { s_tab = i; break; }
+    }
     s_pages[0] = locate_page(app_settings_wallpaper_path(), false, s_show_all_wall);
     s_pages[1] = locate_page(app_settings_bookmark_path(), true, s_show_all_cover);
     s_off_page = locate_page(app_settings_shutdown_wallpaper()->path, false, s_show_all_off);
@@ -521,7 +534,7 @@ static void draw_hero(uint8_t* fb) {
             placeholder(fb, hero, s_off_loading ? "加载中" : "无法加载");
     } else if (face < 0) {
         ui_draw_icon(fb, 180, 455, 60, UI_ICON_POWER, 0);
-        label(fb, (EpdRect){ 46, 511, 268, 50 }, 28, "mogo 已关机", true);
+        label(fb, (EpdRect){ 46, 511, 268, 50 }, 28, "貉在已关机", true);
         label(fb, (EpdRect){ 46, 574, 268, 44 }, 22, "长按电源键开机", true);
     } else if (s_faces[face]) {
         paint_pixels(fb, s_faces[face], LOCK_THUMB_WIDTH, LOCK_THUMB_HEIGHT, hero);
@@ -566,11 +579,12 @@ static void draw_style_icon(uint8_t* fb, int x, int y, int style, uint8_t ink) {
 static void draw_styles(uint8_t* fb) {
     static const int off_icons[] = { 0, 1, 2, 4, 6, 7 };
     draw_hero(fb);
-    for (int i = 0; i < (s_off_tab ? OFF_STYLE_COUNT : STANDBY_STYLE_COUNT); ++i) {
+    for (int slot = 0; slot < visible_style_count(); ++slot) {
+        int i = visible_style_at(slot);
         int value = s_off_tab ? off_values[i] : values[i];
         bool selected = value == browsed_style();
         uint8_t ink = selected ? 255 : 0;
-        EpdRect r = style_rect(i);
+        EpdRect r = style_rect(slot);
         int y = r.y + r.height / 2;
         if (selected) ui_fill_round_rect_raw(fb, (EpdRect){ r.x, y - 32, r.width, 64 }, 12, 0);
         draw_style_icon(fb, 390, y, s_off_tab ? off_icons[i] : i, ink);
@@ -1347,9 +1361,9 @@ bool ui_lock_style_gesture(const ui_gesture_event_t* ev) {
     if (s_album && y < 896) return album_gesture(ev);
     if (!tap) return false;
     if (!s_album)
-        for (int i = 0; i < (s_off_tab ? OFF_STYLE_COUNT : STANDBY_STYLE_COUNT); ++i) {
-            if (ui_rect_hit(style_rect(i), x, y)) {
-                select_style(i);
+        for (int slot = 0; slot < visible_style_count(); ++slot) {
+            if (ui_rect_hit(style_rect(slot), x, y)) {
+                select_style(visible_style_at(slot));
                 return true;
             }
         }

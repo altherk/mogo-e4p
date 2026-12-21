@@ -1,10 +1,12 @@
 <div align="center">
 
-<a href="https://mogo.mantake.shop"><img src="assets/image/mogo-logo.png" width="112" height="112" alt="mogo"></a>
+<a href="https://mogo.mantake.shop"><img src="assets/image/mogo-logo.png" width="112" height="112" alt="貉在 Where"></a>
 
-# mogo
+# 貉在 Where
 
 ### 为 Metalio E-INK4 Plus 打造的阅读固件
+
+改编自 MOGO 1.3.6 / Adapted from MOGO 1.3.6.
 
 **把书装进口袋，把时间留给阅读。**<br>
 阅读 EPUB、TXT、传统 MOBI 与 AZW3，用自己的字体和排版，记住每一次停下的位置。<br>

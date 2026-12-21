@@ -1925,7 +1925,7 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
     ui_draw_round_rect(fb, connection, 24, UI_GRAY_BLACK);
     char name[64];
     snprintf(name, sizeof(name), "%s", s_mode == WIFI_TRANSFER_MODE_AP ? s_status.ssid : s_status.wifi_ssid);
-    if (!name[0]) snprintf(name, sizeof(name), "%s", s_mode == WIFI_TRANSFER_MODE_AP ? ui_tr("mogo 热点") : ui_tr("已保存的 WiFi"));
+    if (!name[0]) snprintf(name, sizeof(name), "%s", s_mode == WIFI_TRANSFER_MODE_AP ? ui_tr("貉在热点") : ui_tr("已保存的 WiFi"));
     fit_label(name, 26, 374);
     ui_text_box(fb, (EpdRect){66,178,374,50}, 26, name, EPD_DRAW_ALIGN_LEFT, false);
     ui_text_box(fb, (EpdRect){66,232,548,54}, 19,
@@ -1954,7 +1954,7 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
             ui_fill_round_rect(fb, tab, 18, (s_qr_url == (i == 1)) ? 0x42 : UI_GRAY_WHITE);
             ui_draw_round_rect(fb, tab, 18, 0x92);
             ui_text_box(fb, (EpdRect){tab.x+8,tab.y+4,tab.width-16,tab.height-8}, 21,
-                       i ? "打开传书网页" : "连接 mogo 热点", EPD_DRAW_ALIGN_CENTER, s_qr_url == (i == 1));
+                       i ? "打开传书网页" : "连接貉在热点", EPD_DRAW_ALIGN_CENTER, s_qr_url == (i == 1));
         }
     } else {
         ui_text_box(fb, (EpdRect){50,578,584,48}, UI_PX_CAPTION,

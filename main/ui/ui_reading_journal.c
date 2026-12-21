@@ -834,26 +834,12 @@ void ui_reading_journal_widget(uint8_t *fb, EpdRect region, const reading_journa
         snprintf(left_s, sizeof(left_s), ui_tr("%d月已读 %u 天 · %s"), today->month, month_tot.days, dur);
         fitted_ink(fb, 36, top + 444, 23, left_s, 332, EPD_DRAW_ALIGN_LEFT, INK_BLACK);
 
+        // 底栏不再显示书名，仅保留当日进度百分比 / Footer no longer shows the book title, only today's percentage.
         const reading_journal_record_t *latest = reading_journal_at(model, (unsigned)today->day, 0);
-        if (latest) {
-            char suffix[24] = "";
-            if (latest->end_pct != READING_STATS_PCT_UNKNOWN)
-                snprintf(suffix, sizeof(suffix), " · %u%%", (unsigned)latest->end_pct);
-            int max_rw = 272;
-            int suf_w = suffix[0] ? ui_text_fixed_width_px(23, suffix) : 0;
-            int dots_w = ui_text_fixed_width_px(23, "...");
-            char tbuf[140];
-            snprintf(tbuf, sizeof(tbuf), "%s", latest->title);
-            bool clipped = false;
-            while (*tbuf && ui_text_fixed_width_px(23, tbuf) + (clipped ? dots_w : 0) + suf_w > max_rw) {
-                size_t n = strlen(tbuf) - 1;
-                while (n && ((uint8_t)tbuf[n] & 0xC0u) == 0x80u) --n;
-                tbuf[n] = 0;
-                clipped = true;
-            }
-            char right_s[176];
-            snprintf(right_s, sizeof(right_s), "%s%s%s", tbuf, clipped ? "..." : "", suffix);
-            text_ink(fb, 648, top + 444, 23, right_s, EPD_DRAW_ALIGN_RIGHT, INK_BLACK);
+        if (latest && latest->end_pct != READING_STATS_PCT_UNKNOWN) {
+            char pct_s[16];
+            snprintf(pct_s, sizeof(pct_s), "%u%%", (unsigned)latest->end_pct);
+            text_ink(fb, 648, top + 444, 23, pct_s, EPD_DRAW_ALIGN_RIGHT, INK_BLACK);
         } else {
             text_ink(fb, 648, top + 444, 23, "点击查看详情", EPD_DRAW_ALIGN_RIGHT, INK_BLACK);
         }

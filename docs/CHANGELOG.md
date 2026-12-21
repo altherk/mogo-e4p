@@ -3,6 +3,18 @@
 按版本简述对用户可见的变化；使用方法见 [README](../README.zh-CN.md)。
 User-visible changes by release; see [README](../README.md) for usage.
 
+## v1.0.0 · 2026-12-21 · 貉在 Where
+
+本版本从原 MOGO 1.3.6 改编，启用全新名称「貉在 Where」，版本号从 1.0.0 起重新编排；保留必要的版权说明「改编自 MOGO 1.3.6」。/ Adapted from MOGO 1.3.6 under the new name "Where", with version numbers restarted at 1.0.0. The required attribution "Adapted from MOGO 1.3.6" is retained.
+
+- 全机显示层名称去 MOGO 化：开机、热点、关机、同步提示、票根、阅读统计等界面文案统一改为「貉在 / Where」；网页传文件、词库与资源下载链接、NVS 命名空间、日志标签等内部兼容标识保持不变。保留「改编自 MOGO 1.3.6」版权说明（设置 → 版本页）。/ All user-facing MOGO branding is renamed to "Where"; internal compatibility identifiers (web transfer, dictionary/resource URLs, NVS namespaces, log tags) are unchanged. The "Adapted from MOGO 1.3.6" attribution is shown on the version page.
+- 阅读统计组件不再显示最新书名，仅保留当日百分比或查看详情提示。/ The reading-stats widget no longer shows the latest book title.
+- 个性设置移除「锁屏密码」「状态栏签名」入口（相关源码保留）；系统设置移除「系统升级」入口（源码保留）。/ Personal settings drop Lock-screen PIN and Status signature entries; System settings drop the System upgrade entry (source retained).
+- 壁纸页隐藏「日历」「简约时钟」入口，源码保留。/ The wallpaper page hides Calendar and Minimal clock entries (source retained).
+- 首页「最近阅读」组件（书刊/画廊/叠层三样式）移除书摘引用并重新排版占满组件框。/ The Recent Reading widget (Magazine/Gallery/Stacked) drops the book excerpt and reflows to fill the card.
+- 不再检测原系统新版本：停用自动 OTA 轮询调用，OTA 相关源码与测试保留。/ Upstream update checks are disabled by stopping the automatic OTA poll; OTA source and tests are retained.
+- 主题背景页移除原 MOGO 在线主题系列与「同步目录」，改为选择本地图片：用网页传文件把 PNG 放入 `/sdcard/pictures/` 后在此选择即可作为顶部背景，支持刷新与「恢复默认」。推荐规格 684×200 灰度 PNG（尺寸不符会自动缩放）。在线主题与下载源码保留，用户入口已去除。/ The theme page drops the online theme catalog and sync in favor of local images: upload PNGs into `/sdcard/pictures/` via web transfer, then pick one as the header background; refresh and restore-default are available. Recommended format is 684×200 grayscale PNG (other sizes are scaled). Online theme source is retained with UI entry removed.
+
 ## v1.3.6 · 2026-12-18
 
 - 「划线模式」入口移至「设置 → 操作 → 按键控制」，可绑定到任一按键的单击、双击或长按；精排设置不再保留「AI键划线模式」开关。滑动选字抬手后弹窗提供「保存」和「取消」，点选任意一项或点弹窗外即自动退出划线模式，无需再按一次键。/ Sweep highlighting is now bound under Settings → Controls → Key controls (any key, single/double/hold) instead of the formatting sheet. Release opens Save / Cancel; either choice, or tapping outside, leaves sweep mode automatically.

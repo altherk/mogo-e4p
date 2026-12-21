@@ -58,7 +58,7 @@ static const char* s_notice;
 
 static void refresh_local_name(void) {
     const char* name = app_settings_device_name();
-    snprintf(s_local_name, sizeof(s_local_name), "%s", name && name[0] ? name : "mogo");
+    snprintf(s_local_name, sizeof(s_local_name), "%s", name && name[0] ? name : "貉在");
 }
 
 static void reset_session_state(bool keep_mode) {
@@ -289,8 +289,8 @@ static void draw_menu(uint8_t* fb) {
         ui_text_box(fb, (EpdRect){ card.x + 112, card.y + 26, 444, 42 }, 28,
                     is_host ? "创建同步" : "加入同步", EPD_DRAW_ALIGN_LEFT, false);
         ui_text_box(fb, (EpdRect){ card.x + 112, card.y + 76, 444, 32 }, 19,
-                    is_host ? (s_hotspot_mode ? "开启专用同步热点，供对方 mogo 直连"
-                                              : "本机作为创建方，等待对方 mogo 加入")
+                    is_host ? (s_hotspot_mode ? "开启专用同步热点，供对方设备直连"
+                                              : "本机作为创建方，等待对方设备加入")
                             : (s_hotspot_mode ? "搜索并连接创建方开启的同步热点"
                                               : "自动搜索同一 WiFi 下的创建方设备"),
                     EPD_DRAW_ALIGN_LEFT, false);
@@ -335,8 +335,8 @@ static void draw_hotspots(uint8_t* fb) {
     EpdRect info = { 36, 224, 612, 110 };
     sync_subcard(fb, info, 20);
     ui_draw_icon(fb, 76, 262, 32, UI_ICON_RADIO_TOWER, UI_GRAY_BLACK);
-    ui_text_box(fb, (EpdRect){ 108, 240, 516, 40 }, 23, "寻找对方 mogo 开启的同步热点", EPD_DRAW_ALIGN_LEFT, false);
-    ui_text_box(fb, (EpdRect){ 64, 286, 560, 34 }, 18, "热点名以 mogo-sync- 开头，点选即自动直连", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){ 108, 240, 516, 40 }, 23, "寻找对方设备开启的同步热点", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){ 64, 286, 560, 34 }, 18, "选择下方同步热点，点选即自动直连", EPD_DRAW_ALIGN_LEFT, false);
 
     ui_text_box(fb, (EpdRect){ 42, 356, 320, 36 }, 22, "可用同步热点", EPD_DRAW_ALIGN_LEFT, false);
     char count_label[48];
@@ -349,7 +349,7 @@ static void draw_hotspots(uint8_t* fb) {
     if (s_hotspot_scan_pending) {
         ui_draw_icon(fb, 342, 594, 54, UI_ICON_SEARCH, UI_GRAY_BLACK);
         ui_text_box(fb, (EpdRect){ 64, 658, 556, 44 }, 27, "正在搜索同步热点…", EPD_DRAW_ALIGN_CENTER, false);
-        ui_text_box(fb, (EpdRect){ 64, 712, 556, 36 }, 20, "请确认对方 mogo 已开启设备热点", EPD_DRAW_ALIGN_CENTER, false);
+        ui_text_box(fb, (EpdRect){ 64, 712, 556, 36 }, 20, "请确认对方设备已开启设备热点", EPD_DRAW_ALIGN_CENTER, false);
     } else if (s_hotspot_scan_error) {
         sync_circle_badge(fb, 342, 588, 34, false);
         ui_text_box(fb, (EpdRect){ 318, 564, 48, 48 }, 34, "!", EPD_DRAW_ALIGN_CENTER, false);
@@ -504,7 +504,7 @@ static void draw_host_wait(uint8_t* fb) {
 
     EpdRect guide = { 36, 666, 612, 220 };
     sync_subcard(fb, guide, 20);
-    ui_text_box(fb, (EpdRect){ 64, 686, 556, 34 }, 19, "请在对方 mogo 上操作", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){ 64, 686, 556, 34 }, 19, "请在对方设备上操作", EPD_DRAW_ALIGN_LEFT, false);
     draw_step_number(fb, 80, 756, "1");
     ui_text_box(fb, (EpdRect){ 112, 734, 512, 44 }, 18,
                 s_session_ap ? "打开「阅读同步」，切至「设备热点」并点「加入同步」"
@@ -534,7 +534,7 @@ static void draw_discover(uint8_t* fb) {
     if (!s_status.peers_n) {
         ui_draw_icon(fb, 342, 496, 54, UI_ICON_SEARCH, UI_GRAY_BLACK);
         ui_text_box(fb, (EpdRect){ 64, 560, 556, 44 }, 26, "正在查找同一 WiFi 上的设备", EPD_DRAW_ALIGN_CENTER, false);
-        ui_text_box(fb, (EpdRect){ 64, 616, 556, 36 }, 19, "请确认对方 mogo 已处于「等待加入」界面", EPD_DRAW_ALIGN_CENTER, false);
+        ui_text_box(fb, (EpdRect){ 64, 616, 556, 36 }, 19, "请确认对方设备已处于「等待加入」界面", EPD_DRAW_ALIGN_CENTER, false);
         ui_text_box(fb, (EpdRect){ 64, 660, 556, 34 }, 17, "若局域网无法自动发现，可点击下方手动输入 IP", EPD_DRAW_ALIGN_CENTER, false);
     } else {
         unsigned pages = (s_status.peers_n + DISCOVER_ROWS - 1) / DISCOVER_ROWS;
@@ -803,7 +803,7 @@ static void draw_result(uint8_t* fb) {
         ? (!s_status.counts.total   ? "两台设备暂未发现含进度的共有书籍"
            : !s_status.counts.updated ? "共有书籍的阅读进度均已是最新"
                                       : "共有书籍已采用较远的阅读位置")
-        : s_status.counts.incompatible     ? "请将两台 mogo 升级到兼容版本后重试"
+        : s_status.counts.incompatible     ? "请将两台设备升级到兼容版本后重试"
         : s_status.failed_at == RS_WIFI    ? "请检查 WiFi 设置或结束其他无线占用"
         : s_status.failed_at == RS_PAIR    ? "请检查网络连接及两端固件版本后重试"
         : s_status.failed_at == RS_CONFIRM ? "对方未确认或已取消，可重新发起"

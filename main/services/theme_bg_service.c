@@ -38,12 +38,15 @@
 #include "ota_online.h"
 #include "psa/crypto.h"
 #include <errno.h>
+#include <dirent.h>
+#include <strings.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
+#include "nvs.h"
 
 #ifndef CONFIG_PICO_COMPONENT_API_ORIGIN
 #define CONFIG_PICO_COMPONENT_API_ORIGIN "https://mogo.mantake.shop"
@@ -142,6 +145,12 @@ static char s_req_item[THEME_BG_CODE_MAX];
 static int64_t s_deadline;
 static network_http_session_t s_http_session;
 
+// 用户自定义本地背景图（貉在 Where：不再从在线主题系列下载，用户把合规 PNG 放入 /sdcard/pictures/ 后选择）。
+// User-provided local header background (Where: no more online packs; pick a compliant PNG in /sdcard/pictures/).
+static theme_bg_custom_item_t s_custom_items[THEME_BG_CUSTOM_MAX_ITEMS];
+static uint8_t s_custom_count;
+static char s_custom_selected[THEME_BG_CUSTOM_NAME_MAX];
+
 EXT_RAM_BSS_ATTR static theme_bg_catalog_file_t s_catalog;
 EXT_RAM_BSS_ATTR static theme_bg_pack_index_t s_packs[THEME_BG_MAX_PACKS];
 
@@ -225,6 +234,154 @@ static bool verify_local_png_file(const char *path, uint32_t *size_out) {
     fclose(f);
     if (!theme_bg_png_header_valid(hdr, n)) return false;
     if (size_out) *size_out = (uint32_t)st.st_size;
+    return true;
+}
+
+// ---- 用户自定义本地背景图（貉在 Where）/ User-provided local header background (Where) ----
+
+static uint32_t custom_be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+// 只校验 PNG 文件头与 IHDR 基本合法性；尺寸/位深交给解码器缩放到 684x200。
+// Validate PNG signature and basic IHDR only; decoder scales to 684x200.
+static bool custom_png_valid(const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size < (off_t)THEME_BG_PNG_MIN_BYTES ||
+        st.st_size > (off_t)THEME_BG_PNG_MAX_BYTES) return false;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    uint8_t hdr[33];
+    size_t n = fread(hdr, 1, sizeof(hdr), f);
+    fclose(f);
+    if (n < 33u) return false;
+    static const uint8_t sig[8] = {0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au};
+    if (memcmp(hdr, sig, sizeof(sig)) != 0) return false;
+    if (custom_be32(hdr + 8) != 13u || memcmp(hdr + 12, "IHDR", 4) != 0) return false;
+    uint32_t w = custom_be32(hdr + 16), h = custom_be32(hdr + 20);
+    if (w == 0u || h == 0u || w > 8192u || h > 8192u) return false;
+    uint8_t depth = hdr[24], color = hdr[25];
+    // 接受灰度/灰度+Alpha/RGB/RGBA/调色板，位深 1/2/4/8/16；无隔行（解码器限制）。
+    if (depth != 1u && depth != 2u && depth != 4u && depth != 8u && depth != 16u) return false;
+    if (color != 0u && color != 2u && color != 3u && color != 4u && color != 6u) return false;
+    if (hdr[28] != 0u) return false;
+    return true;
+}
+
+static bool custom_name_valid(const char *name) {
+    if (!name || !name[0] || name[0] == '.') return false;
+    size_t len = strlen(name);
+    if (len >= THEME_BG_CUSTOM_NAME_MAX || len < 5u) return false;
+    if (strchr(name, '/') || strchr(name, '\\')) return false;
+    const char *ext = name + len - 4;
+    return strcasecmp(ext, ".png") == 0;
+}
+
+static bool custom_selected_path(char *out, size_t cap) {
+    if (!out || !cap) return false;
+    out[0] = '\0';
+    if (!s_custom_selected[0] || !custom_name_valid(s_custom_selected)) return false;
+    int n = snprintf(out, cap, "%s/%s", THEME_BG_CUSTOM_DIR, s_custom_selected);
+    return n > 0 && (size_t)n < cap;
+}
+
+// 从服务私有小文件读回上次选择；只保存文件名，路径固定指向 /sdcard/pictures/。
+static void custom_selection_load(void) {
+    s_custom_selected[0] = '\0';
+    FILE *f = fopen(THEME_BG_CUSTOM_SELECT_FILE, "rb");
+    if (!f) return;
+    char buf[THEME_BG_CUSTOM_NAME_MAX];
+    size_t n = fread(buf, 1, sizeof(buf) - 1u, f);
+    fclose(f);
+    buf[n] = '\0';
+    char *nl = strpbrk(buf, "\r\n");
+    if (nl) *nl = '\0';
+    if (custom_name_valid(buf)) snprintf(s_custom_selected, sizeof(s_custom_selected), "%s", buf);
+}
+
+static void custom_selection_save(void) {
+    if (!ensure_base_dirs()) return;
+    FILE *f = fopen(THEME_BG_CUSTOM_SELECT_FILE, "wb");
+    if (!f) return;
+    fputs(s_custom_selected, f);
+    fclose(f);
+}
+
+uint8_t theme_bg_custom_scan(void) {
+    board_sd_info_t card;
+    if (board_sd_get_info(&card) != ESP_OK || !card.mounted) {
+        lock_take();
+        s_custom_count = 0;
+        lock_give();
+        return 0;
+    }
+    theme_bg_custom_item_t found[THEME_BG_CUSTOM_MAX_ITEMS];
+    uint8_t count = 0;
+    DIR *dir = opendir(THEME_BG_CUSTOM_DIR);
+    if (dir) {
+        struct dirent *entry;
+        while (count < THEME_BG_CUSTOM_MAX_ITEMS && (entry = readdir(dir)) != NULL) {
+            if (!custom_name_valid(entry->d_name)) continue;
+            char path[160];
+            int n = snprintf(path, sizeof(path), "%s/%s", THEME_BG_CUSTOM_DIR, entry->d_name);
+            if (n <= 0 || (size_t)n >= sizeof(path) || !custom_png_valid(path)) continue;
+            snprintf(found[count].name, sizeof(found[count].name), "%s", entry->d_name);
+            ++count;
+        }
+        closedir(dir);
+    }
+    lock_take();
+    memcpy(s_custom_items, found, sizeof(found[0]) * count);
+    s_custom_count = count;
+    bool selected_still_valid = false;
+    for (uint8_t i = 0; i < count; ++i) {
+        if (strcmp(s_custom_items[i].name, s_custom_selected) == 0) { selected_still_valid = true; break; }
+    }
+    if (s_custom_selected[0] && !selected_still_valid) {
+        s_custom_selected[0] = '\0';
+        custom_selection_save();
+        atomic_fetch_add(&s_asset_gen, 1u);
+        ++s_status.revision;
+    }
+    lock_give();
+    return count;
+}
+
+uint8_t theme_bg_custom_list(theme_bg_custom_item_t *out, uint8_t cap) {
+    if (!out || !cap) return 0;
+    lock_take();
+    uint8_t n = s_custom_count < cap ? s_custom_count : cap;
+    memcpy(out, s_custom_items, sizeof(out[0]) * n);
+    lock_give();
+    return n;
+}
+
+const char *theme_bg_custom_selected(void) {
+    return s_custom_selected;
+}
+
+void theme_bg_custom_path(char *out, size_t cap) {
+    lock_take();
+    custom_selected_path(out, cap);
+    lock_give();
+}
+
+bool theme_bg_custom_select(const char *name) {
+    if (!s_lock) theme_bg_service_init();
+    if (atomic_load(&s_busy)) return false;
+    if (name && name[0]) {
+        if (!custom_name_valid(name)) return false;
+        char path[160];
+        int n = snprintf(path, sizeof(path), "%s/%s", THEME_BG_CUSTOM_DIR, name);
+        if (n <= 0 || (size_t)n >= sizeof(path) || !custom_png_valid(path)) return false;
+    }
+    lock_take();
+    snprintf(s_custom_selected, sizeof(s_custom_selected), "%s", name ? name : "");
+    custom_selection_save();
+    atomic_fetch_add(&s_asset_gen, 1u);
+    ++s_status.revision;
+    lock_give();
     return true;
 }
 
@@ -1328,6 +1485,7 @@ static bool start_job(req_kind_t kind, const char *pack_code, const char *item_k
 
 void theme_bg_service_init(void) {
     if (!s_lock) s_lock = xSemaphoreCreateMutex();
+    custom_selection_load();
     lock_take();
     init_catalog_defaults_locked();
     lock_give();
@@ -1337,6 +1495,7 @@ void theme_bg_refresh_local(void) {
     if (!s_lock) theme_bg_service_init();
     if (atomic_load(&s_busy)) return;
     scan_local_files();
+    theme_bg_custom_scan();
 }
 
 void theme_bg_on_media_lost(void) {
@@ -1530,6 +1689,22 @@ bool theme_bg_resolve_active_detail(theme_bg_active_detail_t *out) {
 
     theme_bg_mode_t mode = theme_bg_mode();
     if (mode == THEME_BG_MODE_OFF) return false;
+
+    // 用户自定义本地图片优先：选中且文件仍有效时直接作为顶部背景，不访问任何在线主题系列。
+    // User-provided local image takes priority: when selected and still valid, use it directly without touching online packs.
+    char custom_path[160];
+    if (custom_selected_path(custom_path, sizeof(custom_path)) && custom_png_valid(custom_path)) {
+        snprintf(out->path, sizeof(out->path), "%s", custom_path);
+        snprintf(out->pack_code, sizeof(out->pack_code), "%s", "custom");
+        snprintf(out->pack_name, sizeof(out->pack_name), "%s", ui_tr("自定义图片"));
+        snprintf(out->item_key, sizeof(out->item_key), "%s", s_custom_selected);
+        snprintf(out->item_name, sizeof(out->item_name), "%s", s_custom_selected);
+        out->rotation = THEME_BG_ROTATION_DAILY;
+        out->installed_count = 1;
+        out->total_count = 1;
+        out->active = true;
+        return true;
+    }
 
     lock_take();
     bool scanned = s_local_scanned;

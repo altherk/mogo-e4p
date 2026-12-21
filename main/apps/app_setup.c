@@ -146,7 +146,7 @@ static void draw_header(uint8_t* fb) {
         ui_draw_icon(fb, 54, 75, 26, UI_ICON_CHEVRON_LEFT, 0);
         left(fb, (EpdRect){ 78, 40, 120, 70 }, 26, "返回");
     } else {
-        left(fb, back_rect, 34, "mogo");
+        left(fb, back_rect, 34, "貉在");
     }
     if (full_modes[mode]) {
         int index = page_index();

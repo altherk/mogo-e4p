@@ -265,7 +265,7 @@ void ui_power_final_draw(uint8_t *fb, bool restarting) {
     epd_draw_circle(cx, 480, 55, UI_GRAY_BLACK, fb);
     ui_draw_icon(fb, cx, 480, 58, restarting ? UI_ICON_ROTATE_CW : UI_ICON_POWER, UI_GRAY_BLACK);
     ui_text_box(fb, (EpdRect){64, 564, UI_LOCK_WIDTH - 128, 72}, 46,
-                restarting ? "正在重启" : "mogo 已关机", EPD_DRAW_ALIGN_CENTER, false);
+                restarting ? "正在重启" : "貉在已关机", EPD_DRAW_ALIGN_CENTER, false);
     if (!restarting) {
         ui_fill_rect_fast((EpdRect){cx - 24, 654, 48, 2}, UI_GRAY_LIGHT, fb);
         ui_text_box(fb, (EpdRect){64, 676, UI_LOCK_WIDTH - 128, 48}, 26,

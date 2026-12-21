@@ -294,7 +294,7 @@ static void grid(uint8_t *fb,const calendar_date_t *d,bool large) {
 }
 void ui_calendar_draw(uint8_t *fb,const calendar_date_t *d,bool monthly) {
     memset(fb,255,UI_LOCK_WIDTH*UI_LOCK_HEIGHT/2);
-    text(fb,44,42,24,"mogo",EPD_DRAW_ALIGN_LEFT,false);
+    text(fb,44,42,24,"貉在",EPD_DRAW_ALIGN_LEFT,false);
     text(fb,640,42,24,monthly?"万年历":"老黄历",EPD_DRAW_ALIGN_RIGHT,false);
     if(!d||!d->year){
         text(fb,342,522,48,"请校准时间",EPD_DRAW_ALIGN_CENTER,false);

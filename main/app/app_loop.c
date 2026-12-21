@@ -1068,11 +1068,9 @@ void app_loop_run(const app_loop_config_t* config) {
             app_weather_reap_cancelled();
             network_service_poll();
             TD_TIME("transfer_poll", wifi_transfer_service_poll());
-            pico_ota_auto_poll(!app_weather_busy() && !touch.touched && ctx.now_ms - last_input_ms >= 10000 &&
-                !current->holds_pmu && !usb_storage_active() && !ble_pt_connected() &&
-                current != &app_transfer && !power_dialog_open && !menu_open &&
-                (current != &app_device_settings || app_navigation_main_page_ready(&ctx, current)) &&
-                !app_quick_layer_is_open() && !ctx.request_app && !ctx.request_return && !ctx.request_menu);
+            // 按用户要求不再检测原系统新版本：停用自动 OTA 轮询调用（OTA 源码保留）。
+            // Per user request, stop checking for upstream updates: the automatic OTA poll is no longer driven (OTA source retained).
+            // pico_ota_auto_poll(...);
             // 后台对时是系统服务（同 app_media_poll / 字体重试），守卫在 time_service 内部；
             // 空闲门控沿用上游：触压、近期输入、独占 PMU 的页面、USB 与联网升级期间不动。
             // Background sync is a system service like app_media_poll or the font retry, with its

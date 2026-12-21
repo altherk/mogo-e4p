@@ -148,9 +148,9 @@ static EpdRect continue_card_rect(unsigned slot) { return home_region(slot); }
 static EpdRect reading_cover_rect(unsigned slot) {
     const int top=home_region(slot).y;
     const uint8_t style=app_home_reading_style();
-    if(style==APP_HOME_READING_STYLE_GALLERY)return (EpdRect){36,top+28,214,296};
+    if(style==APP_HOME_READING_STYLE_GALLERY)return (EpdRect){36,top+28,214,392};
     if(style==APP_HOME_READING_STYLE_LAYERED)return (EpdRect){456,top+20,178,244};
-    return (EpdRect){36,top+84,178,242};
+    return (EpdRect){36,top+58,212,356};
 }
 static EpdRect continue_card_hit_rect(unsigned slot) {
     const int top=home_region(slot).y;
@@ -489,34 +489,6 @@ static void avatar_prepare_state(void) {
     s_avatar_ready=state==UI_AVATAR_READY;s_avatar_pending=state==UI_AVATAR_PENDING;
 }
 
-static int title_lines(uint8_t *fb,int top,const char *text,uint8_t background) {
-    char lines[2][128]={{0}};unsigned row=0;int px=40;
-    for(const uint8_t *p=(const uint8_t *)text;*p&&row<2;) {
-        unsigned n=*p<128?1:*p<0xe0?2:*p<0xf0?3:4;
-        size_t used=strlen(lines[row]);
-        if(strnlen((const char *)p,n)<n||used+n>=sizeof(lines[row]))break;
-        memcpy(lines[row]+used,p,n);lines[row][used+n]=0;
-        if(ui_text_fixed_context_width_px(px,lines[row],text)>400) {
-            lines[row][used]=0;if(!used)break;
-            bool closing=strchr(",.!?)]}",*p)!=NULL || (n==3&&p[0]==0xe3&&p[1]==0x80&&(p[2]==0x81||p[2]==0x82||p[2]==0x89||p[2]==0x91)) ||
-                (n==3&&p[0]==0xef&&p[1]==0xbc&&(p[2]==0x8c||p[2]==0x89||p[2]==0x81||p[2]==0x9f));
-            if(row==0&&closing) {
-                size_t last=used-1;while(last&&((uint8_t)lines[0][last]&0xc0)==0x80)--last;
-                memcpy(lines[1],lines[0]+last,used-last);lines[1][used-last]=0;lines[0][last]=0;
-            }
-            if(++row==2) {
-                while(lines[1][0]&&ui_text_fixed_context_width_px(px,lines[1],text)>360) {
-                    size_t len=strlen(lines[1])-1;while(len&&(lines[1][len]&0xc0)==0x80)--len;lines[1][len]=0;
-                }
-                strlcat(lines[1],"…",sizeof(lines[1]));break;
-            }
-            continue;
-        }
-        p+=n;
-    }
-    for(unsigned i=0;i<2;++i)if(lines[i][0])ui_text_fixed_context_aa_vc(fb,248,top+126+44*i,px,lines[i],text,EPD_DRAW_ALIGN_LEFT,0,background);
-    return lines[1][0]?2:1;
-}
 static bool reading_closing_punct(const uint8_t *p,unsigned n) {
     return strchr(",.!?)]}",*p)!=NULL ||
         (n==3&&p[0]==0xe3&&p[1]==0x80&&(p[2]==0x81||p[2]==0x82||p[2]==0x89||p[2]==0x91||p[2]==0x8b||p[2]==0x8d||p[2]==0x8f)) ||
@@ -574,8 +546,8 @@ static void reading_draw_solid_cta(uint8_t *fb,EpdRect cta,int px) {
     ui_draw_icon(fb,sx+tw+6+icon_px/2,cy,icon_px,UI_ICON_CHEVRON_RIGHT,UI_GRAY_WHITE);
 }
 static void render_reading_gallery(uint8_t *fb,unsigned slot) {
-    // 样式二（方案 A）：封面画廊 · 左侧大封面 + 右侧纯黑极简排版与实心胶囊 + 底部大字纯黑竖线书摘
-    // Style 1 (Proposal A): Cover-first gallery with large cover, crisp black typography, solid CTA and large quote.
+    // 样式二（方案 A）：封面画廊 · 左侧大封面 + 右侧纯黑极简排版与实心胶囊。书摘已按用户要求去除，内容铺满组件框。
+    // Style 1 (Proposal A): Cover-first gallery with large cover and crisp typography; quote removed, content fills the frame.
     const int top=home_region(slot).y;
     home_book_t *b=featured();
     ui_fill_rect_fast((EpdRect){36,top,612,1},0xd0,fb);
@@ -585,69 +557,38 @@ static void render_reading_gallery(uint8_t *fb,unsigned slot) {
     }
     draw_cover_mode(fb,b,reading_cover_rect(slot),continue_card_pressed(slot),APP_HOME_READING_STYLE_GALLERY);
     const int rx=282,rw=366;
-    ui_fill_round_rect_raw(fb,(EpdRect){rx,top+42,10,10},5,UI_GRAY_BLACK);
-    ui_text_title_ink_vc(fb,rx+20,top+47,21,"正在阅读",NULL,EPD_DRAW_ALIGN_LEFT,0,15);
+    ui_fill_round_rect_raw(fb,(EpdRect){rx,top+52,10,10},5,UI_GRAY_BLACK);
+    ui_text_title_ink_vc(fb,rx+20,top+57,21,"正在阅读",NULL,EPD_DRAW_ALIGN_LEFT,0,15);
 
     char tlines[2][128];
     const int tw1[2]={rw,rw};
-    int tpx=42;
+    int tpx=44;
     int trows=reading_wrap_text_widths(b->title,tpx,tw1,2,tlines,NULL);
     if(trows==2) {
-        tpx=34;
+        tpx=36;
         trows=reading_wrap_text_widths(b->title,tpx,tw1,2,tlines,NULL);
     }
     for(int i=0;i<trows;++i) {
-        int ty=trows==1?top+106:top+90+i*38;
+        int ty=trows==1?top+124:top+106+i*44;
         ui_text_title_ink_vc(fb,rx,ty,tpx,tlines[i],b->title,EPD_DRAW_ALIGN_LEFT,0,15);
     }
     if(b->author[0]) {
-        char author[128];snprintf(author,sizeof(author),"%s",b->author);fit(author,23,rw);
-        ui_text_title_ink_vc(fb,rx,top+(trows==2?166:156),23,author,b->author,EPD_DRAW_ALIGN_LEFT,0,15);
+        char author[128];snprintf(author,sizeof(author),"%s",b->author);fit(author,24,rw);
+        ui_text_title_ink_vc(fb,rx,top+(trows==2?196:182),24,author,b->author,EPD_DRAW_ALIGN_LEFT,0,15);
     }
 
     unsigned pct=b->has_progress?b->progress.pct:0;if(pct>100)pct=100;
-    ui_text_title_ink_vc(fb,rx,top+212,20,"阅读进度",NULL,EPD_DRAW_ALIGN_LEFT,0,15);
+    ui_text_title_ink_vc(fb,rx,top+262,21,"阅读进度",NULL,EPD_DRAW_ALIGN_LEFT,0,15);
     char pct_s[16];snprintf(pct_s,sizeof(pct_s),"%u%%",pct);
-    ui_text_title_ink_vc(fb,648,top+212,28,pct_s,NULL,EPD_DRAW_ALIGN_RIGHT,0,15);
-    EpdRect track={rx,top+236,rw,8};
-    ui_fill_round_rect_raw(fb,track,4,0xd0);
+    ui_text_title_ink_vc(fb,648,top+262,30,pct_s,NULL,EPD_DRAW_ALIGN_RIGHT,0,15);
+    EpdRect track={rx,top+300,rw,10};
+    ui_fill_round_rect_raw(fb,track,5,0xd0);
     if(pct) {
         int fw=(int)(rw*pct/100);
-        if(fw<8)fw=8;
-        ui_fill_round_rect_raw(fb,(EpdRect){track.x,track.y,fw,track.height},4,UI_GRAY_BLACK);
+        if(fw<10)fw=10;
+        ui_fill_round_rect_raw(fb,(EpdRect){track.x,track.y,fw,track.height},5,UI_GRAY_BLACK);
     }
-    reading_draw_solid_cta(fb,(EpdRect){rx,top+268,rw,56},24);
-
-    if(s_excerpt[0]) {
-        char qlines[3][128];
-        const int qw[3]={592,592,592};
-        int qpx=34,qrows=0;
-        bool trunc=false;
-        qrows=reading_wrap_text_widths(s_excerpt,34,qw,2,qlines,&trunc);
-        if(trunc) {
-            qpx=30;
-            qrows=reading_wrap_text_widths(s_excerpt,30,qw,3,qlines,&trunc);
-        }
-        if(trunc) {
-            qpx=26;
-            qrows=reading_wrap_text_widths(s_excerpt,26,qw,3,qlines,&trunc);
-        }
-        if(qrows>0) {
-            int step=qpx+6;
-            int span=(qrows-1)*step;
-            int center_y=top+394;
-            int start_y=center_y-span/2;
-            if(start_y<top+352)start_y=top+352;
-            int bar_top=start_y-qpx/2;
-            int bar_h=span+qpx;
-            if(bar_top<top+338)bar_top=top+338;
-            if(bar_top+bar_h>top+448)bar_h=top+448-bar_top;
-            ui_fill_rect_fast((EpdRect){36,bar_top,4,bar_h},UI_GRAY_BLACK,fb);
-            for(int i=0;i<qrows;++i) {
-                ui_text_title_ink_vc(fb,56,start_y+i*step,qpx,qlines[i],s_excerpt,EPD_DRAW_ALIGN_LEFT,0,15);
-            }
-        }
-    }
+    reading_draw_solid_cta(fb,(EpdRect){rx,top+358,rw,66},26);
 }
 static void render_reading_layered(uint8_t *fb,unsigned slot) {
     // 样式三（方案 D）：破格叠层 · 放大书名/作者/封面 + 精简下方浅灰书摘带与纯黑胶囊
@@ -661,74 +602,43 @@ static void render_reading_layered(uint8_t *fb,unsigned slot) {
         return;
     }
 
-    // 先画下方精简浅灰书摘带（0xCC 实机清晰分层），再叠画右上放大版带纯白护边切口的封面 / Paint lower 0xCC band first, then larger overlapping cover.
+    // 书摘已按用户要求去除；浅灰信息带改为进度与继续阅读，内容铺满组件框。
+    // Quote removed; the tinted band now carries progress and the continue action to fill the frame.
     ui_fill_round_rect_raw(fb,(EpdRect){36,top+244,612,202},22,0xcc);
 
     const int lx=36,lw=402;
     ui_text_title_ink_vc(fb,lx,top+34,21,"正在阅读",NULL,EPD_DRAW_ALIGN_LEFT,0,15);
     char tlines[2][128];
     const int tw[2]={lw,lw};
-    int tpx=46;
+    int tpx=48;
     int trows=reading_wrap_text_widths(b->title,tpx,tw,2,tlines,NULL);
     if(trows==2) {
-        tpx=36;
+        tpx=38;
         trows=reading_wrap_text_widths(b->title,tpx,tw,2,tlines,NULL);
     }
     for(int i=0;i<trows;++i) {
-        int ty=trows==1?top+92:top+78+i*40;
+        int ty=trows==1?top+96:top+80+i*44;
         ui_text_title_ink_vc(fb,lx,ty,tpx,tlines[i],b->title,EPD_DRAW_ALIGN_LEFT,0,15);
     }
     if(b->author[0]) {
-        char author[128];snprintf(author,sizeof(author),"%s",b->author);fit(author,26,lw);
-        ui_text_title_ink_vc(fb,lx,top+(trows==2?158:150),26,author,b->author,EPD_DRAW_ALIGN_LEFT,0,15);
+        char author[128];snprintf(author,sizeof(author),"%s",b->author);fit(author,27,lw);
+        ui_text_title_ink_vc(fb,lx,top+(trows==2?170:158),27,author,b->author,EPD_DRAW_ALIGN_LEFT,0,15);
     }
-    unsigned pct=b->has_progress?b->progress.pct:0;if(pct>100)pct=100;
-    EpdRect track={lx,top+198,224,9};
-    ui_fill_round_rect_raw(fb,track,4,0xd0);
-    if(pct) {
-        int fw=(int)(224*pct/100);
-        if(fw<8)fw=8;
-        ui_fill_round_rect_raw(fb,(EpdRect){track.x,track.y,fw,track.height},4,UI_GRAY_BLACK);
-    }
-    char pct_s[16];snprintf(pct_s,sizeof(pct_s),"%u%%",pct);
-    ui_text_title_ink_vc(fb,274,top+202,26,pct_s,NULL,EPD_DRAW_ALIGN_LEFT,0,15);
 
     draw_cover_mode(fb,b,reading_cover_rect(slot),continue_card_pressed(slot),APP_HOME_READING_STYLE_LAYERED);
 
-    if(s_excerpt[0]) {
-        char qlines[3][128];
-        const int qw[3]={376,564,564};
-        int qpx=34,qrows=0;
-        bool trunc=false;
-        qrows=reading_wrap_text_widths(s_excerpt,34,qw,2,qlines,&trunc);
-        if(trunc) {
-            qpx=30;
-            qrows=reading_wrap_text_widths(s_excerpt,30,qw,3,qlines,&trunc);
-        }
-        if(trunc) {
-            qpx=26;
-            qrows=reading_wrap_text_widths(s_excerpt,26,qw,3,qlines,&trunc);
-        }
-        int step=qpx+6;
-        int start_y=qrows==1?top+302:qrows==2?top+282:top+266;
-        for(int i=0;i<qrows;++i) {
-            ui_text_title_ink_vc(fb,60,start_y+i*step,qpx,qlines[i],s_excerpt,EPD_DRAW_ALIGN_LEFT,0,12);
-        }
-        char meta[160];snprintf(meta,sizeof(meta),"《%s》 · %s",b->title,ui_tr("书摘"));
-        fit(meta,21,396);
-        ui_text_title_ink_vc(fb,60,top+410,21,meta,b->title,EPD_DRAW_ALIGN_LEFT,0,12);
-    } else {
-        char plines[2][128];
-        const int pw[2]={376,564};
-        int prows=reading_wrap_text_widths(ui_tr("翻过几页正文后，这里会留下一句书摘"),28,pw,2,plines,NULL);
-        for(int i=0;i<prows;++i) {
-            ui_text_title_ink_vc(fb,60,top+(prows==1?296:278+i*36),28,plines[i],NULL,EPD_DRAW_ALIGN_LEFT,0,12);
-        }
-        char meta[144];snprintf(meta,sizeof(meta),"《%s》",b->title);
-        fit(meta,21,396);
-        ui_text_title_ink_vc(fb,60,top+410,21,meta,b->title,EPD_DRAW_ALIGN_LEFT,0,12);
+    unsigned pct=b->has_progress?b->progress.pct:0;if(pct>100)pct=100;
+    ui_text_title_ink_vc(fb,60,top+284,22,"已读",NULL,EPD_DRAW_ALIGN_LEFT,0,12);
+    char pct_s[16];snprintf(pct_s,sizeof(pct_s),"%u%%",pct);
+    ui_text_title_ink_vc(fb,584,top+282,34,pct_s,NULL,EPD_DRAW_ALIGN_RIGHT,0,12);
+    EpdRect track={60,top+322,524,10};
+    ui_fill_round_rect_raw(fb,track,5,0xd0);
+    if(pct) {
+        int fw=(int)(524*pct/100);
+        if(fw<10)fw=10;
+        ui_fill_round_rect_raw(fb,(EpdRect){track.x,track.y,fw,track.height},5,UI_GRAY_BLACK);
     }
-    reading_draw_solid_cta(fb,(EpdRect){476,top+386,148,46},21);
+    reading_draw_solid_cta(fb,(EpdRect){60,top+362,524,64},26);
 }
 static void render_reading(uint8_t *fb,unsigned slot) {
     const uint8_t style=app_home_reading_style();
@@ -742,53 +652,35 @@ static void render_reading(uint8_t *fb,unsigned slot) {
     }
     const int top=home_region(slot).y;
     home_book_t *b=featured();
-    label(fb,36,top+35,26,"最近阅读",EPD_DRAW_ALIGN_LEFT,0);
-    ui_fill_rect_fast((EpdRect){36,top+61,86,5},UI_GRAY_BLACK,fb);
-    ui_fill_rect_fast((EpdRect){122,top+64,526,2},UI_GRAY_BLACK,fb);
-    for(int i=0;i<3;++i)ui_fill_rect_fast((EpdRect){608+i*12,top+22+i*4,5,24-i*4},UI_GRAY_BLACK,fb);
+    // 用户要求去除书摘引用；封面与信息区重新分布，铺满组件框。覆盖原书摘区域。
+    // Quote removed; cover and info redistributed to fill the widget frame.
+    ui_fill_rect_fast((EpdRect){36,top+24,86,6},UI_GRAY_BLACK,fb);
+    ui_fill_rect_fast((EpdRect){122,top+27,526,2},UI_GRAY_BLACK,fb);
+    for(int i=0;i<3;++i)ui_fill_rect_fast((EpdRect){608+i*12,top+12+i*4,5,26-i*4},UI_GRAY_BLACK,fb);
     if(b->path[0]) {
-        draw_cover(fb,b,reading_cover_rect(slot),continue_card_pressed(slot));
-        int rows=title_lines(fb,top,b->title,UI_GRAY_WHITE);
+        EpdRect cover=(EpdRect){36,top+58,212,356};
+        draw_cover(fb,b,cover,continue_card_pressed(slot));
+        char tlines[2][128];
+        const int tw[2]={396,396};
+        int tpx=42;
+        int trows=reading_wrap_text_widths(b->title,tpx,tw,2,tlines,NULL);
+        if(trows==2){tpx=34;trows=reading_wrap_text_widths(b->title,tpx,tw,2,tlines,NULL);}
+        for(int i=0;i<trows;++i)
+            ui_text_title_ink_vc(fb,272,top+(trows==1?118:96+i*46),tpx,tlines[i],b->title,EPD_DRAW_ALIGN_LEFT,0,UI_GRAY_WHITE);
         if(b->author[0]) {
-            char author[128];snprintf(author,sizeof(author),"%s",b->author);fit(author,25,400);
-            label_on(fb,248,top+(rows==2?222:181),25,author,EPD_DRAW_ALIGN_LEFT,0,UI_GRAY_WHITE);
+            char author[128];snprintf(author,sizeof(author),"%s",b->author);fit(author,25,396);
+            label_on(fb,272,top+(trows==2?206:176),25,author,EPD_DRAW_ALIGN_LEFT,0,UI_GRAY_WHITE);
         }
         unsigned pct=b->has_progress?b->progress.pct:0;if(pct>100)pct=100;
-        label_on(fb,248,top+245,20,"已读",EPD_DRAW_ALIGN_LEFT,0,UI_GRAY_WHITE);
+        label_on(fb,272,top+268,21,"已读",EPD_DRAW_ALIGN_LEFT,0,UI_GRAY_WHITE);
         char value[16];snprintf(value,sizeof(value),"%u%%",pct);
-        int px=64;while(px>32&&ui_text_fixed_width_px(px,value)>220)--px;
-        label_on(fb,248,top+290,px,value,EPD_DRAW_ALIGN_LEFT,0,UI_GRAY_WHITE);
-        EpdRect track={248,top+325,220,4};ui_fill_rect_fast(track,UI_GRAY_LIGHT,fb);
-        track.width=220*pct/100;
+        int px=68;while(px>34&&ui_text_fixed_width_px(px,value)>240)--px;
+        label_on(fb,272,top+306,px,value,EPD_DRAW_ALIGN_LEFT,0,UI_GRAY_WHITE);
+        EpdRect track={272,top+362,352,8};ui_fill_rect_fast(track,UI_GRAY_LIGHT,fb);
+        track.width=352*pct/100;
         if(track.width)ui_fill_rect_fast(track,0,fb);
-        label_on(fb,612,top+322,27,"继续阅读",EPD_DRAW_ALIGN_RIGHT,0,UI_GRAY_WHITE);
-        ui_draw_icon(fb,635,top+322,25,UI_ICON_CHEVRON_RIGHT,0);
-    } else label_on(fb,342,top+230,23,"打开一本书后，会在这里继续阅读",EPD_DRAW_ALIGN_CENTER,0,UI_GRAY_WHITE);
-    if(s_excerpt[0]) {
-        for(int i=0;i<2;++i) {
-            ui_fill_rect_fast((EpdRect){36+i*14,top+352,9,14},UI_GRAY_BLACK,fb);
-            ui_fill_rect_fast((EpdRect){36+i*14,top+366,4,4},UI_GRAY_BLACK,fb);
-        }
-        ui_fill_rect_fast((EpdRect){84,top+359,564,2},UI_GRAY_LIGHT,fb);
-        char qlines[2][128];
-        const int qw[2]={612,612};
-        int qpx=34,qrows=0;
-        bool trunc=false;
-        qrows=reading_wrap_text_widths(s_excerpt,34,qw,2,qlines,&trunc);
-        if(trunc) {
-            qpx=30;
-            qrows=reading_wrap_text_widths(s_excerpt,30,qw,2,qlines,&trunc);
-        }
-        if(trunc) {
-            qpx=26;
-            qrows=reading_wrap_text_widths(s_excerpt,26,qw,2,qlines,&trunc);
-        }
-        int step=qpx+6;
-        for(int i=0;i<qrows;++i) {
-            int qy=qrows==1?top+410:top+(qpx>=34?392:qpx>=30?394:396)+i*step;
-            label_on(fb,36,qy,qpx,qlines[i],EPD_DRAW_ALIGN_LEFT,0,UI_GRAY_WHITE);
-        }
-    }
+        reading_draw_solid_cta(fb,(EpdRect){272,top+400,352,58},26);
+    } else label_on(fb,342,top+240,24,"打开一本书后，会在这里继续阅读",EPD_DRAW_ALIGN_CENTER,0,UI_GRAY_WHITE);
 }
 static void render_widget(uint8_t *fb,unsigned slot) {
     EpdRect region=home_region(slot);

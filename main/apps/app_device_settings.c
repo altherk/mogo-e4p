@@ -528,9 +528,9 @@ static int settings_wireless_rows(void) {
 }
 #define SETTINGS_DISP_GROUP1_ROWS 4
 #define SETTINGS_DISP_GROUP2_ROWS 3
-#define SETTINGS_PERS_GROUP1_ROWS 4
+#define SETTINGS_PERS_GROUP1_ROWS 2
 #define SETTINGS_PERS_GROUP2_ROWS 5
-#define SETTINGS_SYS_GROUP1_ROWS 4
+#define SETTINGS_SYS_GROUP1_ROWS 3
 #define SETTINGS_SYS_GROUP2_ROWS 3
 // iOS 列表行图标：26 px 线性图标居中落在 46x46 浅灰圆角方底徽章内。
 // iOS row icons: 26 px line icon centered inside a 46x46 light-gray squircle badge.
@@ -1347,6 +1347,10 @@ static void draw_settings_version(uint8_t *fb, int center_y) {
     const char *text = settings_version_text();
     const int px = settings_version_px(text);
     ui_text_fixed_vc(fb, 342, center_y, px, text, EPD_DRAW_ALIGN_CENTER, false);
+    // 保留必要的版权说明：本系统改编自 MOGO 1.3.6。/ Keep the required attribution: adapted from MOGO 1.3.6.
+    const int credit_px = ui_text_effective_px(16);
+    ui_text_fixed_vc(fb, 342, center_y + 34, credit_px, ui_tr("改编自 MOGO 1.3.6"),
+                     EPD_DRAW_ALIGN_CENTER, false);
 }
 
 static void memory_size_text(char *out, size_t cap, size_t bytes) {
@@ -1545,7 +1549,7 @@ static void upload_reset(void) {
 
 static const char *upload_label(log_upload_state_t phase) {
     switch (phase) {
-        case LOG_UPLOAD_IDLE: return "上传至 mogo 官网";
+        case LOG_UPLOAD_IDLE: return "上传至官网";
         case LOG_UPLOAD_PREPARING: return "正在准备日志";
         case LOG_UPLOAD_CONNECTING: return "正在连接网络";
         case LOG_UPLOAD_ASK_4G: return "使用 4G 上传？";
@@ -2680,9 +2684,7 @@ static void paint_main_tab(uint8_t *fb) {
     } else if (s_main_tab == SETTINGS_TAB_PERSONAL) {
         // 第 3 页：个性化（外观与锁屏 4 项 + 交互与布局 5 项，74 px 行高一屏装完）。
         // Page 3: Personalization (4 appearance/lock rows + 5 interaction/layout rows, 74 px rows fit one screen).
-        char signature[96], haptic_value[24], background_value[96];
-        snprintf(signature, sizeof(signature), "%s",
-                 app_settings_status_signature()[0] ? app_settings_status_signature() : ui_tr("未设置"));
+        char haptic_value[24], background_value[96];
         if (!haptics_available()) snprintf(haptic_value, sizeof(haptic_value), ui_tr("不支持"));
         else if (!app_settings_touch_haptics()) snprintf(haptic_value, sizeof(haptic_value), ui_tr("关闭"));
         else snprintf(haptic_value, sizeof(haptic_value), ui_tr("开启 · %s"),
@@ -2697,10 +2699,11 @@ static void paint_main_tab(uint8_t *fb) {
             app_settings_lock_style() == 2 ? "书架拼贴" :
             app_settings_lock_style() == 1 ? "壁纸" : "阅读票根";
 
-        const char *g1_labels[] = {"书架样式", "壁纸", "锁屏密码", "状态栏签名"};
-        const char *g1_values[] = {shelf_style_name(app_settings_shelf_style()), lock_name,
-                                   lock_pin_enabled() ? "已开启" : "已关闭", signature};
-        const int g1_icons[] = {4, 5, 16, 10};
+        // 外观与锁屏只保留书架样式、壁纸两项；锁屏密码与状态栏签名入口已按用户要求去除（页面源码保留）。
+        // Appearance & lock keeps only shelf style and wallpaper; lock PIN / status signature entries removed (page source retained).
+        const char *g1_labels[] = {"书架样式", "壁纸"};
+        const char *g1_values[] = {shelf_style_name(app_settings_shelf_style()), lock_name};
+        const int g1_icons[] = {4, 5};
         settings_ios_group(fb, 244, "外观与锁屏", SETTINGS_PERS_CARD1_Y, SETTINGS_PERS_ROW_H,
                            g1_icons, g1_labels, g1_values, NULL, SETTINGS_PERS_GROUP1_ROWS);
 
@@ -2713,9 +2716,11 @@ static void paint_main_tab(uint8_t *fb) {
     } else {
         // 第 4 页：系统与电源（通用与维护 4 项 + 电源管理 3 项 + 版本尾注）。
         // Page 4: System & Power (4 general/maintenance rows + 3 power rows + version footer).
-        const char *g1_labels[] = {"系统语言", "开机引导", "保存与恢复", "系统升级"};
-        const char *g1_values[] = {ui_language_name(ui_language()), "", "配置", "TF 卡 / 联网"};
-        const int g1_icons[] = {2, SETTINGS_MARK_STARTUP_GUIDE, 8, 12};
+        // 系统升级入口按用户要求去除（不再检测新版本）；页面源码保留。
+        // System update entry removed per user request (no more update checks); page source retained.
+        const char *g1_labels[] = {"系统语言", "开机引导", "保存与恢复"};
+        const char *g1_values[] = {ui_language_name(ui_language()), "", "配置"};
+        const int g1_icons[] = {2, SETTINGS_MARK_STARTUP_GUIDE, 8};
         settings_ios_group(fb, 248, "通用与维护", SETTINGS_SYS_CARD1_Y, SETTINGS_SYS_ROW_H,
                            g1_icons, g1_labels, g1_values, NULL, SETTINGS_SYS_GROUP1_ROWS);
 
@@ -3713,8 +3718,6 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             int row = (y - SETTINGS_PERS_CARD1_Y) / SETTINGS_PERS_ROW_H;
             if (row == 0) { s_page = SETTINGS_SHELF_STYLE; s_notice[0] = 0; }
             else if (row == 1) { ui_lock_style_open(ctx->fb); s_page = SETTINGS_LOCK_STYLE; }
-            else if (row == 2) { s_page = SETTINGS_LOCK_PIN; s_notice[0] = 0; }
-            else profile_editor_open(true);
             return APP_REDRAW_PAGE;
         }
         if (y >= SETTINGS_PERS_CARD2_Y && y < SETTINGS_PERS_CARD2_Y + SETTINGS_PERS_GROUP2_ROWS * SETTINGS_PERS_ROW_H) {
@@ -3736,8 +3739,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         if (row == 0) { ctx->request_app = app_setup_start(APP_SETUP_LANGUAGE_ONLY); return APP_REDRAW_PAGE; }
         if (row == 1) { ctx->request_app = app_setup_start(APP_SETUP_REPLAY); return APP_REDRAW_PAGE; }
         if (row == 2) { s_page = SETTINGS_CONFIG; s_config_confirm = false; recovery_check(); return APP_REDRAW_PAGE; }
-        upgrade_open();
-        return APP_REDRAW_PAGE;
+        return APP_REDRAW_NONE;
     }
     if (y >= SETTINGS_SYS_CARD2_Y && y < SETTINGS_SYS_CARD2_Y + SETTINGS_SYS_GROUP2_ROWS * SETTINGS_SYS_ROW_H) {
         int row = (y - SETTINGS_SYS_CARD2_Y) / SETTINGS_SYS_ROW_H;
