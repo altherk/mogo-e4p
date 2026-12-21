@@ -153,8 +153,10 @@ jobs:
           : > /tmp/host.log
           run_host() {
             echo "=== RUN $*" | tee -a /tmp/host.log
+            set +e
             "$@" 2>&1 | tee -a /tmp/host.log
             local rc=${PIPESTATUS[0]}
+            set -e
             if [ "$rc" -ne 0 ]; then echo "FAILED($rc): $*" | tee -a /tmp/host_failed.log; fi
             return 0
           }
@@ -189,11 +191,11 @@ jobs:
                       log = root / 'build/reader-baseline' / (name + '.log')
                       if log.exists():
                           lines = log.read_text(errors='ignore').splitlines()
-                          keys = [l for l in lines if re.search(r'assert|Assertion|Traceback|Error|error:|FAIL|failed|^\./|PASS', l)]
-                          parts.append('  ' + '\n  '.join(keys[-25:]))
+                          keys = [l for l in lines if re.search(r'assert|Assertion|Traceback|Error|error:|FAIL|failed|^\./|PASS|undefined reference|fatal', l)]
+                          parts.append('  ' + '\n  '.join(k[:600] for k in keys[-40:]))
           for line in pathlib.Path('/tmp/host.log').read_text(errors='ignore').splitlines()[-200:]:
-              if re.search(r'FAIL|Traceback|Error|assert', line):
-                  parts.append('LOG: ' + line[:400])
+              if re.search(r'FAIL|Traceback|Error|error:|assert|fatal|undefined reference', line):
+                  parts.append('LOG: ' + line[:600])
           msg = '\n'.join(parts)[:60000] or 'no host error details captured'
           esc = msg.replace('%', '%25').replace('\r', '').replace('\n', '%0A')
           print('::error title=Host test failure::' + esc)

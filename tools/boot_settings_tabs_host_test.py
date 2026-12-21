@@ -51,7 +51,6 @@ static char s_notice[96];
 static struct { int request_app; } state, *ctx = &state;
 static int app_setup_start(int mode) { return mode; }
 static void recovery_check(void) { s_notice[0] = 0; }
-static void upgrade_open(void) { ++upgrade_opens; s_page = SETTINGS_UPGRADE; }
 static int tap(int y) {
 ''' + group + r'''
     return APP_REDRAW_NONE;

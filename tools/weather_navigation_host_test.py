@@ -640,8 +640,6 @@ int main(void) {
 
     // 恢复默认：清除自定义选择，回到原内置背景。
     tap_doc_rect(&ctx, theme_custom_clear_button(), APP_REDRAW_PAGE);
-    printf("FAILDBG clear selects=%d sel='%s' mode=%d pack='%s' detail='%s'\n",
-           tb_custom_selects, s_mock_custom_selected, (int)s_tb_mode, s_tb_pack, s_active_detail.pack_code);
     assert(tb_custom_selects == 3);
     assert(!s_mock_custom_selected[0]);
     assert(s_active_detail.pack_code[0]);
