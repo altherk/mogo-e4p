@@ -571,11 +571,13 @@ int main(void){
                 if(slots[slot]==APP_HOME_WIDGET_EMPTY)empty_slot(slot);
                 if(slots[slot]==APP_HOME_WIDGET_READING){
                     assert(horizontal_zone(&ctx,120,r.y+150)==(has_book?APP_HORIZONTAL_LOCAL:APP_HORIZONTAL_DEFAULT));
-                    assert(horizontal_zone(&ctx,220,r.y+150)==APP_HORIZONTAL_DEFAULT);
+                    // 貉在 Where：默认样式封面放大到 x=36..248、y+58..414，局部手势区随封面外扩，外侧仍为默认翻页区。
+                    assert(horizontal_zone(&ctx,220,r.y+150)==(has_book?APP_HORIZONTAL_LOCAL:APP_HORIZONTAL_DEFAULT));
+                    assert(horizontal_zone(&ctx,300,r.y+150)==APP_HORIZONTAL_DEFAULT);
                 }
                 if(slots[slot]==APP_HOME_WIDGET_READING&&has_book){
-                    assert(framebuffer[(r.y+84)*684+36]==0);
-                    assert(framebuffer[(r.y+80)*684+36]==255);
+                    assert(framebuffer[(r.y+58)*684+36]==0);
+                    assert(framebuffer[(r.y+54)*684+36]==255);
                 }
                 if(slots[slot]==APP_HOME_WIDGET_WEATHER)
                     for(int y=r.y;y<r.y+r.height;++y)for(int x=0;x<684;++x)assert(framebuffer[y*684+x]==0x55);

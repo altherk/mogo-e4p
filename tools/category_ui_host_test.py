@@ -589,6 +589,7 @@ static void notepad_ink_pixels(app_ctx_t *ctx,const char *output){
          "从这里开始一段特别长的旅途这本书的名字一定会在书架这里截断");
     for(unsigned scale=100;scale<=200;scale+=25){
         font_scale=scale;
+        printf("category shelf: notepad ink %u%%\n",scale);
         render(ctx,ctx->fb);
         memcpy(expected,ctx->fb,bytes);
         int short_width=0;
@@ -833,6 +834,7 @@ static void shelf_progress_badge_checks(app_ctx_t *ctx,const char *output){
     shelf_style=prev_style;ctx->leaf=prev_leaf;s_shelf_selecting=prev_sel;font_scale=100;
 }
 static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
+    puts("category shelf: start");
     app_ctx_t ctx={.fb=fb,.now_ms=1000};font_scale=100;adapter_setup(directory);
     // 浏览过的分类保留初始排序，不受其他分类后来改动默认值影响。/ A visited category keeps its initial sort when another changes the default.
     sort_shelf(&ctx);int custom=2;assert(book_shelf_categories_select(&s_shelf_categories,custom));s_recent_sort=true;sort_shelf(&ctx);
@@ -973,6 +975,7 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
     }
     assert(black>1000);shelf_fast=false;
     for(unsigned scale=100;scale<=200;scale+=25){
+        printf("category shelf: grid %u%%\n",scale);
         font_scale=scale;shelf_style=2;s_view=SHELF;s_shelf_selecting=false;category_select(&ctx,target);ctx.leaf=0;clear_selection();
         shelf_snapshot(&ctx,output,"shelf-grid");
         EpdRect hit,title=shelf_category_title_rect(),previous={0};
@@ -1152,6 +1155,7 @@ static void snapshot(book_category_ui_t *u,book_shelf_categories_t *c,uint8_t *f
     char path[1024];snprintf(path,sizeof(path),"%s/%s-%u.raw",dir,name,font_scale);save(path,fb);
 }
 int main(int argc,char **argv){
+    setvbuf(stdout,NULL,_IONBF,0);
     assert(argc==3&&ttf_font_open_builtin()==ESP_OK);uint8_t *fb=malloc(684*1216/2);assert(fb);
     ui_clear_page(fb);command_text(fb,(EpdRect){36,1004,612,80},28,"添加 0 本",false);
     assert(ui_read_pixel(fb,36,1004)==15);
@@ -1263,7 +1267,9 @@ static inline tinfl_status tinfl_decompress(tinfl_decompressor *s,const unsigned
         units += [ROOT / name for name in ("main/ui/ui_text_edit.c", "main/ui/ui_text_input.c", "main/ui/ui_keyboard.c", "main/ui/ui_ime.c", "main/ui/ui_gesture.c", "main/ui/ui_image_dither.c", "main/ui/ui_shelf_initials.c", "components/book_search/book_search.c", "main/book/book_shelf_category_state.c", "main/book/book_shelf_model.c", "main/book/book_collection.c", "main/book/book_category_ops.c", "main/book/book_folder_plan.c", "main/book/book_shelf_covers.c", "main/book/book_cover_auto.c")]
         flags += ["-ffunction-sections", "-fdata-sections"]
         linker = "-Wl,-dead_strip" if platform.system() == "Darwin" else "-Wl,--gc-sections"
+        print("category ui: compiling host test", flush=True)
         subprocess.run(flags + list(map(str, units)) + [linker, "-lm", "-lz", "-o", str(work / "test")], env=env, check=True)
+        print("category ui: running host test", flush=True)
         subprocess.run([str(work / "test"), str(output), str(work)], env=env, check=True)
     for raw in output.glob("*.raw"):
         Image.frombytes("L", (684, 1216), raw.read_bytes()).point(lambda v: v * 17 // 16).save(raw.with_suffix(".png"))

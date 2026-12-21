@@ -87,6 +87,13 @@ static theme_bg_pack_view_t s_tb_packs[4] = {0};
 static unsigned s_tb_pack_count = 0;
 static int tb_cancels, tb_sync_cat, tb_sync_packs, tb_clear_packs, tb_dl_items, tb_header_syncs, tb_preview_draws;
 static char tb_last_sync_pack[THEME_BG_CODE_MAX], tb_last_dl_pack[THEME_BG_CODE_MAX], tb_last_dl_key[THEME_BG_CODE_MAX];
+// 貉在 Where：本地图片列表桩状态。/ Where: local-image list mock state.
+static theme_bg_custom_item_t s_custom_items[16];
+static uint8_t s_custom_available = 0;
+static uint8_t s_custom_count = 0;
+static char s_custom_selected[THEME_BG_CUSTOM_NAME_MAX] = "";
+static int tb_custom_scans, tb_custom_selects;
+static bool tb_custom_save_ok = true;
 
 static bool s_check_city_rows;
 static bool s_check_keyboard_hidden;
@@ -180,6 +187,27 @@ bool app_weather_poll(bool automatic) { (void)automatic; return poll_changed; }
 bool weather_query_valid(const char *query) { return strlen(query) >= 2; }
 
 void theme_bg_refresh_local(void) {}
+// 貉在 Where：主题背景页改用本地图片，组件代码引用自定义背景接口；本回归不涉及主题选择，提供最小桩。
+// Where: the theme page now lists local images; mock the custom-background API to exercise the picker.
+uint8_t theme_bg_custom_scan(void) { ++tb_custom_scans; s_custom_count = s_custom_available; return s_custom_count; }
+uint8_t theme_bg_custom_list(theme_bg_custom_item_t *out, uint8_t cap) {
+    uint8_t n = s_custom_count < cap ? s_custom_count : cap;
+    for (uint8_t i = 0; i < n && i < 16; ++i) out[i] = s_custom_items[i];
+    return n;
+}
+bool theme_bg_custom_select(const char *name) {
+    if (!tb_custom_save_ok) return false;
+    ++tb_custom_selects;
+    if (name && name[0]) snprintf(s_custom_selected, sizeof(s_custom_selected), "%s", name);
+    else s_custom_selected[0] = 0;
+    return true;
+}
+const char *theme_bg_custom_selected(void) { return s_custom_selected; }
+void theme_bg_custom_path(char *out, size_t cap) {
+    if (!out || !cap) return;
+    if (s_custom_selected[0]) snprintf(out, cap, "%s/%s", THEME_BG_CUSTOM_DIR, s_custom_selected);
+    else out[0] = 0;
+}
 theme_bg_mode_t theme_bg_mode(void) { return s_tb_mode; }
 const char *theme_bg_active_pack_code(void) { return s_tb_pack; }
 const char *theme_bg_active_fixed_key(void) { return s_tb_fixed_key; }
@@ -214,6 +242,17 @@ bool theme_bg_get_pack_view(const char *pack_code, theme_bg_pack_view_t *out) {
 bool theme_bg_resolve_active_detail(theme_bg_active_detail_t *out) {
     memset(out, 0, sizeof(*out));
     if (s_tb_mode == THEME_BG_MODE_OFF) return false;
+    if (s_custom_selected[0]) {
+        out->active = true;
+        snprintf(out->pack_code, sizeof(out->pack_code), "%s", "custom");
+        snprintf(out->pack_name, sizeof(out->pack_name), "%s", "自定义图片");
+        snprintf(out->item_key, sizeof(out->item_key), "%s", s_custom_selected);
+        snprintf(out->item_name, sizeof(out->item_name), "%s", s_custom_selected);
+        out->rotation = THEME_BG_ROTATION_DAILY;
+        out->installed_count = 1;
+        out->total_count = 1;
+        return true;
+    }
     sync_mock_active_flags();
     for (unsigned i = 0; i < s_tb_pack_count; ++i) {
         if (strcmp(s_tb_packs[i].code, s_tb_pack) != 0) continue;
@@ -556,9 +595,9 @@ int main(void) {
     tap_doc_rect(&ctx, streak_toggle_row(), APP_REDRAW_PAGE);
     assert(show_streak && !s_notice[0]);
 
-    // 主题总览、分页与批量读写保护。/ Theme overview, paging and bulk I/O guard.
+    // 貉在 Where：主题背景页改为本地图片选择，原在线主题系列与同步目录已移除。/ Theme page now picks local images; online packs and catalog sync are gone.
     tap_doc_rect(&ctx, theme_bg_row(), APP_REDRAW_PAGE);
-    assert(s_page == COMP_PAGE_THEME_LIST && s_theme_list_page == 0);
+    assert(s_page == COMP_PAGE_THEME_LIST && s_custom_page == 0);
     tb_preview_draws = 0;
     render(&ctx, NULL);
     assert(tb_preview_draws >= 1);
@@ -569,92 +608,64 @@ int main(void) {
     assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_tb_mode == THEME_BG_MODE_OFF);
     assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_tb_mode == THEME_BG_MODE_AUTO);
 
-    // Catalog sync button defers WiFi launch until next tick() after Refresh #1 finishes; completion turns bulk_io OFF
-    assert(!mock_bulk_io);
-    tap_doc_rect(&ctx, theme_sync_catalog_button(), APP_REDRAW_PAGE);
-    assert(tb_sync_cat == 0 && !mock_bulk_io && s_pending_job == THEME_PENDING_CATALOG);
-    render(&ctx, NULL);
-    assert(tick(&ctx) == APP_REDRAW_NONE && tb_sync_cat == 1 && mock_bulk_io && s_tb_status.busy);
-    s_tb_status.busy = false;
-    ++s_tb_status.revision;
-    assert(tick(&ctx) == APP_REDRAW_PAGE && !mock_bulk_io);
-
-    // 节气分两页，每页十二项。/ The solar pack uses two 4×3 grids.
-    tap_doc_rect(&ctx, theme_pack_card_rect(0), APP_REDRAW_PAGE);
-    assert(s_page == COMP_PAGE_THEME_PACK && theme_pack_is_solar_grid());
-    assert(theme_pack_page_count() == 2 && s_pack_view.active_index >= 0);
-    assert(s_theme_pack_page == (unsigned)s_pack_view.active_index / COMP_THEME_SOLAR_PER_PAGE);
+    // 准备 8 张本地图片：每页 6 张，分两页；刷新按钮触发扫描并刷新列表。
+    for (unsigned i = 0; i < 8; ++i)
+        snprintf(s_custom_items[i].name, sizeof(s_custom_items[i].name), "bg-%02u.png", i + 1);
+    s_custom_available = 8; s_custom_count = 0; s_custom_selected[0] = 0;
+    tb_custom_scans = tb_custom_selects = 0; tb_custom_save_ok = true;
+    render(&ctx, NULL); // 空列表提示可正常绘制。/ Empty-state renders cleanly.
+    tap_doc_rect(&ctx, theme_custom_refresh_button(), APP_REDRAW_PAGE);
+    assert(tb_custom_scans == 1 && s_custom_page == 0 && theme_custom_page_count() == 2);
     render(&ctx, NULL);
 
-    // Tap sync pack button -> deferred to tick() with bulk_io ON; complete -> bulk_io OFF
-    tap_doc_rect(&ctx, theme_pack_sync_button(), APP_REDRAW_PAGE);
-    assert(tb_sync_packs == 0 && s_pending_job == THEME_PENDING_PACK);
-    assert(tick(&ctx) == APP_REDRAW_NONE && tb_sync_packs == 1 && !strcmp(tb_last_sync_pack, "solar_terms") && mock_bulk_io);
-    s_tb_status.busy = false;
-    ++s_tb_status.revision;
-    assert(tick(&ctx) == APP_REDRAW_PAGE && !mock_bulk_io);
-
-    // Tap installed term #15 (秋分) -> switches to FIXED mode with qiufen
-    if (!s_theme_pack_page) tap_doc_rect(&ctx, pager_next_rect(), APP_REDRAW_PAGE);
-    assert(s_theme_pack_page == 1);
-    tap_doc_rect(&ctx, theme_bg_term_cell(15 - COMP_THEME_SOLAR_PER_PAGE), APP_REDRAW_PAGE);
-    assert(s_tb_mode == THEME_BG_MODE_FIXED && !strcmp(s_tb_fixed_key, "qiufen"));
-
-    // Tap uninstalled term #0 (立春) -> deferred download of lichun via tick() with bulk_io ON
-    tap_doc_rect(&ctx, pager_prev_rect(), APP_REDRAW_PAGE);
-    assert(s_theme_pack_page == 0);
-    tap_doc_rect(&ctx, theme_bg_term_cell(0), APP_REDRAW_PAGE);
-    assert(tb_dl_items == 0 && s_pending_job == THEME_PENDING_ITEM);
-    assert(tick(&ctx) == APP_REDRAW_NONE && tb_dl_items == 1 && !strcmp(tb_last_dl_key, "lichun") && mock_bulk_io);
-    s_tb_status.busy = false;
-    ++s_tb_status.revision;
-    assert(tick(&ctx) == APP_REDRAW_PAGE && !mock_bulk_io);
-
-    // Switch mode tab 0 (AUTO)
-    tap_doc_rect(&ctx, theme_pack_mode_tab(0), APP_REDRAW_PAGE);
+    // 第一页点选第 1 张：记录选中项并保持当前模式；再次渲染显示使用中状态。
+    tap_doc_rect(&ctx, theme_custom_row(0), APP_REDRAW_PAGE);
+    assert(tb_custom_selects == 1 && !strcmp(s_custom_selected, "bg-01.png"));
     assert(s_tb_mode == THEME_BG_MODE_AUTO);
-
-    // 2-tap clear cache confirmation
-    tap_doc_rect(&ctx, theme_pack_clear_button(), APP_REDRAW_PAGE);
-    assert(s_theme_clear_confirm && tb_clear_packs == 0);
-    tap_doc_rect(&ctx, theme_pack_clear_button(), APP_REDRAW_PAGE);
-    assert(!s_theme_clear_confirm && tb_clear_packs == 1);
-
-    // 点按返回回到主题总览第一页。/ Return to the first page of the theme overview.
-    EpdRect pback = theme_pack_back_rect();
-    ev = (ui_gesture_event_t){UI_GESTURE_TAP, pback.x + 20, pback.y + 20, pback.x + 20, pback.y + 20};
-    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_page == COMP_PAGE_THEME_LIST && s_theme_list_page == 0);
-
-    // 打开城市系列的双列画廊。/ Open the two-column city gallery.
-    tap_doc_rect(&ctx, theme_pack_card_rect(1), APP_REDRAW_PAGE);
-    assert(s_page == COMP_PAGE_THEME_PACK && !theme_pack_is_solar_grid() && s_theme_pack_page == 0);
     render(&ctx, NULL);
+    assert(!strcmp(s_active_detail.pack_code, "custom") && !strcmp(s_active_detail.item_key, "bg-01.png"));
 
-    // Tap installed custom item #0 (city_1) -> activates city_arch in FIXED mode
-    tap_doc_rect(&ctx, theme_pack_gallery_cell(0), APP_REDRAW_PAGE);
-    assert(!strcmp(s_tb_pack, "city_arch") && s_tb_mode == THEME_BG_MODE_FIXED && !strcmp(s_tb_fixed_key, "city_1"));
-
-    // 第二页下载第十项，返回时取消。/ Start item ten from page two and cancel on back.
+    // 左滑到第二页，点选第 8 张；末页继续左滑不越界；「选择」按钮回到第一页。
     ev = (ui_gesture_event_t){UI_GESTURE_SWIPE_L, 560, 600, 120, 600};
-    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_theme_pack_page == 1);
-    assert(gesture(&ctx, &ev) == APP_REDRAW_NONE && s_theme_pack_page == 1);
-    tap_doc_rect(&ctx, theme_pack_gallery_cell(9 - COMP_THEME_GALLERY_PER_PAGE), APP_REDRAW_PAGE);
-    assert(tick(&ctx) == APP_REDRAW_NONE && !strcmp(tb_last_dl_pack, "city_arch") && !strcmp(tb_last_dl_key, "city_10") && mock_bulk_io);
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_custom_page == 1);
+    assert(gesture(&ctx, &ev) == APP_REDRAW_NONE && s_custom_page == 1);
+    tap_doc_rect(&ctx, theme_custom_row(1), APP_REDRAW_PAGE);
+    assert(tb_custom_selects == 2 && !strcmp(s_custom_selected, "bg-08.png"));
     render(&ctx, NULL);
-    assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_THEME_LIST && !mock_bulk_io);
+    tap_doc_rect(&ctx, theme_hero_manage_button(), APP_REDRAW_PAGE);
+    assert(s_custom_page == 0);
+    ev = (ui_gesture_event_t){UI_GESTURE_SWIPE_R, 120, 600, 560, 600};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_NONE && s_custom_page == 0);
 
-    // Open un-synced custom pack (index 2: landmarks) -> empty state renders cleanly
-    tap_doc_rect(&ctx, theme_pack_card_rect(2), APP_REDRAW_PAGE);
-    assert(s_page == COMP_PAGE_THEME_PACK && s_pack_view.item_count == 0);
+    // 恢复默认：清除自定义选择，回到原内置背景。
+    tap_doc_rect(&ctx, theme_custom_clear_button(), APP_REDRAW_PAGE);
+    assert(tb_custom_selects == 3 && !s_custom_selected[0] && s_active_detail.pack_code[0]);
     render(&ctx, NULL);
-    assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_THEME_LIST);
+    // 未选中时再点恢复默认只提示，不再调用保存。
+    tap_doc_rect(&ctx, theme_custom_clear_button(), APP_REDRAW_PAGE);
+    assert(tb_custom_selects == 3 && s_notice[0]);
+
+    // 保存失败：保持原选择不变并提示失败。
+    tb_custom_save_ok = false;
+    tap_doc_rect(&ctx, theme_custom_row(0), APP_REDRAW_PAGE);
+    assert(!s_custom_selected[0] && s_notice[0]);
+    tb_custom_save_ok = true;
+
+    // 关闭状态下点选图片会自动重新启用（按上次开启模式，默认 AUTO）。
+    ev = (ui_gesture_event_t){UI_GESTURE_TAP, mtog.x + 20, mtog.y + 20, mtog.x + 20, mtog.y + 20};
+    assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_tb_mode == THEME_BG_MODE_OFF);
+    tap_doc_rect(&ctx, theme_custom_row(0), APP_REDRAW_PAGE);
+    assert(tb_custom_selects == 4 && !strcmp(s_custom_selected, "bg-01.png") && s_tb_mode == THEME_BG_MODE_AUTO);
+    render(&ctx, NULL);
+    assert(!mock_bulk_io);
+
+    // 返回首页。/ Back to Home.
     assert(key(&ctx, UI_KEY_1) == APP_REDRAW_PAGE && s_page == COMP_PAGE_HOME);
 
     // Render all 4 redesigned pages at 200% system font size (capped at 130%) cleanly
     mock_sys_font_size = 200;
     s_page = COMP_PAGE_HOME; render(&ctx, NULL);
     s_page = COMP_PAGE_THEME_LIST; render(&ctx, NULL);
-    s_page = COMP_PAGE_THEME_PACK; render(&ctx, NULL);
     s_page = COMP_PAGE_WEATHER; render(&ctx, NULL);
     mock_sys_font_size = 100; s_page = COMP_PAGE_HOME;
 
@@ -764,7 +775,7 @@ int main(void) {
     leave(&ctx);
     assert(tb_header_syncs == syncs_before_leave + 1 && !mock_bulk_io && bulk_io_ons == bulk_io_offs);
 
-    puts("PASS: 130%-capped scaling, horizontal paging, bulk_io guard, Option-1 dual-capsule footer, multi-pack themes & weather/city flows");
+    puts("PASS: 130%-capped scaling, horizontal paging, bulk_io guard, Option-1 dual-capsule footer, local-image theme picker & weather/city flows");
     return 0;
 }
 '''
