@@ -88,10 +88,10 @@ static unsigned s_tb_pack_count = 0;
 static int tb_cancels, tb_sync_cat, tb_sync_packs, tb_clear_packs, tb_dl_items, tb_header_syncs, tb_preview_draws;
 static char tb_last_sync_pack[THEME_BG_CODE_MAX], tb_last_dl_pack[THEME_BG_CODE_MAX], tb_last_dl_key[THEME_BG_CODE_MAX];
 // 貉在 Where：本地图片列表桩状态。/ Where: local-image list mock state.
-static theme_bg_custom_item_t s_custom_items[16];
-static uint8_t s_custom_available = 0;
-static uint8_t s_custom_count = 0;
-static char s_custom_selected[THEME_BG_CUSTOM_NAME_MAX] = "";
+static theme_bg_custom_item_t s_mock_custom_items[16];
+static uint8_t s_mock_custom_available = 0;
+static uint8_t s_mock_custom_count = 0;
+static char s_mock_custom_selected[THEME_BG_CUSTOM_NAME_MAX] = "";
 static int tb_custom_scans, tb_custom_selects;
 static bool tb_custom_save_ok = true;
 
@@ -189,23 +189,23 @@ bool weather_query_valid(const char *query) { return strlen(query) >= 2; }
 void theme_bg_refresh_local(void) {}
 // 貉在 Where：主题背景页改用本地图片，组件代码引用自定义背景接口；本回归不涉及主题选择，提供最小桩。
 // Where: the theme page now lists local images; mock the custom-background API to exercise the picker.
-uint8_t theme_bg_custom_scan(void) { ++tb_custom_scans; s_custom_count = s_custom_available; return s_custom_count; }
+uint8_t theme_bg_custom_scan(void) { ++tb_custom_scans; s_mock_custom_count = s_mock_custom_available; return s_mock_custom_count; }
 uint8_t theme_bg_custom_list(theme_bg_custom_item_t *out, uint8_t cap) {
-    uint8_t n = s_custom_count < cap ? s_custom_count : cap;
-    for (uint8_t i = 0; i < n && i < 16; ++i) out[i] = s_custom_items[i];
+    uint8_t n = s_mock_custom_count < cap ? s_mock_custom_count : cap;
+    for (uint8_t i = 0; i < n && i < 16; ++i) out[i] = s_mock_custom_items[i];
     return n;
 }
 bool theme_bg_custom_select(const char *name) {
     if (!tb_custom_save_ok) return false;
     ++tb_custom_selects;
-    if (name && name[0]) snprintf(s_custom_selected, sizeof(s_custom_selected), "%s", name);
-    else s_custom_selected[0] = 0;
+    if (name && name[0]) snprintf(s_mock_custom_selected, sizeof(s_mock_custom_selected), "%s", name);
+    else s_mock_custom_selected[0] = 0;
     return true;
 }
-const char *theme_bg_custom_selected(void) { return s_custom_selected; }
+const char *theme_bg_custom_selected(void) { return s_mock_custom_selected; }
 void theme_bg_custom_path(char *out, size_t cap) {
     if (!out || !cap) return;
-    if (s_custom_selected[0]) snprintf(out, cap, "%s/%s", THEME_BG_CUSTOM_DIR, s_custom_selected);
+    if (s_mock_custom_selected[0]) snprintf(out, cap, "%s/%s", THEME_BG_CUSTOM_DIR, s_mock_custom_selected);
     else out[0] = 0;
 }
 theme_bg_mode_t theme_bg_mode(void) { return s_tb_mode; }
@@ -242,12 +242,12 @@ bool theme_bg_get_pack_view(const char *pack_code, theme_bg_pack_view_t *out) {
 bool theme_bg_resolve_active_detail(theme_bg_active_detail_t *out) {
     memset(out, 0, sizeof(*out));
     if (s_tb_mode == THEME_BG_MODE_OFF) return false;
-    if (s_custom_selected[0]) {
+    if (s_mock_custom_selected[0]) {
         out->active = true;
         snprintf(out->pack_code, sizeof(out->pack_code), "%s", "custom");
         snprintf(out->pack_name, sizeof(out->pack_name), "%s", "自定义图片");
-        snprintf(out->item_key, sizeof(out->item_key), "%s", s_custom_selected);
-        snprintf(out->item_name, sizeof(out->item_name), "%s", s_custom_selected);
+        snprintf(out->item_key, sizeof(out->item_key), "%s", s_mock_custom_selected);
+        snprintf(out->item_name, sizeof(out->item_name), "%s", s_mock_custom_selected);
         out->rotation = THEME_BG_ROTATION_DAILY;
         out->installed_count = 1;
         out->total_count = 1;
@@ -610,8 +610,8 @@ int main(void) {
 
     // 准备 8 张本地图片：每页 6 张，分两页；刷新按钮触发扫描并刷新列表。
     for (unsigned i = 0; i < 8; ++i)
-        snprintf(s_custom_items[i].name, sizeof(s_custom_items[i].name), "bg-%02u.png", i + 1);
-    s_custom_available = 8; s_custom_count = 0; s_custom_selected[0] = 0;
+        snprintf(s_mock_custom_items[i].name, sizeof(s_mock_custom_items[i].name), "bg-%02u.png", i + 1);
+    s_mock_custom_available = 8; s_custom_count = 0; s_mock_custom_selected[0] = 0;
     tb_custom_scans = tb_custom_selects = 0; tb_custom_save_ok = true;
     render(&ctx, NULL); // 空列表提示可正常绘制。/ Empty-state renders cleanly.
     tap_doc_rect(&ctx, theme_custom_refresh_button(), APP_REDRAW_PAGE);
@@ -620,7 +620,7 @@ int main(void) {
 
     // 第一页点选第 1 张：记录选中项并保持当前模式；再次渲染显示使用中状态。
     tap_doc_rect(&ctx, theme_custom_row(0), APP_REDRAW_PAGE);
-    assert(tb_custom_selects == 1 && !strcmp(s_custom_selected, "bg-01.png"));
+    assert(tb_custom_selects == 1 && !strcmp(s_mock_custom_selected, "bg-01.png"));
     assert(s_tb_mode == THEME_BG_MODE_AUTO);
     render(&ctx, NULL);
     assert(!strcmp(s_active_detail.pack_code, "custom") && !strcmp(s_active_detail.item_key, "bg-01.png"));
@@ -630,7 +630,7 @@ int main(void) {
     assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_custom_page == 1);
     assert(gesture(&ctx, &ev) == APP_REDRAW_NONE && s_custom_page == 1);
     tap_doc_rect(&ctx, theme_custom_row(1), APP_REDRAW_PAGE);
-    assert(tb_custom_selects == 2 && !strcmp(s_custom_selected, "bg-08.png"));
+    assert(tb_custom_selects == 2 && !strcmp(s_mock_custom_selected, "bg-08.png"));
     render(&ctx, NULL);
     tap_doc_rect(&ctx, theme_hero_manage_button(), APP_REDRAW_PAGE);
     assert(s_custom_page == 0);
@@ -639,7 +639,7 @@ int main(void) {
 
     // 恢复默认：清除自定义选择，回到原内置背景。
     tap_doc_rect(&ctx, theme_custom_clear_button(), APP_REDRAW_PAGE);
-    assert(tb_custom_selects == 3 && !s_custom_selected[0] && s_active_detail.pack_code[0]);
+    assert(tb_custom_selects == 3 && !s_mock_custom_selected[0] && s_active_detail.pack_code[0]);
     render(&ctx, NULL);
     // 未选中时再点恢复默认只提示，不再调用保存。
     tap_doc_rect(&ctx, theme_custom_clear_button(), APP_REDRAW_PAGE);
@@ -648,14 +648,14 @@ int main(void) {
     // 保存失败：保持原选择不变并提示失败。
     tb_custom_save_ok = false;
     tap_doc_rect(&ctx, theme_custom_row(0), APP_REDRAW_PAGE);
-    assert(!s_custom_selected[0] && s_notice[0]);
+    assert(!s_mock_custom_selected[0] && s_notice[0]);
     tb_custom_save_ok = true;
 
     // 关闭状态下点选图片会自动重新启用（按上次开启模式，默认 AUTO）。
     ev = (ui_gesture_event_t){UI_GESTURE_TAP, mtog.x + 20, mtog.y + 20, mtog.x + 20, mtog.y + 20};
     assert(gesture(&ctx, &ev) == APP_REDRAW_PAGE && s_tb_mode == THEME_BG_MODE_OFF);
     tap_doc_rect(&ctx, theme_custom_row(0), APP_REDRAW_PAGE);
-    assert(tb_custom_selects == 4 && !strcmp(s_custom_selected, "bg-01.png") && s_tb_mode == THEME_BG_MODE_AUTO);
+    assert(tb_custom_selects == 4 && !strcmp(s_mock_custom_selected, "bg-01.png") && s_tb_mode == THEME_BG_MODE_AUTO);
     render(&ctx, NULL);
     assert(!mock_bulk_io);
 
