@@ -243,6 +243,16 @@ static uint32_t custom_be32(const uint8_t *p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
 }
 
+// 有界文本拷贝（截断到目标容量，始终以 NUL 结尾）；避免 snprintf %s 触发 format-truncation 告警。
+// Bounded copy (truncates to destination capacity, always NUL-terminated); keeps %s snprintf from tripping format-truncation.
+static void custom_copy_text(char *dst, size_t cap, const char *src) {
+    if (!dst || !cap) return;
+    if (!src) { dst[0] = '\0'; return; }
+    size_t n = strnlen(src, cap - 1u);
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
 // 只校验 PNG 文件头与 IHDR 基本合法性；尺寸/位深交给解码器缩放到 684x200。
 // Validate PNG signature and basic IHDR only; decoder scales to 684x200.
 static bool custom_png_valid(const char *path) {
@@ -326,7 +336,7 @@ uint8_t theme_bg_custom_scan(void) {
             char path[160];
             int n = snprintf(path, sizeof(path), "%s/%s", THEME_BG_CUSTOM_DIR, entry->d_name);
             if (n <= 0 || (size_t)n >= sizeof(path) || !custom_png_valid(path)) continue;
-            snprintf(found[count].name, sizeof(found[count].name), "%s", entry->d_name);
+            custom_copy_text(found[count].name, sizeof(found[count].name), entry->d_name);
             ++count;
         }
         closedir(dir);
@@ -1697,8 +1707,8 @@ bool theme_bg_resolve_active_detail(theme_bg_active_detail_t *out) {
         snprintf(out->path, sizeof(out->path), "%s", custom_path);
         snprintf(out->pack_code, sizeof(out->pack_code), "%s", "custom");
         snprintf(out->pack_name, sizeof(out->pack_name), "%s", ui_tr("自定义图片"));
-        snprintf(out->item_key, sizeof(out->item_key), "%s", s_custom_selected);
-        snprintf(out->item_name, sizeof(out->item_name), "%s", s_custom_selected);
+        custom_copy_text(out->item_key, sizeof(out->item_key), s_custom_selected);
+        custom_copy_text(out->item_name, sizeof(out->item_name), s_custom_selected);
         out->rotation = THEME_BG_ROTATION_DAILY;
         out->installed_count = 1;
         out->total_count = 1;
