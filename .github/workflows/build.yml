@@ -53,7 +53,13 @@ jobs:
           msg = '\n'.join(out)[:60000]
           if not msg:
               msg = 'NO ERROR LINES; tail:\n' + '\n'.join(lines[-80:])
-          print('::error title=Firmware build error::' + msg.replace('\r', ''))
+          msg = msg.replace('\r', '')
+          for line in msg.splitlines():
+              if 'error:' in line.lower() or 'FAILED:' in line or 'undefined reference' in line:
+                  esc = line.replace('%', '%25').replace('\n', '%0A')
+                  print('::error title=Firmware build error::' + esc[:2000])
+          esc_all = msg.replace('%', '%25').replace('\r', '').replace('\n', '%0A')
+          print('::error title=Firmware build log context::' + esc_all)
           PY
 
       - name: size
