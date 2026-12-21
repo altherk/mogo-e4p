@@ -26,8 +26,35 @@ jobs:
         shell: bash
         run: |
           . $IDF_PATH/export.sh
-          idf.py --preview -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ci" set-target esp32s31
-          idf.py --preview -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ci" build
+          set -o pipefail
+          idf.py --preview -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ci" set-target esp32s31 2>&1 | tee /tmp/build.log
+          idf.py --preview -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ci" build 2>&1 | tee -a /tmp/build.log
+
+      # 临时诊断：构建失败时把编译错误写入 check-run 注解，便于匿名读取日志。
+      - name: Report build errors
+        if: failure()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('/tmp/build.log')
+          log = p.read_text(errors='ignore') if p.exists() else ''
+          lines = log.splitlines()
+          hits = [i for i, l in enumerate(lines)
+                  if 'error:' in l.lower() or 'FAILED:' in l or 'undefined reference' in l
+                  or 'Error ' in l or 'error #' in l]
+          out = []
+          seen = set()
+          for i in hits[:30]:
+              for j in range(max(0, i - 2), min(len(lines), i + 3)):
+                  if j not in seen:
+                      seen.add(j)
+                      out.append(lines[j])
+          msg = '\n'.join(out)[:60000]
+          if not msg:
+              msg = 'NO ERROR LINES; tail:\n' + '\n'.join(lines[-80:])
+          print('::error title=Firmware build error::' + msg.replace('\r', ''))
+          PY
 
       - name: size
         shell: bash
