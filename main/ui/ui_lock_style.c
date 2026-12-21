@@ -56,8 +56,6 @@ enum {
     STANDBY_VISIBLE_COUNT = sizeof(standby_visible) / sizeof(standby_visible[0]),
     OFF_VISIBLE_COUNT = sizeof(off_visible) / sizeof(off_visible[0])
 };
-static int visible_style_count(void) { return s_off_tab ? OFF_VISIBLE_COUNT : STANDBY_VISIBLE_COUNT; }
-static uint8_t visible_style_at(int slot) { return s_off_tab ? off_visible[slot] : standby_visible[slot]; }
 static bool s_album, s_rotation_open, s_rotation_current;
 static int s_rotation_items[3], s_rotation_count;
 static unsigned s_rotation_used;
@@ -78,6 +76,9 @@ static bool s_show_all_wall, s_show_all_cover, s_show_all_off;
 static unsigned s_off_browse;
 static int s_off_page;
 static uint8_t* s_off_thumb;
+// 可见样式映射：定义在 s_off_tab 之后，供列表绘制与手势命中共享。/ Visible style mapping, declared after s_off_tab.
+static int visible_style_count(void) { return s_off_tab ? OFF_VISIBLE_COUNT : STANDBY_VISIBLE_COUNT; }
+static uint8_t visible_style_at(int slot) { return s_off_tab ? off_visible[slot] : standby_visible[slot]; }
 EpdRect ui_lock_style_dirty(void) {
     return s_dirty;
 }
