@@ -224,9 +224,10 @@ static void sync_mock_active_flags(void) {
 }
 bool theme_bg_select(const char *code, theme_bg_mode_t mode, const char *fixed_key) {
     if (!save_ok) return false;
-    if (code && code[0]) snprintf(s_tb_pack, sizeof(s_tb_pack), "%s", code);
+    // 调用方可能直接传入 s_tb_pack / s_tb_fixed_key 本身，先复制到临时缓冲避免自重叠 snprintf。
+    if (code && code[0]) { char next[THEME_BG_CODE_MAX]; snprintf(next, sizeof(next), "%s", code); snprintf(s_tb_pack, sizeof(s_tb_pack), "%s", next); }
     s_tb_mode = mode;
-    if (fixed_key) snprintf(s_tb_fixed_key, sizeof(s_tb_fixed_key), "%s", fixed_key);
+    if (fixed_key) { char next[THEME_BG_CODE_MAX]; snprintf(next, sizeof(next), "%s", fixed_key); snprintf(s_tb_fixed_key, sizeof(s_tb_fixed_key), "%s", next); }
     sync_mock_active_flags();
     return true;
 }
@@ -639,7 +640,11 @@ int main(void) {
 
     // 恢复默认：清除自定义选择，回到原内置背景。
     tap_doc_rect(&ctx, theme_custom_clear_button(), APP_REDRAW_PAGE);
-    assert(tb_custom_selects == 3 && !s_mock_custom_selected[0] && s_active_detail.pack_code[0]);
+    printf("FAILDBG clear selects=%d sel='%s' mode=%d pack='%s' detail='%s'\n",
+           tb_custom_selects, s_mock_custom_selected, (int)s_tb_mode, s_tb_pack, s_active_detail.pack_code);
+    assert(tb_custom_selects == 3);
+    assert(!s_mock_custom_selected[0]);
+    assert(s_active_detail.pack_code[0]);
     render(&ctx, NULL);
     // 未选中时再点恢复默认只提示，不再调用保存。
     tap_doc_rect(&ctx, theme_custom_clear_button(), APP_REDRAW_PAGE);

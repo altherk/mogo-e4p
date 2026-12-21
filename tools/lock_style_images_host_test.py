@@ -129,8 +129,9 @@ int main(void){
  warm=lock_images_catalogue(&warm_count,&warm_finished);free(warm);lock_image_state_t warm_state;
  assert(!lock_images_pixels(a,LOCK_IMAGE_CROP,false,&warm_state)&&warm_state==LOCK_IMAGE_PENDING);ask(a);run();assert(decodes==++before);ready(a);
  lock_images_close();assert(live==0);open_picker();ask(a);run();assert(decodes==before&&!memcmp(expected,ready(a),sizeof(expected)));
- // 先发布后面的缓存命中图，再解码排在前面的冷图。 / A warm second image is published before decoding a cold first image.
- create("card/pictures/a.jpg",13);lock_images_close();open_picker();mode=4;
+ // 先发布后面的缓存命中图，再解码排在前面的冷图；先把 b 的当前缓存写入，避免直接映射槽位被其它 mtime 键覆盖造成假阴性。
+ // A warm second image is published before decoding a cold first image; refresh b's cache entry first so a direct-mapped slot collision cannot flake.
+ create("card/pictures/a.jpg",13);lock_images_close();open_picker();ask(b);run();ready(b);before=decodes;mode=4;
  lock_image_request_t ordered[]={{a,LOCK_IMAGE_CROP,false},{b,LOCK_IMAGE_CROP,false}};lock_images_request(ordered,2);run();assert(decodes==++before);
  // 损坏、截断或源替换均使缓存失效，严格校验内容和长度。 / Cache corruption/truncation/source replacement are misses; checksum and exact size are mandatory.
  cache_header_t h;char file[160];assert(identity(a,LOCK_IMAGE_CROP,false,&h,file));FILE *f=fopen(file,"r+b");assert(f&&!fseek(f,sizeof(h)+7,SEEK_SET));int byte=fgetc(f);fseek(f,-1,SEEK_CUR);fputc(byte^64,f);fclose(f);
