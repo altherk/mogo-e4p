@@ -28,6 +28,10 @@ size_t book_dictionary_catalog_list_at(const char *root, book_dictionary_item_t 
 /// Scan /sdcard/dictionaries in saved order.
 size_t book_dictionary_catalog_list(book_dictionary_item_t *out, size_t cap);
 
+/// 统计词库总数与启用数（内部使用堆缓冲，不在调用方任务栈上分配大数组）。
+/// Count dictionaries and enabled ones using heap scratch instead of caller stack arrays.
+void book_dictionary_catalog_counts(size_t *enabled, size_t *total);
+
 /// 持久化启用开关与查询顺序；items 顺序即下次查词顺序。
 /// Persist enable flags and lookup order; array order is the next lookup order.
 bool book_dictionary_catalog_save(const book_dictionary_item_t *items, size_t count);

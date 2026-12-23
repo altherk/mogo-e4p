@@ -2096,14 +2096,25 @@ static EpdRect dict_switch_rect(int row) {
 static EpdRect dict_move_rect(int row, int dir) {
     return (EpdRect){dir < 0 ? 536 : 592, DICT_UI_TOP + row * DICT_UI_ROW_H + 36, 48, 54};
 }
+/* 词库清单放在 PSRAM 堆上，避免主任务 16 KiB 栈溢出。/ Load the catalog on the heap, not the 16 KiB main stack. */
+static book_dictionary_item_t *dictionary_items_load(size_t *count) {
+    *count = 0;
+    book_dictionary_item_t *items = heap_caps_malloc(sizeof(*items) * BOOK_DICT_CATALOG_MAX,
+                                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!items) items = malloc(sizeof(*items) * BOOK_DICT_CATALOG_MAX);
+    if (!items) return NULL;
+    *count = book_dictionary_catalog_list(items, BOOK_DICT_CATALOG_MAX);
+    return items;
+}
 static void dictionary_settings_render(uint8_t *fb) {
     back_header(fb, "词典");
     ios_section_label(fb, 196, "启用与查询顺序");
-    book_dictionary_item_t items[BOOK_DICT_CATALOG_MAX];
-    size_t count = book_dictionary_catalog_list(items, BOOK_DICT_CATALOG_MAX);
+    size_t count = 0;
+    book_dictionary_item_t *items = dictionary_items_load(&count);
     size_t pages = count ? (count + DICT_UI_ROWS - 1) / DICT_UI_ROWS : 1;
     if (s_dict_page >= pages) s_dict_page = (unsigned)(pages - 1);
-    if (!count) {
+    if (!items || !count) {
+        free(items);
         ui_text_box(fb, (EpdRect){36, 320, 612, 80}, 26, "dictionaries 内未找到词典", EPD_DRAW_ALIGN_CENTER, false);
         ui_nav_draw(fb, 3);
         return;
@@ -2132,31 +2143,40 @@ static void dictionary_settings_render(uint8_t *fb) {
     ui_text_box(fb, (EpdRect){36, 930, 612, 40}, 20, page, EPD_DRAW_ALIGN_CENTER, false);
     ui_text_box(fb, (EpdRect){36, 976, 612, 40}, 19, "开关启用；↑↓调整查询顺序；左右滑动翻页", EPD_DRAW_ALIGN_CENTER, false);
     ui_nav_draw(fb, 3);
+    free(items);
 }
 static app_redraw_t dictionary_settings_touch(int x, int y) {
-    book_dictionary_item_t items[BOOK_DICT_CATALOG_MAX];
-    size_t count = book_dictionary_catalog_list(items, BOOK_DICT_CATALOG_MAX);
+    size_t count = 0;
+    book_dictionary_item_t *items = dictionary_items_load(&count);
+    if (!items) return APP_REDRAW_NONE;
     size_t pages = count ? (count + DICT_UI_ROWS - 1) / DICT_UI_ROWS : 1;
     if (s_dict_page >= pages) s_dict_page = (unsigned)(pages - 1);
     const size_t first = s_dict_page * DICT_UI_ROWS;
+    app_redraw_t result = APP_REDRAW_NONE;
     for (int r = 0; r < DICT_UI_ROWS && first + (size_t)r < count; ++r) {
         size_t i = first + (size_t)r;
         if (ui_rect_hit(dict_switch_rect(r), x, y)) {
             items[i].enabled = !items[i].enabled;
-            return book_dictionary_catalog_save(items, count) ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
+            result = book_dictionary_catalog_save(items, count) ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
+            break;
         }
+        bool handled = false;
         for (int dir = 0; dir < 2; ++dir) {
             if (!ui_rect_hit(dict_move_rect(r, dir ? 1 : -1), x, y)) continue;
             size_t other = dir ? i + 1 : i - 1;
-            if (dir && i + 1 >= count) return APP_REDRAW_NONE;
-            if (!dir && i == 0) return APP_REDRAW_NONE;
+            handled = true;
+            if (dir && i + 1 >= count) break;
+            if (!dir && i == 0) break;
             book_dictionary_item_t tmp = items[i];
             items[i] = items[other];
             items[other] = tmp;
-            return book_dictionary_catalog_save(items, count) ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
+            result = book_dictionary_catalog_save(items, count) ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
+            break;
         }
+        if (handled) break;
     }
-    return APP_REDRAW_NONE;
+    free(items);
+    return result;
 }
 
 static void paint_main_tab(uint8_t *fb);
@@ -2802,10 +2822,10 @@ static void paint_main_tab(uint8_t *fb) {
         // Page 4: System & Power (4 general/maintenance rows + 3 power rows + version footer).
         // 系统升级入口按用户要求去除（不再检测新版本）；页面源码保留。
         // System update entry removed per user request (no more update checks); page source retained.
-        book_dictionary_item_t dict_items[BOOK_DICT_CATALOG_MAX];
-        size_t dict_total = book_dictionary_catalog_list(dict_items, BOOK_DICT_CATALOG_MAX);
-        size_t dict_enabled = 0;
-        for (size_t i = 0; i < dict_total; ++i) if (dict_items[i].enabled) ++dict_enabled;
+        // 词库统计在堆缓冲中完成，避免 16 KiB 主任务栈在系统页绘制时溢出重启。
+        // Count dictionaries on a heap scratch buffer; a stack array here overflowed the 16 KiB main task.
+        size_t dict_enabled = 0, dict_total = 0;
+        book_dictionary_catalog_counts(&dict_enabled, &dict_total);
         char dict_value[24];
         snprintf(dict_value, sizeof(dict_value), dict_total ? "%u / %u 本" : "未安装",
                  (unsigned)dict_enabled, (unsigned)dict_total);
@@ -3238,8 +3258,8 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             return dictionary_settings_touch(ev->x0, ev->y0);
         }
         if (ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R) {
-            book_dictionary_item_t items[BOOK_DICT_CATALOG_MAX];
-            size_t count = book_dictionary_catalog_list(items, BOOK_DICT_CATALOG_MAX);
+            size_t count = 0;
+            book_dictionary_catalog_counts(NULL, &count);
             size_t pages = count ? (count + DICT_UI_ROWS - 1) / DICT_UI_ROWS : 1;
             if (pages <= 1) return APP_REDRAW_NONE;
             int next = (int)s_dict_page + (ev->type == UI_GESTURE_SWIPE_L ? 1 : -1);

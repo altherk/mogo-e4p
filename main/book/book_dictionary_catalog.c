@@ -10,6 +10,7 @@
 #include "book_dictionary_catalog.h"
 #ifdef ESP_PLATFORM
 #include "epdiy.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "nvs.h"
 #else
@@ -48,6 +49,17 @@ static void epd_flash_end(void) {}
 #ifdef ESP_PLATFORM
 static const char *TAG = "dict_catalog";
 #endif
+
+/* 大临时缓冲放堆上（优先 PSRAM）：主任务栈仅 16 KiB，目录扫描/配置缓冲若上栈会溢出重启。 */
+/* Keep large scratch buffers on the heap (PSRAM first): the 16 KiB main task stack overflows otherwise. */
+static void *catalog_alloc(size_t size) {
+#ifdef ESP_PLATFORM
+    void *p = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : malloc(size);
+#else
+    return malloc(size);
+#endif
+}
 
 static bool is_regular(const char *path) {
     struct stat st;
@@ -128,7 +140,8 @@ static void scan_dir(const char *root, const char *sub, int depth,
     if (len < 0 || (size_t)len >= sizeof(dir)) return;
     DIR *d = opendir(dir);
     if (!d) return;
-    char names[DICT_SCAN_MAX][256];
+    char (*names)[256] = catalog_alloc((size_t)DICT_SCAN_MAX * sizeof(*names));
+    if (!names) { closedir(d); return; }
     size_t total = 0;
     struct dirent *e;
     while ((e = readdir(d)) != NULL && total < DICT_SCAN_MAX) {
@@ -164,19 +177,22 @@ static void scan_dir(const char *root, const char *sub, int depth,
             add_item(root, items, count, cap, rel);
         }
     }
+    free(names);
 }
 
 static void load_saved(book_dictionary_item_t *items, size_t count) {
     nvs_handle_t h;
     if (nvs_open(DICT_NVS_NS, NVS_READONLY, &h) != ESP_OK) return;
-    char cfg[DICT_CFG_MAX];
-    size_t size = sizeof(cfg);
+    char *cfg = catalog_alloc(DICT_CFG_MAX);
+    if (!cfg) { nvs_close(h); return; }
+    size_t size = DICT_CFG_MAX;
     esp_err_t err = nvs_get_str(h, DICT_NVS_KEY, cfg, &size);
     nvs_close(h);
-    if (err != ESP_OK || size == 0 || size >= sizeof(cfg)) return;
+    if (err != ESP_OK || size == 0 || size >= DICT_CFG_MAX) { free(cfg); return; }
     /* 格式：rel:1|rel:0；按保存顺序重排并应用开关。 */
     /* Format: rel:1|rel:0; reorder and apply flags in saved order. */
-    book_dictionary_item_t ordered[BOOK_DICT_CATALOG_MAX];
+    book_dictionary_item_t *ordered = catalog_alloc(sizeof(*ordered) * BOOK_DICT_CATALOG_MAX);
+    if (!ordered) { free(cfg); return; }
     size_t used = 0;
     char *save = NULL;
     for (char *part = strtok_r(cfg, "|", &save); part; part = strtok_r(NULL, "|", &save)) {
@@ -198,6 +214,8 @@ static void load_saved(book_dictionary_item_t *items, size_t count) {
     for (size_t j = 0; j < count && used < BOOK_DICT_CATALOG_MAX; ++j)
         if (!seen[j]) ordered[used++] = items[j];
     memcpy(items, ordered, used * sizeof(*items));
+    free(ordered);
+    free(cfg);
 }
 
 size_t book_dictionary_catalog_list_at(const char *root, book_dictionary_item_t *out, size_t cap) {
@@ -216,10 +234,13 @@ size_t book_dictionary_catalog_list_at(const char *root, book_dictionary_item_t 
             add_item(root, out, &count, cap, fixed[i]);
     }
     if (cap < BOOK_DICT_CATALOG_MAX) {
-        book_dictionary_item_t all[BOOK_DICT_CATALOG_MAX];
-        size_t n = 0;
-        scan_dir(root, "", 1, all, &n, BOOK_DICT_CATALOG_MAX);
-        for (size_t i = 0; i < n && count < cap; ++i) add_item(root, out, &count, cap, all[i].rel);
+        book_dictionary_item_t *all = catalog_alloc(sizeof(*all) * BOOK_DICT_CATALOG_MAX);
+        if (all) {
+            size_t n = 0;
+            scan_dir(root, "", 1, all, &n, BOOK_DICT_CATALOG_MAX);
+            for (size_t i = 0; i < n && count < cap; ++i) add_item(root, out, &count, cap, all[i].rel);
+            free(all);
+        }
     } else {
         scan_dir(root, "", 1, out, &count, cap);
     }
@@ -233,16 +254,17 @@ size_t book_dictionary_catalog_list(book_dictionary_item_t *out, size_t cap) {
 
 bool book_dictionary_catalog_save(const book_dictionary_item_t *items, size_t count) {
     if (!items || count > BOOK_DICT_CATALOG_MAX) return false;
-    char cfg[DICT_CFG_MAX];
+    char *cfg = catalog_alloc(DICT_CFG_MAX);
+    if (!cfg) return false;
     size_t used = 0;
     for (size_t i = 0; i < count; ++i) {
-        if (strpbrk(items[i].rel, "|:") || !items[i].rel[0]) return false;
-        int n = snprintf(cfg + used, sizeof(cfg) - used, "%s%s:%d",
+        if (strpbrk(items[i].rel, "|:") || !items[i].rel[0]) { free(cfg); return false; }
+        int n = snprintf(cfg + used, DICT_CFG_MAX - used, "%s%s:%d",
                          used ? "|" : "", items[i].rel, items[i].enabled ? 1 : 0);
-        if (n < 0 || (size_t)n >= sizeof(cfg) - used) return false;
+        if (n < 0 || (size_t)n >= DICT_CFG_MAX - used) { free(cfg); return false; }
         used += (size_t)n;
     }
-    if (!epd_flash_begin()) return false;
+    if (!epd_flash_begin()) { free(cfg); return false; }
     nvs_handle_t h;
     esp_err_t err = nvs_open(DICT_NVS_NS, NVS_READWRITE, &h);
     if (err == ESP_OK) {
@@ -251,6 +273,7 @@ bool book_dictionary_catalog_save(const book_dictionary_item_t *items, size_t co
         nvs_close(h);
     }
     epd_flash_end();
+    free(cfg);
 #ifdef ESP_PLATFORM
     if (err != ESP_OK) ESP_LOGW(TAG, "save config: %s", esp_err_to_name(err));
 #endif
@@ -275,16 +298,33 @@ static bool kind_matches(const char *rel, book_dictionary_kind_t kind) {
 bool book_dictionary_catalog_candidate_at(const char *root, book_dictionary_kind_t kind,
     size_t index, char *path, size_t capacity) {
     if (!root || !path || !capacity) return false;
-    book_dictionary_item_t items[BOOK_DICT_CATALOG_MAX];
+    book_dictionary_item_t *items = catalog_alloc(sizeof(*items) * BOOK_DICT_CATALOG_MAX);
+    if (!items) return false;
     size_t count = book_dictionary_catalog_list_at(root, items, BOOK_DICT_CATALOG_MAX);
+    bool found = false;
     size_t ordinal = 0;
     for (size_t i = 0; i < count; ++i) {
         if (!items[i].enabled || !kind_matches(items[i].rel, kind)) continue;
         if (ordinal++ != index) continue;
         int len = snprintf(path, capacity, "%s/%s", root, items[i].rel);
-        return len >= 0 && (size_t)len < capacity;
+        found = len >= 0 && (size_t)len < capacity;
+        break;
     }
-    return false;
+    free(items);
+    return found;
+}
+
+void book_dictionary_catalog_counts(size_t *enabled, size_t *total) {
+    if (enabled) *enabled = 0;
+    if (total) *total = 0;
+    book_dictionary_item_t *items = catalog_alloc(sizeof(*items) * BOOK_DICT_CATALOG_MAX);
+    if (!items) return;
+    size_t count = book_dictionary_catalog_list(items, BOOK_DICT_CATALOG_MAX);
+    size_t on = 0;
+    for (size_t i = 0; i < count; ++i) if (items[i].enabled) ++on;
+    free(items);
+    if (enabled) *enabled = on;
+    if (total) *total = count;
 }
 
 bool book_dictionary_catalog_candidate(book_dictionary_kind_t kind, size_t index, char *path, size_t capacity) {
