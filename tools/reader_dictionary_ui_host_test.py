@@ -180,6 +180,7 @@ ui_hl_action_t ui_reader_highlight_menu_hit(const ui_reader_highlight_menu_t *m,
     return UI_HL_ACTION_NONE;
 }
 static app_redraw_t dictionary_dismiss(void);
+static bool dict_edit_begin(const char *query){(void)query;return false;}
 '''
 
 unit = unit.replace("FONT_LAYOUT_DECLARATIONS", layout_declaration())

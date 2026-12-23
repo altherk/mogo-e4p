@@ -47,7 +47,7 @@ enum { APP_REDRAW_NONE, APP_REDRAW_PAGE };
 enum {
 ''' + geometry + '\n};\n' + rows + r'''
 static int s_page, upgrade_opens, s_dict_page;
-static bool s_config_confirm;
+static bool s_config_confirm, s_config_save_confirm;
 static char s_notice[96];
 static struct { int request_app; } state, *ctx = &state;
 static int app_setup_start(int mode) { return mode; }
@@ -64,9 +64,10 @@ int main(void) {
     assert(tap(top + h) == APP_REDRAW_PAGE && state.request_app == APP_SETUP_REPLAY);
     assert(s_page == SETTINGS_MAIN && !upgrade_opens);
     s_config_confirm = true;
+    s_config_save_confirm = true;
     s_notice[0] = 'x';
     assert(tap(top + 2*h) == APP_REDRAW_PAGE && s_page == SETTINGS_CONFIG);
-    assert(!s_config_confirm && !s_notice[0] && !upgrade_opens);
+    assert(!s_config_confirm && !s_config_save_confirm && !s_notice[0] && !upgrade_opens);
     s_page = SETTINGS_MAIN;
     // 系统升级入口已去除：第 4 行打开词典设置，组外区域不再触发升级页。
     // Update entry removed: row 4 opens dictionary settings; outside the group nothing opens upgrade.

@@ -15,6 +15,7 @@ unit=r'''
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
+#define ui_tr(s) (s)
 typedef struct {int x,y,width,height;} EpdRect;
 typedef struct {bool present,mounted,needs_format;} board_sd_info_t;
 typedef struct {int x0,y0;} ui_gesture_event_t;

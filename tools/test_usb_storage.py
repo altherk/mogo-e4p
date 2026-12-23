@@ -28,8 +28,16 @@ typedef int esp_err_t;
 #define pdMS_TO_TICKS(ms) (ms)
 void vTaskDelay(int ms);
 const char *esp_err_to_name(int err);
-typedef struct {int slot,max_freq_khz;} sdmmc_host_t;
+typedef struct {int slot,max_freq_khz;void *dma_aligned_buffer;
+    bool (*check_buffer_alignment)(int,const void*,size_t);
+    size_t unaligned_multi_block_rw_max_chunk_size;} sdmmc_host_t;
 typedef struct {int width,clk,cmd,d0,d1,d2,d3,cd,wp,flags;} sdmmc_slot_config_t;
+#define MALLOC_CAP_INTERNAL 1
+#define MALLOC_CAP_DMA 2
+static inline void *heap_caps_aligned_alloc(size_t alignment,size_t size,int caps){(void)alignment;(void)caps;return malloc(size);}
+static inline bool esp_ptr_internal(const void *p){return p!=NULL;}
+static inline bool sdmmc_host_check_buffer_alignment(int slot,const void *buffer,size_t size){(void)slot;(void)size;return buffer!=NULL;}
+static inline int esp_cache_get_alignment(int caps,size_t *alignment){(void)caps;*alignment=8;return ESP_OK;}
 typedef struct {int marker;} sdmmc_card_t;
 #define SDMMC_HOST_DEFAULT() ((sdmmc_host_t){.slot=1})
 #define SDMMC_SLOT_CONFIG_DEFAULT() ((sdmmc_slot_config_t){0})
@@ -210,7 +218,8 @@ with tempfile.TemporaryDirectory() as d:
     for name in ('esp_err.h','driver/sdmmc_host.h','esp_log.h','driver/gpio.h',
                  'freertos/FreeRTOS.h','freertos/task.h','board_sd.h','sdmmc_cmd.h',
                  'tinyusb.h','tinyusb_default_config.h','tinyusb_msc.h','ttf_font.h',
-                 'ui_avatar.h','book_cover_jobs.h','book_lock_collage.h'):
+                 'ui_avatar.h','book_cover_jobs.h','book_lock_collage.h',
+                 'esp_heap_caps.h','esp_memory_utils.h','esp_private/esp_cache_private.h'):
         header=p/name;header.parent.mkdir(parents=True,exist_ok=True);header.write_text('#include "usb_stub.h"\n')
     (p/'test.c').write_text(UNIT)
     subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-g','-fsanitize=address,undefined',

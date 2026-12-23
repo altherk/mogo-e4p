@@ -185,6 +185,7 @@ static bool toc_page_step(app_ctx_t *ctx,int delta){
     return true;
 }
 static int s_filter;
+static uint8_t s_shelf_read_state;
 static book_shelf_sort_t s_sort_mode;
 static int test_shelf_style;
 static int app_settings_shelf_style(void){return test_shelf_style;}
@@ -360,7 +361,7 @@ static void invalidate_covers(void){}
 static shelf_entry_t s_managed;
 static bool s_delete_confirm,s_file_removed,s_clear_confirm;
 static char s_manage_message[128];
-typedef enum {SHELF,SETTINGS,READING,TOC,MANAGE,BULK,SEARCH,EDIT,CATEGORIES,HIGHLIGHT_NOTE,PRESET_RENAME,OPENING} book_view_t;
+typedef enum {SHELF,SETTINGS,READING,TOC,MANAGE,BULK,SEARCH,EDIT,CATEGORIES,HIGHLIGHT_NOTE,PRESET_RENAME,DICT_EDIT,OPENING} book_view_t;
 static book_view_t s_view,s_search_parent;
 static bool s_shelf_selecting;
 static char s_cache_library[40]="builtin";
@@ -685,6 +686,23 @@ for name in ("reader_controller_retry_progress", "reader_controller_progress_tur
     unit += function(name, CONTROLLER) + "\n"
 for name in ("reader_motion_touch", "reader_motion_reset_gate", "reader_motion_after_sleep", "reader_motion_exit"):
     unit += function(name, source.with_name("reader_motion.c")) + "\n"
+for name in ("reader_slider_minus_rect", "reader_slider_plus_rect", "reader_slider_track_rect"):
+    unit += function(name, source.with_name('reader_typography_ui.c')) + "\n"
+# 统一滑条一行一参数后，较大函数体可能在定义前调用这些助手；先给等价原型。
+# With unified one-row sliders, earlier helpers may be called before their definitions; declare them first.
+unit += r'''
+EpdRect reader_slider_rect(int slider);
+static int reader_slider_span(EpdRect rect);
+static int reader_slider_track_start(EpdRect rect);
+static int slider_index(EpdRect rect,int x,int count);
+static int reader_line_input_for(EpdRect rect,int x,int current,bool dragging);
+static int reader_slider_tap_value(int slider,int current,int x,int y);
+static void reader_slider_map(int slider,int x);
+static void reader_slider_begin(int slider,int x,int y);
+static void reader_slider_move(int x);
+static app_redraw_t reader_slider_commit(app_ctx_t* ctx);
+static app_redraw_t apply_reader_layout(app_ctx_t* ctx,int next_px,const int next_margin[MARGIN_COUNT],uint8_t next_line,uint8_t next_para);
+'''
 for name in ("reader_margin_choices", "reader_margin_level_for", "reader_margin_value_for",
              "reader_slider_span", "reader_slider_track_start", "slider_index",
              "reader_slider_step_hit", "reader_slider_adjust", "reader_margin_input_for", "reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect", "progress_rect", "copy_text", "clean_filename", "reader_footer_strip_number", "favorite_key", "favorite_read_handle", "favorite_save", "shelf_hidden_key", "shelf_hidden_read_handle", "shelf_hidden_load", "shelf_hidden_save", "shelf_layout", "shelf_rows", "bulk_has_substrip", "bulk_list_top", "bulk_row_height", "row_rect", "shelf_category_add", "shelf_category_init", "shelf_query", "shelf_category_remember", "shelf_category_restore", "shelf_categories_recount", "sort_shelf", "delete_retry_find", "shelf_scan_cancel", "shelf_scan_context", "shelf_backfill_read_books", "scan_shelf", "refresh_cached_progress",
@@ -727,8 +745,6 @@ for name in ("shelf_turn_page", "app_book_remote_action", "shelf_page_arrow_rect
 unit += "static unsigned app_settings_system_font_size(void){return 100;}\n"
 from reader_reflow_test_code import reflow_code
 unit += reflow_code("layout", "option_locked")
-for name in ("reader_slider_minus_rect", "reader_slider_plus_rect", "reader_slider_track_rect"):
-    unit += function(name, source.with_name('reader_typography_ui.c')) + "\n"
 for name in ("apply_reader_layout", "reader_ui_extra", "reader_slider_rect", "reader_line_input_for", "reader_slider_tap_value", "reader_slider_map", "reader_slider_begin", "reader_slider_move", "reader_slider_commit"):
     unit += function(name, source.with_name('reader_typography_ui.c') if name in ('reader_ui_extra','reader_slider_rect') else source) + "\n"
 scan_source = source.parents[1] / "book/book_shelf_scan.c"

@@ -47,6 +47,9 @@ for name in ('APP_BOOK_TRACK_MIN','APP_BOOK_TRACK_MAX','APP_BOOK_TRACK_COUNT','A
     u+=re.search(r'^#define '+name+r' .*',settings,re.M)[0]+'\n'
 for name in ('app_settings_book_paragraph_value','app_settings_book_paragraph_level'):
     u+=function(name,r/'main/settings/settings.c')+'\n'
+u+=function('reader_slider_track_rect',r/'main/apps/reader_typography_ui.c')+'\n'
+for n in ('reader_slider_span','reader_slider_track_start'):
+    u+=function(n,f)+'\n'
 u+=function('slider_index',f)+'\n'
 for n in ('reader_footer_height','reader_area','body_rect_for_tracking','reader_margin_choices','reader_margin_level_for','reader_margin_value_for','reader_margin_input_for'):
     u+=function(n,f)+'\n'
@@ -55,18 +58,19 @@ for n in ('app_settings_book_indent_adjust','app_settings_set_book_indent_adjust
 u+=r'''
 int main(void){
  const uint8_t stops[]={0,5,10,15,20,25,30,40,50,75,100};
- EpdRect slider={156,0,396,50};
+ EpdRect slider={36,0,612,66};
  assert(APP_BOOK_PARAGRAPH_COUNT==11&&APP_BOOK_TRACK_COUNT==31);
- int midpoint=slider.x+(slider.width-1)/2;
+ const int track_start=reader_slider_track_start(slider),track_span=reader_slider_span(slider);
+ int midpoint=track_start+track_span/2;
  assert(app_settings_book_paragraph_value(slider_index(slider,midpoint,APP_BOOK_PARAGRAPH_COUNT))==25);
  assert(slider_index(slider,midpoint,APP_BOOK_TRACK_COUNT)+APP_BOOK_TRACK_MIN==0);
  for(unsigned i=0;i<11;++i){
-  int x=slider.x+64+(i*(slider.width-128)+5)/10;
+  int x=track_start+i*(track_span/10);
   assert(app_settings_book_paragraph_value(slider_index(slider,x,11))==stops[i]);
   assert(app_settings_book_paragraph_level(stops[i])==i);
  }
  for(int px=-15;px<=15;++px){
-  int x=slider.x+64+((px+15)*(slider.width-128)+15)/30;
+  int x=track_start+((px+15)*track_span+15)/30;
   assert(slider_index(slider,x,31)+APP_BOOK_TRACK_MIN==px);
  }
 
@@ -80,22 +84,23 @@ int main(void){
  }
  assert(reader_margin_level_for(MARGIN_LEFT,-7)==0&&reader_margin_level_for(MARGIN_LEFT,100)==16);
  assert(reader_margin_value_for(MARGIN_LEFT,-3)==0&&reader_margin_value_for(MARGIN_LEFT,99)==96);
- EpdRect rail={36,540,294,66};
- assert(reader_margin_input_for(MARGIN_LEFT,rail,rail.x+10,24)==18);
- assert(reader_margin_input_for(MARGIN_LEFT,rail,rail.x+rail.width-1,24)==30);
- assert(reader_margin_input_for(MARGIN_LEFT,rail,rail.x+64,24)==0);
- assert(reader_margin_input_for(MARGIN_LEFT,rail,rail.x+rail.width-64,24)==30);
- assert(reader_margin_input_for(MARGIN_LEFT,rail,rail.x+10,0)==0);
- assert(reader_margin_input_for(MARGIN_LEFT,rail,rail.x+rail.width-1,96)==96);
- assert(reader_margin_input_for(MARGIN_LEFT,rail,rail.x+10,96)==90);
+ EpdRect rail={36,540,612,66};
+ const int rail_start=reader_slider_track_start(rail),rail_span=reader_slider_span(rail);
+ assert(reader_margin_input_for(MARGIN_LEFT,rail,rail_start-10,24)==18);
+ assert(reader_margin_input_for(MARGIN_LEFT,rail,rail_start+rail_span+5,24)==30);
+ assert(reader_margin_input_for(MARGIN_LEFT,rail,rail_start,24)==0);
+ assert(reader_margin_input_for(MARGIN_LEFT,rail,rail_start+rail_span-1,24)==96);
+ assert(reader_margin_input_for(MARGIN_LEFT,rail,rail_start-10,0)==0);
+ assert(reader_margin_input_for(MARGIN_LEFT,rail,rail_start+rail_span+5,96)==96);
+ assert(reader_margin_input_for(MARGIN_LEFT,rail,rail_start-10,96)==90);
  assert(BOOK_MARGIN_V_CHOICES==24&&reader_margin_choices(MARGIN_TOP)==24&&reader_margin_choices(MARGIN_BOTTOM)==24);
  for(int i=0;i<24;++i){
   assert(reader_margin_value_for(MARGIN_TOP,i)==i*6&&reader_margin_level_for(MARGIN_TOP,i*6)==i);
  }
  assert(reader_margin_level_for(MARGIN_TOP,150)==23&&reader_margin_value_for(MARGIN_TOP,99)==138);
- assert(reader_margin_input_for(MARGIN_TOP,rail,rail.x+rail.width-1,96)==102);
- assert(reader_margin_input_for(MARGIN_BOTTOM,rail,rail.x+rail.width-1,138)==138);
- assert(reader_margin_input_for(MARGIN_BOTTOM,rail,rail.x+10,138)==132);
+ assert(reader_margin_input_for(MARGIN_TOP,rail,rail_start+rail_span-1,96)==138);
+ assert(reader_margin_input_for(MARGIN_BOTTOM,rail,rail_start+rail_span-1,138)==138);
+ assert(reader_margin_input_for(MARGIN_BOTTOM,rail,rail_start-10,138)==132);
 
  // 四向内缩互不牵连：横排竖排同一公式，左大右小也不会互相顶替。
  // The four insets stay independent: both writing modes share one formula, and a large left
@@ -108,7 +113,7 @@ int main(void){
   s_reader_progress_bar=progress;
   const int outer_top=(status?80:0)+(s_chrome_visible[0]?80:0);
   const int outer_bottom=screen_height-(s_chrome_visible[1]?24+57-(progress?0:19):(progress?12:0));
-  const int top=outer_top+9,bottom=outer_bottom-9;
+  const int top=outer_top+(s_chrome_visible[0]?0:9),bottom=outer_bottom-9;
   const int lefts[]={0,12,24,48,96},rights[]={0,24,48,96};
   const int tops[]={0,18,48,96,138},bottoms[]={0,30,48,96,138};
   for(unsigned li=0;li<5;++li)for(unsigned ri=0;ri<4;++ri)
@@ -120,7 +125,7 @@ int main(void){
     assert(a.y==top+s_margin[MARGIN_TOP]);
     assert(a.width==screen_width-s_margin[MARGIN_LEFT]-s_margin[MARGIN_RIGHT]);
     assert(a.height==bottom-top-s_margin[MARGIN_TOP]-s_margin[MARGIN_BOTTOM]);
-    assert(a.y-outer_top==9+s_margin[MARGIN_TOP]);
+    assert(a.y-outer_top==(s_chrome_visible[0]?0:9)+s_margin[MARGIN_TOP]);
     assert(outer_bottom-a.y-a.height==9+s_margin[MARGIN_BOTTOM]);
     if(!s_chrome_visible[0]&&!status)assert(a.y==9+s_margin[MARGIN_TOP]);
     if(!s_chrome_visible[1])assert(screen_height-a.y-a.height==(progress?12:0)+9+s_margin[MARGIN_BOTTOM]);
@@ -128,7 +133,7 @@ int main(void){
  }
  for(int i=-100;i<=100;++i){app_settings_set_book_indent_adjust(i);assert(app_settings_book_indent_adjust()==i&&s_book_indent_adjust<=200);}
  for(int old=0;old<=40;++old){s_book_indent_adjust=old;assert(app_settings_book_indent_adjust()==old-20);}
- puts("PASS: 9px top/bottom gaps across both orientations and all bar/status/progress switches, independent user margins, spacing ladders, snapping, indent adjustments and legacy encoding");
+ puts("PASS: unified slider rows and gaps across both orientations and all bar/status/progress switches, independent user margins, spacing ladders, snapping, indent adjustments and legacy encoding");
 }
 '''
 with tempfile.TemporaryDirectory() as d:

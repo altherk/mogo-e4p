@@ -20,6 +20,7 @@ typedef struct {int x,y,width,height;} EpdRect;
 #include "app/app_touch.h"
 typedef struct {uint8_t *fb;void *hl;const app_touch_t *touch;int64_t now_ms;bool pressed,released,consumed,user_activity,request_menu,request_return;void *request_app;}app_ctx_t;
 typedef enum {APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE,APP_REDRAW_FULL}app_redraw_t;
+#define ui_tr(s) (s)
 enum {READING,SHELF,READER_PANEL_NONE,READER_PANEL_LAYOUT_SETTINGS,READER_PANEL_FONT_SETTINGS,READER_PANEL_TITLE_STYLE};
 enum {EPD_DRAW_ALIGN_CENTER,MODE_DU};
 #define UI_LONG_PRESS_MS 500
@@ -44,11 +45,17 @@ static int app_settings_book_indent_adjust(void){return saved;}
 static int app_settings_book_indent(void){return 2;}
 static bool ui_rect_hit(EpdRect r,int x,int y){return x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height;}
 static void ui_text_set_system_scale(bool on){(void)on;}
-static void ui_fill_round_rect(uint8_t *fb,EpdRect r,int radius,int color){(void)fb;(void)radius;(void)color;assert(r.y==1064&&r.height==96&&r.x+r.width<=638);++draws;}
+static void lock_draw(void){}
+static void unlock_draw(void){}
+typedef int app_panel_font_t;
+static app_panel_font_t app_font_begin_reader_panel(void){ui_text_set_system_scale(true);return 1;}
+static void app_font_end_reader_panel(app_panel_font_t saved){(void)saved;ui_text_set_system_scale(false);}
+static int reader_slider_tap_value(int slider,int current,int x,int y){(void)slider;(void)x;(void)y;return current;}
+static void ui_fill_round_rect(uint8_t *fb,EpdRect r,int radius,int color){(void)fb;(void)radius;(void)color;assert(r.y==1092&&r.height==90&&r.x+r.width<=638);++draws;}
 static void ui_draw_control_frame(uint8_t *fb,EpdRect r,int radius,int color){(void)fb;(void)r;(void)radius;(void)color;}
 static void ui_text_box(uint8_t *fb,EpdRect r,int px,const char *s,int align,bool invert){(void)fb;(void)px;(void)s;(void)align;(void)invert;assert(r.y+r.height<=1200);}
 static const int E0470_FOLLOW_WAVEFORM=1;
-static int update_display_area_diff_with(void *hl,const int *wave,int mode,EpdRect r){(void)hl;assert(wave==&E0470_FOLLOW_WAVEFORM&&mode==MODE_DU&&r.y==1064&&r.height==96);++pushes;return 0;}
+static int update_display_area_diff_with(void *hl,const int *wave,int mode,EpdRect r){(void)hl;assert(wave==&E0470_FOLLOW_WAVEFORM&&mode==MODE_DU&&r.y==1092&&r.height==90);++pushes;return 0;}
 static void guard_draw_result(void *hl,int result){(void)hl;assert(result==0);}
 static app_redraw_t apply_reader_indent(app_ctx_t *ctx,int em,int value){(void)ctx;assert(em>=0&&em<=3&&value>=-100&&value<=100);if(value==saved)return APP_REDRAW_NONE;saved=value;++reflows;return APP_REDRAW_PAGE;}
 static EpdRect reader_slider_rect(int n){(void)n;return(EpdRect){0};}
@@ -58,6 +65,7 @@ static int app_settings_book_tracking(void){return 4;}
 static int app_settings_book_line_spacing(void){return 120;}
 static int app_settings_book_paragraph_spacing(void){return 0;}
 static int slider_index(EpdRect r,int x,int n){(void)r;(void)x;(void)n;return 0;}
+static void fixture_keep_vars(void){(void)s_pressed_control;(void)s_reader_slider;(void)s_mode;}
 #define READER_LAYOUT_SHEET_TOP 420
 static app_redraw_t apply_reader_layout(app_ctx_t *ctx,int px,const int margin[MARGIN_COUNT],int line,int para){(void)ctx;(void)px;(void)margin;(void)line;(void)para;assert(false);return APP_REDRAW_NONE;}
 static app_redraw_t apply_reader_typography(app_ctx_t *ctx,int value){(void)ctx;(void)value;assert(false);return APP_REDRAW_NONE;}
@@ -112,7 +120,7 @@ int main(void){
  // 下沿容错及空白不返回；真实短按仅提交一次。/ Lower-edge tolerance and inert gaps; real taps commit once.
  reset(0);feed(0,580,1164,1,true,false,false);assert(saved==0&&reflows==0);
  feed(100,580,1165,0,false,true,false);assert(saved==1&&reflows==1&&s_reader_panel==READER_PANEL_LAYOUT_SETTINGS);
- reset(0);feed(0,580,1173,1,true,false,false);feed(100,580,1173,0,false,true,false);assert(saved==0&&reflows==0&&s_reader_panel==READER_PANEL_LAYOUT_SETTINGS);
+ reset(0);feed(0,580,1192,1,true,false,false);feed(100,580,1192,0,false,true,false);assert(saved==0&&reflows==0&&s_reader_panel==READER_PANEL_LAYOUT_SETTINGS);
  reset(0);feed(0,64,READER_LAYOUT_SHEET_TOP+57,1,true,false,false);feed(100,64,READER_LAYOUT_SHEET_TOP+57,0,false,true,false);assert(s_reader_panel==READER_PANEL_FONT_SETTINGS);
  // 长按识别后的抬手是CANCEL；不能丢提交或再补一次短按。/ Release after LONG_PRESS is CANCEL, with one commit and no extra tap.
  reset(0);feed(0,580,1112,1,true,false,false);feed(499,580,1112,1,false,false,false);assert(s_indent_hold.value==0);
