@@ -95,6 +95,7 @@ int main(void) {
     assert(pico_boot_save_resume(&resume) == ESP_OK); pico_boot_init(true);
     assert(pico_boot_recovery() && !pico_boot_take_resume(&out) && !pico_boot_interrupted_book(interrupted, sizeof(interrupted)));
     pico_boot_ready();
+    assert(!pico_boot_recovery());
     resume.path[0]=0; assert(pico_boot_save_resume(&resume)==ESP_ERR_INVALID_ARG);
     strcpy(resume.path, "/sdcard/../danger.epub"); assert(pico_boot_save_resume(&resume)==ESP_ERR_INVALID_ARG);
     assert(pico_boot_book_begin("/sdcard/../danger.epub")==ESP_ERR_INVALID_ARG);

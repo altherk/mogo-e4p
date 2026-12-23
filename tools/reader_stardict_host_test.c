@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <zlib.h>
 
 #define WORK_CAP 1024
 
@@ -78,6 +79,132 @@ static void write_trio_named(const char *dir, const char *stem, const char *dict
 static void write_trio(const char *dir, const char *stem, const char *dict_name, const char *version,
                        const char *same_seq, const entry_t *entries, size_t count) {
     write_trio_named(dir, stem, dict_name, version, same_seq, "Host Fixture", entries, count);
+}
+
+static void put64(unsigned char *p, uint64_t v) {
+    for (int i = 7; i >= 0; --i) { p[i] = (unsigned char)v; v >>= 8; }
+}
+
+/* 构造任意格式的 StarDict 包：可选 64 位偏移、gzip 压缩索引、dictzip 分块压缩数据。 */
+/* Build a StarDict package in arbitrary variants: optional 64-bit offsets, gzipped index and dictzip data. */
+static void write_pack(const char *dir, const char *stem, const char *same_seq, int idxbits,
+                       int dz_chlen, int gz_idx, const entry_t *entries, size_t count) {
+    char ifo[WORK_CAP], idx[WORK_CAP], dict[WORK_CAP];
+    join(ifo, sizeof(ifo), dir, stem); strncat(ifo, ".ifo", sizeof(ifo) - strlen(ifo) - 1);
+    join(idx, sizeof(idx), dir, stem); strncat(idx, gz_idx ? ".idx.gz" : ".idx", sizeof(idx) - strlen(idx) - 1);
+    join(dict, sizeof(dict), dir, stem); strncat(dict, dz_chlen > 0 ? ".dict.dz" : ".dict", sizeof(dict) - strlen(dict) - 1);
+    const int ob = idxbits == 64 ? 8 : 4;
+
+    char *blob = malloc(1);
+    assert(blob);
+    size_t blob_len = 0;
+    uint32_t *offsets = malloc(count * sizeof(*offsets) + 1);
+    assert(offsets);
+    for (size_t i = 0; i < count; ++i) {
+        offsets[i] = (uint32_t)blob_len;
+        blob = realloc(blob, blob_len + entries[i].text_len + 1);
+        assert(blob);
+        memcpy(blob + blob_len, entries[i].text, entries[i].text_len);
+        blob_len += entries[i].text_len;
+    }
+
+    size_t idx_len = 0;
+    for (size_t i = 0; i < count; ++i) idx_len += strlen(entries[i].word) + 1 + (size_t)ob + 4;
+    unsigned char *idxbuf = malloc(idx_len + 1);
+    assert(idxbuf);
+    size_t at = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const size_t wl = strlen(entries[i].word);
+        memcpy(idxbuf + at, entries[i].word, wl + 1); at += wl + 1;
+        if (ob == 8) put64(idxbuf + at, offsets[i]);
+        else put32(idxbuf + at, offsets[i]);
+        at += (size_t)ob;
+        put32(idxbuf + at, (uint32_t)entries[i].text_len); at += 4;
+    }
+    assert(at == idx_len);
+
+    FILE *f = fopen(dict, "wb");
+    assert(f);
+    if (dz_chlen > 0) {
+        z_stream zs;
+        memset(&zs, 0, sizeof(zs));
+        assert(deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) == Z_OK);
+        const size_t chunks = blob_len ? (blob_len + (size_t)dz_chlen - 1) / (size_t)dz_chlen : 1;
+        unsigned char **comp = calloc(chunks, sizeof(*comp));
+        uint32_t *clen = calloc(chunks, sizeof(*clen));
+        assert(comp && clen);
+        for (size_t c = 0; c < chunks; ++c) {
+            const size_t off = c * (size_t)dz_chlen;
+            const size_t n = off < blob_len ? (blob_len - off > (size_t)dz_chlen ? (size_t)dz_chlen : blob_len - off) : 0;
+            const size_t cap = n * 2 + 256;
+            comp[c] = malloc(cap);
+            assert(comp[c]);
+            zs.next_in = (Bytef *)(blob + off);
+            zs.avail_in = (uInt)n;
+            zs.next_out = comp[c];
+            zs.avail_out = (uInt)cap;
+            const int flush = c + 1 == chunks ? Z_FINISH : Z_FULL_FLUSH;
+            assert(deflate(&zs, flush) == (flush == Z_FINISH ? Z_STREAM_END : Z_OK));
+            clen[c] = (uint32_t)(cap - zs.avail_out);
+            assert(clen[c] > 0 && clen[c] <= 0xffff);
+        }
+        assert(deflateEnd(&zs) == Z_OK);
+        const unsigned char gz[10] = {0x1f, 0x8b, 0x08, 0x04, 0, 0, 0, 0, 0, 3};
+        assert(fwrite(gz, 1, sizeof(gz), f) == sizeof(gz));
+        const uint32_t slen = 6 + (uint32_t)chunks * 2;
+        const uint32_t xlen = 4 + slen;
+        assert(xlen <= 0xffff);
+        unsigned char h[2] = {(unsigned char)xlen, (unsigned char)(xlen >> 8)};
+        assert(fwrite(h, 1, 2, f) == 2);
+        assert(fputc('R', f) != EOF && fputc('A', f) != EOF);
+        h[0] = (unsigned char)slen; h[1] = (unsigned char)(slen >> 8);
+        assert(fwrite(h, 1, 2, f) == 2);
+        const unsigned char ra[6] = {1, 0, (unsigned char)dz_chlen, (unsigned char)(dz_chlen >> 8),
+                                     (unsigned char)chunks, (unsigned char)(chunks >> 8)};
+        assert(fwrite(ra, 1, 6, f) == 6);
+        for (size_t c = 0; c < chunks; ++c) {
+            h[0] = (unsigned char)clen[c]; h[1] = (unsigned char)(clen[c] >> 8);
+            assert(fwrite(h, 1, 2, f) == 2);
+        }
+        for (size_t c = 0; c < chunks; ++c) {
+            assert(fwrite(comp[c], 1, clen[c], f) == clen[c]);
+            free(comp[c]);
+        }
+        free(comp); free(clen);
+    } else {
+        assert(blob_len == 0 || fwrite(blob, 1, blob_len, f) == blob_len);
+    }
+    assert(fclose(f) == 0);
+
+    f = fopen(idx, "wb");
+    assert(f);
+    if (gz_idx) {
+        unsigned char *gz = malloc(idx_len * 2 + 256);
+        assert(gz);
+        z_stream zs;
+        memset(&zs, 0, sizeof(zs));
+        assert(deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) == Z_OK);
+        zs.next_in = idxbuf; zs.avail_in = (uInt)idx_len;
+        zs.next_out = gz; zs.avail_out = (uInt)(idx_len * 2 + 256);
+        assert(deflate(&zs, Z_FINISH) == Z_STREAM_END);
+        const size_t got = (idx_len * 2 + 256) - zs.avail_out;
+        assert(deflateEnd(&zs) == Z_OK);
+        assert(fwrite(gz, 1, got, f) == got);
+        free(gz);
+    } else {
+        assert(fwrite(idxbuf, 1, idx_len, f) == idx_len);
+    }
+    assert(fclose(f) == 0);
+
+    f = fopen(ifo, "wb");
+    assert(f);
+    fprintf(f, "StarDict's dict ifo file\nversion=2.4.2\nwordcount=%zu\nidxfilesize=%zu\nbookname=Pack Fixture\n", count, idx_len);
+    if (idxbits == 64) fprintf(f, "idxoffsetbits=64\n");
+    if (same_seq) fprintf(f, "sametypesequence=%s\n", same_seq);
+    assert(fclose(f) == 0);
+    free(idxbuf);
+    free(offsets);
+    free(blob);
 }
 
 static char *repeat(const char *unit, size_t times, size_t *out_len) {
@@ -223,6 +350,116 @@ static void case_dictzip(const char *dir) {
     assert(ask(dir, "dz", "echo", &r) == BOOK_DICTIONARY_UNSUPPORTED);
 }
 
+static void case_dictzip_real(const char *root) {
+    /* 真实 dictzip：小块长度强制多块，第二个词条跨块读取。 */
+    char dir[WORK_CAP];
+    join(dir, sizeof(dir), root, "dzreal");
+    assert(!make_dir(dir));
+    const char a[] = "0123456789abcdef";
+    const char b[] = "ABCDEFGHIJKLMNOPQRSTUVWX";
+    const entry_t entries[] = {{"alpha", a, 16}, {"beta", b, 24}};
+    write_pack(dir, "dzr", "m", 32, 16, 0, entries, 2);
+    book_dictionary_result_t r;
+    assert(ask(dir, "dzr", "alpha", &r) == BOOK_DICTIONARY_OK);
+    assert(!strcmp(r.definition, a));
+    assert(ask(dir, "dzr", "beta", &r) == BOOK_DICTIONARY_OK);
+    assert(!strcmp(r.definition, b));
+    assert(ask(dir, "dzr", "gamma", &r) == BOOK_DICTIONARY_NOT_FOUND);
+}
+
+static void case_idx_variants(const char *root) {
+    const char a[] = "first meaning";
+    const char b[] = "second meaning";
+    const entry_t entries[] = {{"large", a, sizeof(a) - 1}, {"zebra", b, sizeof(b) - 1}};
+    char dir[WORK_CAP];
+    join(dir, sizeof(dir), root, "variants");
+    assert(!make_dir(dir));
+    /* 64 位索引偏移：偏移字段 8 字节大端。 */
+    write_pack(dir, "idx64", "m", 64, 0, 0, entries, 2);
+    book_dictionary_result_t r;
+    assert(ask(dir, "idx64", "zebra", &r) == BOOK_DICTIONARY_OK);
+    assert(!strcmp(r.definition, b));
+    assert(ask(dir, "idx64", "large", &r) == BOOK_DICTIONARY_OK);
+    assert(!strcmp(r.definition, a));
+    /* gzip 压缩的 .idx.gz 索引。 */
+    write_pack(dir, "idxgz", "m", 32, 0, 1, entries, 2);
+    assert(ask(dir, "idxgz", "zebra", &r) == BOOK_DICTIONARY_OK);
+    assert(!strcmp(r.definition, b));
+}
+
+static void case_types(const char *root) {
+    char dir[WORK_CAP];
+    join(dir, sizeof(dir), root, "types");
+    assert(!make_dir(dir));
+    /* 无 sametypesequence：逐字段解析，跳过大写二进制类型 W，取 'm' 文本。 */
+    const unsigned char mixed[] = {'t', 'f', 'o', 'n', 0,
+                                   'W', 0, 0, 0, 3, 'x', 'y', 'z',
+                                   'm', 'm', 'e', 'a', 'n', 'i', 'n', 'g', 0};
+    const unsigned char fallback[] = {'x', 'h', 'i', 0};
+    const entry_t no_seq[] = {
+        {"mixed", (const char *)mixed, sizeof(mixed)},
+        {"xon", (const char *)fallback, sizeof(fallback)},
+    };
+    write_pack(dir, "nos", NULL, 32, 0, 0, no_seq, 2);
+    /* sametypesequence=Wm：先跳过带 4 字节长度的二进制块，再取文本。 */
+    const unsigned char with_seq[] = {0, 0, 0, 2, 'z', 'z', 'd', 'e', 'f', 0};
+    /* 末字段省略长度前缀（mW 的 W）与结尾 NUL（tm 的 m）。 */
+    /* Last field omits its size prefix (W in mW) and trailing NUL (m in tm). */
+    const unsigned char tail_bin[] = {'m', 'e', 'a', 'n', 'i', 'n', 'g', 0, 0x89, 'P', 'N', 'G', 0xff};
+    const unsigned char tail_text[] = {'f', 'o', 'n', 0, 's', 'e', 'n', 's', 'e'};
+    const entry_t seq[] = {
+        {"bin", (const char *)with_seq, sizeof(with_seq)},
+        {"mb", (const char *)tail_bin, sizeof(tail_bin)},
+        {"tm", (const char *)tail_text, sizeof(tail_text)},
+    };
+    write_pack(dir, "bins", "Wm", 32, 0, 0, seq, 3);
+    write_pack(dir, "bin_tail", "mW", 32, 0, 0, &(entry_t){"mb", (const char *)tail_bin, sizeof(tail_bin)}, 1);
+    write_pack(dir, "text_tail", "tm", 32, 0, 0, &(entry_t){"tm", (const char *)tail_text, sizeof(tail_text)}, 1);
+    book_dictionary_result_t r;
+    assert(ask(dir, "nos", "mixed", &r) == BOOK_DICTIONARY_OK);
+    assert(!strcmp(r.definition, "meaning"));
+    assert(ask(dir, "nos", "xon", &r) == BOOK_DICTIONARY_OK);
+    assert(!strcmp(r.definition, "hi"));
+    assert(ask(dir, "bins", "bin", &r) == BOOK_DICTIONARY_OK);
+    assert(!strcmp(r.definition, "def"));
+    assert(ask(dir, "bin_tail", "mb", &r) == BOOK_DICTIONARY_OK);
+    assert(!strcmp(r.definition, "meaning"));
+    assert(ask(dir, "text_tail", "tm", &r) == BOOK_DICTIONARY_OK);
+    assert(!strcmp(r.definition, "sense"));
+}
+
+static void case_bom(const char *root) {
+    char dir[WORK_CAP], ifo[WORK_CAP];
+    join(dir, sizeof(dir), root, "bom");
+    assert(!make_dir(dir));
+    const entry_t entries[] = {{"fox", "a small wild dog", 16}};
+    write_pack(dir, "bomd", "m", 32, 0, 0, entries, 1);
+    join(ifo, sizeof(ifo), dir, "bomd.ifo");
+    FILE *f = fopen(ifo, "rb");
+    assert(f);
+    assert(fseek(f, 0, SEEK_END) == 0);
+    const long len = ftell(f);
+    assert(len > 0);
+    char *old = malloc((size_t)len + 1);
+    assert(old);
+    assert(fseek(f, 0, SEEK_SET) == 0);
+    assert(fread(old, 1, (size_t)len, f) == (size_t)len);
+    fclose(f);
+    f = fopen(ifo, "wb");
+    assert(f);
+    const unsigned char bom[3] = {0xef, 0xbb, 0xbf};
+    assert(fwrite(bom, 1, 3, f) == 3);
+    for (long i = 0; i < len; ++i) {
+        if (old[i] == '\n') assert(fputc('\r', f) != EOF);
+        assert(fputc((unsigned char)old[i], f) != EOF);
+    }
+    assert(fclose(f) == 0);
+    free(old);
+    book_dictionary_result_t r;
+    assert(ask(dir, "bomd", "fox", &r) == BOOK_DICTIONARY_OK);
+    assert(!strcmp(r.definition, "a small wild dog"));
+}
+
 static void case_bad_headword(const char *dir) {
     /* 单个非法词头只跳过自己，其余词条仍然可查。 */
     const entry_t entries[] = {
@@ -315,11 +552,16 @@ int main(int argc, char **argv) {
     case_sibling(dir);
     case_ambiguous(dir);
     case_dictzip(dir);
+    case_dictzip_real(dir);
+    case_idx_variants(dir);
+    case_types(dir);
+    case_bom(dir);
     case_bad_headword(dir);
     case_version(dir);
     case_path(dir);
     case_chain(dir);
     puts("PASS: StarDict exact/folded lookup, index re-sort, UTF-8 truncation, renamed .dict, dictzip, "
-         "bad headwords, version gate, path fallback and ordered multi-dictionary candidates");
+         "64-bit offsets, gzip index, type sequences, BOM, bad headwords, version gate, path fallback "
+         "and ordered multi-dictionary candidates");
     return 0;
 }

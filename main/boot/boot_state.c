@@ -189,6 +189,12 @@ void pico_boot_init(bool abnormal_reset) {
 void pico_boot_ready(void) {
     s_record.starting = 0;
     (void)store();
+    /* 保护模式只覆盖首帧启动阶段：首帧已画出且已尝试落盘后即解除，
+       否则整次会话都会停在禁用封面/强制内建字体的降级状态。
+       Recovery guards only the first-frame boot phase. Once the first frame is up and the
+       starting flag has been stored, clear it so the session is not stuck with no covers
+       and the built-in face, while an interrupted book stays blocked by its own record. */
+    s_recovery = false;
 }
 bool pico_boot_recovery(void) { return s_recovery; }
 bool pico_boot_asset_allowed(const char *path) {

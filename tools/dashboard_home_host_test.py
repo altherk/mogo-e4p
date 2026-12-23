@@ -77,10 +77,12 @@ static int64_t s_clock_minute=-2,minute;
 typedef enum {APP_HORIZONTAL_DEFAULT,APP_HORIZONTAL_LOCAL} app_horizontal_zone_t;
 #define HOME_BACKGROUND_QUIET_MS 1500
 #define HOME_MINI_QUIET_MS 180
+#define HOME_COVER_RETRY_MS 500
 static int64_t s_background_after_ms;
 static int64_t s_mini_after_ms;
 static int64_t esp_timer_get_time(void){return 0;}
 static unsigned s_cover_generation;
+static int64_t s_cover_retry_ms;
 static int s_cover_next,cover_calls,scan_calls,nav=-1,open_calls,library_calls,weather_requests;
 static bool library_city;
 #include "home_components.h"

@@ -118,6 +118,7 @@ static EXT_RAM_BSS_ATTR home_cover_cache_t s_cover_cache[7];
 static int s_cover_next;
 #define HOME_BACKGROUND_QUIET_MS 1500
 #define HOME_MINI_QUIET_MS 180
+#define HOME_COVER_RETRY_MS 500
 static bool s_weather_tomorrow[APP_HOME_SLOT_COUNT];
 static int64_t s_background_after_ms;
 static int64_t s_mini_after_ms;
@@ -366,6 +367,7 @@ static void restore_cover_cache(void) {
 
 static unsigned s_cover_generation;
 static bool s_cover_waiting;
+static int64_t s_cover_retry_ms;
 static void home_cover_generation_begin(void) {
     s_cover_generation=book_cover_jobs_begin();
     home_library_cover_generation(s_cover_generation);
@@ -848,7 +850,7 @@ static void on_enter(app_ctx_t *ctx) {
     (void)ctx;s_clock_pending=false;s_press_pending=false;
     s_home_force_full_once=app_settings_home_full_refresh();avatar_prepare_state();
     ui_header_bg_sync();
-    s_cover_next=0;s_cover_waiting=false;
+    s_cover_next=0;s_cover_waiting=false;s_cover_retry_ms=0;
     // 续读组件未启用时，不让它的书源和书摘读取挡住首页首帧。
     // An unused resume widget must not block the first Home frame on sources or excerpts.
     if(!app_home_has_widget(APP_HOME_WIDGET_READING)) {
@@ -981,14 +983,18 @@ static app_redraw_t on_tick(app_ctx_t *ctx) {
         s_avatar_ready=state==UI_AVATAR_READY;
         if(s_avatar_ready){s_area=(EpdRect){588,88,60,60};return APP_REDRAW_AREA;}
     }
-    if(s_cover_next==0&&app_home_has_widget(APP_HOME_WIDGET_READING)){
+    if(s_cover_next==0&&app_home_has_widget(APP_HOME_WIDGET_READING)&&ctx->now_ms>=s_cover_retry_ms){
         s_cover_next=1;home_book_t *b=featured();
         if(b->path[0]&&!b->cover){
             int slot=b==&s_current?0:(int)(b-s_recent)+1;
-            if(load_cover(b,slot))return redraw_widgets(APP_HOME_WIDGET_READING);
+            if(load_cover(b,slot)){s_cover_retry_ms=0;return redraw_widgets(APP_HOME_WIDGET_READING);}
             // 续读封面在途时同轮不再启动迷你书库扫描或触发其他异步推屏。
             // While the resume cover job is in flight, do not launch mini-library scans or other async redraws in the same tick.
             if(s_cover_waiting){s_cover_next=0;return APP_REDRAW_NONE;}
+            // 未进入队列的失败（如启动保护期或临时资源不足）保留重试机会，避免一次失败后永不加载封面。
+            // A failure that never queued (boot guard or transient shortage) must retry, not disable covers for the page.
+            s_cover_next=0;
+            s_cover_retry_ms=ctx->now_ms+HOME_COVER_RETRY_MS;
         }
     }
     const bool mini_ready=ctx->now_ms>=s_mini_after_ms && ctx->now_ms-ctx->last_input_ms>=HOME_MINI_QUIET_MS;
