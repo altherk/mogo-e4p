@@ -53,6 +53,12 @@ void ui_fill_rect_fast(EpdRect r, uint8_t gray, uint8_t *fb) {
 void ui_draw_separator(uint8_t *fb, int y, int x, int width, uint8_t gray) {
     (void)fb; (void)gray; assert(x >= 0 && x+width <= 684 && y >= 0 && y < 1216);
 }
+void ui_fill_round_rect(uint8_t *fb, EpdRect r, int radius, uint8_t gray) {
+    (void)fb; (void)gray; assert(radius >= 0 && r.x >= 0 && r.y >= 0 && r.x+r.width <= 684 && r.y+r.height <= 1216);
+}
+void ui_draw_round_rect(uint8_t *fb, EpdRect r, int radius, uint8_t gray) {
+    (void)fb; (void)gray; assert(radius >= 0 && r.x >= 0 && r.y >= 0 && r.x+r.width <= 684 && r.y+r.height <= 1216);
+}
 static void assert_nav(const ui_reader_dictionary_t *v, bool prev, bool next) {
     int y = v->top + 500;
     assert(ui_reader_dictionary_action(v, 50, y) == (prev ? UI_DICTIONARY_PREV : UI_DICTIONARY_NONE));
@@ -163,6 +169,8 @@ void ui_text_fixed(uint8_t *, int, int, int, const char *, int, bool);
 int ui_text_fixed_width_px(int, const char *);
 void ui_fill_rect_fast(EpdRect, uint8_t, uint8_t *);
 void ui_draw_separator(uint8_t *, int, int, int, uint8_t);
+void ui_fill_round_rect(uint8_t *, EpdRect, int, uint8_t);
+void ui_draw_round_rect(uint8_t *, EpdRect, int, uint8_t);
 EpdRect ui_rotate_rect_to_fb(EpdRect);
 ''')
     (work / "ttf_font.h").write_text('''#include <stdbool.h>
