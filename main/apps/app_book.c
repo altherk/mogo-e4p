@@ -6891,13 +6891,20 @@ static int reader_slider_tap_value(int slider, int current, int x, int y) {
 
 static void reader_slider_begin(int slider, int x, int y) {
     s_reader_slider = slider;
-    s_reader_preview_px = reader_slider_tap_value(0, s_px, x, y);
+    // 只更新当前滑块对应的预览值；字号与排版行在纵向上重叠，若同时映射会误改字号。
+    // Update only the active slider: the font rail overlaps layout rows vertically, so mapping all
+    // sliders at once would silently alter the font size when committing a layout row.
+    s_reader_preview_px = s_px;
     memcpy(s_reader_preview_margin, s_margin, sizeof(s_reader_preview_margin));
-    for (int i = 0; i < MARGIN_COUNT; ++i)
-        s_reader_preview_margin[i] = reader_slider_tap_value(1 + i, s_margin[i], x, y);
-    s_reader_preview_line = reader_slider_tap_value(5, app_settings_book_line_spacing(), x, y);
-    s_reader_preview_para = reader_slider_tap_value(6, app_settings_book_paragraph_spacing(), x, y);
-    s_reader_preview_tracking = reader_slider_tap_value(7, app_settings_book_tracking(), x, y);
+    s_reader_preview_line = app_settings_book_line_spacing();
+    s_reader_preview_para = app_settings_book_paragraph_spacing();
+    s_reader_preview_tracking = app_settings_book_tracking();
+    if (slider == 0) s_reader_preview_px = reader_slider_tap_value(0, s_px, x, y);
+    else if (slider >= 1 && slider <= 4)
+        s_reader_preview_margin[slider - 1] = reader_slider_tap_value(slider, s_margin[slider - 1], x, y);
+    else if (slider == 5) s_reader_preview_line = reader_slider_tap_value(5, s_reader_preview_line, x, y);
+    else if (slider == 6) s_reader_preview_para = reader_slider_tap_value(6, s_reader_preview_para, x, y);
+    else if (slider == 7) s_reader_preview_tracking = reader_slider_tap_value(7, s_reader_preview_tracking, x, y);
 }
 
 static void reader_slider_move(int x) {

@@ -95,7 +95,7 @@ static int s_font_page,s_main_tab;
 static bool s_tab_present_pending,s_tab_switch_water;
 typedef enum { E0470_TURN_RTL, E0470_TURN_LTR } e0470_turn_dir_t;
 static e0470_turn_dir_t s_tab_turn_dir;
-static bool s_font_sync_confirm,s_config_confirm;
+static bool s_font_sync_confirm,s_config_confirm,s_config_save_confirm;
 static bool s_batt_calibration_confirm;
 static int64_t s_batt_calibration_next_ms;
 typedef struct{bool enabled,applied,save_error;uint8_t sampled_bins,trusted_bins,total_bins;}device_power_batt_calibration_status_t;

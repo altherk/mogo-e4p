@@ -133,6 +133,9 @@ void ui_reader_highlight_editor_draw(uint8_t *fb,const char *quote,const ui_text
 void reader_dictionary_cancel(void){++cancels;pending=false;}
 bool reader_dictionary_start(book_dictionary_kind_t kind,const char *q){assert(kind==s_dictionary_view.kind&&q&&*q);++queries;pending=true;return true;}
 bool reader_dictionary_poll(book_dictionary_result_t *r){if(!ready)return false;ready=false;pending=false;r->status=BOOK_DICTIONARY_OK;return true;}
+bool reader_dictionary_start_at(book_dictionary_kind_t kind,const char *q,size_t index){assert(index==0);return reader_dictionary_start(kind,q);}
+size_t reader_dictionary_candidate_count(book_dictionary_kind_t kind){(void)kind;return 1;}
+size_t reader_dictionary_matched_index(void){return 0;}
 static void invalidate_prep(void){}
 static void lock_draw(void){}
 static void unlock_draw(void){}
