@@ -513,6 +513,11 @@ static const char *shelf_read_name(uint8_t state);
 static const char *shelf_current_name(void);
 static int shelf_category_add(const char *path);
 static app_redraw_t shelf_category_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev);
+// 前置声明：滑条跨度、词典改词视图与词典重查封装在文件后部定义。
+// Forward declarations for helpers defined later in this file.
+static int reader_slider_span(EpdRect rect);
+static void draw_dict_edit(uint8_t *fb);
+static void dictionary_query_replace(const char *next);
 static void category_begin(app_ctx_t *ctx, bool picker, bool bulk);
 static void category_draw(uint8_t *fb);
 static app_redraw_t category_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev);
@@ -7971,8 +7976,7 @@ static app_redraw_t dict_edit_action(app_ctx_t *ctx, int x, int y) {
         ui_keyboard_end();
         set_reader_view(s_text ? READING : SHELF);
         if (!next[0]) return APP_REDRAW_PAGE;
-        reader_selection_ui_set_query(&s_selection_ui, &s_selection_hooks, next);
-        invalidate_prep();
+        dictionary_query_replace(next);
         return APP_REDRAW_PAGE;
     }
     if (ui_text_input_tap(&s_dict_edit_input, ui_reader_presets_rename_field_rect(),
@@ -9140,6 +9144,13 @@ static const reader_selection_ui_hooks_t s_selection_hooks = {
     .change = dictionary_highlight_change, .remove_failed = reader_annotations_remove_failed, .note = highlight_note_begin,
     .edit_query = dict_edit_begin,
 };
+
+// 词典弹窗内改词后重新查询。/ Re-run the lookup after editing the headword in the dictionary sheet.
+static void dictionary_query_replace(const char *next) {
+    reader_selection_ui_set_query(&s_selection_ui, &s_selection_hooks, next);
+    invalidate_prep();
+}
+
 static reader_selection_ui_frame_t dictionary_frame(void) {
     return (reader_selection_ui_frame_t){
         .text = s_text, .len = s_text_len, .page = s_reader_session.position.page, .chapter = s_reader_session.position.chapter,
