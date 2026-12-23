@@ -9,7 +9,7 @@
  */
 #include "book_dictionary_catalog.h"
 #ifdef ESP_PLATFORM
-#include "epd_flash.h"
+#include "epdiy.h"
 #include "esp_log.h"
 #include "nvs.h"
 #else
