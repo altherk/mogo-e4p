@@ -73,23 +73,6 @@ static void interaction(app_ctx_t *ctx) {
         ui_gesture_event_t outside = {.type=UI_GESTURE_TAP, .x0=r.x+r.width-1, .y0=r.y+32, .x=r.x+r.width, .y=r.y+32};
         on_gesture(ctx, &outside); assert(route == -1 && ctx->request_app == NULL);
     }
-    {
-        EpdRect sync = home_sync_rect();
-        unsigned dark = 0;
-        for (int y = sync.y + 18; y < sync.y + 68; ++y)
-            for (int x = sync.x + 20; x < sync.x + 68; ++x)
-                dark += ui_read_pixel(ctx->fb, x, y) < 4;
-        assert(dark > 80);
-        route = -1; ctx->request_app = NULL;
-        gesture(ctx, UI_GESTURE_TAP, sync.x + sync.width / 2, sync.y + sync.height / 2);
-        assert(route == 3 && ctx->request_app == &app_transfer);
-        route = -1; ctx->request_app = NULL;
-        gesture(ctx, UI_GESTURE_LONG_PRESS, sync.x + 40, sync.y + 40);
-        assert(route == -1 && s_view == FILE_VIEW_LIST);
-        ui_gesture_event_t outside = {.type=UI_GESTURE_TAP, .x0=sync.x+sync.width-1, .y0=sync.y+40, .x=sync.x+sync.width, .y=sync.y+40};
-        on_gesture(ctx, &outside); assert(route == -1 && ctx->request_app == NULL);
-    }
-
     // 6 张快捷卡片逐一进入各自目录，在入口目录返回直接回主页；进子目录则先退回入口目录。
     // All 6 shortcut cards open their dedicated folders; Back at entry returns home directly, deeper folders step up first.
     const char *expected_roots[FILE_FOLDER_SHORTCUT_COUNT] = {

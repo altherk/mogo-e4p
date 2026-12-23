@@ -64,6 +64,7 @@ typedef enum{APP_REDRAW_NONE,APP_REDRAW_AREA,APP_REDRAW_PAGE}app_redraw_t;
 typedef enum{UI_GESTURE_TAP,UI_GESTURE_SWIPE_U,UI_GESTURE_SWIPE_D,UI_GESTURE_SWIPE_L}ui_gesture_type_t;
 typedef struct{ui_gesture_type_t type;int x0,y0;}ui_gesture_event_t;
 #define SHELF_CATEGORY_ROWS BOOK_SHELF_CATEGORY_MENU_ROWS
+#define SHELF_READ_ROWS 2
 #define MODE_GL16 5
 static EpdRect s_area;
 static int s_mode,render_count,clear_count;
@@ -98,6 +99,7 @@ static void category_begin(app_ctx_t *ctx,bool picker,bool bulk){(void)ctx;asser
 static bool s_scan_pending,s_shelf_cache_valid;
 static book_shelf_sort_t s_sort_mode;
 static int s_count,s_visible_count,s_filter;
+static uint8_t s_shelf_read_state;
 static char s_initials[17];
 static void refresh_search_matches(void){}
 static book_shelf_entry_t s_shelf[40];
@@ -201,13 +203,13 @@ int main(int argc,char **argv){
  int paints=render_count;
  assert(shelf_category_gesture(&ctx,&event)==APP_REDRAW_AREA&&render_count==paints+1);
  assert(book_shelf_categories_menu_is_open(&s_shelf_categories)&&s_mode==MODE_GL16);
- EpdRect box=shelf_category_box();assert(box.x==36&&box.y==158&&box.width==400&&box.height==476);
- assert(s_area.x==24&&s_area.y==79&&s_area.width==424&&s_area.height==559);
+ EpdRect box=shelf_category_box();assert(box.x==36&&box.y==158&&box.width==400&&box.height==476+2*83);
+ assert(s_area.x==24&&s_area.y==79&&s_area.width==424&&s_area.height==559+2*83);
  event.type=UI_GESTURE_SWIPE_D;paints=render_count;
  assert(shelf_category_gesture(&ctx,&event)==APP_REDRAW_NONE&&render_count==paints);
  event.type=UI_GESTURE_SWIPE_L;assert(shelf_category_gesture(&ctx,&event)==APP_REDRAW_NONE);
  s_shelf[0].selected=s_shelf[23].selected=true;
- event=(ui_gesture_event_t){UI_GESTURE_TAP,100,158+8+2*83+40};
+ event=(ui_gesture_event_t){UI_GESTURE_TAP,100,158+8+(2+SHELF_READ_ROWS)*83+40};
  unsigned resets=invalidations;
  assert(shelf_category_gesture(&ctx,&event)==APP_REDRAW_PAGE&&invalidations==resets+1);
  assert(book_shelf_categories_selected(&s_shelf_categories)==literature&&ctx.leaf==1&&s_visible_count==17);
@@ -232,7 +234,7 @@ int main(int argc,char **argv){
  assert(shelf_category_gesture(&ctx,&event)==APP_REDRAW_AREA&&book_shelf_categories_menu_page(&s_shelf_categories)==0);
  event=(ui_gesture_event_t){UI_GESTURE_TAP,350,shelf_category_box().y+shelf_category_box().height-128-25};
  assert(shelf_category_gesture(&ctx,&event)==APP_REDRAW_AREA&&book_shelf_categories_menu_page(&s_shelf_categories)==1);
- event=(ui_gesture_event_t){UI_GESTURE_TAP,100,158+8+40};
+ event=(ui_gesture_event_t){UI_GESTURE_TAP,100,158+8+SHELF_READ_ROWS*83+40};
  assert(shelf_category_gesture(&ctx,&event)==APP_REDRAW_PAGE&&book_shelf_categories_selected(&s_shelf_categories)==7);
  assert(!ctx.leaf&&!s_visible_count);
  event=(ui_gesture_event_t){UI_GESTURE_TAP,100,110};shelf_category_gesture(&ctx,&event);
@@ -318,6 +320,24 @@ int main(int argc,char **argv){
  rescan_shelf(&ctx);assert(collection_read_retries==1);rescan_complete=false;rescan_shelf(&ctx);assert(!s_folder_ready);
  book_collection_close(&s_collection);
  for(int slot=0;slot<2;++slot){char path[300];snprintf(path,sizeof(path),"%s.%d",prefix,slot);unlink(path);}
+ // 默认已读/未读分类：点菜单顶部两行只切换阅读状态筛选并持久化，不改目录索引与页码。
+ // Built-in read/unread rows only switch the read-state filter; folder index and pages stay intact.
+ strcpy(s_collection_library,"card-a");s_folder_ready=true;
+ event=(ui_gesture_event_t){UI_GESTURE_TAP,100,110};shelf_category_gesture(&ctx,&event);
+ assert(book_shelf_categories_menu_is_open(&s_shelf_categories));
+ int held=book_shelf_categories_selected(&s_shelf_categories);
+ event=(ui_gesture_event_t){UI_GESTURE_TAP,100,158+8+40};
+ assert(shelf_category_gesture(&ctx,&event)==APP_REDRAW_PAGE && s_shelf_read_state==BOOK_SHELF_READ_FINISHED);
+ assert(book_shelf_categories_selected(&s_shelf_categories)==held && !book_shelf_categories_menu_is_open(&s_shelf_categories));
+ assert(shelf_query().read_state==BOOK_SHELF_READ_FINISHED && saved_category==BOOK_SHELF_READ_ID_FINISHED);
+ event=(ui_gesture_event_t){UI_GESTURE_TAP,100,110};shelf_category_gesture(&ctx,&event);
+ event=(ui_gesture_event_t){UI_GESTURE_TAP,100,158+8+83+40};
+ assert(shelf_category_gesture(&ctx,&event)==APP_REDRAW_PAGE && s_shelf_read_state==BOOK_SHELF_READ_UNFINISHED);
+ assert(shelf_query().read_state==BOOK_SHELF_READ_UNFINISHED && saved_category==BOOK_SHELF_READ_ID_UNFINISHED);
+ // 目录行清除阅读状态筛选并回到该目录保存的页码。
+ event=(ui_gesture_event_t){UI_GESTURE_TAP,100,110};shelf_category_gesture(&ctx,&event);
+ event=(ui_gesture_event_t){UI_GESTURE_TAP,100,158+8+SHELF_READ_ROWS*83+40};
+ assert(shelf_category_gesture(&ctx,&event)==APP_REDRAW_PAGE && s_shelf_read_state==BOOK_SHELF_READ_ALL);
  book_shelf_categories_dispose(&s_shelf_categories);
  book_shelf_categories_dispose(&s_scan_categories);
  puts("PASS: real category module and page adapters; folders, pages, filters, OOM/retry/limits, menu navigation, independent contexts and teardown");

@@ -35,8 +35,13 @@ void reader_panel_text_vc(uint8_t *fb,int x,int cy,int px,const char *text,
                                   enum EpdFontFlags align,bool inverted);
 void reader_panel_text(uint8_t *fb,int x,int y,int px,const char *text,
                                enum EpdFontFlags align,bool inverted);
-void draw_pill_slider(uint8_t* fb, EpdRect r, const char* left, const char* right,
-                             const char* value, int index, int count, int left_px, int right_px);
+/// 统一滑条行：参数名 - 减小按钮 - 滑动轨道 - 增大按钮；滑块圆角矩形且只显示纯数值。
+/// Unified slider row: label - minus - track - plus; rounded-rect knob shows only the numeric value.
+void draw_pill_slider(uint8_t* fb, EpdRect r, const char* label, const char* value,
+                             int index, int count, int label_px, int value_px);
+EpdRect reader_slider_minus_rect(EpdRect r);
+EpdRect reader_slider_plus_rect(EpdRect r);
+EpdRect reader_slider_track_rect(EpdRect r);
 int reader_font_top(void);
 EpdRect reader_font_card(int index);
 EpdRect reader_slider_rect(int slider);

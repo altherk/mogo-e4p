@@ -26,7 +26,12 @@ bool book_shelf_scope_matches(const book_shelf_query_t *query, const book_shelf_
     bool category = query->logical_categories ?
         (query->uncategorized ? item->category_id == 0 : !query->category_id || item->category_id == query->category_id) :
         book_shelf_category_matches(query, item->path);
-    return category &&
+    // 已读/未读默认分类：未读包含未读完与未开始，且不改动目录与来源筛选。
+    // Built-in read-state categories: unread covers partial and untouched books, on top of folder/source scope.
+    const bool finished = book_shelf_entry_finished(item);
+    const bool read_ok = query->read_state == BOOK_SHELF_READ_ALL ||
+        (query->read_state == BOOK_SHELF_READ_FINISHED ? finished : !finished);
+    return category && read_ok &&
         (query->filter == 0 || (query->filter == 1 && !item->is_flash) ||
          (query->filter == 2 && item->is_flash));
 }

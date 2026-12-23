@@ -32,8 +32,9 @@ static app_redraw_t dictionary_dismiss(reader_selection_ui_t *state,const reader
     hooks->invalidate();
     return APP_REDRAW_PAGE;
 }
-static void dictionary_query(reader_selection_ui_t *state,size_t chapter,
-    const reader_selection_ui_hooks_t *hooks,const char *query,book_dictionary_kind_t kind) {
+static void dictionary_query_at(reader_selection_ui_t *state,size_t chapter,
+    const reader_selection_ui_hooks_t *hooks,const char *query,book_dictionary_kind_t kind,
+    bool single, size_t index) {
     char saved[129]; hooks->copy_text(saved, sizeof(saved), query);
     // 词典卡片打开时预载独立字体到面板槽；空设置时释放旧面板字体。
     // Preload the dedicated dictionary face into the panel slot on open; release it when unset.
@@ -45,11 +46,26 @@ static void dictionary_query(reader_selection_ui_t *state,size_t chapter,
     state->result->kind = state->dictionary->kind = kind;
     state->dictionary->can_character = false;
     state->dictionary->next_offset = 0;
-    state->dictionary->loading = reader_dictionary_start(kind, saved);
+    state->dictionary->loading = single ? reader_dictionary_start_at(kind, saved, index)
+                                        : reader_dictionary_start(kind, saved);
     if (!state->dictionary->loading) state->result->status = BOOK_DICTIONARY_BUSY;
     state->dictionary->open = true; state->dictionary->offset = 0;
     state->history_count = 0;
+    state->source_index = single ? index : 0;
     state->chapter = chapter;
+}
+static void dictionary_query(reader_selection_ui_t *state,size_t chapter,
+    const reader_selection_ui_hooks_t *hooks,const char *query,book_dictionary_kind_t kind) {
+    dictionary_query_at(state, chapter, hooks, query, kind, false, 0);
+}
+void reader_selection_ui_set_query(reader_selection_ui_t *state,const reader_selection_ui_hooks_t *hooks,const char *query) {
+    if (!state || !hooks || !state->dictionary->open || !query || !*query) return;
+    char english[READER_SELECTION_BYTES + 1];
+    book_dictionary_kind_t kind = reader_selection_english_key(query, english)
+        ? BOOK_DICTIONARY_EN_ZH : BOOK_DICTIONARY_CHINESE;
+    if (state->dictionary->kind == BOOK_DICTIONARY_EN_EN && kind == BOOK_DICTIONARY_EN_ZH)
+        kind = BOOK_DICTIONARY_EN_EN;
+    dictionary_query(state, state->chapter, hooks, query, kind);
 }
 static EpdRect dictionary_union(EpdRect a, EpdRect b) {
     int right = a.x + a.width > b.x + b.width ? a.x + a.width : b.x + b.width;
@@ -309,6 +325,18 @@ app_redraw_t reader_selection_ui_gesture(reader_selection_ui_t *state,const read
     if (ev->type == UI_GESTURE_TAP && state->dictionary->open) {
         ui_dictionary_action_t action = ui_reader_dictionary_action(state->dictionary, ev->x0, ev->y0);
         if (action == UI_DICTIONARY_CLOSE) return dictionary_dismiss(state,hooks);
+        if (action == UI_DICTIONARY_SOURCE) {
+            size_t count = reader_dictionary_candidate_count(state->dictionary->kind);
+            if (count < 2) return APP_REDRAW_NONE;
+            size_t next = (state->source_index + 1) % count;
+            char saved[129]; hooks->copy_text(saved, sizeof(saved), state->result->query);
+            dictionary_query_at(state, frame->chapter, hooks, saved, state->dictionary->kind, true, next);
+            return APP_REDRAW_PAGE;
+        }
+        if (action == UI_DICTIONARY_EDIT) {
+            if (!hooks->edit_query) return APP_REDRAW_NONE;
+            return hooks->edit_query(state->result->query);
+        }
         if (action == UI_DICTIONARY_EN_ZH || action == UI_DICTIONARY_EN_EN) {
             book_dictionary_kind_t kind = action == UI_DICTIONARY_EN_ZH ? BOOK_DICTIONARY_EN_ZH : BOOK_DICTIONARY_EN_EN;
             if (kind == state->dictionary->kind) return APP_REDRAW_NONE;
@@ -346,6 +374,7 @@ app_redraw_t reader_selection_ui_tick(reader_selection_ui_t *state,const reader_
         state->selection->page != frame->page || frame->stale()) return dictionary_dismiss(state,hooks);
     if (state->dictionary->loading && (!ctx->touch || !ctx->touch->touched) &&
         reader_dictionary_poll(state->result)) {
+        state->source_index = reader_dictionary_matched_index();
         reader_view_dictionary_ready(state->dictionary,state->result,state->history_count);
         return APP_REDRAW_PAGE;
     }

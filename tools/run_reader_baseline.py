@@ -9,12 +9,12 @@ import os
 from pathlib import Path
 import platform
 import shlex
-import selectors
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -236,27 +236,37 @@ def run(command, env, timeout):
     chunks = []
     with subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, start_new_session=True) as process:
-        with selectors.DefaultSelector() as ready:
-            ready.register(process.stdout, selectors.EVENT_READ)
-            try:
-                while True:
-                    remaining = min(start + timeout, last + 30) - time.monotonic()
-                    if remaining <= 0 or not ready.select(remaining):
-                        raise subprocess.TimeoutExpired(command, timeout)
-                    data = os.read(process.stdout.fileno(), 65536)
-                    if not data:
-                        break
-                    chunks.append(data)
-                    last = time.monotonic()
-                code = process.wait(timeout=max(0, min(start + timeout, last + 30) - time.monotonic()))
-            except subprocess.TimeoutExpired:
+        def drain():
+            nonlocal last
+            while True:
                 try:
+                    data = os.read(process.stdout.fileno(), 65536)
+                except OSError:
+                    break
+                if not data:
+                    break
+                chunks.append(data)
+                last = time.monotonic()
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        try:
+            while reader.is_alive():
+                remaining = min(start + timeout, last + 30) - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                reader.join(timeout=min(remaining, 0.05))
+            code = process.wait(timeout=max(0, min(start + timeout, last + 30) - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            try:
+                if hasattr(os, "killpg"):
                     os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                tail, _ = process.communicate()
-                chunks.extend((tail, b"\nTIMEOUT\n"))
-                code = 124
+                else:
+                    process.kill()
+            except (ProcessLookupError, OSError):
+                pass
+            reader.join(timeout=2)
+            chunks.append(b"\nTIMEOUT\n")
+            code = 124
     return {"exit_code": code, "seconds": time.monotonic() - start,
             "output": b"".join(chunks).decode(locale.getpreferredencoding(False), errors="replace")}
 
@@ -278,6 +288,17 @@ def toolchain(folder):
     if env.get("SDKROOT"):
         compiler += ["-isysroot", env["SDKROOT"]]
     compiler[0] = shutil.which(compiler[0]) or compiler[0]
+    if platform.system() == "Windows":
+        # llvm-mingw 的 cc/clang/gcc 是 13KB 启动包装器，经由 _execv 转发时可能不传回编译退出码；
+        # 直接使用真实驱动 clang-23.exe。
+        # llvm-mingw's cc/clang/gcc are thin launcher wrappers that may not propagate exit codes
+        # through _execv; invoke the real clang-23.exe driver directly.
+        real_driver = Path(compiler[0]).with_name("clang-23.exe")
+        if real_driver.is_file():
+            compiler[0] = str(real_driver)
+        # ASan/UBSan 运行库 DLL 位于工具链 bin 下，宿主测试子进程需要能找到它。
+        # ASan/UBSan runtime DLLs live next to the compiler; host test children must find them.
+        env["PATH"] = str(Path(compiler[0]).parent) + os.pathsep + env["PATH"]
     source, binary = folder / "probe.c", folder / "probe"
     source.write_text("int main(void) { return 0; }\n")
     deadline = time.monotonic() + 10
@@ -290,16 +311,56 @@ def toolchain(folder):
     # 源码切片夹具没有翻译单元的 include；共享默认语言契约，不修改其断言。
     # Extracted C fixtures lack TU includes; share the default locale contract without changing assertions.
     fixture_flags = ["-idirafter", str(ROOT / "main/ui"), "-include", str(ROOT / "main/ui/ui_locale.h")]
+    if platform.system() == "Windows":
+        compat = Path("D:/toolchains/compat/host_posix_compat.h")
+        if compat.is_file():
+            fixture_flags += ["-include", str(compat)]
+        # clang -Wall 比 CI 的 GCC 多一项静态全局已赋值未使用告警；只降级不报错，避免被后续 -Werror 覆盖。
+        # Downgrade clang's unused-but-set-global warning; -Wno-error survives a later -Werror.
+        fixture_flags += ["-Wno-error=unused-but-set-global", "-Wno-error=sign-compare"]
     # 旧测试直接调用 cc/gcc；仅本次子进程使用同一编译器。/ Legacy tests invoke cc/gcc directly; share one compiler only within this run.
-    for name in ("cc", "gcc", "clang"):
-        wrapper = folder / name
-        wrapper.write_text("#!" + sys.executable + "\nimport os,sys\ncommand=" +
-                           repr(compiler + fixture_flags) + "\nos.execv(command[0],command+sys.argv[1:])\n"
-                           if Path(compiler[0]).is_absolute() else
-                           "#!/bin/sh\nexec " + shlex.join(compiler) + ' "$@"\n')
-        wrapper.chmod(0o755)
+    if platform.system() == "Windows":
+        # CreateProcess 不接受无扩展名 shebang 包装器；生成原生 exe 转发器。
+        # CreateProcess cannot run extensionless shebang wrappers; build a native exe forwarder.
+        prefix = ", ".join(json.dumps(part) for part in compiler + fixture_flags)
+        suffix = ['-Wno-error=unused-but-set-global', '-Wno-error=sign-compare']
+        suffix_c = ", ".join(json.dumps(part) for part in suffix)
+        source = folder / "cc_forwarder.c"
+        source.write_text(
+            "#include <process.h>\n#include <stdio.h>\n#include <stdlib.h>\n"
+            "int main(int argc, char **argv) {\n"
+            f"    const char *prefix[] = {{{prefix}}};\n"
+            f"    const char *suffix[] = {{{suffix_c}}};\n"
+            "    int pn = (int)(sizeof(prefix) / sizeof(prefix[0]));\n"
+            "    int sn = (int)(sizeof(suffix) / sizeof(suffix[0]));\n"
+            "    char **args = (char **)calloc((size_t)pn + (size_t)argc + (size_t)sn + 1, sizeof(char *));\n"
+            "    if (!args) return 127;\n"
+            "    for (int i = 0; i < pn; ++i) args[i] = (char *)prefix[i];\n"
+            "    for (int i = 1; i < argc; ++i) args[pn + i - 1] = argv[i];\n"
+            "    for (int i = 0; i < sn; ++i) args[pn + argc - 1 + i] = (char *)suffix[i];\n"
+            "    args[pn + argc - 1 + sn] = NULL;\n"
+            "    _execv(prefix[0], args);\n"
+            "    fprintf(stderr, \"execv failed: %s\\n\", prefix[0]);\n"
+            "    return 127;\n}\n", encoding="utf-8")
+        probe = run(compiler + [str(source), "-o", str(folder / "cc.exe")], env, 10)
+        if probe["exit_code"]:
+            raise RuntimeError("Windows compiler wrapper build failed:\n" + probe["output"])
+        for name in ("gcc.exe", "clang.exe"):
+            shutil.copyfile(folder / "cc.exe", folder / name)
+    else:
+        for name in ("cc", "gcc", "clang"):
+            wrapper = folder / name
+            wrapper.write_text("#!" + sys.executable + "\nimport os,sys\ncommand=" +
+                               repr(compiler + fixture_flags) + "\nos.execv(command[0],command+sys.argv[1:])\n"
+                               if Path(compiler[0]).is_absolute() else
+                               "#!/bin/sh\nexec " + shlex.join(compiler) + ' "$@"\n')
+            wrapper.chmod(0o755)
     # 默认 cc 先解析为绝对路径，避免包装器再次找到自己。/ Resolve a default compiler before its wrapper can find itself.
     env["PATH"] = str(folder) + os.pathsep + env["PATH"]
+    # Windows CreateProcess 按父进程 PATH 查找无扩展名命令；同步父进程 PATH 让包装器生效。
+    # CreateProcess searches the parent PATH for extensionless commands; sync it so wrappers take effect.
+    if platform.system() == "Windows":
+        os.environ["PATH"] = env["PATH"]
     return env, compiler + fixture_flags
 
 

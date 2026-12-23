@@ -25,10 +25,11 @@ def adapter():
         'enum { UI_NOTEPAD_ROWS = 10, UI_NOTEPAD_INK_STEPS = 3 };\n'
         'void ui_notepad_line(uint8_t *,int,bool,bool,bool,bool,const char *,const char *,unsigned);')
     code = notepad + checkpoint_types() + r'''
-typedef enum { SHELF, MANAGE, BULK, CATEGORIES, EDIT, SEARCH, HIGHLIGHT_NOTE, PRESET_RENAME, OPENING, TOC } book_view_t;
+typedef enum { SHELF, MANAGE, BULK, CATEGORIES, EDIT, SEARCH, HIGHLIGHT_NOTE, PRESET_RENAME, OPENING, TOC, DICT_EDIT } book_view_t;
 typedef book_shelf_entry_t shelf_entry_t;
 static book_category_ui_t s_category_ui;
 static book_shelf_categories_t s_shelf_categories;
+static uint8_t s_shelf_read_state;
 static book_collection_t s_collection;
 static uint32_t s_collection_bound_generation,s_collection_backup_revision,s_store_revision;
 static book_collection_t s_legacy_collection;
@@ -58,6 +59,8 @@ static char sd_identity[40]="card-a";
 typedef struct {bool present,mounted;char identity[40];} board_sd_info_t;
 static void board_sd_get_info(board_sd_info_t *sd){sd->present=sd_present;sd->mounted=sd_mounted;copy(sd->identity,40,sd_identity);}
 static bool usb_storage_active(void){return usb_active;}
+const char *app_settings_fonts_dir(void){return "/sdcard/fonts";}
+const char *app_settings_font_path(void){return "builtin";}
 static bool test_pending(const char *root){(void)root;return pending;}
 static const char *app_settings_books_dir(void){return physical?test_root:"/sdcard/books";}
 static int shelf_style;
@@ -304,6 +307,7 @@ def shelf_fixture():
 #define SHELF_FAST_COVER_WIDTH 164
 #define SHELF_FAST_COVER_STRIDE 21
 #define SHELF_CATEGORY_ROWS BOOK_SHELF_CATEGORY_MENU_ROWS
+#define SHELF_READ_ROWS 2
 #define UI_NAV_TAB_ICON_PX 44
 enum {APP_MAIN_REFRESH_NORMAL};
 static int app_settings_main_refresh_mode(void){return APP_MAIN_REFRESH_NORMAL;}
@@ -364,6 +368,7 @@ static app_redraw_t shelf_turn_page(app_ctx_t *ctx,int delta){
                  "draw_shelf_furniture", "draw_shelf_titles", "shelf_header_action_rect", "shelf_category_title_rect", "shelf_manage_rect", "shelf_import_rect", "draw_shelf_header_button", "draw_shelf_pager", "shelf_page_arrow_rect",
                  "shelf_filter_active", "shelf_filter_label", "shelf_filter_pill_rect", "shelf_filter_clear_rect", "draw_shelf_filter_pill",
                  "shelf_initials_close", "shelf_initials_view", "refresh_search_matches", "shelf_initials_open", "shelf_initials_clear", "shelf_initials_apply_control",
+                 "shelf_read_name", "shelf_current_name", "shelf_read_count",
                  "shelf_category_box", "draw_category_menu", "shelf_category_gesture", "toggle_selection", "main_page_visible"):
         code += host.function(name, BOOK) + "\n"
     for name in ("settings_card", "setting_toggle_track", "shelf_style_card", "shelf_style_toggle_rect", "draw_shelf_style_toggle", "shelf_style_id", "shelf_style_name", "draw_compact_shelf_style", "draw_style_thumbnail"):
@@ -444,7 +449,7 @@ static void check_category_outline(app_ctx_t *ctx){
     for(int row=0;row<SHELF_CATEGORY_ROWS;++row){
         int index=shelf_category_at(book_shelf_categories_menu_page(&s_shelf_categories)*SHELF_CATEGORY_ROWS+row);
         if(index<0)break;
-        int x=box.x+box.width/2,y=box.y+8+row*83;
+        int x=box.x+box.width/2,y=box.y+8+(row+SHELF_READ_ROWS)*83;
         int edge=index==book_shelf_categories_selected(&s_shelf_categories)?0:15;
         selected_rows+=edge==0;
         assert(ui_read_pixel(ctx->fb,x,y)==edge&&ui_read_pixel(ctx->fb,x,y+1)==edge);

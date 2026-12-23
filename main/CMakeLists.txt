@@ -340,6 +340,7 @@ idf_component_register(
         "book/reader_selection.c"
         "book/reader_sweep.c"
         "book/book_dictionary.c"
+        "book/book_dictionary_catalog.c"
         "book/book_dictionary_stardict.c"
         "book/book_layout_profile.c"
         "book/reader_dictionary.c"

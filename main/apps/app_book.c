@@ -395,7 +395,7 @@
 // 四向边距的顺序：状态、滑杆索引和持久化都按这个次序。/ Four margins share one order for state, rails and persistence.
 enum { MARGIN_LEFT, MARGIN_RIGHT, MARGIN_TOP, MARGIN_BOTTOM, MARGIN_COUNT };
 
-typedef enum { SHELF, READING, TOC, MANAGE, BULK, SEARCH, EDIT, CATEGORIES, HIGHLIGHT_NOTE, PRESET_RENAME, OPENING } book_view_t;
+typedef enum { SHELF, READING, TOC, MANAGE, BULK, SEARCH, EDIT, CATEGORIES, HIGHLIGHT_NOTE, PRESET_RENAME, DICT_EDIT, OPENING } book_view_t;
 typedef enum {
     READER_PANEL_NONE,
     READER_PANEL_TOOLS,
@@ -478,6 +478,9 @@ static book_shelf_sort_t s_sort_mode;
 // 目录记录有界增长；同一开机周期按完整路径保存两种布局的页码。
 // Bounded folder records retain pages by full path for the two layouts during this boot.
 #define SHELF_CATEGORY_ROWS BOOK_SHELF_CATEGORY_MENU_ROWS
+// 菜单顶部固定两行默认分类：已读、未读（含未读完）。/ Two fixed built-in rows at the top of the category menu.
+#define SHELF_READ_ROWS 2
+static uint8_t s_shelf_read_state;
 static book_shelf_categories_t s_shelf_categories;
 static book_shelf_categories_t s_scan_categories;
 static book_collection_t s_collection;
@@ -506,6 +509,8 @@ static void shelf_category_selection_save(void);
 static void shelf_categories_recount(void);
 static void draw_category_menu(uint8_t *fb);
 static const char *shelf_category_name(int index);
+static const char *shelf_read_name(uint8_t state);
+static const char *shelf_current_name(void);
 static int shelf_category_add(const char *path);
 static app_redraw_t shelf_category_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev);
 static void category_begin(app_ctx_t *ctx, bool picker, bool bulk);
@@ -543,6 +548,8 @@ typedef book_shelf_retry_t delete_retry_t;
 static delete_retry_t* s_delete_retries;
 static char s_editor_title[121], s_editor_notice[96];
 static ui_text_edit_t s_editor_input;
+static char s_dict_edit_query[129];
+static ui_text_edit_t s_dict_edit_input;
 static uint8_t* s_editor_cover;
 static reader_checkpoint_t s_checkpoint;
 static unsigned s_store_revision;
@@ -2595,21 +2602,22 @@ static void draw_reader_slider(uint8_t *fb, int slider, bool preview) {
     if (slider == 0) {
         draw_reader_size_slider(fb, value);
     } else if (slider <= 4) {
-        static const char *const names[MARGIN_COUNT] = {"左", "右", "上", "下"};
+        static const char *const names[MARGIN_COUNT] = {"左边距", "右边距", "上边距", "下边距"};
         const int side = slider - 1;
-        snprintf(label, sizeof(label), "%s%d", names[side], value);
-        draw_pill_slider(fb, rect, "小", "大", label,
-                         reader_margin_level_for(side, value), reader_margin_choices(side), 21, 21);
+        snprintf(label, sizeof(label), "%d", value);
+        draw_pill_slider(fb, rect, names[side], label,
+                         reader_margin_level_for(side, value), reader_margin_choices(side), 24, 18);
     } else if (slider == 5) {
-        const int span = rect.width - 128;
-        snprintf(label, sizeof(label), ui_tr("行距%u%%"), (unsigned)(value - BOOK_READER_LINE_MIN));
-        draw_pill_slider(fb, rect, "紧", "松", label, reader_line_position(value, span), span + 1, 21, 21);
+        snprintf(label, sizeof(label), "%u%%", (unsigned)(value - BOOK_READER_LINE_MIN));
+        draw_pill_slider(fb, rect, "行距", label, reader_line_position(value, reader_slider_span(rect)),
+                         reader_slider_span(rect) + 1, 24, 18);
     } else if (slider == 6) {
-        snprintf(label, sizeof(label), ui_tr("段%d%%"), value);
-        draw_pill_slider(fb, rect, "紧", "松", label, app_settings_book_paragraph_level((uint8_t)value), APP_BOOK_PARAGRAPH_COUNT, 21, 21);
+        snprintf(label, sizeof(label), "%d%%", value);
+        draw_pill_slider(fb, rect, "段距", label, app_settings_book_paragraph_level((uint8_t)value),
+                         APP_BOOK_PARAGRAPH_COUNT, 24, 18);
     } else {
-        snprintf(label, sizeof(label), ui_tr("字距%+d"), value + APP_BOOK_TRACK_MIN);
-        draw_pill_slider(fb, rect, "紧", "松", label, value, APP_BOOK_TRACK_COUNT, 21, 21);
+        snprintf(label, sizeof(label), "%+d", value + APP_BOOK_TRACK_MIN);
+        draw_pill_slider(fb, rect, "字距", label, value, APP_BOOK_TRACK_COUNT, 24, 18);
     }
 }
 
@@ -3454,6 +3462,7 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
         unlock_draw();
         return;
     }
+    if (s_view == DICT_EDIT) { draw_dict_edit(fb); unlock_draw(); return; }
     if (s_view == SEARCH) { draw_search(fb); unlock_draw(); return; }
     if (s_view == BULK) { draw_bulk(fb, ctx->leaf); unlock_draw(); return; }
     if (s_view == MANAGE) {
@@ -3506,7 +3515,7 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
     char category_title[BOOK_STORE_PATH_MAX];
     const int category_selected = book_shelf_categories_selected(&s_shelf_categories);
     if(s_shelf_selecting)snprintf(category_title,sizeof(category_title),ui_tr("已选 %u 本"),(unsigned)selected_count());
-    else copy_text(category_title,sizeof(category_title),shelf_category_name(category_selected));
+    else copy_text(category_title,sizeof(category_title),shelf_current_name());
     EpdRect title=s_shelf_selecting?(EpdRect){36,80,256,80}:shelf_category_title_rect();
     if(!s_shelf_selecting)title.width-=54;
     int title_px=34;
@@ -3530,7 +3539,7 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
     if(s_shelf_selecting){
         EpdRect filter=book_selection_rect(BOOK_SELECTION_FILTER);
         ui_draw_control_frame(fb,filter,8,0x50);
-        shelf_label(fb,(EpdRect){52,184,280,76},24,shelf_category_name(category_selected),false);
+        shelf_label(fb,(EpdRect){52,184,280,76},24,shelf_current_name(),false);
         ui_draw_icon(fb,360,222,26,UI_ICON_CHEVRON_DOWN,0);
         book_selection_button(fb,book_selection_rect(BOOK_SELECTION_PAGE_ALL),22,"全选本页",s_visible_count>0,false);
     }
@@ -3801,7 +3810,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
     }
     // 输入不准备封面或正文；候选停顿只整理词栏，不累计整页清屏次数。
     // Input skips cover/body preparation; idle candidate settling affects only its strip and not whole-page cleanup counting.
-    if (redraw == APP_REDRAW_AREA && (s_view == EDIT || s_view == SEARCH || s_view == CATEGORIES || s_view == HIGHLIGHT_NOTE || s_view == PRESET_RENAME)) {
+    if (redraw == APP_REDRAW_AREA && (s_view == EDIT || s_view == SEARCH || s_view == CATEGORIES || s_view == HIGHLIGHT_NOTE || s_view == PRESET_RENAME || s_view == DICT_EDIT)) {
         if (s_input_settle) {
             guard_draw_result(ctx->hl, display_refresh_area(ctx->hl, DISPLAY_REFRESH_SETTLE, s_area, DISPLAY_REFRESH_DEFAULT));
             s_input_settle = false;
@@ -5273,8 +5282,28 @@ static void shelf_category_init(void) {
 static const char *shelf_category_name(int index) {
     return book_shelf_categories_name(&s_shelf_categories, index);
 }
+/// 默认阅读状态分类名；已读 / 未读（含未读完）。
+static const char *shelf_read_name(uint8_t state) {
+    return state == BOOK_SHELF_READ_FINISHED ? "已读" : "未读";
+}
+static const char *shelf_current_name(void) {
+    return s_shelf_read_state ? shelf_read_name(s_shelf_read_state) :
+           shelf_category_name(book_shelf_categories_selected(&s_shelf_categories));
+}
+/// 当前书目中符合默认阅读状态分类的书籍数，跳过已删待清理条目。
+static int shelf_read_count(uint8_t state) {
+    int count = 0;
+    for (int i = 0; i < s_count; ++i) {
+        if (s_shelf[i].removed) continue;
+        const bool finished = book_shelf_entry_finished(&s_shelf[i]);
+        if (state == BOOK_SHELF_READ_FINISHED ? finished : !finished) ++count;
+    }
+    return count;
+}
 static book_shelf_query_t shelf_query(void) {
-    return book_shelf_categories_query_mode(&s_shelf_categories, s_filter, s_sort_mode);
+    book_shelf_query_t query = book_shelf_categories_query_mode(&s_shelf_categories, s_filter, s_sort_mode);
+    query.read_state = s_shelf_read_state;
+    return query;
 }
 static void shelf_category_remember(app_ctx_t *ctx) {
     if (s_view == SHELF && !s_scan_pending)
@@ -5287,6 +5316,8 @@ static void shelf_category_restore(app_ctx_t *ctx) {
 static void shelf_category_selection_save(void) {
     if (!s_folder_ready) return;
     uint32_t id = book_shelf_categories_id(&s_shelf_categories, book_shelf_categories_selected(&s_shelf_categories));
+    if (s_shelf_read_state == BOOK_SHELF_READ_FINISHED) id = BOOK_SHELF_READ_ID_FINISHED;
+    else if (s_shelf_read_state == BOOK_SHELF_READ_UNFINISHED) id = BOOK_SHELF_READ_ID_UNFINISHED;
     if (!app_settings_set_shelf_category(s_collection_library, id))
         copy_text(s_shelf_warning, sizeof(s_shelf_warning), "分类选择未保存，重启后可能回到原分类");
 }
@@ -5305,18 +5336,32 @@ static EpdRect shelf_category_box(void) {
     int count=shelf_category_available()-menu_page*SHELF_CATEGORY_ROWS;
     if (count>SHELF_CATEGORY_ROWS) count=SHELF_CATEGORY_ROWS;
     if (count<1) count=1;
-    return (EpdRect){36,s_shelf_selecting?272:158,400,16+count*83+128+(shelf_category_available()>SHELF_CATEGORY_ROWS ? 56 : 0)};
+    return (EpdRect){36,s_shelf_selecting?272:158,400,16+(count+SHELF_READ_ROWS)*83+128+
+                     (shelf_category_available()>SHELF_CATEGORY_ROWS ? 56 : 0)};
 }
 static void draw_category_menu(uint8_t *fb) {
     const int menu_page=book_shelf_categories_menu_page(&s_shelf_categories);
     EpdRect box=shelf_category_box();
     ui_fill_round_rect(fb,box,23,UI_GRAY_WHITE);
     ui_draw_control_frame(fb,box,23,0x50);
+    // 顶部固定两行默认分类：已读、未读（含未读完）。
+    for (int row=0;row<SHELF_READ_ROWS;++row) {
+        const uint8_t state=row==0 ? BOOK_SHELF_READ_FINISHED : BOOK_SHELF_READ_UNFINISHED;
+        int y=box.y+8+row*83;
+        bool selected=s_shelf_read_state==state;
+        if (selected) ui_draw_control_frame(fb,(EpdRect){box.x+8,y,box.width-16,79},16,UI_GRAY_BLACK);
+        ui_draw_icon(fb,box.x+35,y+40,27,UI_ICON_LIBRARY_BIG,UI_GRAY_BLACK);
+        char count[24]; snprintf(count,sizeof(count),"%d",shelf_read_count(state));
+        ui_text_vc(fb,box.x+62,y+40,28,shelf_read_name(state),EPD_DRAW_ALIGN_LEFT,false);
+        ui_text_vc(fb,box.x+box.width-38,y+40,22,count,EPD_DRAW_ALIGN_RIGHT,false);
+        if (selected) epd_fill_circle(box.x+box.width-20,y+40,4,UI_GRAY_BLACK,fb);
+    }
     for (int row=0;row<SHELF_CATEGORY_ROWS;++row) {
         int index=shelf_category_at(menu_page*SHELF_CATEGORY_ROWS+row);
         if (index<0) break;
-        int y=box.y+8+row*83;
-        bool selected=index==book_shelf_categories_selected(&s_shelf_categories);
+        int y=box.y+8+(row+SHELF_READ_ROWS)*83;
+        bool selected=s_shelf_read_state==BOOK_SHELF_READ_ALL &&
+                      index==book_shelf_categories_selected(&s_shelf_categories);
         if (selected) ui_draw_control_frame(fb,(EpdRect){box.x+8,y,box.width-16,79},16,UI_GRAY_BLACK);
         ui_draw_icon(fb,box.x+35,y+40,27,index<2 ? UI_ICON_LIBRARY_BIG : UI_ICON_FOLDER_OPEN,UI_GRAY_BLACK);
         char name[BOOK_STORE_PATH_MAX],count[24];
@@ -5372,11 +5417,27 @@ static app_redraw_t shelf_category_gesture(app_ctx_t *ctx, const ui_gesture_even
             }
             bool footer=pages>1 && ev->y0>=previous.y+previous.height-128-56;
             if (footer) direction=ev->x0<previous.x+previous.width/2 ? -1 : 1;
+            else if (row>=0 && row<SHELF_READ_ROWS) {
+                // 默认阅读状态分类：只改筛选，不占用目录索引与页码。
+                // Built-in read-state categories only change the filter, without touching folder pages.
+                const uint8_t state=row==0 ? BOOK_SHELF_READ_FINISHED : BOOK_SHELF_READ_UNFINISHED;
+                book_shelf_categories_menu_close(&s_shelf_categories);
+                shelf_category_remember(ctx);
+                s_shelf_read_state=state;
+                shelf_category_selection_save();
+                if(!s_shelf_selecting)clear_selection();
+                if (s_initials[0]) s_initials[0] = 0;
+                refresh_search_matches();
+                sort_shelf(ctx); ctx->leaf=0;
+                return APP_REDRAW_PAGE;
+            }
             else {
-                int index=ev->y0>=previous.y+8 && row<SHELF_CATEGORY_ROWS
-                    ? shelf_category_at(menu_page*SHELF_CATEGORY_ROWS+row) : -1;
+                int entity_row=row-SHELF_READ_ROWS;
+                int index=ev->y0>=previous.y+8 && entity_row>=0 && entity_row<SHELF_CATEGORY_ROWS
+                    ? shelf_category_at(menu_page*SHELF_CATEGORY_ROWS+entity_row) : -1;
                 if (index>=0) {
                     shelf_category_remember(ctx); (void)book_shelf_categories_select(&s_shelf_categories,index);
+                    s_shelf_read_state=BOOK_SHELF_READ_ALL;
                     shelf_category_selection_save();
                     if(!s_shelf_selecting)clear_selection();
                     if (s_initials[0]) s_initials[0] = 0;
@@ -5561,7 +5622,12 @@ static bool shelf_collection_sync(bool complete) {
         copy_text(s_shelf_warning,sizeof(s_shelf_warning),"目录未完整读取或偏好不可写，请重扫后整理");
     if(!published) (void)book_shelf_categories_select(&s_shelf_categories,0);
     if(s_folder_ready && s_restore_folder){
-        int index=book_shelf_categories_index(&s_shelf_categories,app_settings_shelf_category(s_collection_library));
+        uint32_t saved=app_settings_shelf_category(s_collection_library);
+        // 保留 ID 恢复默认阅读状态分类，其余仍按稳定目录 ID 恢复。
+        // Reserved IDs restore built-in read-state categories; others restore stable folder IDs.
+        s_shelf_read_state = saved==BOOK_SHELF_READ_ID_FINISHED ? BOOK_SHELF_READ_FINISHED :
+                             saved==BOOK_SHELF_READ_ID_UNFINISHED ? BOOK_SHELF_READ_UNFINISHED : BOOK_SHELF_READ_ALL;
+        int index=book_shelf_categories_index(&s_shelf_categories,saved);
         (void)book_shelf_categories_select(&s_shelf_categories,index>=0?index:0);s_restore_folder=false;
     }
     return s_folder_ready;
@@ -6663,22 +6729,69 @@ static app_redraw_t apply_reader_chrome(const reader_controls_chrome_action_t *i
     return APP_REDRAW_PAGE;
 }
 
+// 统一滑条行的轨道起点与有效跨度（含 56 px 圆角矩形滑块中心行程）。
+// Unified track start and knob-center span for one-row-per-parameter sliders.
+static int reader_slider_span(EpdRect rect) {
+    return reader_slider_track_rect(rect).width - 80;
+}
+static int reader_slider_track_start(EpdRect rect) {
+    return reader_slider_track_rect(rect).x + 40;
+}
 static int slider_index(EpdRect rect, int x, int count) {
-    int span = rect.width - 128;
-    int pos = x - rect.x - 64;
+    int span = reader_slider_span(rect);
+    int pos = x - reader_slider_track_start(rect);
     int index = span > 0 && count > 1 ? (pos * (count - 1) + span / 2) / span : 0;
     if (index < 0) index = 0;
     if (index >= count) index = count - 1;
     return index;
+}
+static int reader_slider_step_hit(EpdRect rect, int x, int y) {
+    if (ui_rect_hit(reader_slider_minus_rect(rect), x, y)) return -1;
+    if (ui_rect_hit(reader_slider_plus_rect(rect), x, y)) return 1;
+    return 0;
+}
+static int reader_line_input_for(EpdRect rect, int x, int current, bool dragging);
+static int reader_slider_adjust(int slider, int current, int step) {
+    int level;
+    if (slider == 0) {
+        level = current - BOOK_PX_MIN + step;
+        if (level < 0) level = 0;
+        if (level > BOOK_PX_MAX - BOOK_PX_MIN) level = BOOK_PX_MAX - BOOK_PX_MIN;
+        return BOOK_PX_MIN + level;
+    }
+    if (slider >= 1 && slider <= 4) {
+        level = reader_margin_level_for(slider - 1, current) + step;
+        if (level < 0) level = 0;
+        int max = reader_margin_choices(slider - 1) - 1;
+        if (level > max) level = max;
+        return reader_margin_value_for(slider - 1, level);
+    }
+    if (slider == 5) {
+        /* 步进沿方向吸附到 10 个百分点档位，旧非整档值也不会跳档。 */
+        /* Step snaps directionally to 10-point stops, including legacy off-stop values. */
+        const EpdRect line = reader_slider_rect(5), track = reader_slider_track_rect(line);
+        const int x = step < 0 ? track.x - 1 : track.x + track.width;
+        return reader_line_input_for(line, x, current, false);
+    }
+    if (slider == 6) {
+        level = app_settings_book_paragraph_level((uint8_t)current) + step;
+        if (level < 0) level = 0;
+        if (level >= APP_BOOK_PARAGRAPH_COUNT) level = APP_BOOK_PARAGRAPH_COUNT - 1;
+        return app_settings_book_paragraph_value((uint8_t)level);
+    }
+    level = current + step;
+    if (level < 0) level = 0;
+    if (level >= APP_BOOK_TRACK_COUNT) level = APP_BOOK_TRACK_COUNT - 1;
+    return level;
 }
 
 // 仅在调节时按 10 个百分点分档；旧值不在档位上时，点两端取该方向的相邻档。
 // Snap only on input. From a legacy value between stops, step to the next 10-point mark in the tapped direction.
 static int reader_line_input_for(EpdRect rect, int x, int current, bool dragging) {
     const int step = 10;
-    const int span = rect.width - 128;
+    const int span = reader_slider_span(rect);
     const int mid = span / 2;
-    const int pos = x - rect.x - 64;
+    const int pos = x - reader_slider_track_start(rect);
     if (pos < 0) {
         if (dragging || current <= BOOK_READER_LINE_MIN) return BOOK_READER_LINE_MIN;
         return BOOK_READER_LINE_MIN + (current - BOOK_READER_LINE_MIN - 1) / step * step;
@@ -6697,8 +6810,9 @@ static int reader_line_input_for(EpdRect rect, int x, int current, bool dragging
 
 static int reader_margin_input_for(int side, EpdRect rect, int x, int current) {
     int level = reader_margin_level_for(side, current);
-    if (x < rect.x + 64) --level;
-    else if (x >= rect.x + rect.width - 64) ++level;
+    int start = reader_slider_track_start(rect), span = reader_slider_span(rect);
+    if (x < start) --level;
+    else if (x >= start + span) ++level;
     else level = slider_index(rect, x, reader_margin_choices(side));
     if (level == reader_margin_level_for(side, current)) return current;
     return reader_margin_value_for(side, level);
@@ -6755,41 +6869,30 @@ static void reader_slider_map(int slider, int x) {
     else if (slider == 7) s_reader_preview_tracking = slider_index(reader_slider_rect(7), x, APP_BOOK_TRACK_COUNT);
 }
 
-static void reader_slider_begin(int slider, int x) {
+// 单击统一行：点“−/+”步进一档，点轨道按滑块位置选档；拖动只走轨道映射。
+// Tap on a unified row: minus/plus steps one level, track selects by knob position; drag uses track mapping.
+static int reader_slider_tap_value(int slider, int current, int x, int y) {
+    const EpdRect rect = reader_slider_rect(slider);
+    const int step = reader_slider_step_hit(rect, x, y);
+    if (step) return reader_slider_adjust(slider, current, step);
+    const EpdRect track = reader_slider_track_rect(rect);
+    if (x < track.x || x >= track.x + track.width || y < track.y || y >= track.y + track.height) return current;
+    if (slider >= 1 && slider <= 4) return reader_margin_input_for(slider - 1, rect, x, current);
+    if (slider == 5) return reader_line_input_for(rect, x, current, false);
+    if (slider == 6) return app_settings_book_paragraph_value((uint8_t)slider_index(rect, x, APP_BOOK_PARAGRAPH_COUNT));
+    return slider_index(rect, x, slider == 0 ? BOOK_PX_MAX - BOOK_PX_MIN + 1 : APP_BOOK_TRACK_COUNT)
+        + (slider == 0 ? BOOK_PX_MIN : 0);
+}
+
+static void reader_slider_begin(int slider, int x, int y) {
     s_reader_slider = slider;
-    s_reader_preview_px = s_px;
+    s_reader_preview_px = reader_slider_tap_value(0, s_px, x, y);
     memcpy(s_reader_preview_margin, s_margin, sizeof(s_reader_preview_margin));
-    s_reader_preview_line = app_settings_book_line_spacing();
-    s_reader_preview_para = app_settings_book_paragraph_spacing();
-    s_reader_preview_tracking = app_settings_book_tracking();
-    EpdRect rect = reader_slider_rect(slider);
-    if (slider >= 1 && slider <= 4) {
-        int *value = &s_reader_preview_margin[slider - 1];
-        *value = reader_margin_input_for(slider - 1, rect, x, *value);
-        return;
-    }
-    if (slider == 6) {
-        int level = app_settings_book_paragraph_level((uint8_t)s_reader_preview_para);
-        if (x < rect.x + 64) --level;
-        else if (x >= rect.x + rect.width - 64) ++level;
-        else level = slider_index(rect, x, APP_BOOK_PARAGRAPH_COUNT);
-        if (level < 0) level = 0;
-        if (level >= APP_BOOK_PARAGRAPH_COUNT) level = APP_BOOK_PARAGRAPH_COUNT - 1;
-        s_reader_preview_para = app_settings_book_paragraph_value((uint8_t)level);
-        return;
-    }
-    if (slider == 5) {
-        s_reader_preview_line = reader_line_input_for(rect, x, s_reader_preview_line, false);
-        return;
-    }
-    int *value = slider == 0 ? &s_reader_preview_px : &s_reader_preview_tracking;
-    int min = slider == 0 ? BOOK_PX_MIN : 0;
-    int max = slider == 0 ? BOOK_PX_MAX : APP_BOOK_TRACK_COUNT - 1;
-    if (x < rect.x + 64) --*value;
-    else if (x >= rect.x + rect.width - 64) ++*value;
-    else reader_slider_map(slider, x);
-    if (*value < min) *value = min;
-    if (*value > max) *value = max;
+    for (int i = 0; i < MARGIN_COUNT; ++i)
+        s_reader_preview_margin[i] = reader_slider_tap_value(1 + i, s_margin[i], x, y);
+    s_reader_preview_line = reader_slider_tap_value(5, app_settings_book_line_spacing(), x, y);
+    s_reader_preview_para = reader_slider_tap_value(6, app_settings_book_paragraph_spacing(), x, y);
+    s_reader_preview_tracking = reader_slider_tap_value(7, app_settings_book_tracking(), x, y);
 }
 
 static void reader_slider_move(int x) {
@@ -6857,7 +6960,7 @@ static app_redraw_t reader_slider_gesture(app_ctx_t *ctx, const ui_gesture_event
     if (ev->type == UI_GESTURE_PRESS) {
         const int slider = reader_slider_at(ev->x0, ev->y0);
         if (slider < 0) return APP_REDRAW_NONE;
-        reader_slider_begin(slider, ev->x0);
+        reader_slider_begin(slider, ev->x0, ev->y0);
         s_reader_slider_origin_x = ev->x0;
         s_reader_slider_dragged = false;
         s_reader_slider_shown = reader_slider_value(slider, false);
@@ -7538,7 +7641,7 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
             return APP_REDRAW_PAGE;
         }
         if (ui_rect_hit(size, x, y)) {
-            int px = BOOK_PX_MIN + slider_index(size, x, BOOK_PX_MAX - BOOK_PX_MIN + 1);
+            int px = reader_slider_tap_value(0, s_px, x, y);
             return apply_reader_layout(ctx, px, s_margin, app_settings_book_line_spacing(),
                                        app_settings_book_paragraph_spacing());
         }
@@ -7607,7 +7710,7 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
             if (!ui_rect_hit(margin, x, y)) continue;
             int next[MARGIN_COUNT];
             memcpy(next, s_margin, sizeof(next));
-            next[i] = reader_margin_input_for(i, margin, x, s_margin[i]);
+            next[i] = reader_slider_tap_value(1 + i, s_margin[i], x, y);
             return apply_reader_layout(ctx, s_px, next, app_settings_book_line_spacing(),
                                        app_settings_book_paragraph_spacing());
         }
@@ -7615,15 +7718,15 @@ static app_redraw_t reader_panel_action(app_ctx_t* ctx, uint16_t x, uint16_t y) 
         EpdRect paragraph = reader_slider_rect(6);
         EpdRect tracking = reader_slider_rect(7);
         if (ui_rect_hit(line, x, y)) {
-            uint8_t value = reader_line_input_for(line, x, app_settings_book_line_spacing(), false);
+            uint8_t value = (uint8_t)reader_slider_tap_value(5, app_settings_book_line_spacing(), x, y);
             return apply_reader_layout(ctx, s_px, s_margin, value,
                                        app_settings_book_paragraph_spacing());
         }
         if (ui_rect_hit(paragraph, x, y))
             return apply_reader_layout(ctx, s_px, s_margin, app_settings_book_line_spacing(),
-                                       app_settings_book_paragraph_value((uint8_t)slider_index(paragraph, x, APP_BOOK_PARAGRAPH_COUNT)));
+                                       (uint8_t)reader_slider_tap_value(6, app_settings_book_paragraph_spacing(), x, y));
         if (ui_rect_hit(tracking, x, y))
-            return apply_reader_typography(ctx, slider_index(tracking, x, APP_BOOK_TRACK_COUNT));
+            return apply_reader_typography(ctx, reader_slider_tap_value(7, app_settings_book_tracking(), x, y));
         for (int i = 0; i < 4; ++i) {
             if (ui_rect_hit(indent_choice_rect(i), x, y))
                 return apply_reader_indent(ctx, i, app_settings_book_indent_adjust());
@@ -7824,6 +7927,60 @@ static app_redraw_t highlight_note_action(app_ctx_t *ctx,int x,int y) {
         return APP_REDRAW_PAGE;
     default: return APP_REDRAW_NONE;
     }
+}
+
+/* ---- 弹窗内改词查询 / In-sheet query editor ---- */
+static void draw_dict_edit(uint8_t *fb) {
+    ui_clear_page(fb);
+    ui_nav_status(fb);
+    ui_nav_back(fb, 36, 79);
+    ui_text_vc(fb, 342, 107, 34, "修改查询词", EPD_DRAW_ALIGN_CENTER, false);
+    ui_text_vc(fb, 646, 107, 26, "查询", EPD_DRAW_ALIGN_RIGHT, false);
+    ui_text_input_draw(fb, &s_dict_edit_input, ui_reader_presets_rename_field_rect(), 31, false, NULL);
+    ui_text(fb, 36, 512, 21, "编辑后点「查询」重新查词", EPD_DRAW_ALIGN_LEFT, false);
+    ui_keyboard_draw(fb, UI_READER_PRESETS_RENAME_KB_TOP);
+}
+static app_redraw_t dict_edit_paint(app_ctx_t *ctx, bool force_field) {
+    const ui_keyboard_update_t update = ui_keyboard_update(
+        ctx->fb, UI_READER_PRESETS_RENAME_KB_TOP, ui_reader_presets_rename_field_rect(),
+        31, false, NULL, force_field);
+    s_area = update.area;
+    s_mode = update.layout ? MODE_GL16 : MODE_DU;
+    s_input_settle = update.settle;
+    return update.area.width ? APP_REDRAW_AREA : APP_REDRAW_NONE;
+}
+static bool dict_edit_begin(const char *query) {
+    if (!query || !*query) return false;
+    copy_text(s_dict_edit_query, sizeof(s_dict_edit_query), query);
+    ui_text_edit_init(&s_dict_edit_input, s_dict_edit_query, sizeof(s_dict_edit_query));
+    ui_keyboard_begin(&s_dict_edit_input, false);
+    set_reader_view(DICT_EDIT);
+    return s_view == DICT_EDIT;
+}
+static app_redraw_t dict_edit_action(app_ctx_t *ctx, int x, int y) {
+    if (x < 160 && y < 156) {
+        ui_keyboard_end();
+        set_reader_view(s_text ? READING : SHELF);
+        return APP_REDRAW_PAGE;
+    }
+    if (x > 540 && y < 156) {
+        char next[129];
+        copy_text(next, sizeof(next), s_dict_edit_query);
+        size_t n = strlen(next);
+        while (n && next[n - 1] == ' ') next[--n] = 0;
+        ui_keyboard_end();
+        set_reader_view(s_text ? READING : SHELF);
+        if (!next[0]) return APP_REDRAW_PAGE;
+        reader_selection_ui_set_query(&s_selection_ui, &s_selection_hooks, next);
+        invalidate_prep();
+        return APP_REDRAW_PAGE;
+    }
+    if (ui_text_input_tap(&s_dict_edit_input, ui_reader_presets_rename_field_rect(),
+                          31, false, NULL, x, y)) return dict_edit_paint(ctx, true);
+    if (ui_keyboard_tap(x, y, UI_READER_PRESETS_RENAME_KB_TOP, ctx->now_ms) == UI_KEYBOARD_DONE) {
+        return dict_edit_action(ctx, 620, 100);
+    }
+    return dict_edit_paint(ctx, false);
 }
 
 /* ---- 阅读排版样式交互、重命名与单次重排应用 / Reader typography presets logic ---- */
@@ -8981,6 +9138,7 @@ static const reader_selection_ui_hooks_t s_selection_hooks = {
     .highlights_loaded = dictionary_highlights_loaded, .highlights_load = highlights_snapshot_load,
     .hit = dictionary_highlight_hit, .has_note = reader_annotations_has_note, .range = dictionary_highlight_range,
     .change = dictionary_highlight_change, .remove_failed = reader_annotations_remove_failed, .note = highlight_note_begin,
+    .edit_query = dict_edit_begin,
 };
 static reader_selection_ui_frame_t dictionary_frame(void) {
     return (reader_selection_ui_frame_t){
@@ -9007,6 +9165,8 @@ static app_redraw_t dictionary_tick(app_ctx_t *ctx) {
 #define SWEEP_TURN_DELAY_MS 700
 #define SWEEP_PREVIEW_MS 140
 #define SWEEP_DRAG_SLOP_PX 12 // 小于该位移视为轻点，不产生划线 / Below this displacement a contact is a tap, not a stroke
+#define SWEEP_ACTIVE_NOTICE "划线模式：滑动选择文字后保存或取消"
+#define SWEEP_NOTICE_MS 1000 // 开启提示短时自动消失，触摸即清，不要求用户多点一次 / Auto-dismiss the mode hint
 
 // 命中当前页最近字格，给出章节字节区间；无可用字格返回 false。
 // Hit the nearest glyph on the current page and return its chapter byte span.
@@ -9100,12 +9260,12 @@ static app_redraw_t sweep_set_active(app_ctx_t *ctx, bool on) {
         s_sweep_moved = false;
         reader_sweep_reset(&s_sweep);
         (void)reader_sweep_toggle(&s_sweep);
-        copy_text(s_reader_notice, sizeof(s_reader_notice), "划线模式：滑动选择文字后保存或取消");
+        copy_text(s_reader_notice, sizeof(s_reader_notice), SWEEP_ACTIVE_NOTICE);
     } else {
         sweep_clear_state();
         copy_text(s_reader_notice, sizeof(s_reader_notice), "已退出划线模式");
     }
-    s_reader_notice_until = ctx->now_ms + 2200;
+    s_reader_notice_until = ctx->now_ms + SWEEP_NOTICE_MS;
     invalidate_prep();
     return APP_REDRAW_PAGE;
 }
@@ -9152,6 +9312,12 @@ static app_redraw_t sweep_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev, 
     }
     if (!s_sweep.active) return APP_REDRAW_NONE;
     *handled = true;
+    // 用户一开始滑动就收起开启提示，避免遮挡正文或要求额外点按。
+    // Dismiss the mode hint as soon as the user starts interacting.
+    if (!strcmp(s_reader_notice, SWEEP_ACTIVE_NOTICE)) {
+        s_reader_notice[0] = 0;
+        s_reader_notice_until = 0;
+    }
     switch (ev->type) {
         case UI_GESTURE_PRESS: {
             uint32_t gs = 0, ge = 0;
@@ -9490,15 +9656,24 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) 
     }
     if (reader_tools_swipe(ctx, ev)) return APP_REDRAW_PAGE;
     bool input_feedback = false;
-    if (s_view == SEARCH || s_view == EDIT || s_view == HIGHLIGHT_NOTE || s_view == PRESET_RENAME) {
+    if (s_view == SEARCH || s_view == EDIT || s_view == HIGHLIGHT_NOTE || s_view == PRESET_RENAME || s_view == DICT_EDIT) {
         if (ev->type == UI_GESTURE_PRESS) {
             if (ui_keyboard_press(ev->x0, ev->y0, 560, ctx->now_ms))
                 return s_view == HIGHLIGHT_NOTE ? highlight_note_paint(ctx, false)
                      : s_view == PRESET_RENAME ? preset_rename_paint(ctx, false)
+                     : s_view == DICT_EDIT ? dict_edit_paint(ctx, false)
                      : editor_paint(ctx, false);
             return APP_REDRAW_NONE;
         }
         input_feedback = ev->type != UI_GESTURE_LONG_PRESS && ui_keyboard_release();
+    }
+    if (s_view == DICT_EDIT) {
+        if (ev->type == UI_GESTURE_TAP) return dict_edit_action(ctx, ev->x0, ev->y0);
+        if (ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R) {
+            if (!ui_keyboard_page(ev->type == UI_GESTURE_SWIPE_L ? 1 : -1) && !input_feedback) return APP_REDRAW_NONE;
+            return dict_edit_paint(ctx, false);
+        }
+        return input_feedback ? dict_edit_paint(ctx, false) : APP_REDRAW_NONE;
     }
     if (s_view == PRESET_RENAME) {
         if (ev->type == UI_GESTURE_TAP) return preset_rename_action(ctx, ev->x0, ev->y0);
@@ -9770,6 +9945,11 @@ static app_redraw_t shelf_back_level(app_ctx_t *ctx) {
         ui_keyboard_end();
         set_reader_view(s_text ? READING : SHELF);
         s_reader_panel = s_text ? READER_PANEL_TYPOGRAPHY_PRESETS : READER_PANEL_NONE;
+        return APP_REDRAW_PAGE;
+    }
+    if (s_view == DICT_EDIT) {
+        ui_keyboard_end();
+        set_reader_view(s_text ? READING : SHELF);
         return APP_REDRAW_PAGE;
     }
     if (s_view == SEARCH) { search_finish(ctx, false); return APP_REDRAW_PAGE; }
@@ -10182,17 +10362,19 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
     const int preset_slot = reader_presets_take_apply();
     if (preset_slot >= 0) return apply_reader_preset_now(ctx, preset_slot);
     TD_TIME("ticket", track_ticket_stats(ctx));
-    if (s_view == SEARCH || s_view == EDIT || s_view == HIGHLIGHT_NOTE || s_view == PRESET_RENAME) {
+    if (s_view == SEARCH || s_view == EDIT || s_view == HIGHLIGHT_NOTE || s_view == PRESET_RENAME || s_view == DICT_EDIT) {
         if (ctx->consumed) return APP_REDRAW_NONE;
         bool held = !ctx->released && ctx->touch && ctx->touch->touched && ctx->touch->count == 1;
         if (ui_keyboard_hold_tick(held, ctx->touch ? ctx->touch->x : 0,
             ctx->touch ? ctx->touch->y : 0, ctx->now_ms) == UI_KEYBOARD_CHANGED)
             return s_view == HIGHLIGHT_NOTE ? highlight_note_paint(ctx, false)
                  : s_view == PRESET_RENAME ? preset_rename_paint(ctx, false)
+                 : s_view == DICT_EDIT ? dict_edit_paint(ctx, false)
                  : editor_paint(ctx, false);
         if (ui_keyboard_idle_tick(ctx->touch && ctx->touch->touched, ctx->now_ms) == UI_KEYBOARD_CHANGED)
             return s_view == HIGHLIGHT_NOTE ? highlight_note_paint(ctx, false)
                  : s_view == PRESET_RENAME ? preset_rename_paint(ctx, false)
+                 : s_view == DICT_EDIT ? dict_edit_paint(ctx, false)
                  : editor_paint(ctx, false);
         return APP_REDRAW_NONE;
     }
@@ -10372,7 +10554,7 @@ static app_horizontal_zone_t book_horizontal_zone(app_ctx_t *ctx, int x, int y) 
         for (int i = 0; i < rows && ctx->leaf * rows + i < s_visible_count; ++i)
             if (ui_rect_hit(row_rect(i), x, y)) return APP_HORIZONTAL_LOCAL;
     }
-    if (s_view == SEARCH || s_view == EDIT || s_view == HIGHLIGHT_NOTE || s_view == PRESET_RENAME || (s_view == CATEGORIES && s_category_ui.screen == CATEGORY_EDIT))
+    if (s_view == SEARCH || s_view == EDIT || s_view == HIGHLIGHT_NOTE || s_view == PRESET_RENAME || s_view == DICT_EDIT || (s_view == CATEGORIES && s_category_ui.screen == CATEGORY_EDIT))
         return ui_keyboard_contains(x, y, 560) ? APP_HORIZONTAL_LOCAL : APP_HORIZONTAL_BLOCK;
     if (s_view == READING && s_reader_panel == READER_PANEL_BACKGROUND)
         return ui_reader_bg_sheet_zone(x, y);

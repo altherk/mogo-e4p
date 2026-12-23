@@ -39,6 +39,20 @@ typedef enum {
     BOOK_SHELF_SORT_COUNT,
 } book_shelf_sort_t;
 
+/// 书架默认阅读状态分类：已读为进度 100%，未读含未读完与未开始。
+/// Built-in reading-state categories: finished means 100%, unread includes partial and untouched books.
+typedef enum {
+    BOOK_SHELF_READ_ALL = 0,
+    BOOK_SHELF_READ_FINISHED = 1,
+    BOOK_SHELF_READ_UNFINISHED = 2,
+    BOOK_SHELF_READ_COUNT,
+} book_shelf_read_state_t;
+
+/// 保留的分类选择 ID，用于把默认阅读状态分类记进原有书库偏好。
+/// Reserved selection IDs so built-in reading-state categories reuse the existing shelf preference.
+#define BOOK_SHELF_READ_ID_FINISHED   (UINT32_MAX - 1u)
+#define BOOK_SHELF_READ_ID_UNFINISHED (UINT32_MAX - 2u)
+
 typedef struct {
     const char *root;          ///< 书架根目录，调用期间借用。/ Shelf root borrowed for the call.
     const char *category_path; ///< 已选目录；NULL 表示全部。/ Selected folder; NULL means all.
@@ -48,7 +62,13 @@ typedef struct {
     uint8_t sort_mode;        ///< 排序模式（book_shelf_sort_t）。/ Sort mode (book_shelf_sort_t).
     bool logical_categories;  ///< 分类按稳定ID而非文件夹筛选。/ Filter by stable IDs rather than folders.
     uint32_t category_id;     ///< 逻辑分类ID，未分类由uncategorized区分。/ Logical category ID; uncategorized is selected separately.
+    uint8_t read_state;       ///< 默认阅读状态分类（book_shelf_read_state_t），0 为不过滤。/ Built-in read-state filter, 0 disables it.
 } book_shelf_query_t;
+
+/// 条目是否读完；无进度视为未读。/ Whether an entry is finished; missing progress counts as unread.
+static inline bool book_shelf_entry_finished(const book_shelf_entry_t *entry) {
+    return entry && entry->has_progress && entry->pct >= 100;
+}
 
 /// 规范化查询排序模式，兼容仅设置 recent_sort 的调用方。/ Resolve effective sort mode, keeping legacy recent_sort callers working.
 static inline book_shelf_sort_t book_shelf_query_sort_mode(const book_shelf_query_t *query) {

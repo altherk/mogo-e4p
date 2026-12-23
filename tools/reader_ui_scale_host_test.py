@@ -3,7 +3,7 @@ SPDX-License-Identifier: Apache-2.0
 """
 from pathlib import Path
 from reader_settings_test_support import declarations, implementation
-import re,subprocess,tempfile
+import platform,re,subprocess,tempfile
 def function(name,path):
     text=path.read_text()
     scan=re.sub(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"',lambda m:' '*len(m[0]),text)
@@ -156,6 +156,7 @@ unit+=function('draw_sheet',book)+'\n'
 for name in ('reader_more_rows', 'reader_more_top','reader_more_rect','reading_setting_rect','reading_settings_top'):
     unit+=function(name,book)+'\n'
 for name in ('reader_ui_extra','reader_font_top','reader_font_card','reader_slider_rect',
+             'reader_slider_minus_rect','reader_slider_plus_rect','reader_slider_track_rect',
              'draw_pill_slider','draw_reader_size_slider','draw_font_pair'):
     unit+=function(name,typography)+'\n'
 for name in ['s_font_card','s_weight_card','s_title_style_card','s_layout_card','s_book_display_card','s_rule_card','s_antialias_card']:
@@ -259,4 +260,5 @@ with tempfile.TemporaryDirectory(dir=ROOT/'build') as folder:
     c,b=Path(folder)/'test.c',Path(folder)/'test'
     c.write_text(unit)
     subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror',str(c),'-o',str(b)],check=True)
+    if platform.system() == 'Windows': b = b.with_suffix('.exe')
     subprocess.run([str(b)],check=True)

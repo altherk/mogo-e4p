@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0
 English: Check every scale, layout/touch bounds, and modal isolation without eagerly changing the reading face.
 """
 from pathlib import Path
-import re, subprocess, tempfile
+import platform, re, subprocess, tempfile
 
 root=Path(__file__).resolve().parents[1]
 s=(root/'main/apps/app_device_settings.c').read_text()
@@ -134,7 +134,7 @@ typedef struct {
  bool wifi_enabled,wifi_ready; int route,auto_priority,active_bearer;
 } network_status_t;
 static void network_service_get_status(network_status_t *status){memset(status,0,sizeof(*status));}
-'''+enum+'\n'+tab_enum+'\n'+tab_metrics+'\nstatic settings_page_t s_page;\nstatic const char *s_network_notice;\n'+macros+'''
+'''+enum+'\n'+tab_enum+'\n'+tab_metrics+'\nstatic settings_page_t s_page;\nstatic int s_dict_page;\nstatic const char *s_network_notice;\n'+macros+'''
 '''
 unit += 'static int settings_wireless_rows(void);\n'
 unit += fn('settings_wireless_rows') + '\n'
@@ -174,17 +174,19 @@ int main(void){
      {SETTINGS_TAB_CONNECT, SETTINGS_CONN_CARD_Y, SETTINGS_CONN_ROW_H, 3, {-1, SETTINGS_BLUETOOTH, SETTINGS_TIME, 0, 0}},
      {SETTINGS_TAB_DISPLAY, SETTINGS_DISP_CARD1_Y, SETTINGS_DISP_ROW_H, 4, {SETTINGS_SYSTEM_FONT, SETTINGS_SYSTEM_CONTRAST, SETTINGS_MAIN_REFRESH, -2, 0}},
      {SETTINGS_TAB_DISPLAY, SETTINGS_DISP_CARD2_Y, SETTINGS_DISP_ROW_H, 3, {SETTINGS_AUTO_LOCK, SETTINGS_POWER_SLEEP, -8, 0, 0}},
-     {SETTINGS_TAB_PERSONAL, SETTINGS_PERS_CARD1_Y, SETTINGS_PERS_ROW_H, 2, {SETTINGS_SHELF_STYLE, SETTINGS_LOCK_STYLE, 0, 0, 0}},
-     {SETTINGS_TAB_PERSONAL, SETTINGS_PERS_CARD2_Y, SETTINGS_PERS_ROW_H, 5, {SETTINGS_HAPTIC, SETTINGS_GESTURES, SETTINGS_READING_BG, -5, SETTINGS_QUICK_BAR}},
-     {SETTINGS_TAB_SYSTEM, SETTINGS_SYS_CARD1_Y, SETTINGS_SYS_ROW_H, 3, {-6, -7, SETTINGS_CONFIG, 0, 0}},
+     {SETTINGS_TAB_PERSONAL, SETTINGS_PERS_CARD1_Y, SETTINGS_PERS_ROW_H, 3, {SETTINGS_SHELF_STYLE, SETTINGS_LOCK_STYLE, -5, 0, 0}},
+     {SETTINGS_TAB_PERSONAL, SETTINGS_PERS_CARD2_Y, SETTINGS_PERS_ROW_H, 4, {SETTINGS_HAPTIC, SETTINGS_GESTURES, SETTINGS_READING_BG, SETTINGS_QUICK_BAR, 0}},
+     {SETTINGS_TAB_SYSTEM, SETTINGS_SYS_CARD1_Y, SETTINGS_SYS_ROW_H, 4, {-6, -7, SETTINGS_CONFIG, SETTINGS_DICTIONARY, 0}},
      {SETTINGS_TAB_SYSTEM, SETTINGS_SYS_CARD2_Y, SETTINGS_SYS_ROW_H, 3, {SETTINGS_BATT_CALIBRATION, SETTINGS_POWER_LOG, SETTINGS_CHARGE_CURRENT, 0, 0}},
    };
-   // 已去除的入口（锁屏密码/状态栏签名/系统升级）所在行不再响应点按。
-   // Removed entries (lock PIN, status signature, system update) no longer respond to taps.
-   s_page=SETTINGS_MAIN;s_main_tab=SETTINGS_TAB_PERSONAL;
-   assert(main_tap(&ctx,300,SETTINGS_PERS_CARD1_Y+2*SETTINGS_PERS_ROW_H+SETTINGS_PERS_ROW_H/2)==APP_REDRAW_NONE&&s_page==SETTINGS_MAIN);
-   s_main_tab=SETTINGS_TAB_SYSTEM;
-   assert(main_tap(&ctx,300,SETTINGS_SYS_CARD1_Y+3*SETTINGS_SYS_ROW_H+SETTINGS_SYS_ROW_H/2)==APP_REDRAW_NONE&&s_page==SETTINGS_MAIN);
+  // 已去除的入口（锁屏密码/状态栏签名/系统升级）所在行不再响应点按；原组件库入口已迁为「首页视图」。
+  // Removed entries (lock PIN, status signature, system update) no longer respond; widget library is now "Home view".
+  s_page=SETTINGS_MAIN;s_main_tab=SETTINGS_TAB_PERSONAL;ctx.request_app=NULL;
+  assert(main_tap(&ctx,300,SETTINGS_PERS_CARD1_Y+2*SETTINGS_PERS_ROW_H+SETTINGS_PERS_ROW_H/2)==APP_REDRAW_NONE&&s_page==SETTINGS_MAIN&&ctx.request_app==&app_components);
+  s_main_tab=SETTINGS_TAB_SYSTEM;
+  assert(main_tap(&ctx,300,SETTINGS_SYS_CARD1_Y+3*SETTINGS_SYS_ROW_H+SETTINGS_SYS_ROW_H/2)==APP_REDRAW_PAGE&&s_page==SETTINGS_DICTIONARY&&s_dict_page==0);
+  s_page=SETTINGS_MAIN;
+  assert(main_tap(&ctx,300,SETTINGS_SYS_CARD1_Y+4*SETTINGS_SYS_ROW_H+SETTINGS_SYS_ROW_H/2)==APP_REDRAW_NONE&&s_page==SETTINGS_MAIN);
    for(size_t g=0;g<sizeof(groups)/sizeof(groups[0]);++g)for(int i=0;i<groups[g].count;++i){
      s_page=SETTINGS_MAIN;s_main_tab=groups[g].tab;s_quick_notice[0]='x';ctx.request_app=NULL;
      s_syslog_clear_confirm=true;s_tab_present_pending=false;
@@ -255,4 +257,5 @@ with tempfile.TemporaryDirectory() as folder:
     c,b=Path(folder)/'test.c',Path(folder)/'test'
     c.write_text(unit)
     subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I'+str(root/'main/ui'),str(c),'-o',str(b)],check=True)
+    if platform.system() == 'Windows': b = b.with_suffix('.exe')
     subprocess.run([str(b)],check=True)

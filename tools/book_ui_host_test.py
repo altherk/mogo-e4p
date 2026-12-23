@@ -10,6 +10,7 @@ from shelf_cover_test_support import declarations as cover_declarations, impleme
 from reader_progress_test_code import CONTROLLER, checkpoint_types, queue_code
 from reader_font_reflow_test_code import FONT_REFLOW, layout_declaration
 import re
+import platform
 import subprocess
 import tempfile
 
@@ -684,7 +685,9 @@ for name in ("reader_controller_retry_progress", "reader_controller_progress_tur
     unit += function(name, CONTROLLER) + "\n"
 for name in ("reader_motion_touch", "reader_motion_reset_gate", "reader_motion_after_sleep", "reader_motion_exit"):
     unit += function(name, source.with_name("reader_motion.c")) + "\n"
-for name in ("reader_margin_choices", "reader_margin_level_for", "reader_margin_value_for", "slider_index", "reader_margin_input_for", "reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect", "progress_rect", "copy_text", "clean_filename", "reader_footer_strip_number", "favorite_key", "favorite_read_handle", "favorite_save", "shelf_hidden_key", "shelf_hidden_read_handle", "shelf_hidden_load", "shelf_hidden_save", "shelf_layout", "shelf_rows", "bulk_has_substrip", "bulk_list_top", "bulk_row_height", "row_rect", "shelf_category_add", "shelf_category_init", "shelf_query", "shelf_category_remember", "shelf_category_restore", "shelf_categories_recount", "sort_shelf", "delete_retry_find", "shelf_scan_cancel", "shelf_scan_context", "shelf_backfill_read_books", "scan_shelf", "refresh_cached_progress",
+for name in ("reader_margin_choices", "reader_margin_level_for", "reader_margin_value_for",
+             "reader_slider_span", "reader_slider_track_start", "slider_index",
+             "reader_slider_step_hit", "reader_slider_adjust", "reader_margin_input_for", "reader_footer_height", "reader_area", "body_rect_for_tracking", "body_rect", "progress_rect", "copy_text", "clean_filename", "reader_footer_strip_number", "favorite_key", "favorite_read_handle", "favorite_save", "shelf_hidden_key", "shelf_hidden_read_handle", "shelf_hidden_load", "shelf_hidden_save", "shelf_layout", "shelf_rows", "bulk_has_substrip", "bulk_list_top", "bulk_row_height", "row_rect", "shelf_category_add", "shelf_category_init", "shelf_query", "shelf_category_remember", "shelf_category_restore", "shelf_categories_recount", "sort_shelf", "delete_retry_find", "shelf_scan_cancel", "shelf_scan_context", "shelf_backfill_read_books", "scan_shelf", "refresh_cached_progress",
              "pending_discard", "pending_drop_invalidated", "reader_page_offset", "measure_progress", "save_progress", "reader_stage_jump_position", "reader_flush_jump_origin", "retry_progress", "layout_name", "manage_panel", "manage_rect", "selected_count", "clear_selection", "toggle_selection", "select_page", "shelf_next_sort_mode", "shelf_sort_label", "manage_back_rect", "bulk_back_rect", "bulk_top_rect", "bulk_filter_rect", "bulk_page_all_selected", "bulk_toggle_is_clear", "bulk_clear_sel_rect", "bulk_select_page_rect", "shelf_filter_active", "shelf_filter_label", "shelf_filter_pill_rect", "shelf_filter_clear_rect", "bulk_search_pill_rect", "bulk_search_clear_rect", "bulk_action_rect", "bulk_confirm_sheet_rect", "bulk_confirm_btn_rect", "leaves", "bookmark_selection_clear", "bookmark_selection_prepare", "bookmark_selected_set", "bookmark_selected_at", "bookmark_compact", "reader_bookmarks_reset_panel", "shelf_initials_close", "search_begin", "refresh_search_matches", "shelf_initials_open", "shelf_initials_clear", "shelf_initials_apply_control", "search_finish", "refresh_capacity", "shelf_management_context", "shelf_managed_removed", "manage_apply", "manage_action", "batch_apply", "batch_action", "bulk_turn_page", "bulk_finish", "bulk_action", "bulk_control_at", "menu_handle_enabled", "reader_manual_refresh", "apply_reader_option", "reader_return", "toggle_reader_tools_panel", "reader_key_action", "cancel_auto_resume", "open_error_button", "dismiss_open_error", "open_error_gesture", "open_error_input_owned", "draw_open_error", "show_open_error", "shelf_back_level", "on_key", "on_key_long", "draw_wrapped_name", "open_requested_book", "reader_apply_book_fonts", "on_enter", "book_on_exit"):
     panel_functions={"bookmark_selection_clear","bookmark_selection_prepare","bookmark_selected_set","bookmark_selected_at","bookmark_compact","reader_bookmarks_reset_panel"}
     fragment = function(name,source.with_name("reader_bookmarks_panel.c")) if name in panel_functions else function(name)
@@ -724,7 +727,9 @@ for name in ("shelf_turn_page", "app_book_remote_action", "shelf_page_arrow_rect
 unit += "static unsigned app_settings_system_font_size(void){return 100;}\n"
 from reader_reflow_test_code import reflow_code
 unit += reflow_code("layout", "option_locked")
-for name in ("apply_reader_layout", "reader_ui_extra", "reader_slider_rect", "reader_line_input_for", "reader_slider_map", "reader_slider_begin", "reader_slider_move", "reader_slider_commit"):
+for name in ("reader_slider_minus_rect", "reader_slider_plus_rect", "reader_slider_track_rect"):
+    unit += function(name, source.with_name('reader_typography_ui.c')) + "\n"
+for name in ("apply_reader_layout", "reader_ui_extra", "reader_slider_rect", "reader_line_input_for", "reader_slider_tap_value", "reader_slider_map", "reader_slider_begin", "reader_slider_move", "reader_slider_commit"):
     unit += function(name, source.with_name('reader_typography_ui.c') if name in ('reader_ui_extra','reader_slider_rect') else source) + "\n"
 scan_source = source.parents[1] / "book/book_shelf_scan.c"
 manage_source = source.parents[1] / "book/book_shelf_manage.c"
@@ -1089,9 +1094,10 @@ int main(void) {
     for(int i=0;i<10;++i){EpdRect r=row_rect(i);assert(r.y==306+i*68&&r.y+r.height<=986);}
     s_view=MANAGE;assert(shelf_rows()==9);s_view=SHELF;
     s_visible_count=0;s_view=SHELF;test_shelf_style=0;
-    EpdRect margin_slider={36,540,294,66};
-    int narrow=reader_margin_input_for(MARGIN_LEFT,margin_slider,40,36);
-    int wide=reader_margin_input_for(MARGIN_LEFT,margin_slider,325,36);
+    EpdRect margin_slider=reader_slider_rect(1);
+    EpdRect margin_track=reader_slider_track_rect(margin_slider);
+    int narrow=reader_margin_input_for(MARGIN_LEFT,margin_slider,margin_track.x,36);
+    int wide=reader_margin_input_for(MARGIN_LEFT,margin_slider,margin_track.x+margin_track.width-1,36);
     // 端点点按按一档推进：36 的下一档是 42，而不是直接跳到 48。
     // An endpoint tap advances one stop: 36 goes to 42, not straight to 48.
     assert(narrow==30&&wide==42);
@@ -1100,7 +1106,7 @@ int main(void) {
     assert(reader_margin_level_for(MARGIN_LEFT,22)==4&&reader_margin_value_for(MARGIN_LEFT,4)==24);
     for(int margin=0;margin<=138;margin+=6)
         assert(reader_margin_value_for(MARGIN_TOP,reader_margin_level_for(MARGIN_TOP,margin))==margin);
-    assert(reader_margin_input_for(MARGIN_TOP,margin_slider,325,96)==102);
+    assert(reader_margin_input_for(MARGIN_TOP,margin_slider,margin_track.x+margin_track.width-1,96)==102);
     // 每次提交都要真正重排并保存四向边距，而不是只挪滑块。
     // Actual slider commit must reflow and persist all four insets, not just move the thumb.
     app_ctx_t margin_ctx={0};
@@ -1123,11 +1129,12 @@ int main(void) {
     assert(apply_reader_layout(&margin_ctx,48,wide_margin,130,50)==APP_REDRAW_NONE);
     s_margin[MARGIN_LEFT]=s_margin[MARGIN_RIGHT]=24;
     memcpy(test_saved_margin,s_margin,sizeof(test_saved_margin));
-    reader_slider_begin(1,40);assert(s_reader_preview_margin[MARGIN_LEFT]==18);
+    EpdRect minus=reader_slider_minus_rect(margin_slider);
+    reader_slider_begin(1,minus.x+10,minus.y+10);assert(s_reader_preview_margin[MARGIN_LEFT]==18);
     assert(reader_slider_commit(&margin_ctx)==APP_REDRAW_PAGE&&s_margin[MARGIN_LEFT]==18&&test_saved_margin[MARGIN_LEFT]==18);
     s_margin[MARGIN_LEFT]=s_margin[MARGIN_RIGHT]=24;
     memcpy(test_saved_margin,s_margin,sizeof(test_saved_margin));
-    reader_slider_begin(1,183);
+    reader_slider_begin(1,margin_track.x,margin_track.y+10);
     reader_slider_move(100);
     assert(reader_slider_commit(&margin_ctx)==APP_REDRAW_PAGE&&s_margin[MARGIN_LEFT]==0&&test_saved_margin[MARGIN_LEFT]==0);
     // 左边距归零时右边距仍保留，正文栏不再对称收窄。
@@ -1636,6 +1643,7 @@ with tempfile.TemporaryDirectory() as tmp:
     c = Path(tmp) / "test.c"
     exe = Path(tmp) / "test"
     c.write_text(unit.replace("SHELF_CONTEXT_DECLARATIONS",cover_declarations())+cover_implementation(), encoding="utf-8")
+    if platform.system() == "Windows": exe = exe.with_suffix(".exe")
     subprocess.run(["gcc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable",
                     "-Wno-unused-function", "-fsanitize=address,undefined", "-I", str(source.parents[2] / "tools/shelf_categories_host_stubs"), "-I", str(source.parents[2] / "tools/book_source_host_stubs"), "-I", str(source.parents[2] / "components/book_search/include"), "-I", str(source.parents[1] / "ui"), "-I", str(source.parents[1] / "book"),
                     str(c), str(source.parents[2] / "components/book_search/book_search.c"), str(source.parents[1] / "book/book_shelf_category_state.c"), str(source.parents[1] / "book/book_collection.c"), str(source.parents[1] / "book/book_shelf_model.c"), str(source.parents[1] / "ui/ui_text_edit.c"), "-o", str(exe)], check=True)

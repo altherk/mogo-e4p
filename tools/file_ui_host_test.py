@@ -26,7 +26,7 @@ def unit(cloudzao_configured=False):
     code = code.replace("static unsigned app_settings_system_font_size(void){return 120;}",
                         "static unsigned font_percent=120;\nstatic unsigned app_settings_system_font_size(void){return font_percent;}")
     code += "\n#undef ui_text_fixed_vc\n"
-    code += ('#define CONFIG_MOGO_READING_SYNC 1\n#define CONFIG_MOGO_CLOUDZAO_TRANSFER 1\n'
+    code += ('#define CONFIG_MOGO_CLOUDZAO_TRANSFER 1\n'
              f'#define CLOUDZAO_FIXTURE_CONFIGURED {int(cloudzao_configured)}\n'
              '#include "assets/cloudzao_badge.h"\n')
     for name in ("ui_draw_control_frame",
@@ -89,7 +89,8 @@ static const char *const shortcut_dirs[]={"books","fonts","wallpapers","covers",
 static const char *const shortcut_units[]={"%d 本 · %s","%d 个 · %s","%d 张 · %s","%d 张 · %s","%d 张 · %s","%d 张 · %s"};
 static const ui_icon_t shortcut_icons[]={UI_ICON_BOOK_OPEN,UI_ICON_TYPE,UI_ICON_TICKET,UI_ICON_BOOKMARK,UI_ICON_CONTRAST,UI_ICON_FOLDER};
 static const char *app_settings_books_dir(void){return "/sdcard/books";}
-static const char *app_settings_fonts_dir(void){return "/sdcard/fonts";}
+const char *app_settings_fonts_dir(void){return "/sdcard/fonts";}
+const char *app_settings_font_path(void){return "builtin";}
 static void files_free(void){}
 static void ensure_standard_dirs(void){}
 static int home_count_refreshes;
@@ -107,7 +108,7 @@ static void ui_header_bg_apply_fade(uint8_t *fb,EpdRect area,const void *protect
     code += host.function("draw_cloudzao_logo", FILES) + "\n"
     for name in ("copy_utf8", "folder_entry_root", "folder_root", "visible_rows", "file_row_rect", "file_row_index",
                  "file_pager_pages", "draw_file_pager", "file_pager_paint", "file_pager_event",
-                 "home_transfer_count", "home_transfer_rect", "home_sync_rect", "home_shortcut_rect", "home_all_files_rect",
+                 "home_transfer_count", "home_transfer_rect", "home_shortcut_rect", "home_all_files_rect",
                  "storage_card_rect", "sd_needs_format", "file_icon", "file_detail",
                  "file_rule", "file_card_border", "fit_name", "file_list_name", "draw_file_row",
                  "render_actions", "storage_space_valid", "storage_amount", "storage_usage", "render"):

@@ -14,7 +14,10 @@
 #include <stdlib.h>
 #include "driver/sdmmc_host.h"
 #include "driver/gpio.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_memory_utils.h"
+#include "esp_private/esp_cache_private.h"
 #if defined(CONFIG_IDF_TARGET_ESP32S3)
 #include "esp_private/usb_phy.h"
 #endif
@@ -59,6 +62,24 @@ static bool s_active;
 static bool s_cleanup_pending;
 static bool s_host_connected, s_host_status_pending;
 static int64_t s_host_status_since_ms;
+// S31 的 SDMMC 拒绝 PSRAM 直接 DMA，TinyUSB MSC 的读写缓冲可能落在外部 BSS/PSRAM。
+// 必须与 board_sd.c 一样提供常驻 4 KiB 内部 RAM 中转，否则大文件传输途中 READ/WRITE(10)
+// 会失败，Windows 表现为速度归零并弹出磁盘。
+// S31 SDMMC refuses direct PSRAM DMA while TinyUSB MSC buffers may live in external BSS/PSRAM.
+// Stage through a resident 4 KiB internal-RAM relay just like board_sd.c, or READ/WRITE(10)
+// fails mid-transfer and the host drops the disk.
+static void *s_usb_dma_relay;
+static bool usb_dma_relay_check(int slot, const void *buffer, size_t size) {
+    return esp_ptr_internal(buffer) && sdmmc_host_check_buffer_alignment(slot, buffer, size);
+}
+static esp_err_t usb_dma_relay_ensure(void) {
+    if (s_usb_dma_relay) return ESP_OK;
+    size_t alignment = 0;
+    if (esp_cache_get_alignment(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL, &alignment) != ESP_OK || alignment < 4)
+        alignment = 4;
+    s_usb_dma_relay = heap_caps_aligned_alloc(alignment, 4096, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    return s_usb_dma_relay ? ESP_OK : ESP_ERR_NO_MEM;
+}
 
 // MSC 用完内部 PHY 后，把它交还给串口/JTAG，电脑才能再次自动刷写。
 // Return the shared internal PHY to Serial/JTAG after MSC so flashing can reconnect.
@@ -149,6 +170,11 @@ esp_err_t usb_storage_start(void) {
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     // USB export uses the same bus as the card; S31 runs 4-bit at 20 MHz.
     host.max_freq_khz = SDMMC_FREQ_DEFAULT;
+    err = usb_dma_relay_ensure();
+    if (err != ESP_OK) return err;
+    host.dma_aligned_buffer = s_usb_dma_relay;
+    host.check_buffer_alignment = usb_dma_relay_check;
+    host.unaligned_multi_block_rw_max_chunk_size = 4096 / 512;
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
     slot.width = USB_SD_WIDTH;
     slot.clk = USB_SD_CLK; slot.cmd = USB_SD_CMD; slot.d0 = USB_SD_D0;

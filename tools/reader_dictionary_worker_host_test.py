@@ -48,6 +48,10 @@ bool book_dictionary_candidate_path(const char *root, book_dictionary_kind_t kin
     }
     return false;
 }
+bool book_dictionary_catalog_candidate(book_dictionary_kind_t kind, size_t index,
+    char *path, size_t capacity) {
+    return book_dictionary_candidate_path("/sdcard/dictionaries", kind, index, path, capacity);
+}
 SemaphoreHandle_t xSemaphoreCreateBinary(void) {
     if (fail_sem) return NULL;
     struct host_sem *s = calloc(1, sizeof(*s)); assert(s);

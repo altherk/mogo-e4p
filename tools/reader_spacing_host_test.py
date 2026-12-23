@@ -41,6 +41,11 @@ enum {DISPLAY_ORIENTATION_PORTRAIT,DISPLAY_ORIENTATION_LEFT};
 #define UI_GRAY_BLACK 0
 #define UI_GRAY_WHITE 255
 #define EPD_DRAW_ALIGN_CENTER 0
+#define EPD_DRAW_ALIGN_LEFT 0
+typedef int app_panel_font_t;
+static void ui_text_set_system_scale(bool on);
+static app_panel_font_t app_font_begin_reader_panel(void){ui_text_set_system_scale(true);return 0;}
+static void app_font_end_reader_panel(app_panel_font_t saved){(void)saved;ui_text_set_system_scale(false);}
 enum { DISPLAY_REFRESH_CAPSULE, DISPLAY_REFRESH_DEFAULT };
 static int s_view=READING,s_reader_panel=READER_PANEL_LAYOUT_SETTINGS,orientation;
 static struct { bool active; } s_dictionary_selection;
@@ -103,13 +108,16 @@ static unsigned app_settings_system_font_size(void){return 100;}
 static EpdRect ui_reader_notice_area(const char *notice,unsigned size){(void)notice;(void)size;return crop;}
 static void ui_text_set_system_scale(bool on){scaled=on;}
 static void shape(EpdRect r,int gray){
- assert(gray==UI_GRAY_WHITE||gray==UI_GRAY_BLACK);
+ assert(gray==UI_GRAY_WHITE||gray==UI_GRAY_BLACK||gray==0xf0||gray==0x50);
  assert(ui_rect_hit(crop,r.x,r.y)&&ui_rect_hit(crop,r.x+r.width-1,r.y+r.height-1));
 }
 static void ui_fill_rect_fast(EpdRect r,int gray,uint8_t *fb){(void)fb;assert(scaled&&gray==UI_GRAY_WHITE);shape(r,gray);++paints;}
 static void ui_fill_round_rect(uint8_t *fb,EpdRect r,int radius,int gray){(void)fb;(void)radius;shape(r,gray);}
 static void ui_draw_round_rect(uint8_t *fb,EpdRect r,int radius,int gray){ui_fill_round_rect(fb,r,radius,gray);}
-static void ui_draw_control_frame(uint8_t *fb,EpdRect r,int radius,int gray){ui_fill_round_rect(fb,r,radius,gray);}
+static void ui_draw_control_frame(uint8_t *fb,EpdRect r,int radius,int gray){
+ ui_fill_round_rect(fb,r,radius,gray);
+ if(r.width==56&&r.height==40)knob_x=r.x+r.width/2;
+}
 static void epd_fill_circle(int x,int y,int radius,int gray,uint8_t *fb){
  (void)fb;shape((EpdRect){x-radius,y-radius,2*radius+1,2*radius+1},gray);knob_x=x;
 }
@@ -146,11 +154,15 @@ gesture_header = root / 'main/ui/ui_gesture.h'
 unit += gesture_header.read_text().replace('#pragma once', '').replace('#include "app.h"', '')
 for name in ('ui_gesture_reset', 'emit', 'ui_gesture_feed_drag'):
     unit += function(name, root / 'main/ui/ui_gesture.c') + '\n'
-for name in ('apply_reader_typography', 'slider_index', 'reader_slider_rect', 'reader_slider_at', 'reader_slider_capture',
-             'reader_slider_map', 'reader_slider_begin', 'reader_slider_move', 'reader_slider_value',
-             'reader_slider_refresh_rect', 'draw_pill_slider', 'draw_reader_size_slider', 'draw_reader_slider',
-             'reader_slider_commit', 'reader_slider_present'):
-    typography = ('reader_slider_rect', 'draw_pill_slider', 'draw_reader_size_slider')
+for name in ('apply_reader_typography', 'reader_slider_minus_rect', 'reader_slider_plus_rect',
+             'reader_slider_track_rect', 'reader_slider_span', 'reader_slider_track_start',
+             'slider_index', 'reader_slider_rect', 'reader_slider_at', 'reader_slider_capture',
+             'reader_line_position', 'reader_line_input_for', 'reader_slider_step_hit', 'reader_slider_adjust',
+             'reader_slider_map', 'reader_slider_tap_value', 'reader_slider_begin', 'reader_slider_move',
+             'reader_slider_value', 'reader_slider_refresh_rect', 'draw_pill_slider',
+             'draw_reader_size_slider', 'draw_reader_slider', 'reader_slider_commit', 'reader_slider_present'):
+    typography = ('reader_slider_rect', 'reader_slider_minus_rect', 'reader_slider_plus_rect',
+                  'reader_slider_track_rect', 'draw_pill_slider', 'draw_reader_size_slider')
     unit += function(name, reader.with_name('reader_typography_ui.c') if name in typography else reader) + '\n'
 unit += re.search(r'^enum \{ READER_SLIDER_SLOP_PX .*', reader.read_text(), re.M)[0] + '\n'
 for name in ('reader_slider_visible', 'reader_slider_feedback', 'reader_slider_tick', 'reader_slider_gesture'):
@@ -159,6 +171,17 @@ unit += r'''
 static app_touch_t touch;
 static ui_gesture_t gesture;
 static app_ctx_t drag_ctx;
+static int row_cy(int slider){EpdRect r=reader_slider_rect(slider);return r.y+r.height/2;}
+static int minus_x(int slider){EpdRect r=reader_slider_minus_rect(reader_slider_rect(slider));return r.x+r.width/2;}
+static int plus_x(int slider){EpdRect r=reader_slider_plus_rect(reader_slider_rect(slider));return r.x+r.width/2;}
+static int center_x(int slider,int count,int target){
+ EpdRect t=reader_slider_track_rect(reader_slider_rect(slider));int start=t.x+40,span=t.width-80;
+ return count>1?start+(target*span+(count-1)/2)/(count-1):start;
+}
+static int line_x(int value){
+ EpdRect t=reader_slider_track_rect(reader_slider_rect(5));int start=t.x+40,span=t.width-80,mid=span/2;
+ return start+(value<=130?(value-100)*mid/30:mid+(value-130)*(span-mid)/70);
+}
 static void reset_drag(int slider){
  ui_gesture_reset(&gesture);touch=(app_touch_t){0};drag_ctx=(app_ctx_t){.touch=&touch};
  s_reader_panel=slider==0?READER_PANEL_FONT_SETTINGS:READER_PANEL_LAYOUT_SETTINGS;
@@ -189,36 +212,36 @@ static void tick(int64_t ms,bool expected){
  assert(!reader_slider_present(&drag_ctx,redraw)&&!scaled);
 }
 static void drag_cases(void){
- const int cy=reader_slider_rect(7).y+38;
- reset_drag(7);feed(0,1,342,cy);feed(500,1,342,cy);tick(500,false);
- feed(505,1,346,cy);assert(s_reader_slider_dragged&&!writes&&!paints);
- feed(506,1,360,cy);feed(507,1,390,cy);feed(508,1,400,cy);
+ const int cy=row_cy(7),base=center_x(7,APP_BOOK_TRACK_COUNT,15);
+ reset_drag(7);feed(0,1,base,cy);feed(500,1,base,cy);tick(500,false);
+ feed(505,1,base+8,cy);assert(s_reader_slider_dragged&&!writes&&!paints);
+ feed(506,1,base+24,cy);feed(507,1,base+48,cy);feed(508,1,base+72,cy);
  assert(!writes&&!saves&&!paints);tick(512,true);
- assert(knob_x>=392&&knob_x<=406&&paints==1&&pushes==1);
- feed(520,1,500,cy);tick(571,false);tick(572,true);
- feed(580,1,501,cy);tick(632,false);
+ assert(knob_x>=480&&knob_x<=496&&paints==1&&pushes==1);
+ feed(520,1,base+79,cy);tick(571,false);tick(572,true);
+ feed(580,1,base+80,cy);tick(632,false);
  assert(pushes==2&&!writes&&!builds&&!saves);
  feed(635,1,670,cy-160);assert(feed(637,0,0,0)==APP_REDRAW_PAGE);
  assert(pushes==2&&writes==1&&builds==1&&saves==1&&s_book_tracking==30);
  assert(s_reader_slider==-1&&s_page==2);
 
- reset_drag(7);feed(0,1,342,cy);feed(5,1,359,cy);tick(6,true);
- feed(10,1,342,cy);assert(feed(14,0,0,0)==APP_REDRAW_AREA);
- assert(!writes&&!builds&&!saves&&pushes==2&&knob_x==342);
+ reset_drag(7);feed(0,1,base,cy);feed(5,1,base+9,cy);tick(6,true);
+ feed(10,1,base,cy);assert(feed(14,0,0,0)==APP_REDRAW_AREA);
+ assert(!writes&&!builds&&!saves&&pushes==2&&knob_x==base);
 
- reset_drag(7);feed(0,1,40,cy);feed(5,1,43,cy);tick(5,false);
+ reset_drag(7);feed(0,1,minus_x(7),cy);feed(5,1,minus_x(7)+3,cy);tick(5,false);
  assert(feed(10,0,0,0)==APP_REDRAW_PAGE&&s_book_tracking==14&&writes==1&&!pushes);
 
- reset_drag(7);feed(0,1,342,cy);feed(5,1,475,cy);tick(7,true);
+ reset_drag(7);feed(0,1,base,cy);feed(5,1,base+66,cy);tick(7,true);
  assert(feed(10,2,300,cy)==APP_REDRAW_AREA);
- assert(feed(15,1,500,cy)==APP_REDRAW_NONE&&feed(20,0,0,0)==APP_REDRAW_NONE);
+ assert(feed(15,1,base+79,cy)==APP_REDRAW_NONE&&feed(20,0,0,0)==APP_REDRAW_NONE);
  assert(!writes&&!saves&&!builds&&pushes==2&&s_book_tracking==15);
 
- reset_drag(7);feed(0,1,342,cy);feed(5,1,470,cy);tick(7,true);
+ reset_drag(7);feed(0,1,base,cy);feed(5,1,base+64,cy);tick(7,true);
  fail_layout=true;assert(feed(10,0,0,0)==APP_REDRAW_AREA);fail_layout=false;
  assert(builds==2&&!writes&&!saves&&pushes==2&&s_book_tracking==15);
 
- reset_drag(7);feed(0,1,342,cy);feed(5,1,470,cy);tick(7,true);
+ reset_drag(7);feed(0,1,base,cy);feed(5,1,base+64,cy);tick(7,true);
  drag_ctx.request_app=true;assert(feed(10,0,0,0)==APP_REDRAW_NONE);
  assert(s_reader_slider==-1&&!writes&&!saves&&!builds&&pushes==1);
 
@@ -230,7 +253,7 @@ static void drag_cases(void){
   assert(s_reader_slider==slider&&s_reader_slider_dragged);
   feed(10,1,683,r.y+20);assert(feed(11,0,0,0)==APP_REDRAW_PAGE);
   assert(saves==1&&layout_calls==(slider==7?0:1)&&!pushes);
-  const int maximum[]={BOOK_PX_MAX,96,96,138,138,150,app_settings_book_paragraph_value(APP_BOOK_PARAGRAPH_COUNT-1),30};
+  const int maximum[]={BOOK_PX_MAX,96,96,138,138,BOOK_READER_LINE_MAX,app_settings_book_paragraph_value(APP_BOOK_PARAGRAPH_COUNT-1),30};
   assert(reader_slider_value(slider,false)==maximum[slider]);
  }
  puts("PASS: short/reversed/held drags, all rails, latest-only preview, local rollback and one anchored commit");
@@ -238,13 +261,12 @@ static void drag_cases(void){
 
 int main(void){
  app_ctx_t ctx={0};
- EpdRect track=reader_slider_rect(7),para=reader_slider_rect(6);
  for(int start=0;start<APP_BOOK_TRACK_COUNT;++start)for(int direction=-1;direction<=1;direction+=2){
   s_book_tracking=start;stored_tracking=192+start;typography=start+APP_BOOK_TRACK_MIN;
   int expected=start+direction;
   if(expected<0)expected=0;
   if(expected>=APP_BOOK_TRACK_COUNT)expected=APP_BOOK_TRACK_COUNT-1;
-  reader_slider_begin(7,direction<0?track.x:track.x+track.width-1);
+  reader_slider_begin(7,direction<0?minus_x(7):plus_x(7),row_cy(7));
   assert(s_reader_preview_tracking==expected);
   reader_slider_commit(&ctx);
   assert(s_reader_slider==-1&&app_settings_book_tracking()==expected);
@@ -252,9 +274,8 @@ int main(void){
  }
  for(int start=0;start<APP_BOOK_TRACK_COUNT;++start)for(int target=0;target<APP_BOOK_TRACK_COUNT;++target){
   s_book_tracking=start;stored_tracking=192+start;typography=start+APP_BOOK_TRACK_MIN;
-  int x=track.x+64+(target*(track.width-128)+15)/30;
-  if(x>=track.x+track.width-64)x=track.x+track.width-65;
-  reader_slider_begin(7,x);
+  int x=center_x(7,APP_BOOK_TRACK_COUNT,target);
+  reader_slider_begin(7,x,row_cy(7));
   assert(s_reader_preview_tracking==target);
   reader_slider_move(x);
   assert(s_reader_preview_tracking==target);
@@ -267,16 +288,15 @@ int main(void){
   int expected=start+direction;
   if(expected<0)expected=0;
   if(expected>=APP_BOOK_PARAGRAPH_COUNT)expected=APP_BOOK_PARAGRAPH_COUNT-1;
-  reader_slider_begin(6,direction<0?para.x:para.x+para.width-1);
+  reader_slider_begin(6,direction<0?minus_x(6):plus_x(6),row_cy(6));
   assert(s_reader_preview_para==app_settings_book_paragraph_value(expected));
   reader_slider_commit(&ctx);
   assert(app_settings_book_paragraph_spacing()==app_settings_book_paragraph_value(expected));
   assert(stored_para==app_settings_book_paragraph_spacing());
  }
  for(int target=0;target<APP_BOOK_PARAGRAPH_COUNT;++target){
-  int x=para.x+64+(target*(para.width-128)+5)/10;
-  if(x>=para.x+para.width-64)x=para.x+para.width-65;
-  reader_slider_begin(6,x);reader_slider_commit(&ctx);
+  int x=center_x(6,APP_BOOK_PARAGRAPH_COUNT,target);
+  reader_slider_begin(6,x,row_cy(6));reader_slider_commit(&ctx);
   assert(s_book_para==app_settings_book_paragraph_value(target)&&stored_para==s_book_para);
  }
  for(int start=0;start<APP_BOOK_TRACK_COUNT;++start){
@@ -289,11 +309,10 @@ int main(void){
   assert(typography==start+APP_BOOK_TRACK_MIN&&s_page==2);
   assert(writes==old_writes&&saves==old_saves&&builds==old_builds+2);
  }
- s_px=90;reader_slider_begin(0,648);assert(s_reader_preview_px==90);
- s_px=18;reader_slider_begin(0,36);assert(s_reader_preview_px==18);
- EpdRect line=reader_slider_rect(5);
- reader_slider_begin(5,line.x+64+(21*(line.width-128)+20)/40);assert(s_reader_preview_line==131);
- reader_slider_begin(5,line.x+64+(19*(line.width-128)+20)/40);assert(s_reader_preview_line==129);
+ s_px=90;reader_slider_begin(0,plus_x(0),row_cy(0));assert(s_reader_preview_px==90);
+ s_px=18;reader_slider_begin(0,minus_x(0),row_cy(0));assert(s_reader_preview_px==18);
+ reader_slider_begin(5,line_x(120),row_cy(5));assert(s_reader_preview_line==120);
+ reader_slider_begin(5,line_x(150),row_cy(5));assert(s_reader_preview_line==150);
  assert(invalidations&&saves&&writes);
  puts("PASS: actual press/drag/commit for all 31 tracking and 11 paragraph stops, endpoint bounds, NVS encoding, anchored reflow and unchanged saved spacing on reflow failure");
  drag_cases();

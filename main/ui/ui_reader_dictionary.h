@@ -22,7 +22,8 @@ void ui_reader_dictionary_draw(uint8_t *fb, const ui_reader_dictionary_t *view,
     const book_dictionary_result_t *result, const char *query);
 typedef enum {
     UI_DICTIONARY_NONE = -1, UI_DICTIONARY_CLOSE, UI_DICTIONARY_PREV, UI_DICTIONARY_NEXT,
-    UI_DICTIONARY_CHARACTER, UI_DICTIONARY_EN_ZH, UI_DICTIONARY_EN_EN
+    UI_DICTIONARY_CHARACTER, UI_DICTIONARY_EN_ZH, UI_DICTIONARY_EN_EN,
+    UI_DICTIONARY_SOURCE, UI_DICTIONARY_EDIT
 } ui_dictionary_action_t;
 /// 英文切换不受查询状态限制。/ Mode selection remains available regardless of lookup status.
 ui_dictionary_action_t ui_reader_dictionary_action(const ui_reader_dictionary_t *view, int x, int y);

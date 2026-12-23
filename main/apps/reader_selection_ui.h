@@ -20,6 +20,7 @@ typedef struct {
     bool *feedback; ///< 只对当前手势置位 / Feedback for the current gesture only
     int64_t *notice_until; ///< 查词提示过期时刻 / Dictionary notice expiry
     size_t history[READER_DICTIONARY_HISTORY_MAX], history_count; ///< 本次查词的分页历史 / Pagination history of the active lookup
+    size_t source_index; ///< 当前命中的词典序号，供点击来源切换 / Active dictionary index for source cycling
     size_t character, chapter; ///< 逐字查词索引、选区所属章节 / Character lookup index and owning chapter
     int64_t feedback_ms; ///< 选区局部刷新的节流时刻 / Throttle timestamp for partial selection feedback
     bool existing_hold; ///< 长按现有划线且尚未释放 / Holding an existing highlight, before release
@@ -52,6 +53,7 @@ typedef struct {
     bool (*change)(uint32_t,uint32_t,uint32_t,uint32_t *); ///< 保存新建或更新的划线 / Save a new or updated highlight
     bool (*remove_failed)(uint32_t); ///< 删除并保存，返回是否写盘失败 / Remove and save; report write failure
     bool (*note)(uint32_t); ///< 打开注释编辑 / Open the note editor
+    bool (*edit_query)(const char *query); ///< 打开弹窗内改词编辑 / Open the in-sheet query editor
 } reader_selection_ui_hooks_t;
 
 /// 清空选区和菜单并取消后台查询。/ Clear selection and menu and cancel the background lookup.
@@ -62,3 +64,5 @@ app_redraw_t reader_selection_ui_gesture(reader_selection_ui_t *state,const read
 /// 回收过期选区或交还准备好的释义；触点按下时不切换释义。/ Expire stale selections or deliver results only after touch release.
 app_redraw_t reader_selection_ui_tick(reader_selection_ui_t *state,const reader_selection_ui_frame_t *frame,
     const reader_selection_ui_hooks_t *hooks,app_ctx_t *ctx);
+/// 用编辑后的新词重新发起查词（保持释义卡打开）。/ Re-run lookup with an edited query while keeping the sheet open.
+void reader_selection_ui_set_query(reader_selection_ui_t *state,const reader_selection_ui_hooks_t *hooks,const char *query);

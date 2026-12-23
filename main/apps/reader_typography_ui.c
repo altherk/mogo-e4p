@@ -30,22 +30,42 @@ void reader_panel_text(uint8_t *fb,int x,int y,int px,const char *text,
     reader_panel_text_vc(fb,x,y+height/2,px,text,align,inverted);
 }
 
-void draw_pill_slider(uint8_t* fb, EpdRect r, const char* left, const char* right,
-                             const char* value, int index, int count, int left_px, int right_px) {
+// 统一滑条行的几何：整行 612 px，左参数名、减号按钮、轨道、加号按钮，绘制与命中共用。
+// Unified row geometry: label, minus button, track, plus button; shared by paint and hit testing.
+EpdRect reader_slider_minus_rect(EpdRect r) {
+    return (EpdRect){r.x + 160, r.y + (r.height - 48) / 2, 52, 48};
+}
+EpdRect reader_slider_plus_rect(EpdRect r) {
+    return (EpdRect){r.x + 548, r.y + (r.height - 48) / 2, 52, 48};
+}
+EpdRect reader_slider_track_rect(EpdRect r) {
+    return (EpdRect){r.x + 220, r.y + (r.height - 48) / 2, 320, 48};
+}
+
+void draw_pill_slider(uint8_t* fb, EpdRect r, const char* label, const char* value,
+                             int index, int count, int label_px, int value_px) {
     // 静止和拖动都只生成黑白像素，避免切换波形时重刷滑杆。/ Use binary pixels at rest and in motion to avoid a waveform settle.
-    ui_draw_control_frame(fb, r, r.height / 2, UI_GRAY_BLACK);
     int cy = r.y + r.height / 2;
-    ui_text_box_bw(fb,(EpdRect){r.x+12,cy-26,40,52},left_px,left,EPD_DRAW_ALIGN_CENTER,false);
-    ui_text_box_bw(fb,(EpdRect){r.x+r.width-52,cy-26,40,52},right_px,right,EPD_DRAW_ALIGN_CENTER,false);
-    int span = r.width - 128;
-    int cx = r.x + 64 + (count > 1 ? span * index / (count - 1) : 0);
-    EpdRect track = {r.x + 59, cy - 3, r.width - 118, 6};
+    ui_text_box_bw(fb, (EpdRect){r.x + 6, r.y + 8, 146, r.height - 16}, label_px, label, EPD_DRAW_ALIGN_LEFT, false);
+    const EpdRect buttons[] = {reader_slider_minus_rect(r), reader_slider_plus_rect(r)};
+    const char *const signs[] = {"−", "+"};
+    for (int i = 0; i < 2; ++i) {
+        ui_fill_round_rect(fb, buttons[i], 12, 0xf0);
+        ui_draw_control_frame(fb, buttons[i], 12, 0x50);
+        ui_text_box_bw(fb, buttons[i], 28, signs[i], EPD_DRAW_ALIGN_CENTER, false);
+    }
+    EpdRect track_area = reader_slider_track_rect(r);
+    int x0 = track_area.x + 12, x1 = track_area.x + track_area.width - 12;
+    int span = x1 - x0 - 56;
+    int cx = x0 + 28 + (count > 1 ? span * index / (count - 1) : 0);
+    EpdRect track = {x0, cy - 3, x1 - x0, 6};
     ui_draw_round_rect(fb, track, 3, UI_GRAY_BLACK);
     track.width = cx - track.x;
     if (track.width > 0) ui_fill_round_rect(fb, track, 3, UI_GRAY_BLACK);
-    epd_fill_circle(cx, cy, 37, UI_GRAY_WHITE, fb);
-    epd_draw_circle(cx, cy, 37, UI_GRAY_BLACK, fb);
-    ui_text_box_bw(fb,(EpdRect){cx-31,cy-28,62,56},22,value,EPD_DRAW_ALIGN_CENTER,false);
+    EpdRect knob = {cx - 28, cy - 20, 56, 40};
+    ui_fill_round_rect(fb, knob, 10, UI_GRAY_WHITE);
+    ui_draw_control_frame(fb, knob, 10, UI_GRAY_BLACK);
+    if (value && value[0]) ui_text_box_bw(fb, knob, value_px, value, EPD_DRAW_ALIGN_CENTER, false);
 }
 
 static int reader_ui_extra(int maximum) {
@@ -64,24 +84,18 @@ EpdRect reader_font_card(int index) {
 }
 
 EpdRect reader_slider_rect(int slider) {
-    // 字号滑杆位于排版整行列表上方，绘制与拖动共用位置。/ The size rail sits above the typography list; paint and drag share its position.
-    // 1..4 是四向边距的 2×2 块，5/6 是行距与段距，7 是字间距。
-    // Rails 1..4 form the 2x2 margin block, 5/6 are line and paragraph spacing, 7 is tracking.
+    // 字号滑杆位于排版整行列表上方；排版设置内 1..7 每行一种参数，绘制与拖动共用位置。
+    // Size rail sits above the typography list; layout rows 1..7 use one full-width row per parameter.
     if (slider == 0) return (EpdRect){36,508-reader_ui_extra(182),612,76};
-    if (slider == 1) return (EpdRect){36, 540, 294, 76};
-    if (slider == 2) return (EpdRect){354, 540, 294, 76};
-    if (slider == 3) return (EpdRect){36, 636, 294, 76};
-    if (slider == 4) return (EpdRect){354, 636, 294, 76};
-    if (slider == 5) return (EpdRect){36, 732, 294, 76};
-    if (slider == 6) return (EpdRect){354, 732, 294, 76};
-    return (EpdRect){36, 828, 612, 76};
+    if (slider >= 1 && slider <= 7) return (EpdRect){36, 516 + (slider - 1) * 66, 612, 66};
+    return (EpdRect){0, 0, 0, 0};
 }
 
 void draw_reader_size_slider(uint8_t *fb, int px) {
     char label[16];
     snprintf(label, sizeof(label), "%d", px);
-    draw_pill_slider(fb, reader_slider_rect(0), "A", "A", label,
-                     px - BOOK_PX_MIN, BOOK_PX_MAX - BOOK_PX_MIN + 1, 20, 31);
+    draw_pill_slider(fb, reader_slider_rect(0), "字号", label,
+                     px - BOOK_PX_MIN, BOOK_PX_MAX - BOOK_PX_MIN + 1, 24, 18);
 }
 
 // 字体名称复用已加载的阅读字库，不替换成内建界面字形。/ Preview the loaded reader face without substituting the built-in UI face.
@@ -309,10 +323,10 @@ void reader_typography_rule_paint(uint8_t *fb, int selected, bool follow, int li
     }
 }
 
-EpdRect indent_choice_rect(int index) { return (EpdRect){214 + index * 108, 952, 100, 80}; }
+EpdRect indent_choice_rect(int index) { return (EpdRect){214 + index * 108, 1000, 100, 80}; }
 
 EpdRect indent_adjust_rect(int index) {
-    const EpdRect controls[] = {{214,1064,100,96}, {322,1064,208,96}, {538,1064,100,96}};
+    const EpdRect controls[] = {{214,1092,100,90}, {322,1092,208,90}, {538,1092,100,90}};
     return controls[index];
 }
 

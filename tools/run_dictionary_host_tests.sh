@@ -9,7 +9,7 @@ mkdir -p build/dictionary-tests
 # The dictionary reader only needs the stateless heap shim, so book_source_host_stubs comes first.
 flags=(-std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-omit-frame-pointer -Itools/book_source_host_stubs -Itools/book_layout_stubs -Imain/book)
 cc "${flags[@]}" tools/reader_selection_host_test.c main/book/reader_selection.c main/book/reader_sweep.c -o build/dictionary-tests/selection
-cc "${flags[@]}" tools/dictionary_host_test.c main/book/book_dictionary.c main/book/book_dictionary_stardict.c main/book/reader_selection.c -lz -o build/dictionary-tests/dictionary
+cc "${flags[@]}" tools/dictionary_host_test.c main/book/book_dictionary.c main/book/book_dictionary_catalog.c main/book/book_dictionary_stardict.c main/book/reader_selection.c -lz -o build/dictionary-tests/dictionary
 build/dictionary-tests/selection
 python3 tools/reader_dictionary_host_test.py
 python3 tools/reader_stardict_host_test.py

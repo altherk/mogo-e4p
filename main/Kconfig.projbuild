@@ -2,7 +2,9 @@ menu "Built-in components"
     config MOGO_READING_SYNC
         bool "Local reader-to-reader progress sync"
         depends on ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_2
-        default y
+        # 入口已移除；默认不编译约 2k 行同步服务，仅为恢复入口时再开启。
+        # Entry removed; skip compiling the ~2k-line sync service by default.
+        default n
     config PICO_COMPONENT_API_ORIGIN
         string "HTTPS platform origin for built-in components (no trailing slash)"
         default "https://mogo.mantake.shop"

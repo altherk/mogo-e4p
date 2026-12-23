@@ -4,8 +4,8 @@
  *
  * 中文：TF 卡文件入口、目录浏览及 USB/Wi-Fi 传输入口。
  * English: SD file entry, directory browser and USB/Wi-Fi transfer routes.
- * 用户修订：文件管理上行显示 WiFi、热点、USB（有接入 ID 时含 CloudZao）圆角传文件卡片，下方独立显示阅读同步通栏卡片。
- * User revision: show WiFi, hotspot, USB (and CloudZao when configured) in framed file-transfer cards above a standalone reading-sync banner card.
+ * 用户修订：文件管理上行显示 WiFi、热点、USB（有接入 ID 时含 CloudZao）圆角传文件卡片；已去除阅读同步通栏卡片。
+ * User revision: show WiFi, hotspot, USB (and CloudZao when configured) in framed file-transfer cards; the reading-sync banner was removed.
  * 用户授权新输入法：文件改名使用共用九宫格/全键盘及常亮光标；离页释放候选。
  * Authorized keyboard revision: rename uses shared T9/QWERTY and a steady caret; exit frees candidates.
  * 用户修订：输入只刷新变化区域，布局切换局部灰阶，避免打字累计整屏清残影。
@@ -226,10 +226,6 @@ static EpdRect home_transfer_rect(int index) {
     const int width = (612 - gap * (count - 1)) / count;
     return (EpdRect){36 + index * (width + gap), 248, width, 116};
 }
-
-#ifdef CONFIG_MOGO_READING_SYNC
-static EpdRect home_sync_rect(void) { return (EpdRect){36, 376, 612, 86}; }
-#endif
 
 static EpdRect home_shortcut_rect(int index) {
     const int col = index % 2;
@@ -972,20 +968,6 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
             ui_text_fixed_vc(fb, cx, card.y + 67, method_px, methods[i], EPD_DRAW_ALIGN_CENTER, false);
             ui_text_fixed_vc(fb, cx, card.y + 96, detail_px, details[i], EPD_DRAW_ALIGN_CENTER, false);
         }
-#ifdef CONFIG_MOGO_READING_SYNC
-        {
-            EpdRect sync = home_sync_rect();
-            file_card_border(fb, sync, 18);
-            ui_draw_icon(fb, sync.x + 42, sync.y + sync.height / 2,
-                         38, UI_ICON_FOLDER_SYNC, UI_GRAY_BLACK);
-            ui_text_box(fb, (EpdRect){sync.x + 80, sync.y + 11, 482, 34}, 22,
-                        "阅读同步", EPD_DRAW_ALIGN_LEFT, false);
-            ui_text_box(fb, (EpdRect){sync.x + 80, sync.y + 47, 482, 28}, 16,
-                        "双机同步共有书籍的阅读进度", EPD_DRAW_ALIGN_LEFT, false);
-            ui_draw_icon(fb, sync.x + sync.width - 26, sync.y + sync.height / 2,
-                         26, UI_ICON_CHEVRON_RIGHT, 0x50);
-        }
-#endif
         ui_fill_rect_fast((EpdRect){36, 476, 612, 2}, 0xc0, fb);
         ui_text_box(fb, (EpdRect){36, 488, 612, 34}, 18, "快捷目录", EPD_DRAW_ALIGN_LEFT, false);
         const uint8_t icon_gray = s_sd.mounted ? UI_GRAY_BLACK : 0x80;
@@ -1374,15 +1356,6 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         ctx->request_app = &app_transfer;
         return APP_REDRAW_NONE;
     }
-#ifdef CONFIG_MOGO_READING_SYNC
-    if (!long_press && ui_rect_hit(home_sync_rect(), ev->x0, ev->y0) &&
-        ui_rect_hit(home_sync_rect(), ev->x, ev->y)) {
-        extern const app_desc_t app_transfer;
-        app_transfer_request_reading_sync();
-        ctx->request_app = &app_transfer;
-        return APP_REDRAW_NONE;
-    }
-#endif
     if (!long_press && s_sd.mounted) {
         for (int i = 0; i < FILE_FOLDER_SHORTCUT_COUNT; ++i) {
             EpdRect card = home_shortcut_rect(i);

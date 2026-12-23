@@ -104,11 +104,13 @@
 #include "ui_wallpaper.h"
 #include "ui_lock_style.h"
 #include "ui_reader_bg_settings.h"
+#include "ui_reader_settings.h"
 #include "ui_avatar.h"
 #include "ui_builtin_image.h"
 #include "image_decode.h"
 #include "book_search.h"
 #include "book_store.h"
+#include "book/book_dictionary_catalog.h"
 #include "storage_jobs.h"
 #include "usb_storage.h"
 #include "book_cover.h"
@@ -176,7 +178,8 @@ typedef enum { SETTINGS_MAIN, SETTINGS_WIFI, SETTINGS_NETWORK, SETTINGS_TIME,
                SETTINGS_BLUETOOTH,
                SETTINGS_MEMORY,
                SETTINGS_QUICK_BAR,
-               SETTINGS_LOCK_PIN, SETTINGS_PIN_ENTRY, SETTINGS_TEXT_EDIT, SETTINGS_GESTURES } settings_page_t;
+               SETTINGS_LOCK_PIN, SETTINGS_PIN_ENTRY, SETTINGS_TEXT_EDIT, SETTINGS_GESTURES,
+               SETTINGS_DICTIONARY } settings_page_t;
 static settings_page_t s_page;
 static char s_quick_notice[96];
 // 快捷栏长按蓝牙或震动圆键的待定子页；on_enter 消费一次后回到主列表。
@@ -322,6 +325,7 @@ static time_t s_time_minute;
 static bool s_font_sync_confirm;
 static char s_font_sync_path[TTF_FONT_PATH_MAX];
 static bool s_config_confirm;
+static bool s_config_save_confirm; ///< 保存到 TF 卡需二次点击，避免误触覆盖备份。/ Two taps confirm a TF backup.
 typedef enum { RECOVERY_IDLE, RECOVERY_CONFIRM, RECOVERY_PENDING, RECOVERY_RESULT } recovery_view_t;
 static recovery_view_t s_recovery;
 static bool s_recovery_automatic, s_recovery_return, s_recovery_confirm_visible;
@@ -528,9 +532,9 @@ static int settings_wireless_rows(void) {
 }
 #define SETTINGS_DISP_GROUP1_ROWS 4
 #define SETTINGS_DISP_GROUP2_ROWS 3
-#define SETTINGS_PERS_GROUP1_ROWS 2
-#define SETTINGS_PERS_GROUP2_ROWS 5
-#define SETTINGS_SYS_GROUP1_ROWS 3
+#define SETTINGS_PERS_GROUP1_ROWS 3
+#define SETTINGS_PERS_GROUP2_ROWS 4
+#define SETTINGS_SYS_GROUP1_ROWS 4
 #define SETTINGS_SYS_GROUP2_ROWS 3
 // iOS 列表行图标：26 px 线性图标居中落在 46x46 浅灰圆角方底徽章内。
 // iOS row icons: 26 px line icon centered inside a 46x46 light-gray squircle badge.
@@ -1962,7 +1966,7 @@ static void recovery_begin_automatic(bool return_to_origin) {
     s_recovery_automatic = true;
     s_recovery_return = return_to_origin;
     s_recovery_confirm_visible = false;
-    s_config_confirm = false;
+    s_config_confirm = s_config_save_confirm = false;
     s_recovery = RECOVERY_CONFIRM;
     s_notice[0] = 0;
 }
@@ -2063,7 +2067,8 @@ static void config_render_controls(uint8_t *fb) {
         return;
     }
     ios_card(fb, (EpdRect){36, s_config_save_button.y, 612, 184}, SETTINGS_IOS_CARD_RADIUS);
-    ui_text_box(fb, (EpdRect){62, s_config_save_button.y + 12, 510, 40}, 26, "保存到 TF 卡", EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_box(fb, (EpdRect){62, s_config_save_button.y + 12, 510, 40}, 26,
+                s_config_save_confirm ? ui_tr("再次点击确认保存") : "保存到 TF 卡", EPD_DRAW_ALIGN_LEFT, false);
     ui_text_box(fb, (EpdRect){62, s_config_save_button.y + 52, 510, 32}, 19, "导出设置与阅读记录", EPD_DRAW_ALIGN_LEFT, false);
     ui_draw_icon(fb, 618, s_config_save_button.y + 46, 24, UI_ICON_CHEVRON_RIGHT, 0x70);
     ios_divider(fb, s_config_restore_button.y, 62, 560);
@@ -2079,6 +2084,81 @@ static void config_render_controls(uint8_t *fb) {
     ui_draw_icon(fb, 618, recovery_entry.y + recovery_entry.height / 2, 24, UI_ICON_CHEVRON_RIGHT, 0x70);
 }
 
+/* ---- 词典启用与查询顺序 / Dictionary enable flags and lookup order ---- */
+#define DICT_UI_ROWS 5
+#define DICT_UI_ROW_H 128
+#define DICT_UI_TOP 240
+static unsigned s_dict_page;
+
+static EpdRect dict_switch_rect(int row) {
+    return (EpdRect){452, DICT_UI_TOP + row * DICT_UI_ROW_H + 42, 72, 42};
+}
+static EpdRect dict_move_rect(int row, int dir) {
+    return (EpdRect){dir < 0 ? 536 : 592, DICT_UI_TOP + row * DICT_UI_ROW_H + 36, 48, 54};
+}
+static void dictionary_settings_render(uint8_t *fb) {
+    back_header(fb, "词典");
+    ios_section_label(fb, 196, "启用与查询顺序");
+    book_dictionary_item_t items[BOOK_DICT_CATALOG_MAX];
+    size_t count = book_dictionary_catalog_list(items, BOOK_DICT_CATALOG_MAX);
+    size_t pages = count ? (count + DICT_UI_ROWS - 1) / DICT_UI_ROWS : 1;
+    if (s_dict_page >= pages) s_dict_page = (unsigned)(pages - 1);
+    if (!count) {
+        ui_text_box(fb, (EpdRect){36, 320, 612, 80}, 26, "dictionaries 内未找到词典", EPD_DRAW_ALIGN_CENTER, false);
+        ui_nav_draw(fb, 3);
+        return;
+    }
+    const size_t first = s_dict_page * DICT_UI_ROWS;
+    for (int r = 0; r < DICT_UI_ROWS && first + (size_t)r < count; ++r) {
+        const book_dictionary_item_t *item = &items[first + (size_t)r];
+        const int y = DICT_UI_TOP + r * DICT_UI_ROW_H;
+        const EpdRect card = {36, y, 612, DICT_UI_ROW_H - 10};
+        ui_fill_round_rect(fb, card, 16, 0xf4);
+        ui_draw_control_frame(fb, card, 16, 0x90);
+        ui_text_box(fb, (EpdRect){54, y + 10, 386, 44}, 24, item->name, EPD_DRAW_ALIGN_LEFT, false);
+        ui_text_box(fb, (EpdRect){54, y + 56, 386, 34}, 18, item->rel, EPD_DRAW_ALIGN_LEFT, false);
+        ui_reader_settings_switch(fb, dict_switch_rect(r), item->enabled);
+        for (int dir = 0; dir < 2; ++dir) {
+            const EpdRect key = dict_move_rect(r, dir ? 1 : -1);
+            const bool active = (dir == 0 && first + (size_t)r > 0) ||
+                                (dir == 1 && first + (size_t)r + 1 < count);
+            ui_fill_round_rect(fb, key, 12, active ? 0xe0 : 0xf8);
+            ui_draw_control_frame(fb, key, 12, active ? 0x40 : 0xc0);
+            ui_text_box(fb, key, 28, dir ? "↓" : "↑", EPD_DRAW_ALIGN_CENTER, false);
+        }
+    }
+    char page[32];
+    snprintf(page, sizeof(page), "%u / %u", s_dict_page + 1, (unsigned)pages);
+    ui_text_box(fb, (EpdRect){36, 930, 612, 40}, 20, page, EPD_DRAW_ALIGN_CENTER, false);
+    ui_text_box(fb, (EpdRect){36, 976, 612, 40}, 19, "开关启用；↑↓调整查询顺序；左右滑动翻页", EPD_DRAW_ALIGN_CENTER, false);
+    ui_nav_draw(fb, 3);
+}
+static app_redraw_t dictionary_settings_touch(int x, int y) {
+    book_dictionary_item_t items[BOOK_DICT_CATALOG_MAX];
+    size_t count = book_dictionary_catalog_list(items, BOOK_DICT_CATALOG_MAX);
+    size_t pages = count ? (count + DICT_UI_ROWS - 1) / DICT_UI_ROWS : 1;
+    if (s_dict_page >= pages) s_dict_page = (unsigned)(pages - 1);
+    const size_t first = s_dict_page * DICT_UI_ROWS;
+    for (int r = 0; r < DICT_UI_ROWS && first + (size_t)r < count; ++r) {
+        size_t i = first + (size_t)r;
+        if (ui_rect_hit(dict_switch_rect(r), x, y)) {
+            items[i].enabled = !items[i].enabled;
+            return book_dictionary_catalog_save(items, count) ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
+        }
+        for (int dir = 0; dir < 2; ++dir) {
+            if (!ui_rect_hit(dict_move_rect(r, dir ? 1 : -1), x, y)) continue;
+            size_t other = dir ? i + 1 : i - 1;
+            if (dir && i + 1 >= count) return APP_REDRAW_NONE;
+            if (!dir && i == 0) return APP_REDRAW_NONE;
+            book_dictionary_item_t tmp = items[i];
+            items[i] = items[other];
+            items[other] = tmp;
+            return book_dictionary_catalog_save(items, count) ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
+        }
+    }
+    return APP_REDRAW_NONE;
+}
+
 static void paint_main_tab(uint8_t *fb);
 static void render(app_ctx_t *ctx, uint8_t *fb) {
     (void)ctx;
@@ -2091,6 +2171,10 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
     if (s_page == SETTINGS_QUICK_BAR) {
         quick_settings_render(fb);
         ui_nav_draw(fb, 3);
+        return;
+    }
+    if (s_page == SETTINGS_DICTIONARY) {
+        dictionary_settings_render(fb);
         return;
     }
     if (s_page == SETTINGS_MEMORY) {
@@ -2699,18 +2783,18 @@ static void paint_main_tab(uint8_t *fb) {
             app_settings_lock_style() == 2 ? "书架拼贴" :
             app_settings_lock_style() == 1 ? "壁纸" : "阅读票根";
 
-        // 外观与锁屏只保留书架样式、壁纸两项；锁屏密码与状态栏签名入口已按用户要求去除（页面源码保留）。
-        // Appearance & lock keeps only shelf style and wallpaper; lock PIN / status signature entries removed (page source retained).
-        const char *g1_labels[] = {"书架样式", "壁纸"};
-        const char *g1_values[] = {shelf_style_name(app_settings_shelf_style()), lock_name};
-        const int g1_icons[] = {4, 5};
+        // 外观与锁屏保留书架样式、壁纸、首页视图；锁屏密码与状态栏签名入口已按用户要求去除（页面源码保留）。
+        // Appearance & lock keeps shelf style, wallpaper and home view; lock PIN / status signature entries removed.
+        const char *g1_labels[] = {"书架样式", "壁纸", "首页视图"};
+        const char *g1_values[] = {shelf_style_name(app_settings_shelf_style()), lock_name, ""};
+        const int g1_icons[] = {4, 5, 21};
         settings_ios_group(fb, 244, "外观与锁屏", SETTINGS_PERS_CARD1_Y, SETTINGS_PERS_ROW_H,
                            g1_icons, g1_labels, g1_values, NULL, SETTINGS_PERS_GROUP1_ROWS);
 
-        const char *g2_labels[] = {"触摸震动", "手势操作", "阅读背景", "组件库", "快捷栏管理"};
+        const char *g2_labels[] = {"触摸震动", "手势操作", "阅读背景", "快捷栏管理"};
         const char *g2_values[] = {haptic_value, app_settings_gestures() ? "已开启" : "已关闭",
-                                   background_value, "", "显示与排序"};
-        const int g2_icons[] = {18, 23, 19, 21, 15};
+                                   background_value, "显示与排序"};
+        const int g2_icons[] = {18, 23, 19, 15};
         settings_ios_group(fb, 604, "交互与布局", SETTINGS_PERS_CARD2_Y, SETTINGS_PERS_ROW_H,
                            g2_icons, g2_labels, g2_values, NULL, SETTINGS_PERS_GROUP2_ROWS);
     } else {
@@ -2718,9 +2802,16 @@ static void paint_main_tab(uint8_t *fb) {
         // Page 4: System & Power (4 general/maintenance rows + 3 power rows + version footer).
         // 系统升级入口按用户要求去除（不再检测新版本）；页面源码保留。
         // System update entry removed per user request (no more update checks); page source retained.
-        const char *g1_labels[] = {"系统语言", "开机引导", "保存与恢复"};
-        const char *g1_values[] = {ui_language_name(ui_language()), "", "配置"};
-        const int g1_icons[] = {2, SETTINGS_MARK_STARTUP_GUIDE, 8};
+        book_dictionary_item_t dict_items[BOOK_DICT_CATALOG_MAX];
+        size_t dict_total = book_dictionary_catalog_list(dict_items, BOOK_DICT_CATALOG_MAX);
+        size_t dict_enabled = 0;
+        for (size_t i = 0; i < dict_total; ++i) if (dict_items[i].enabled) ++dict_enabled;
+        char dict_value[24];
+        snprintf(dict_value, sizeof(dict_value), dict_total ? "%u / %u 本" : "未安装",
+                 (unsigned)dict_enabled, (unsigned)dict_total);
+        const char *g1_labels[] = {"系统语言", "开机引导", "保存与恢复", "词典"};
+        const char *g1_values[] = {ui_language_name(ui_language()), "", "配置", dict_value};
+        const int g1_icons[] = {2, SETTINGS_MARK_STARTUP_GUIDE, 8, 3};
         settings_ios_group(fb, 248, "通用与维护", SETTINGS_SYS_CARD1_Y, SETTINGS_SYS_ROW_H,
                            g1_icons, g1_labels, g1_values, NULL, SETTINGS_SYS_GROUP1_ROWS);
 
@@ -2794,7 +2885,7 @@ static void on_enter(app_ctx_t *ctx) {
     s_font_sync_confirm = false; s_font_sync_path[0] = 0;
     s_recovery = RECOVERY_IDLE;
     s_recovery_automatic = s_recovery_return = s_recovery_confirm_visible = false;
-    s_config_confirm = s_config_restore_pending = false;
+    s_config_confirm = s_config_save_confirm = s_config_restore_pending = false;
     s_config_ignore_through_ms = 0;
     s_batt_calibration_confirm = false;
     s_batt_calibration_next_ms = 0;
@@ -3135,6 +3226,31 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     if (config_inputs_blocked(ctx->now_ms - ev->hold_ms)) return APP_REDRAW_NONE;
     if (s_page == SETTINGS_CONFIG && s_recovery >= RECOVERY_CONFIRM) return recovery_gesture(ctx, ev);
     if (s_page == SETTINGS_QUICK_BAR) return quick_settings_gesture(ctx, ev);
+    if (s_page == SETTINGS_DICTIONARY) {
+        if (ev->type == UI_GESTURE_TAP) {
+            int tab = ui_nav_hit(ev->x0, ev->y0);
+            if (tab >= 0) { s_page = SETTINGS_MAIN; ui_nav_request(ctx, tab); return APP_REDRAW_PAGE; }
+            if (ev->y0 < 156 && ev->x0 < 240) {
+                s_page = SETTINGS_MAIN;
+                settings_prepare_profile();
+                return APP_REDRAW_PAGE;
+            }
+            return dictionary_settings_touch(ev->x0, ev->y0);
+        }
+        if (ev->type == UI_GESTURE_SWIPE_L || ev->type == UI_GESTURE_SWIPE_R) {
+            book_dictionary_item_t items[BOOK_DICT_CATALOG_MAX];
+            size_t count = book_dictionary_catalog_list(items, BOOK_DICT_CATALOG_MAX);
+            size_t pages = count ? (count + DICT_UI_ROWS - 1) / DICT_UI_ROWS : 1;
+            if (pages <= 1) return APP_REDRAW_NONE;
+            int next = (int)s_dict_page + (ev->type == UI_GESTURE_SWIPE_L ? 1 : -1);
+            if (next < 0) next = (int)pages - 1;
+            if ((size_t)next >= pages) next = 0;
+            if ((unsigned)next == s_dict_page) return APP_REDRAW_NONE;
+            s_dict_page = (unsigned)next;
+            return APP_REDRAW_PAGE;
+        }
+        return APP_REDRAW_NONE;
+    }
     if (s_page == SETTINGS_POWER_LOG && s_upload_open) {
         if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
         int tab = ui_nav_hit(ev->x0, ev->y0);
@@ -3605,12 +3721,18 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     }
     if (s_page == SETTINGS_CONFIG) {
         if (ui_rect_hit(recovery_entry, ev->x0, y)) {
-            s_config_confirm = false;
+            s_config_confirm = s_config_save_confirm = false;
             s_recovery = RECOVERY_CONFIRM;
             return APP_REDRAW_PAGE;
         }
         if (ui_rect_hit(s_config_save_button, ev->x0, y)) {
             s_config_confirm = false;
+            if (!s_config_save_confirm) {
+                s_config_save_confirm = true;
+                snprintf(s_notice, sizeof(s_notice), ui_tr("将导出设置与阅读记录，请再次确认"));
+                return APP_REDRAW_PAGE;
+            }
+            s_config_save_confirm = false;
             esp_err_t err = app_settings_backup_save();
             const char *bad = app_settings_backup_bad_bookmark();
             if (err != ESP_OK && *bad) {
@@ -3626,6 +3748,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             return APP_REDRAW_PAGE;
         }
         if (ui_rect_hit(s_config_restore_button, ev->x0, y)) {
+            s_config_save_confirm = false;
             if (!s_config_confirm) {
                 s_config_confirm = true;
                 snprintf(s_notice, sizeof(s_notice), ui_tr("恢复将覆盖设置、合并 WiFi，请再次确认"));
@@ -3718,6 +3841,7 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
             int row = (y - SETTINGS_PERS_CARD1_Y) / SETTINGS_PERS_ROW_H;
             if (row == 0) { s_page = SETTINGS_SHELF_STYLE; s_notice[0] = 0; }
             else if (row == 1) { ui_lock_style_open(ctx->fb); s_page = SETTINGS_LOCK_STYLE; }
+            else if (row == 2) { app_components_open(ctx, false); return APP_REDRAW_NONE; }
             return APP_REDRAW_PAGE;
         }
         if (y >= SETTINGS_PERS_CARD2_Y && y < SETTINGS_PERS_CARD2_Y + SETTINGS_PERS_GROUP2_ROWS * SETTINGS_PERS_ROW_H) {
@@ -3727,7 +3851,6 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
                 s_page = SETTINGS_HAPTIC;
             } else if (row == 1) { s_page = SETTINGS_GESTURES; s_notice[0] = 0; }
             else if (row == 2) { ui_reader_bg_settings_open(); s_page = SETTINGS_READING_BG; }
-            else if (row == 3) { app_components_open(ctx, false); return APP_REDRAW_NONE; }
             else { s_page = SETTINGS_QUICK_BAR; s_quick_notice[0] = 0; }
             return APP_REDRAW_PAGE;
         }
@@ -3738,7 +3861,8 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
         int row = (y - SETTINGS_SYS_CARD1_Y) / SETTINGS_SYS_ROW_H;
         if (row == 0) { ctx->request_app = app_setup_start(APP_SETUP_LANGUAGE_ONLY); return APP_REDRAW_PAGE; }
         if (row == 1) { ctx->request_app = app_setup_start(APP_SETUP_REPLAY); return APP_REDRAW_PAGE; }
-        if (row == 2) { s_page = SETTINGS_CONFIG; s_config_confirm = false; recovery_check(); return APP_REDRAW_PAGE; }
+        if (row == 2) { s_page = SETTINGS_CONFIG; s_config_confirm = s_config_save_confirm = false; recovery_check(); return APP_REDRAW_PAGE; }
+        if (row == 3) { s_page = SETTINGS_DICTIONARY; s_dict_page = 0; return APP_REDRAW_PAGE; }
         return APP_REDRAW_NONE;
     }
     if (y >= SETTINGS_SYS_CARD2_Y && y < SETTINGS_SYS_CARD2_Y + SETTINGS_SYS_GROUP2_ROWS * SETTINGS_SYS_ROW_H) {
@@ -3773,6 +3897,7 @@ static app_redraw_t settings_navigate(app_ctx_t *ctx, bool home) {
     }
     s_batt_calibration_confirm = false;
     s_syslog_clear_confirm = false;
+    s_config_save_confirm = false;
     if (s_ble_shortcut_back && s_page == SETTINGS_MAIN) s_ble_shortcut_back = false;
     if (s_haptics_shortcut_back && s_page == SETTINGS_MAIN) s_haptics_shortcut_back = false;
     if(s_font_sync_confirm) {
@@ -3895,8 +4020,8 @@ static app_back_result_t settings_edge_back(app_ctx_t *ctx) {
         return (app_back_result_t){APP_REDRAW_NONE, false};
     if (s_page == SETTINGS_CONFIG && s_recovery >= RECOVERY_CONFIRM)
         return (app_back_result_t){recovery_dismiss(ctx), true};
-    if (s_page == SETTINGS_CONFIG && s_config_confirm) {
-        s_config_confirm = false; s_notice[0] = 0;
+    if (s_page == SETTINGS_CONFIG && (s_config_confirm || s_config_save_confirm)) {
+        s_config_confirm = s_config_save_confirm = false; s_notice[0] = 0;
         return (app_back_result_t){APP_REDRAW_PAGE, true};
     }
     if (s_page == SETTINGS_UPGRADE && s_upgrade_confirm) {

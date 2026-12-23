@@ -88,7 +88,8 @@ static void ui_text_box(uint8_t *fb, EpdRect r, int px, const char *text, int al
     if (r.y == 336 && align == EPD_DRAW_ALIGN_CENTER) {
         assert(!strcmp(text, "正在恢复，请稍候…"));
         ++busy_paints;
-    } else if (!strcmp(text, "保存到 TF 卡") || !strcmp(text, "从 TF 卡恢复") || !strcmp(text, "再次点击确认恢复")) {
+    } else if (!strcmp(text, "保存到 TF 卡") || !strcmp(text, "再次点击确认保存") ||
+               !strcmp(text, "从 TF 卡恢复") || !strcmp(text, "再次点击确认恢复")) {
         ++buttons;
     } else if (r.y == 455) {
         assert(align == EPD_DRAW_ALIGN_CENTER && !strcmp(text, "正在检查并重建，请勿断电"));
@@ -175,7 +176,7 @@ int main(void) {
     assert(tap(&ctx, 300, 370, 130, 150) == APP_REDRAW_DONE && !s_config_confirm);
     assert(partials == 1 && !restores && !buttons && settings_modal_input_owned(&ctx));
     assert(tap(&ctx, 300, 370, 170, 180) == APP_REDRAW_NONE);
-    assert(tap(&ctx, 300, 280, 200, 250) == APP_REDRAW_NONE && !saves);
+    assert(tap(&ctx, 300, 280, 200, 250) == APP_REDRAW_NONE && !saves && !s_config_save_confirm);
     wifi = true; clock_ms = 280;
     assert(tick(&ctx) == APP_REDRAW_DONE && restores == 1 && results == 1);
     assert(strstr(s_notice, "WiFi 请重新连接") && activated == 1 && lights == 1 && books_changed == 1);
@@ -183,7 +184,7 @@ int main(void) {
     assert(tap(&ctx, 300, 370, clock_ms-205, clock_ms-180) == APP_REDRAW_NONE);
     assert(tap(&ctx, 300, 370, clock_ms-10, clock_ms+10) == APP_REDRAW_NONE);
     assert(tap(&ctx, 300, 280, clock_ms-3, clock_ms+12) == APP_REDRAW_NONE);
-    assert(!s_config_confirm && !saves && tick(&ctx) == APP_REDRAW_NONE && restores == 1);
+    assert(!s_config_confirm && !s_config_save_confirm && !saves && tick(&ctx) == APP_REDRAW_NONE && restores == 1);
     assert(tap(&ctx, 300, 370, clock_ms+1, clock_ms+25) == APP_REDRAW_PAGE && s_config_confirm);
     push_error = EPD_DRAW_FAILED;
     assert(tap(&ctx, 300, 370, clock_ms+50, clock_ms+60) == APP_REDRAW_PAGE && partials == 2);
@@ -194,11 +195,17 @@ int main(void) {
     outcome = APP_RESTORE_NO_CARD; clock_ms += 180;
     assert(tick(&ctx) == APP_REDRAW_DONE && restores == 2 && results == 2);
     assert(strstr(s_notice, "未识别到 TF 卡") && activated == 1 && lights == 1 && books_changed == 1);
-    assert(tap(&ctx, 300, 280, clock_ms+30, clock_ms+44) == APP_REDRAW_PAGE && saves == 1);
+    // 保存到 TF 卡与恢复一样需要两次点击；第一次只给出提示，不执行 I/O。
+    // Saving to TF also takes two taps: the first only shows a notice without I/O.
+    assert(tap(&ctx, 300, 280, clock_ms+30, clock_ms+44) == APP_REDRAW_PAGE && s_config_save_confirm && !saves);
+    assert(strstr(s_notice, "请再次确认"));
+    assert(tap(&ctx, 300, 280, clock_ms+46, clock_ms+58) == APP_REDRAW_PAGE && !s_config_save_confirm && saves == 1);
     save_outcome = APP_BACKUP_INTERNAL_VOLUME;
-    assert(tap(&ctx, 300, 280, clock_ms+51, clock_ms+65) == APP_REDRAW_PAGE && strstr(s_notice, "机内阅读数据"));
+    assert(tap(&ctx, 300, 280, clock_ms+60, clock_ms+70) == APP_REDRAW_PAGE && s_config_save_confirm);
+    assert(tap(&ctx, 300, 280, clock_ms+72, clock_ms+82) == APP_REDRAW_PAGE && strstr(s_notice, "机内阅读数据"));
     save_outcome = APP_BACKUP_TF_WRITE;
-    assert(tap(&ctx, 300, 280, clock_ms+70, clock_ms+82) == APP_REDRAW_PAGE && strstr(s_notice, "TF 卡剩余空间"));
+    assert(tap(&ctx, 300, 280, clock_ms+84, clock_ms+94) == APP_REDRAW_PAGE && s_config_save_confirm);
+    assert(tap(&ctx, 300, 280, clock_ms+96, clock_ms+106) == APP_REDRAW_PAGE && strstr(s_notice, "TF 卡剩余空间"));
     const int entry_y = recovery_entry.y + recovery_entry.height / 2;
     const int accept_y = recovery_accept.y + recovery_accept.height / 2;
     const int cancel_y = recovery_cancel.y + recovery_cancel.height / 2;

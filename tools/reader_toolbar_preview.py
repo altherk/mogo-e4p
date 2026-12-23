@@ -164,6 +164,7 @@ static const char *ui_reader_bg_settings_summary(char *buf,size_t cap){snprintf(
         code += host.function(name, host.CONTROLS) + '\n'
     code += re.search(r'typedef struct \{[^}]*\} reader_typography_t;', TYPOGRAPHY.with_suffix('.h').read_text(), re.S)[0] + '\n'
     typography_names = ('reader_ui_extra','reader_font_top','reader_font_card','reader_slider_rect',
+                        'reader_slider_minus_rect','reader_slider_plus_rect','reader_slider_track_rect',
                         'reader_panel_text_vc','reader_panel_text','draw_pill_slider','draw_reader_size_slider',
                         'draw_reading_font_name','draw_font_pair','reader_weight_value',
                         'reader_typography_paint', 'reader_weight_rect',
@@ -172,7 +173,8 @@ static const char *ui_reader_bg_settings_summary(char *buf,size_t cap){snprintf(
     for name in ('reader_tools_area', 'tool_rect', 'reader_chapter_bar_rect', 'reader_chapter_jump_rect',
                  'reader_chapter_scrubber_rect', 'draw_reader_chapter_scrubber',
                  'reader_more_rows', 'reader_more_top', 'reader_more_rect', 'reader_ui_extra', 'reader_font_top',
-                 'reader_font_card', 'reader_slider_rect', 'reader_panel_text_vc', 'reader_panel_text', 'draw_sheet', 'reader_sheet_back_rect', 'draw_sheet_back',
+                 'reader_font_card', 'reader_slider_rect', 'reader_slider_minus_rect', 'reader_slider_plus_rect',
+                 'reader_slider_track_rect', 'reader_panel_text_vc', 'reader_panel_text', 'draw_sheet', 'reader_sheet_back_rect', 'draw_sheet_back',
                  'draw_pill_slider', 'draw_reader_size_slider', 'draw_reading_font_name', 'draw_font_pair', 'reader_weight_value',
                  'reader_typography_paint', 'draw_font_settings',
                  'draw_rule_settings', 'reader_weight_rect','reader_typography_weight_paint','draw_weight_settings',
@@ -413,6 +415,7 @@ static void night_guide_ink(uint8_t *fb){
  free(prefetch);free(reference);book_layout_free();
 }
 int main(int argc,char **argv){
+ (void)s_reader_notice_until;
  assert(argc==3);assert(ttf_font_open(argv[2])==ESP_OK);assert(ttf_font_ready());
  uint8_t *fb=malloc(684*1216/2);assert(fb);
  // 内建正文配独立系统字库：控件优先用系统字，绘制后还原正文。/ A separate UI face wins over built-in body glyphs only within panel draws.
