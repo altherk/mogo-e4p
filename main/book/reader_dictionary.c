@@ -88,7 +88,11 @@ static bool start_job(book_dictionary_kind_t kind, const char *query, bool singl
     job->single = single;
     job->index = index;
     memcpy(job->query, query, strlen(query) + 1);
-    if (xTaskCreate(query_task, "dictionary", 6144, job, 3, NULL) != pdPASS) {
+    // 查词任务会走目录扫描、StarDict 解析、dictzip/zlib 解压与压缩词条校验；
+    // 6144 字节栈在 gzip 索引/词典路径上会溢出重启，扩到 10240 并配套把大缓冲移到堆上。
+    // The lookup worker scans the catalog and may parse StarDict/dictzip/zlib; 6144 bytes overflowed
+    // on that path, so give it 10240 bytes and keep the large buffers on the heap.
+    if (xTaskCreate(query_task, "dictionary", 10240, job, 3, NULL) != pdPASS) {
         vSemaphoreDelete(job->done); free(job); return false;
     }
     s_job = job; return true;

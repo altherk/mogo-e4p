@@ -86,6 +86,7 @@ enum {APP_MAIN_REFRESH_NORMAL,APP_MAIN_REFRESH_FAST,APP_MAIN_REFRESH_WATER};
 typedef enum {E0470_TURN_RTL=0,E0470_TURN_LTR=1} e0470_turn_dir_t;
 static const int E0470_WAVEFORM=0,E0470_FOLLOW_WAVEFORM=1,settings_soft=2;
 static int s_page,s_main_tab,selected_mode,paint_mode;
+static void dictionary_counts_refresh(void){}
 static char s_notice[96];
 static int app_settings_main_refresh_mode(void){return selected_mode;}
 static const EpdWaveform *display_main_normal_waveform(void){return &settings_soft;}

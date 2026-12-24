@@ -123,61 +123,74 @@ static void add_item(const char *root, book_dictionary_item_t *items, size_t *co
     size_t n = strnlen(rel, sizeof(item->rel) - 1);
     memcpy(item->rel, rel, n);
     item->rel[n] = 0;
-    char full[224];
-    int len = snprintf(full, sizeof(full), "%s/%s", root, rel);
-    if (len < 0 || (size_t)len >= sizeof(full)) return;
-    display_name(full, rel, item->name, sizeof(item->name));
+    /* 路径缓冲放堆上：主任务与查词任务的栈都很紧，扫描路径不能再压栈。 */
+    /* Keep the path buffer on the heap: both the main and lookup task stacks are tight. */
+    char *full = catalog_alloc(224);
+    if (!full) return;
+    int len = snprintf(full, 224, "%s/%s", root, rel);
+    if (len >= 0 && (size_t)len < 224)
+        display_name(full, rel, item->name, sizeof(item->name));
+    free(full);
+    if (len < 0 || (size_t)len >= 224) return;
     item->enabled = true;
     ++*count;
 }
 
+/* 目录扫描的临时缓冲全部放堆上（每次递归各一份），栈帧保持很小，避免主任务 16 KiB 栈溢出。 */
+/* All directory-scan scratch buffers live on the heap (one set per recursion level) so the stack
+   frame stays tiny and cannot overflow the 16 KiB main task or the lookup worker. */
+typedef struct {
+    char names[DICT_SCAN_MAX][256];
+    char dir[224];
+    char rel[BOOK_DICT_REL_MAX];
+    char full[224];
+    char key[256];
+} scan_scratch_t;
+
 static void scan_dir(const char *root, const char *sub, int depth,
                      book_dictionary_item_t *items, size_t *count, size_t cap) {
     if (depth > DICT_SCAN_DEPTH || *count >= cap) return;
-    char dir[224];
-    int len = sub[0] ? snprintf(dir, sizeof(dir), "%s/%s", root, sub)
-                     : snprintf(dir, sizeof(dir), "%s", root);
-    if (len < 0 || (size_t)len >= sizeof(dir)) return;
-    DIR *d = opendir(dir);
-    if (!d) return;
-    char (*names)[256] = catalog_alloc((size_t)DICT_SCAN_MAX * sizeof(*names));
-    if (!names) { closedir(d); return; }
+    scan_scratch_t *s = catalog_alloc(sizeof(*s));
+    if (!s) return;
+    int len = sub[0] ? snprintf(s->dir, sizeof(s->dir), "%s/%s", root, sub)
+                     : snprintf(s->dir, sizeof(s->dir), "%s", root);
+    if (len < 0 || (size_t)len >= sizeof(s->dir)) { free(s); return; }
+    DIR *d = opendir(s->dir);
+    if (!d) { free(s); return; }
     size_t total = 0;
     struct dirent *e;
     while ((e = readdir(d)) != NULL && total < DICT_SCAN_MAX) {
         if (hidden_name(e->d_name)) continue;
         size_t n = strlen(e->d_name);
-        if (n >= sizeof(names[0])) continue;
-        memcpy(names[total], e->d_name, n + 1);
+        if (n >= sizeof(s->names[0])) continue;
+        memcpy(s->names[total], e->d_name, n + 1);
         ++total;
     }
     closedir(d);
     /* 字典序稳定排序，保证未配置时顺序可复现。/ Stable lexicographic order for reproducible defaults. */
     for (size_t i = 1; i < total; ++i) {
-        char key[256];
-        memcpy(key, names[i], sizeof(key));
+        memcpy(s->key, s->names[i], sizeof(s->key));
         size_t j = i;
-        while (j && strcmp(names[j - 1], key) > 0) {
-            memcpy(names[j], names[j - 1], sizeof(key));
+        while (j && strcmp(s->names[j - 1], s->key) > 0) {
+            memcpy(s->names[j], s->names[j - 1], sizeof(s->key));
             --j;
         }
-        memcpy(names[j], key, sizeof(key));
+        memcpy(s->names[j], s->key, sizeof(s->key));
     }
     for (size_t i = 0; i < total; ++i) {
         if (*count >= cap) break;
-        char rel[BOOK_DICT_REL_MAX], full[224];
-        int r = sub[0] ? snprintf(rel, sizeof(rel), "%s/%s", sub, names[i])
-                       : snprintf(rel, sizeof(rel), "%s", names[i]);
-        if (r < 0 || (size_t)r >= sizeof(rel)) continue;
-        r = snprintf(full, sizeof(full), "%s/%s", root, rel);
-        if (r < 0 || (size_t)r >= sizeof(full)) continue;
-        if (is_dir(full)) {
-            if (depth < DICT_SCAN_DEPTH) scan_dir(root, rel, depth + 1, items, count, cap);
-        } else if (is_regular(full) && (has_suffix(names[i], ".ifo") || has_suffix(names[i], ".mgdict"))) {
-            add_item(root, items, count, cap, rel);
+        int r = sub[0] ? snprintf(s->rel, sizeof(s->rel), "%s/%s", sub, s->names[i])
+                       : snprintf(s->rel, sizeof(s->rel), "%s", s->names[i]);
+        if (r < 0 || (size_t)r >= sizeof(s->rel)) continue;
+        r = snprintf(s->full, sizeof(s->full), "%s/%s", root, s->rel);
+        if (r < 0 || (size_t)r >= sizeof(s->full)) continue;
+        if (is_dir(s->full)) {
+            if (depth < DICT_SCAN_DEPTH) scan_dir(root, s->rel, depth + 1, items, count, cap);
+        } else if (is_regular(s->full) && (has_suffix(s->names[i], ".ifo") || has_suffix(s->names[i], ".mgdict"))) {
+            add_item(root, items, count, cap, s->rel);
         }
     }
-    free(names);
+    free(s);
 }
 
 static void load_saved(book_dictionary_item_t *items, size_t count) {

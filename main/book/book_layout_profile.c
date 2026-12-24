@@ -213,11 +213,14 @@ bool book_layout_profile_has(const char *book_path) {
     return book_layout_profile_load(book_path, &p) == ESP_OK;
 }
 
-/* 读取并校验现有仓库。任何不完整、版本不符或校验和不对的文件都拒绝继续：
-   宁可让本次写入失败，也不能把读不出来的别人的快照静默丢掉。
-   Read and validate the existing store. Truncated, version-mismatched or CRC-failing files are
-   refused so snapshots are never silently dropped by an overwrite. */
-static esp_err_t read_store(layout_disk_t *items, uint32_t *count_out) {
+/* 读取并校验现有仓库，按实际记录数分配（空仓库也留一格给新增）：
+   旧实现每次写都按 BOOK_LAYOUT_PROFILE_MAX(256) 条预分配约 200 KiB PSRAM，开书末尾 PSRAM
+   紧张或碎片化时会分配失败，排版快照便静默丢失。现在通常只分配 1~2 条（约 1~2 KiB）。
+   Read and validate the existing store, allocating only the actual record count (plus one spare
+   slot for an append). The old fixed 256-record allocation (~200 KiB PSRAM) could fail right
+   after opening a book, silently losing layout snapshots; now it is typically 1-2 KiB. */
+static esp_err_t read_store(layout_disk_t **items_out, uint32_t *count_out) {
+    *items_out = NULL;
     *count_out = 0;
     FILE *f = fopen(BOOK_LAYOUT_PATH, "rb");
     if (!f) {
@@ -225,37 +228,47 @@ static esp_err_t read_store(layout_disk_t *items, uint32_t *count_out) {
         // 上次发布中断只留下 .bak 时，以它为当前仓库继续读写，避免静默丢掉旧快照。
         // After an interrupted publish only .bak exists: treat it as the current store so its records survive.
         f = fopen(BOOK_LAYOUT_BAK, "rb");
-        if (!f) return errno == ENOENT ? ESP_OK : ESP_FAIL;
+        if (!f) {
+            if (errno != ENOENT) return ESP_FAIL;
+            layout_disk_t *empty = layout_calloc(1, sizeof(layout_disk_t));
+            if (!empty) return ESP_ERR_NO_MEM;
+            *items_out = empty;
+            return ESP_OK;
+        }
     }
     layout_header_t hdr;
-    esp_err_t err = ESP_OK;
-    uint32_t count = 0;
     if (fread(&hdr, 1, sizeof(hdr), f) != sizeof(hdr) || hdr.magic != BOOK_LAYOUT_MAGIC ||
         hdr.version != BOOK_LAYOUT_VERSION || hdr.count > BOOK_LAYOUT_PROFILE_MAX) {
-        err = ESP_ERR_INVALID_STATE;
-    } else {
-        uint32_t crc = 0;
-        for (; count < hdr.count; ++count) {
-            if (fread(&items[count], 1, sizeof(items[count]), f) != sizeof(items[count])) {
-                err = ESP_ERR_INVALID_STATE;
-                break;
-            }
-            crc = crc32_update(crc, &items[count], sizeof(items[count]));
-        }
-        if (err == ESP_OK && crc != hdr.payload_crc) err = ESP_ERR_INVALID_STATE;
+        fclose(f);
+        return ESP_ERR_INVALID_STATE;
     }
+    const uint32_t slots = hdr.count < BOOK_LAYOUT_PROFILE_MAX ? hdr.count + 1u : hdr.count;
+    layout_disk_t *items = layout_calloc(slots, sizeof(layout_disk_t));
+    if (!items) { fclose(f); return ESP_ERR_NO_MEM; }
+    esp_err_t err = ESP_OK;
+    uint32_t count = 0;
+    uint32_t crc = 0;
+    for (; count < hdr.count; ++count) {
+        if (fread(&items[count], 1, sizeof(items[count]), f) != sizeof(items[count])) {
+            err = ESP_ERR_INVALID_STATE;
+            break;
+        }
+        crc = crc32_update(crc, &items[count], sizeof(items[count]));
+    }
+    if (err == ESP_OK && crc != hdr.payload_crc) err = ESP_ERR_INVALID_STATE;
     fclose(f);
-    if (err == ESP_OK) *count_out = count;
-    return err;
+    if (err != ESP_OK) { free(items); return err; }
+    *items_out = items;
+    *count_out = count;
+    return ESP_OK;
 }
 
 /* 读取全部记录到数组，做增删改后整体原子重写。 */
 static esp_err_t rewrite(const char *book_path, const reader_preset_t *snapshot, bool erase) {
-    layout_disk_t *items = layout_calloc(BOOK_LAYOUT_PROFILE_MAX, sizeof(layout_disk_t));
-    if (!items) return ESP_ERR_NO_MEM;
+    layout_disk_t *items = NULL;
     uint32_t count = 0;
-    const esp_err_t loaded = read_store(items, &count);
-    if (loaded != ESP_OK) { free(items); return loaded; }
+    const esp_err_t loaded = read_store(&items, &count);
+    if (loaded != ESP_OK) return loaded;
     const uint64_t hash = path_hash(book_path);
     uint32_t found = count;
     for (uint32_t i = 0; i < count; ++i)

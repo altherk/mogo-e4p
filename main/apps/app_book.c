@@ -773,6 +773,7 @@ static void fit_text(char* text, int px, int width);
 static void fit_fixed_text(char* text, int px, int width);
 static void free_book(void);
 static void save_progress(void);
+static void reader_persist_book_layout(void);
 static void invalidate_prep(void);
 static bool reader_sync_font_layout(bool force);
 static void prepare_inline_image(void);
@@ -2359,6 +2360,10 @@ static void save_progress(void) {
 #if CONFIG_READER_PERF && !CONFIG_READER_MEMORY
     READER_PERF_SCOPE(READER_PERF_CLOSE_SAVE);
 #endif
+    // 排版一改动就落盘快照，不再只依赖关书：崩溃/重启前改过的排版也不会丢。
+    // Persist a changed layout snapshot immediately instead of only on book close, so a
+    // crash or reboot cannot lose typography edits.
+    reader_persist_book_layout();
     if (reader_controller_save_progress(&s_checkpoint,&s_reader_session,s_view!=OPENING && s_text,
         (uint8_t)s_px,measure_progress,false)) invalidate_prep();
 }
@@ -4170,6 +4175,16 @@ static void reader_bind_chapter(void) {
 /* 打开书时的排版基准，用于判断本书排版是否被改动过。/ Baseline layout at open, to detect per-book edits. */
 static reader_preset_t s_book_layout_baseline;
 static bool s_book_layout_baseline_valid;
+/* 本书排版与已保存基线不同就立刻写快照，并把基线推进到刚保存的内容。 */
+/* Save a snapshot whenever this book's layout differs from the saved baseline, then advance the baseline. */
+static void reader_persist_book_layout(void) {
+    if (!s_reader_session.book.path[0] || !s_book_layout_baseline_valid ||
+        reader_preset_matches_current(&s_book_layout_baseline)) return;
+    reader_preset_t snapshot;
+    reader_preset_capture_current(&snapshot, NULL);
+    if (book_layout_profile_save(s_reader_session.book.path, &snapshot) == ESP_OK)
+        s_book_layout_baseline = snapshot;
+}
 static void free_book(void) {
     // 仅当本书排版被用户改动过时才写入快照；未改动的书下次打开回到出厂默认排版。
     // Only persist when this book's layout was actually edited; untouched books reopen with the factory default layout.

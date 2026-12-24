@@ -134,7 +134,7 @@ typedef struct {
  bool wifi_enabled,wifi_ready; int route,auto_priority,active_bearer;
 } network_status_t;
 static void network_service_get_status(network_status_t *status){memset(status,0,sizeof(*status));}
-'''+enum+'\n'+tab_enum+'\n'+tab_metrics+'\nstatic settings_page_t s_page;\nstatic int s_dict_page;\nstatic const char *s_network_notice;\n'+macros+'''
+'''+enum+'\n'+tab_enum+'\n'+tab_metrics+'\nstatic settings_page_t s_page;\nstatic int s_dict_page;\nstatic void dictionary_counts_refresh(void){}\nstatic const char *s_network_notice;\n'+macros+'''
 '''
 unit += 'static int settings_wireless_rows(void);\n'
 unit += fn('settings_wireless_rows') + '\n'

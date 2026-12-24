@@ -2096,6 +2096,21 @@ static EpdRect dict_switch_rect(int row) {
 static EpdRect dict_move_rect(int row, int dir) {
     return (EpdRect){dir < 0 ? 536 : 592, DICT_UI_TOP + row * DICT_UI_ROW_H + 36, 48, 54};
 }
+/* 系统页只画缓存的词库统计：渲染路径不再同步扫卡，避免主任务栈/看门狗风险。 */
+/* The System tab paints cached dictionary counts; rendering no longer scans the card, avoiding stack/WDT risk. */
+static size_t s_dict_enabled_count, s_dict_total_count;
+static bool s_dict_counts_dirty = true;
+static void dictionary_counts_refresh(void) {
+    book_dictionary_catalog_counts(&s_dict_enabled_count, &s_dict_total_count);
+    s_dict_counts_dirty = false;
+}
+static void dictionary_counts_update_from_items(const book_dictionary_item_t *items, size_t count) {
+    size_t enabled = 0;
+    if (items) for (size_t i = 0; i < count; ++i) if (items[i].enabled) ++enabled;
+    s_dict_enabled_count = items ? enabled : 0;
+    s_dict_total_count = items ? count : 0;
+    s_dict_counts_dirty = false;
+}
 /* 词库清单放在 PSRAM 堆上，避免主任务 16 KiB 栈溢出。/ Load the catalog on the heap, not the 16 KiB main stack. */
 static book_dictionary_item_t *dictionary_items_load(size_t *count) {
     *count = 0;
@@ -2111,6 +2126,7 @@ static void dictionary_settings_render(uint8_t *fb) {
     ios_section_label(fb, 196, "启用与查询顺序");
     size_t count = 0;
     book_dictionary_item_t *items = dictionary_items_load(&count);
+    dictionary_counts_update_from_items(items, count);
     size_t pages = count ? (count + DICT_UI_ROWS - 1) / DICT_UI_ROWS : 1;
     if (s_dict_page >= pages) s_dict_page = (unsigned)(pages - 1);
     if (!items || !count) {
@@ -2175,6 +2191,7 @@ static app_redraw_t dictionary_settings_touch(int x, int y) {
         }
         if (handled) break;
     }
+    dictionary_counts_update_from_items(items, count);
     free(items);
     return result;
 }
@@ -2822,10 +2839,10 @@ static void paint_main_tab(uint8_t *fb) {
         // Page 4: System & Power (4 general/maintenance rows + 3 power rows + version footer).
         // 系统升级入口按用户要求去除（不再检测新版本）；页面源码保留。
         // System update entry removed per user request (no more update checks); page source retained.
-        // 词库统计在堆缓冲中完成，避免 16 KiB 主任务栈在系统页绘制时溢出重启。
-        // Count dictionaries on a heap scratch buffer; a stack array here overflowed the 16 KiB main task.
-        size_t dict_enabled = 0, dict_total = 0;
-        book_dictionary_catalog_counts(&dict_enabled, &dict_total);
+        // 系统页只显示缓存的词库统计；扫卡在切页/词典页/媒体就绪时完成，绘制期间不再访问 TF 卡。
+        // The System tab only shows cached dictionary counts; scanning happens on tab switch,
+        // dictionary page or media-ready, never during paint.
+        const size_t dict_enabled = s_dict_enabled_count, dict_total = s_dict_total_count;
         char dict_value[24];
         snprintf(dict_value, sizeof(dict_value), dict_total ? "%u / %u 本" : "未安装",
                  (unsigned)dict_enabled, (unsigned)dict_total);
@@ -2925,6 +2942,7 @@ static void on_enter(app_ctx_t *ctx) {
     s_memory_dirty = false;
     s_memory_last_present_ms = 0;
     s_memory_next_sample_ms = 0;
+    s_dict_counts_dirty = true;
     network_service_get_status(&s_network_snapshot);
     // 快捷栏长按直达蓝牙子页：初始状态与主列表「蓝牙」行一致，消费后回到主列表。
     // Quick-bar shortcut straight to the Bluetooth sub-page: same initial state as
@@ -3008,6 +3026,14 @@ static app_redraw_t config_restore_tick(app_ctx_t *ctx) {
 static app_redraw_t on_tick(app_ctx_t *ctx) {
     if (s_page == SETTINGS_CONFIG && s_config_restore_pending) return config_restore_tick(ctx);
     if (s_page == SETTINGS_CONFIG && s_recovery == RECOVERY_PENDING) return recovery_execute();
+    if (s_dict_counts_dirty && s_page == SETTINGS_MAIN && s_main_tab == SETTINGS_TAB_SYSTEM) {
+        // 词库统计在后台 tick 里刷新，再触发一次内容区重绘；绘制回调本身不扫卡。
+        // Refresh dictionary counts on a background tick, then repaint the content band; paint itself never scans.
+        dictionary_counts_refresh();
+        s_tab_present_pending = true;
+        s_tab_switch_water = false;
+        return APP_REDRAW_AREA;
+    }
     if (s_page == SETTINGS_BATT_CALIBRATION && ctx->now_ms >= s_batt_calibration_next_ms) {
         device_power_batt_calibration_status_t next;
         device_power_get_batt_calibration(&next);
@@ -3235,6 +3261,7 @@ static app_redraw_t settings_main_switch_tab(int next, int dir_hint) {
     if (next == s_main_tab) return APP_REDRAW_NONE;
     const int delta = dir_hint ? dir_hint : (next > s_main_tab ? 1 : -1);
     s_main_tab = next;
+    if (next == SETTINGS_TAB_SYSTEM) dictionary_counts_refresh();
     s_notice[0] = 0;
     s_tab_present_pending = true;
     s_tab_switch_water = true;
@@ -4029,6 +4056,7 @@ static void settings_media_lost(app_ctx_t *ctx) {
 }
 static void settings_media_ready(app_ctx_t *ctx) {
     (void)ctx;
+    s_dict_counts_dirty = true;
     ui_lock_style_media_ready();
     if (s_page == SETTINGS_READING_BG) ui_reader_bg_settings_media_ready();
     settings_prepare_profile();

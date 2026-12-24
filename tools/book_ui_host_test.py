@@ -353,6 +353,7 @@ static int book_progress_save_reopen(const char* p,const book_progress_t* value)
 }
 static int book_progress_set_last_path(const char* p){test_last_calls++;if(!test_last_error)snprintf(test_last_path,sizeof(test_last_path),"%s",p);book_progress_bump();return test_last_error;}
 static void save_progress(void);
+static void reader_persist_book_layout(void){}
 static int test_excerpt_flush_calls;
 static bool book_excerpt_flush(const char *path){assert(path&&*path);++test_excerpt_flush_calls;return true;}
 static void track_ticket_stats(app_ctx_t *ctx){(void)ctx;}

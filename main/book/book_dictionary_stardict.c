@@ -351,15 +351,18 @@ bool book_stardict_data_paths(const char *ifo_path, char *idx_path, size_t idx_c
 /* 把整份 gzip 压缩的 .idx.gz 解压到已分配的 idx_size 缓冲；输出长度必须与 .ifo 声明一致。 */
 /* Inflate a whole gzip-compressed .idx.gz into the allocated buffer; its length must match .ifo. */
 static bool read_idx_gz(FILE *f, unsigned char *buf, uint32_t size) {
-    unsigned char in[4096];
+    /* 输入缓冲放堆上：查词任务只有 10 KiB 栈，4 KiB 栈数组叠加 zlib 会溢出重启。 */
+    /* Input buffer on the heap: the lookup task has a 10 KiB stack and a 4 KiB local plus zlib overflowed it. */
+    unsigned char *in = stardict_calloc(1, 4096);
+    if (!in) return false;
     z_stream zs;
     memset(&zs, 0, sizeof(zs));
-    if (inflateInit2(&zs, 15 + 16) != Z_OK) return false;
+    if (inflateInit2(&zs, 15 + 16) != Z_OK) { free(in); return false; }
     uint32_t produced = 0;
     bool ok = false;
     for (;;) {
         if (zs.avail_in == 0) {
-            const size_t n = fread(in, 1, sizeof(in), f);
+            const size_t n = fread(in, 1, 4096, f);
             if (!n) break;
             zs.next_in = in;
             zs.avail_in = (uInt)n;
@@ -374,6 +377,7 @@ static bool read_idx_gz(FILE *f, unsigned char *buf, uint32_t size) {
         if (zr == Z_BUF_ERROR && (zs.avail_in != 0 || feof(f))) break;
     }
     inflateEnd(&zs);
+    free(in);
     return ok && produced == size;
 }
 

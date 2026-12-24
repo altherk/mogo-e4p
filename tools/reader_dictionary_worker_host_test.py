@@ -77,7 +77,7 @@ static void *run(void *context) {
     struct start value = *(struct start *)context; free(context); value.fn(value.arg); abort();
 }
 int xTaskCreate(void (*fn)(void *), const char *name, unsigned stack, void *arg, int priority, void *handle) {
-    (void)name; (void)priority; (void)handle; assert(stack == 6144);
+    (void)name; (void)priority; (void)handle; assert(stack == 10240);
     if (fail_task) return 0;
     struct start *value = malloc(sizeof(*value)); assert(value);
     *value = (struct start){fn, arg}; pthread_t thread;
