@@ -147,7 +147,7 @@ int main(void){
  puts("PASS: real gesture hold/release, lower-sheet hits, 1px repeat/clamp, one reflow on release, inert gaps, Back isolation, interruption cancellation and one-shot local FOLLOW DU");
 }
 '''
-for name in ('on_enter','book_on_exit','book_on_media_lost','on_key','on_key_long','before_lock','set_reader_view'):
+for name in ('on_enter','book_on_exit','book_on_media_lost','on_key','on_key_long','before_lock','set_reader_view_ex'):
     assert 'reader_indent_hold_cancel();' in function(name,book),name
 assert 'reader_indent_gesture(ctx,ev,&indent_handled)' in function('gesture_event',book)
 assert 'reader_indent_hold_tick(ctx)' in function('on_tick',book)
