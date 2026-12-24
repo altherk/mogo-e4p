@@ -328,7 +328,7 @@ app_redraw_t reader_selection_ui_gesture(reader_selection_ui_t *state,const read
         if (action == UI_DICTIONARY_SOURCE) {
             size_t count = reader_dictionary_candidate_count(state->dictionary->kind);
             if (count < 2) {
-                hooks->notice("仅启用一部词典，可在设置→系统→词典中启用更多", ctx->now_ms + 2200);
+                hooks->notice("仅启用一部词典，可在设置→词典中启用更多", ctx->now_ms + 2200);
                 return APP_REDRAW_PAGE;
             }
             size_t current = state->source_index < count ? state->source_index : 0;

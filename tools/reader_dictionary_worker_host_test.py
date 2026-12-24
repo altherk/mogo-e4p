@@ -116,6 +116,16 @@ book_dictionary_status_t book_dictionary_lookup(const char *path, const char *qu
         snprintf(result->definition, sizeof(result->definition), "%s:%s", name, query);
         return result->status;
     }
+    // 一本词库明确报错、其余仅未收录时，必须显示明确错误而不是“未收录”。
+    // A concrete error must outrank plain misses in the remaining dictionaries.
+    if (!strcmp(query, "错误优先")) {
+        atomic_fetch_add(&entered, 1);
+        snprintf(result->query, sizeof(result->query), "%s", query);
+        snprintf(result->source, sizeof(result->source), "%s", name);
+        result->status = !strcmp(name, "chinese.mgdict")
+            ? BOOK_DICTIONARY_UNSUPPORTED : BOOK_DICTIONARY_NOT_FOUND;
+        return result->status;
+    }
     if (strcmp(name, "chinese.mgdict")) assert(!strcmp(query, "don't"));
     atomic_fetch_add(&entered, 1);
     while (atomic_load(&mode) && !cancelled(context)) usleep(100);
@@ -151,6 +161,9 @@ int main(void) {
     assert(reader_dictionary_start(BOOK_DICTIONARY_CHINESE, "都未收录"));
     while (!reader_dictionary_poll(&result)) usleep(100);
     assert(result.status == BOOK_DICTIONARY_NOT_FOUND && !result.source[0]); wait_idle();
+    assert(reader_dictionary_start(BOOK_DICTIONARY_CHINESE, "错误优先"));
+    while (!reader_dictionary_poll(&result)) usleep(100);
+    assert(result.status == BOOK_DICTIONARY_UNSUPPORTED); wait_idle();
     atomic_store(&extra_en_candidate, true);
     assert(reader_dictionary_start(BOOK_DICTIONARY_EN_ZH, "fallback"));
     while (!reader_dictionary_poll(&result)) usleep(100);

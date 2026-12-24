@@ -153,8 +153,11 @@ static uint64_t ttf_font_layout_key(void){return active_font_layout_key;}
 static void render(app_ctx_t *ctx,uint8_t *fb){(void)ctx;(void)fb;++draws;}
 EpdRect ui_reader_dictionary_selection_ex(uint8_t *fb,const reader_selection_t *s,const book_layout_glyph_t *g,size_t n,bool vertical){(void)fb;(void)vertical;uint32_t a,b;assert(reader_selection_range(s,g,n,&a,&b));return(EpdRect){10,120,120,45};}
 ui_dictionary_action_t ui_reader_dictionary_action(const ui_reader_dictionary_t *v,int x,int y){
-    if(y>=v->top+536 && y<v->top+584)return UI_DICTIONARY_SOURCE;
-    if(x>=488 && x<540 && y>=v->top+18 && y<v->top+74)return UI_DICTIONARY_EDIT;
+    if(y>=v->top+18 && y<v->top+74){
+        if(x>=436 && x<504)return UI_DICTIONARY_EDIT;
+        if(x>=504 && x<572)return UI_DICTIONARY_SOURCE;
+        if(x>=572)return UI_DICTIONARY_CLOSE;
+    }
     if(y<v->top)return UI_DICTIONARY_CLOSE;
     if(v->kind!=BOOK_DICTIONARY_CHINESE && x==269)return UI_DICTIONARY_EN_ZH;
     if(v->kind!=BOOK_DICTIONARY_CHINESE && x==410)return UI_DICTIONARY_EN_EN;
@@ -290,21 +293,23 @@ int main(void){
  assert(dictionary_gesture(&ctx,&tap,&handled)==APP_REDRAW_PAGE&&s_dictionary_view.offset==1&&s_dictionary_view.next_offset==2);
  tap.x0=410;
  assert(dictionary_gesture(&ctx,&tap,&handled)==APP_REDRAW_PAGE&&s_dictionary_view.kind==BOOK_DICTIONARY_EN_EN);
- // 来源切换按命中序号循环；英汉/英英切换与编辑沿用弹窗当前查询词。
+ // 顶部“词典”按钮按命中序号循环切换来源；底部来源行只读，英汉/英英与“修改”沿用当前查询词。
  candidate_count=3;last_matched=0;s_selection_ui.source_index=0;
  tap.x0=600;tap.y0=s_dictionary_view.top+550;
+ assert(dictionary_gesture(&ctx,&tap,&handled)==APP_REDRAW_NONE);
+ tap.x0=538;tap.y0=s_dictionary_view.top+46;
  assert(dictionary_gesture(&ctx,&tap,&handled)==APP_REDRAW_PAGE&&s_dictionary_view.loading&&last_index==1);
  ready=true;assert(dictionary_tick(&ctx)==APP_REDRAW_PAGE&&s_selection_ui.source_index==1);
  assert(dictionary_gesture(&ctx,&tap,&handled)==APP_REDRAW_PAGE&&last_index==2);
  ready=true;assert(dictionary_tick(&ctx)==APP_REDRAW_PAGE&&s_selection_ui.source_index==2);
  assert(dictionary_gesture(&ctx,&tap,&handled)==APP_REDRAW_PAGE&&last_index==0);
  ready=true;assert(dictionary_tick(&ctx)==APP_REDRAW_PAGE&&s_selection_ui.source_index==0);
- tap.x0=514;tap.y0=s_dictionary_view.top+46;
+ tap.x0=470;tap.y0=s_dictionary_view.top+46;
  edit_opens=true;assert(dictionary_gesture(&ctx,&tap,&handled)==APP_REDRAW_PAGE);edit_opens=false;
  snprintf(s_dictionary_result.query,sizeof(s_dictionary_result.query),"edited");
  tap.x0=269;tap.y0=s_dictionary_view.top+500;
  assert(dictionary_gesture(&ctx,&tap,&handled)==APP_REDRAW_PAGE&&!strcmp(last_query,"edited")&&s_dictionary_view.kind==BOOK_DICTIONARY_EN_ZH);
- candidate_count=1;tap.x0=600;tap.y0=s_dictionary_view.top+550;
+ candidate_count=1;tap.x0=538;tap.y0=s_dictionary_view.top+46;
  assert(dictionary_gesture(&ctx,&tap,&handled)==APP_REDRAW_PAGE&&s_reader_notice_until==ctx.now_ms+2200);
  s_reader_notice_until=0;last_index=0;last_matched=0;
  assert(dictionary_dismiss()==APP_REDRAW_PAGE);

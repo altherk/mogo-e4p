@@ -45,8 +45,8 @@ static void query_task(void *context) {
         status = BOOK_DICTIONARY_CANCELLED;
     } else {
         const char *query = job->kind == BOOK_DICTIONARY_CHINESE ? job->query : key;
-        bool looked = false, any_not_found = false, have_error = false;
-        book_dictionary_status_t first_error = BOOK_DICTIONARY_MISSING;
+        bool looked = false, have_error = false;
+        book_dictionary_status_t first_error = BOOK_DICTIONARY_NOT_FOUND;
         // 按顺序查询各启用候选词库：未收录、版本不支持、损坏或读卡失败都继续试下一本，
         // 避免一份旧版/损坏的 MGDICT 挡住后面的 StarDict；只有命中、取消或资源不足才立即结束。
         // Try every enabled candidate on miss/unsupported/corrupt/IO errors so one legacy or damaged
@@ -62,13 +62,17 @@ static void query_task(void *context) {
                 job->matched_index = index;
                 break;
             }
-            if (status == BOOK_DICTIONARY_NOT_FOUND) { any_not_found = true; continue; }
+            if (status == BOOK_DICTIONARY_NOT_FOUND) continue;
             if (!have_error) { first_error = status; have_error = true; }
             job->matched_index = index;
         }
+        // 明确错误（版本不支持/损坏/读卡失败/资源不足）优先于另一本词库的“未收录”，
+        // 避免某本词库真出错时被词表中没有该词的其他词库掩盖成“未收录”。
+        // A concrete error outranks a plain miss elsewhere so a broken dictionary is never
+        // hidden behind another dictionary that simply lacks the word.
         if (looked && status != BOOK_DICTIONARY_OK && status != BOOK_DICTIONARY_CANCELLED &&
             status != BOOK_DICTIONARY_BUSY)
-            status = any_not_found ? BOOK_DICTIONARY_NOT_FOUND : first_error;
+            status = first_error;
         if (!looked) {
             // 没有任何启用词库时走默认路径，让卡片给出安装指引。
             // With no enabled dictionary, probe the default path so the card shows the install hint.

@@ -221,11 +221,16 @@ size_t ui_reader_dictionary_next_page(const book_dictionary_result_t *r, size_t 
         if (!strchr(" \t\r\n", content_byte(segments, count, i))) return offset;
     return 0;
 }
+// 顶部右侧三个普通文字按钮：修改 / 词典 / 关闭，命中区与文字位置逐一对应。
+// Three plain-text buttons at the top right: edit / dictionary / close, each aligned with its hit box.
 ui_dictionary_action_t ui_reader_dictionary_action(const ui_reader_dictionary_t *v, int x, int y) {
     if (!v->open) return UI_DICTIONARY_NONE;
-    if (y >= v->top + 536 && y < v->top + 584) return UI_DICTIONARY_SOURCE;
-    if (x >= 488 && x < 540 && y >= v->top + 18 && y < v->top + 74) return UI_DICTIONARY_EDIT;
-    if (y < v->top || y >= v->top + 584 || (x >= 540 && y < v->top + 82)) return UI_DICTIONARY_CLOSE;
+    if (y >= v->top + 18 && y < v->top + 74) {
+        if (x >= 436 && x < 504) return UI_DICTIONARY_EDIT;
+        if (x >= 504 && x < 572) return UI_DICTIONARY_SOURCE;
+        if (x >= 572) return UI_DICTIONARY_CLOSE;
+    }
+    if (y < v->top || y >= v->top + 584 || (x >= 572 && y < v->top + 82)) return UI_DICTIONARY_CLOSE;
     if (y < v->top + 472 || y >= v->top + 536) return UI_DICTIONARY_NONE;
     bool english = v->kind != BOOK_DICTIONARY_CHINESE;
     if (x < (english ? 196 : 228)) return v->offset ? UI_DICTIONARY_PREV : UI_DICTIONARY_NONE;
@@ -252,17 +257,6 @@ static bool missing_han(const char *s) {
 }
 static void ui_copy(uint8_t *fb, int x, int y, int px, const char *copy) {
     ui_text_fixed(fb, x, y, px, copy, EPD_DRAW_ALIGN_LEFT, false);
-}
-// 查询词旁的笔形按钮：点按后在弹窗内修改查询词并重新查询。
-// Pencil button beside the headword: edits the query inside the sheet and looks it up again.
-static void draw_pen_button(uint8_t *fb, int cx, int cy) {
-    EpdRect box = {cx - 22, cy - 22, 44, 44};
-    ui_fill_round_rect(fb, box, 10, UI_GRAY_WHITE);
-    ui_draw_round_rect(fb, box, 10, UI_GRAY_BLACK);
-    for (int i = -8; i <= 8; ++i)
-        ui_fill_rect_fast((EpdRect){cx + i - 1, cy - i - 1, 3, 3}, UI_GRAY_BLACK, fb);
-    ui_fill_rect_fast((EpdRect){cx - 11, cy + 9, 5, 3}, UI_GRAY_BLACK, fb);
-    ui_fill_rect_fast((EpdRect){cx + 7, cy - 11, 4, 4}, UI_GRAY_BLACK, fb);
 }
 static void mode_tab(uint8_t *fb, int x, int top, const char *label, bool active) {
     if (active) ui_fill_rect_fast((EpdRect){x - 63, top + 476, 126, 48}, UI_GRAY_BLACK, fb);
@@ -292,11 +286,11 @@ void ui_reader_dictionary_draw(uint8_t *fb, const ui_reader_dictionary_t *v,
     char title[320]; snprintf(title,sizeof(title),"%s",query);
     if (english) for (char *p = title; *p; ++p) if (*p == '\n' || *p == '\r' || *p == '\t') *p = ' ';
     bool title_missing = !ttf_font_has_text(english ? title : query);
-    while (ttf_text_width_px(42,title)>430 && strlen(title)>3) { size_t n=strlen(title)-1;while(n&&((unsigned char)title[n]&0xc0)==0x80)--n;title[n]=0; }
+    while (ttf_text_width_px(42,title)>380 && strlen(title)>3) { size_t n=strlen(title)-1;while(n&&((unsigned char)title[n]&0xc0)==0x80)--n;title[n]=0; }
     text(fb,40,top+22,42,title);
-    draw_pen_button(fb, 514, top + 46);
-    if (english) ui_copy(fb, 562, top + 28, 26, "关闭");
-    else text(fb,570,top+28,28,"关闭");
+    ui_copy(fb, 444, top + 28, 26, "修改");
+    ui_copy(fb, 512, top + 28, 26, "词典");
+    ui_copy(fb, 580, top + 28, 26, "关闭");
     char codes[192]="";
     if (title_missing) {
         const unsigned char *q=(const unsigned char *)query;size_t n=0;
@@ -338,9 +332,8 @@ void ui_reader_dictionary_draw(uint8_t *fb, const ui_reader_dictionary_t *v,
         mode_tab(fb,415,top,"英英",v->kind == BOOK_DICTIONARY_EN_EN);
         char source[256];
         source_text(source, sizeof(source), ui_tr("来源："), r->source[0] ? r->source : ui_tr("离线英文词典"));
-        (void)wrap(source,0,line,540,22,true);
+        (void)wrap(source,0,line,588,22,true);
         ui_copy(fb,40,top+550,22,line);
-        ui_copy(fb,596,top+550,22,">");
     } else {
         if (title_missing) text(fb,40,top+438,22,"当前字体缺字，可更换 TF 卡字体");
         if (v->offset) text(fb,50,top+490,28,"上一页");
@@ -348,9 +341,8 @@ void ui_reader_dictionary_draw(uint8_t *fb, const ui_reader_dictionary_t *v,
         if (v->next_offset) text(fb,520,top+490,28,"下一页");
         char source[256];
         source_text(source, sizeof(source), ui_tr("来源："), r->source[0] ? r->source : ui_tr("离线中文词典"));
-        (void)wrap(source,0,line,540,22,false);
+        (void)wrap(source,0,line,588,22,false);
         text(fb,40,top+550,22,line);
-        text(fb,596,top+550,22,">");
     }
     ttf_font_select(previous);
 }
