@@ -665,6 +665,10 @@ bool book_cover_jobs_quiesce(unsigned timeout_ms){assert(timeout_ms==250||timeou
 """
 unit += "static bool reader_orientation_portrait(void){return false;}\nstatic bool reader_orientation_sync(void){return false;}\n"
 unit += "static bool reader_sync_font_layout(bool force);\n"
+assert "if (!keep_dictionary) dictionary_cancel();" in function("set_reader_view_ex")
+assert "set_reader_view_ex(DICT_EDIT, true);" in function("dict_edit_begin")
+assert "set_reader_view_ex(s_text ? READING : SHELF, true);" in function("dict_edit_action")
+unit += function("set_reader_view_ex") + "\n"
 unit += function("set_reader_view") + "\n"
 unit += function("ble_pt_action_for_usage", source.parents[2] / "components/ble_page_turner/src/ble_page_turner.c") + "\n"
 unit += f'\n#include "{source.parents[1] / "book/reader_reflow.h"}"\n'

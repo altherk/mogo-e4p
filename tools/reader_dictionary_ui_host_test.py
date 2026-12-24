@@ -130,12 +130,15 @@ void ui_reader_highlight_editor_draw(uint8_t *fb,const char *quote,const ui_text
     (void)fb;snprintf(painted_quote,sizeof(painted_quote),"%s",quote);
     snprintf(painted_draft,sizeof(painted_draft),"%s",edit->text);snprintf(painted_notice,sizeof(painted_notice),"%s",notice);
 }
+static size_t candidate_count=1,last_index,last_matched;
+static char last_query[129];
+static bool edit_opens;
 void reader_dictionary_cancel(void){++cancels;pending=false;}
-bool reader_dictionary_start(book_dictionary_kind_t kind,const char *q){assert(kind==s_dictionary_view.kind&&q&&*q);++queries;pending=true;return true;}
-bool reader_dictionary_poll(book_dictionary_result_t *r){if(!ready)return false;ready=false;pending=false;r->status=BOOK_DICTIONARY_OK;return true;}
-bool reader_dictionary_start_at(book_dictionary_kind_t kind,const char *q,size_t index){assert(index==0);return reader_dictionary_start(kind,q);}
-size_t reader_dictionary_candidate_count(book_dictionary_kind_t kind){(void)kind;return 1;}
-size_t reader_dictionary_matched_index(void){return 0;}
+bool reader_dictionary_start(book_dictionary_kind_t kind,const char *q){assert(kind==s_dictionary_view.kind&&q&&*q);++queries;pending=true;snprintf(last_query,sizeof(last_query),"%s",q);return true;}
+bool reader_dictionary_poll(book_dictionary_result_t *r){if(!ready)return false;ready=false;pending=false;r->status=BOOK_DICTIONARY_OK;snprintf(r->query,sizeof(r->query),"%s",last_query);last_matched=last_index;return true;}
+bool reader_dictionary_start_at(book_dictionary_kind_t kind,const char *q,size_t index){assert(index<candidate_count);last_index=index;return reader_dictionary_start(kind,q);}
+size_t reader_dictionary_candidate_count(book_dictionary_kind_t kind){(void)kind;return candidate_count;}
+size_t reader_dictionary_matched_index(void){return last_matched;}
 static void invalidate_prep(void){}
 static void lock_draw(void){}
 static void unlock_draw(void){}
@@ -150,7 +153,10 @@ static uint64_t ttf_font_layout_key(void){return active_font_layout_key;}
 static void render(app_ctx_t *ctx,uint8_t *fb){(void)ctx;(void)fb;++draws;}
 EpdRect ui_reader_dictionary_selection_ex(uint8_t *fb,const reader_selection_t *s,const book_layout_glyph_t *g,size_t n,bool vertical){(void)fb;(void)vertical;uint32_t a,b;assert(reader_selection_range(s,g,n,&a,&b));return(EpdRect){10,120,120,45};}
 ui_dictionary_action_t ui_reader_dictionary_action(const ui_reader_dictionary_t *v,int x,int y){
+    if(y>=v->top+536 && y<v->top+584)return UI_DICTIONARY_SOURCE;
+    if(x>=488 && x<540 && y>=v->top+18 && y<v->top+74)return UI_DICTIONARY_EDIT;
     if(y<v->top)return UI_DICTIONARY_CLOSE;
+    if(v->kind!=BOOK_DICTIONARY_CHINESE && x==269)return UI_DICTIONARY_EN_ZH;
     if(v->kind!=BOOK_DICTIONARY_CHINESE && x==410)return UI_DICTIONARY_EN_EN;
     if(y==v->top+500 && x==50 && v->offset)return UI_DICTIONARY_PREV;
     if(y==v->top+500 && x==550 && v->next_offset)return UI_DICTIONARY_NEXT;
@@ -183,7 +189,7 @@ ui_hl_action_t ui_reader_highlight_menu_hit(const ui_reader_highlight_menu_t *m,
     return UI_HL_ACTION_NONE;
 }
 static app_redraw_t dictionary_dismiss(void);
-static bool dict_edit_begin(const char *query){(void)query;return false;}
+static app_redraw_t dict_edit_begin(const char *query){(void)query;return edit_opens?APP_REDRAW_PAGE:APP_REDRAW_NONE;}
 '''
 
 unit = unit.replace("FONT_LAYOUT_DECLARATIONS", layout_declaration())
@@ -284,6 +290,23 @@ int main(void){
  assert(dictionary_gesture(&ctx,&tap,&handled)==APP_REDRAW_PAGE&&s_dictionary_view.offset==1&&s_dictionary_view.next_offset==2);
  tap.x0=410;
  assert(dictionary_gesture(&ctx,&tap,&handled)==APP_REDRAW_PAGE&&s_dictionary_view.kind==BOOK_DICTIONARY_EN_EN);
+ // 来源切换按命中序号循环；英汉/英英切换与编辑沿用弹窗当前查询词。
+ candidate_count=3;last_matched=0;s_selection_ui.source_index=0;
+ tap.x0=600;tap.y0=s_dictionary_view.top+550;
+ assert(dictionary_gesture(&ctx,&tap,&handled)==APP_REDRAW_PAGE&&s_dictionary_view.loading&&last_index==1);
+ ready=true;assert(dictionary_tick(&ctx)==APP_REDRAW_PAGE&&s_selection_ui.source_index==1);
+ assert(dictionary_gesture(&ctx,&tap,&handled)==APP_REDRAW_PAGE&&last_index==2);
+ ready=true;assert(dictionary_tick(&ctx)==APP_REDRAW_PAGE&&s_selection_ui.source_index==2);
+ assert(dictionary_gesture(&ctx,&tap,&handled)==APP_REDRAW_PAGE&&last_index==0);
+ ready=true;assert(dictionary_tick(&ctx)==APP_REDRAW_PAGE&&s_selection_ui.source_index==0);
+ tap.x0=514;tap.y0=s_dictionary_view.top+46;
+ edit_opens=true;assert(dictionary_gesture(&ctx,&tap,&handled)==APP_REDRAW_PAGE);edit_opens=false;
+ snprintf(s_dictionary_result.query,sizeof(s_dictionary_result.query),"edited");
+ tap.x0=269;tap.y0=s_dictionary_view.top+500;
+ assert(dictionary_gesture(&ctx,&tap,&handled)==APP_REDRAW_PAGE&&!strcmp(last_query,"edited")&&s_dictionary_view.kind==BOOK_DICTIONARY_EN_ZH);
+ candidate_count=1;tap.x0=600;tap.y0=s_dictionary_view.top+550;
+ assert(dictionary_gesture(&ctx,&tap,&handled)==APP_REDRAW_PAGE&&s_reader_notice_until==ctx.now_ms+2200);
+ s_reader_notice_until=0;last_index=0;last_matched=0;
  assert(dictionary_dismiss()==APP_REDRAW_PAGE);
  const char *original="Note 文";
  uint32_t note_id=0;

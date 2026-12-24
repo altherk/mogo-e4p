@@ -59,7 +59,7 @@ static void dictionary_query(reader_selection_ui_t *state,size_t chapter,
     dictionary_query_at(state, chapter, hooks, query, kind, false, 0);
 }
 void reader_selection_ui_set_query(reader_selection_ui_t *state,const reader_selection_ui_hooks_t *hooks,const char *query) {
-    if (!state || !hooks || !state->dictionary->open || !query || !*query) return;
+    if (!state || !hooks || !query || !*query) return;
     char english[READER_SELECTION_BYTES + 1];
     book_dictionary_kind_t kind = reader_selection_english_key(query, english)
         ? BOOK_DICTIONARY_EN_ZH : BOOK_DICTIONARY_CHINESE;
@@ -327,20 +327,32 @@ app_redraw_t reader_selection_ui_gesture(reader_selection_ui_t *state,const read
         if (action == UI_DICTIONARY_CLOSE) return dictionary_dismiss(state,hooks);
         if (action == UI_DICTIONARY_SOURCE) {
             size_t count = reader_dictionary_candidate_count(state->dictionary->kind);
-            if (count < 2) return APP_REDRAW_NONE;
-            size_t next = (state->source_index + 1) % count;
-            char saved[129]; hooks->copy_text(saved, sizeof(saved), state->result->query);
-            dictionary_query_at(state, frame->chapter, hooks, saved, state->dictionary->kind, true, next);
+            if (count < 2) {
+                hooks->notice("仅启用一部词典，可在设置→系统→词典中启用更多", ctx->now_ms + 2200);
+                return APP_REDRAW_PAGE;
+            }
+            size_t current = state->source_index < count ? state->source_index : 0;
+            const char *current_query = state->result->query[0] ? state->result->query : state->selection->query;
+            char saved[129]; hooks->copy_text(saved, sizeof(saved), current_query);
+            // 依次尝试后续候选：单个候选启动失败时继续向后，避免点「来源」没有反应。
+            // Try subsequent candidates in turn so one failed start does not swallow the tap.
+            for (size_t step = 1; step <= count; ++step) {
+                size_t next = (current + step) % count;
+                dictionary_query_at(state, frame->chapter, hooks, saved, state->dictionary->kind, true, next);
+                if (state->dictionary->loading) break;
+            }
             return APP_REDRAW_PAGE;
         }
         if (action == UI_DICTIONARY_EDIT) {
             if (!hooks->edit_query) return APP_REDRAW_NONE;
-            return hooks->edit_query(state->result->query);
+            const char *current_query = state->result->query[0] ? state->result->query : state->selection->query;
+            return hooks->edit_query(current_query);
         }
         if (action == UI_DICTIONARY_EN_ZH || action == UI_DICTIONARY_EN_EN) {
             book_dictionary_kind_t kind = action == UI_DICTIONARY_EN_ZH ? BOOK_DICTIONARY_EN_ZH : BOOK_DICTIONARY_EN_EN;
             if (kind == state->dictionary->kind) return APP_REDRAW_NONE;
-            dictionary_query(state,frame->chapter,hooks,state->selection->query, kind);
+            const char *current_query = state->result->query[0] ? state->result->query : state->selection->query;
+            dictionary_query(state,frame->chapter,hooks,current_query, kind);
         } else if (action == UI_DICTIONARY_PREV || action == UI_DICTIONARY_NEXT) {
             if (!reader_view_dictionary_step(state->dictionary,state->result,state->history,
                                              &state->history_count,action)) return APP_REDRAW_NONE;

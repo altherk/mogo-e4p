@@ -631,6 +631,8 @@ static void dictionary_cancel(void);
 static app_redraw_t dictionary_dismiss(void);
 static app_redraw_t dictionary_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev, bool *handled);
 static app_redraw_t dictionary_tick(app_ctx_t *ctx);
+static void dictionary_query_replace(const char *next);
+static void set_reader_view_ex(book_view_t view, bool keep_dictionary);
 static bool reader_text_body(void);
 static bool normalize_hold_gray(app_ctx_t* ctx);
 static bool s_landscape_notice_open;
@@ -2441,8 +2443,10 @@ static bool reader_prepare_page(size_t page) {
 
 // 目录使用系统字体；切换前等待预渲染结束，回正文时恢复阅读字体与字形缓存。
 // The directory uses the system face; join painting before switching and restore the reader face on return.
-static void set_reader_view(book_view_t view) {
-    dictionary_cancel();
+static void set_reader_view_ex(book_view_t view, bool keep_dictionary) {
+    // 弹窗内改词要保留选区与释义卡状态，返回阅读页后再用新词重新查询。
+    // In-sheet query editing keeps selection and dictionary state until the new lookup is submitted.
+    if (!keep_dictionary) dictionary_cancel();
     // 离开阅读页即退出划线模式并丢弃待确认弹窗。
     // Leaving the reading page exits sweep mode and drops any pending dialog.
     reader_sweep_reset(&s_sweep);
@@ -2469,6 +2473,7 @@ static void set_reader_view(book_view_t view) {
         (void)reader_sync_font_layout(false);
     }
 }
+static void set_reader_view(book_view_t view) { set_reader_view_ex(view, false); }
 
 /* ---- 阅读工具层 / Reader overlays ---- */
 // 收藏按完整路径持久化，与章节书签分别存放。/ Persist whole-book favorites separately from page bookmarks.
@@ -7976,13 +7981,13 @@ static app_redraw_t dict_edit_paint(app_ctx_t *ctx, bool force_field) {
     s_input_settle = update.settle;
     return update.area.width ? APP_REDRAW_AREA : APP_REDRAW_NONE;
 }
-static bool dict_edit_begin(const char *query) {
-    if (!query || !*query) return false;
+static app_redraw_t dict_edit_begin(const char *query) {
+    if (!query || !*query) return APP_REDRAW_NONE;
     copy_text(s_dict_edit_query, sizeof(s_dict_edit_query), query);
     ui_text_edit_init(&s_dict_edit_input, s_dict_edit_query, sizeof(s_dict_edit_query));
     ui_keyboard_begin(&s_dict_edit_input, false);
-    set_reader_view(DICT_EDIT);
-    return s_view == DICT_EDIT;
+    set_reader_view_ex(DICT_EDIT, true);
+    return s_view == DICT_EDIT ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
 }
 static app_redraw_t dict_edit_action(app_ctx_t *ctx, int x, int y) {
     if (x < 160 && y < 156) {
@@ -7996,7 +8001,7 @@ static app_redraw_t dict_edit_action(app_ctx_t *ctx, int x, int y) {
         size_t n = strlen(next);
         while (n && next[n - 1] == ' ') next[--n] = 0;
         ui_keyboard_end();
-        set_reader_view(s_text ? READING : SHELF);
+        set_reader_view_ex(s_text ? READING : SHELF, true);
         if (!next[0]) return APP_REDRAW_PAGE;
         dictionary_query_replace(next);
         return APP_REDRAW_PAGE;
@@ -9189,6 +9194,7 @@ static app_redraw_t dictionary_gesture(app_ctx_t *ctx,const ui_gesture_event_t *
     return redraw;
 }
 static app_redraw_t dictionary_tick(app_ctx_t *ctx) {
+    if (s_view != READING || !s_text) return APP_REDRAW_NONE;
     reader_selection_ui_frame_t frame = dictionary_frame();
     return reader_selection_ui_tick(&s_selection_ui,&frame,&s_selection_hooks,ctx);
 }

@@ -53,7 +53,7 @@ typedef struct {
     bool (*change)(uint32_t,uint32_t,uint32_t,uint32_t *); ///< 保存新建或更新的划线 / Save a new or updated highlight
     bool (*remove_failed)(uint32_t); ///< 删除并保存，返回是否写盘失败 / Remove and save; report write failure
     bool (*note)(uint32_t); ///< 打开注释编辑 / Open the note editor
-    bool (*edit_query)(const char *query); ///< 打开弹窗内改词编辑 / Open the in-sheet query editor
+    app_redraw_t (*edit_query)(const char *query); ///< 打开弹窗内改词编辑 / Open the in-sheet query editor
 } reader_selection_ui_hooks_t;
 
 /// 清空选区和菜单并取消后台查询。/ Clear selection and menu and cancel the background lookup.
