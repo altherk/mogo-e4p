@@ -45,20 +45,30 @@ static void query_task(void *context) {
         status = BOOK_DICTIONARY_CANCELLED;
     } else {
         const char *query = job->kind == BOOK_DICTIONARY_CHINESE ? job->query : key;
-        bool looked = false;
-        // 按顺序查询各启用候选词库：只有“本词库未收录”才继续下一个，损坏/版本/读卡错误保留原状态。
-        // Query enabled candidates in order: only a miss advances to the next; corrupt/unsupported/IO keep their error.
+        bool looked = false, any_not_found = false, have_error = false;
+        book_dictionary_status_t first_error = BOOK_DICTIONARY_MISSING;
+        // 按顺序查询各启用候选词库：未收录、版本不支持、损坏或读卡失败都继续试下一本，
+        // 避免一份旧版/损坏的 MGDICT 挡住后面的 StarDict；只有命中、取消或资源不足才立即结束。
+        // Try every enabled candidate on miss/unsupported/corrupt/IO errors so one legacy or damaged
+        // MGDICT cannot mask a valid StarDict later in the list; stop only on hit, cancel or OOM.
         size_t first = job->single ? job->index : 0;
         size_t last = job->single ? job->index + 1 : reader_dictionary_candidate_count(job->kind);
         for (size_t index = first; index < last && index < BOOK_DICTIONARY_CANDIDATE_MAX; ++index) {
             if (!book_dictionary_catalog_candidate(job->kind, index, path, sizeof(path))) break;
             looked = true;
             status = book_dictionary_lookup(path, query, &job->result, cancelled, job);
-            if (status != BOOK_DICTIONARY_NOT_FOUND) {
+            if (status == BOOK_DICTIONARY_OK || status == BOOK_DICTIONARY_CANCELLED ||
+                status == BOOK_DICTIONARY_BUSY) {
                 job->matched_index = index;
                 break;
             }
+            if (status == BOOK_DICTIONARY_NOT_FOUND) { any_not_found = true; continue; }
+            if (!have_error) { first_error = status; have_error = true; }
+            job->matched_index = index;
         }
+        if (looked && status != BOOK_DICTIONARY_OK && status != BOOK_DICTIONARY_CANCELLED &&
+            status != BOOK_DICTIONARY_BUSY)
+            status = any_not_found ? BOOK_DICTIONARY_NOT_FOUND : first_error;
         if (!looked) {
             // 没有任何启用词库时走默认路径，让卡片给出安装指引。
             // With no enabled dictionary, probe the default path so the card shows the install hint.

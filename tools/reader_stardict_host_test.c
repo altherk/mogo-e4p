@@ -479,6 +479,38 @@ static void case_version(const char *dir) {
     assert(ask(dir, "oldver", "fox", &r) == BOOK_DICTIONARY_UNSUPPORTED);
     write_trio(dir, "newver", "newver.dict", "3.0.0", "m", entries, 1);
     assert(ask(dir, "newver", "fox", &r) == BOOK_DICTIONARY_OK);
+    write_trio(dir, "barever", "barever.dict", "3.0", "m", entries, 1);
+    assert(ask(dir, "barever", "fox", &r) == BOOK_DICTIONARY_OK);
+}
+
+static void case_gbk(const char *root) {
+    /* 旧版 StarDict 常省略 encoding 且用 GBK 存释义（如牛津英汉双解）：应转为 UTF-8。 */
+    char dir[WORK_CAP], ifo[WORK_CAP];
+    join(dir, sizeof(dir), root, "gbk");
+    assert(!make_dir(dir));
+    const entry_t legacy[] = {{"book", "\xca\xe9", 2}}; /* GBK「书」 */
+    write_trio(dir, "legacy", "legacy.dict", "2.4.2", "m", legacy, 1);
+    book_dictionary_result_t r;
+    assert(ask(dir, "legacy", "book", &r) == BOOK_DICTIONARY_OK);
+    assert(!strcmp(r.definition, "\xe4\xb9\xa6"));
+    const entry_t declared[] = {{"read", "\xb6\xc1", 2}}; /* GBK「读」 */
+    write_trio(dir, "declared", "declared.dict", "3.0", "m", declared, 1);
+    join(ifo, sizeof(ifo), dir, "declared.ifo");
+    FILE *f = fopen(ifo, "ab");
+    assert(f);
+    assert(fputs("encoding=GBK\n", f) >= 0);
+    assert(fclose(f) == 0);
+    assert(ask(dir, "declared", "read", &r) == BOOK_DICTIONARY_OK);
+    assert(!strcmp(r.definition, "\xe8\xaf\xbb"));
+    /* 明确声明 UTF-8 的词库出现非法字节仍判损坏，不静默按 GBK 猜测。 */
+    const entry_t utf8_bad[] = {{"bad", "\xff\xfe", 2}};
+    write_trio(dir, "utf8bad", "utf8bad.dict", "3.0.0", "m", utf8_bad, 1);
+    join(ifo, sizeof(ifo), dir, "utf8bad.ifo");
+    f = fopen(ifo, "ab");
+    assert(f);
+    assert(fputs("encoding=UTF-8\n", f) >= 0);
+    assert(fclose(f) == 0);
+    assert(ask(dir, "utf8bad", "bad", &r) == BOOK_DICTIONARY_CORRUPT);
 }
 
 static void case_path(const char *root) {
@@ -558,6 +590,7 @@ int main(int argc, char **argv) {
     case_bom(dir);
     case_bad_headword(dir);
     case_version(dir);
+    case_gbk(dir);
     case_path(dir);
     case_chain(dir);
     puts("PASS: StarDict exact/folded lookup, index re-sort, UTF-8 truncation, renamed .dict, dictzip, "

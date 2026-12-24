@@ -36,6 +36,7 @@ UNIT = r'''
 #include <unistd.h>
 struct host_sem { pthread_mutex_t lock; pthread_cond_t ready; bool signalled; };
 static atomic_int tasks, semaphores, mode, entered;
+static atomic_bool extra_en_candidate;
 static bool fail_sem, fail_task;
 bool book_dictionary_candidate_path(const char *root, book_dictionary_kind_t kind, size_t index,
     char *path, size_t capacity) {
@@ -45,6 +46,9 @@ bool book_dictionary_candidate_path(const char *root, book_dictionary_kind_t kin
     if (index == 0) { snprintf(path, capacity, "%s/%s", root, name); return true; }
     if (index == 1 && kind == BOOK_DICTIONARY_CHINESE) {
         snprintf(path, capacity, "%s/backup.mgdict", root); return true;
+    }
+    if (index == 1 && kind == BOOK_DICTIONARY_EN_ZH && atomic_load(&extra_en_candidate)) {
+        snprintf(path, capacity, "%s/stardict-oxford-gb-2.4.2/oxford-gb.ifo", root); return true;
     }
     return false;
 }
@@ -88,6 +92,17 @@ void vTaskDelete(void *handle) { assert(!handle); atomic_fetch_sub(&tasks, 1); p
 book_dictionary_status_t book_dictionary_lookup(const char *path, const char *query,
     book_dictionary_result_t *result, book_dictionary_cancel_fn cancelled, void *context) {
     const char *name = strrchr(path, '/') + 1;
+    if (!strcmp(query, "fallback") || !strcmp(query, "allunsupported")) {
+        atomic_fetch_add(&entered, 1);
+        snprintf(result->query, sizeof(result->query), "%s", query);
+        snprintf(result->source, sizeof(result->source), "%s", name);
+        if (!strcmp(query, "allunsupported") || !strcmp(name, "english-zh.mgdict")) {
+            result->status = BOOK_DICTIONARY_UNSUPPORTED; return result->status;
+        }
+        result->status = BOOK_DICTIONARY_OK;
+        snprintf(result->definition, sizeof(result->definition), "fallback:%s", query);
+        return result->status;
+    }
     // 模拟第一个词库未收录、第二个词库命中的回退，以及全部词库均未收录。
     // Simulate a miss in the first dictionary then a hit in the second, plus an all-miss lookup.
     if (!strcmp(query, "顺次词典") || !strcmp(query, "都未收录")) {
@@ -136,6 +151,17 @@ int main(void) {
     assert(reader_dictionary_start(BOOK_DICTIONARY_CHINESE, "都未收录"));
     while (!reader_dictionary_poll(&result)) usleep(100);
     assert(result.status == BOOK_DICTIONARY_NOT_FOUND && !result.source[0]); wait_idle();
+    atomic_store(&extra_en_candidate, true);
+    assert(reader_dictionary_start(BOOK_DICTIONARY_EN_ZH, "fallback"));
+    while (!reader_dictionary_poll(&result)) usleep(100);
+    assert(result.status == BOOK_DICTIONARY_OK && !strcmp(result.source, "oxford-gb.ifo"));
+    assert(!strcmp(result.definition, "fallback:fallback") && reader_dictionary_matched_index() == 1);
+    wait_idle();
+    assert(reader_dictionary_start(BOOK_DICTIONARY_EN_ZH, "allunsupported"));
+    while (!reader_dictionary_poll(&result)) usleep(100);
+    assert(result.status == BOOK_DICTIONARY_UNSUPPORTED);
+    wait_idle();
+    atomic_store(&extra_en_candidate, false);
     for (unsigned i = 0; i < 100; ++i) {
         atomic_store(&mode, 1); int next = atomic_load(&entered) + 1;
         assert(reader_dictionary_start(BOOK_DICTIONARY_CHINESE, "旧查询")); wait_entered(next);

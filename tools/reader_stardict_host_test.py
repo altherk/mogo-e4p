@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory(dir=ROOT / "build") as folder:
         *EXTRA,
         "tools/reader_stardict_host_test.c", "main/book/book_dictionary.c",
         "main/book/book_dictionary_catalog.c", "main/book/book_dictionary_stardict.c",
-        "main/book/reader_selection.c", "-lz",
+        "main/book/gbk.c", "main/book/reader_selection.c", "-lz",
         "-o", str(binary),
     ]
     subprocess.run(command, cwd=ROOT, check=True)

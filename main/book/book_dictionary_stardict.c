@@ -8,6 +8,7 @@
  *          offsets in PSRAM, validates lengths before reads and shares the result contract.
  */
 #include "book_dictionary_stardict.h"
+#include "gbk.h"
 #include "esp_heap_caps.h"
 #include <ctype.h>
 #include <dirent.h>
@@ -95,7 +96,7 @@ static bool utf8_valid(const char *text, size_t bytes) {
         unsigned c = p[i];
         size_t n = c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : c < 0xf8 ? 4 : 0;
         if (!n || i + n > bytes) return false;
-        uint32_t cp = n == 1 ? c : c & (0x7fu >> (n + 1));
+        uint32_t cp = n == 1 ? c : c & (0xffu >> (n + 1));
         for (size_t j = 1; j < n; ++j) {
             if ((p[i + j] & 0xc0) != 0x80) return false;
             cp = (cp << 6) | (p[i + j] & 0x3f);
@@ -113,7 +114,7 @@ static size_t utf8_next(const unsigned char *p, size_t avail, uint32_t *cp) {
     const unsigned c = p[0];
     const size_t n = c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : c < 0xf8 ? 4 : 0;
     if (!n || n > avail) return 0;
-    uint32_t v = n == 1 ? c : c & (0x7fu >> (n + 1));
+    uint32_t v = n == 1 ? c : c & (0xffu >> (n + 1));
     for (size_t j = 1; j < n; ++j) {
         if ((p[j] & 0xc0) != 0x80) return 0;
         v = (v << 6) | (p[j] & 0x3f);
@@ -180,6 +181,7 @@ typedef struct {
     uint32_t word_count;
     uint32_t idx_size;
     bool offset64;
+    char encoding[32];
 } stardict_ifo_t;
 
 static bool parse_ifo_full(const char *path, stardict_ifo_t *info, char *book_name, size_t name_cap,
@@ -190,6 +192,7 @@ static bool parse_ifo_full(const char *path, stardict_ifo_t *info, char *book_na
     char line[768];
     bool seen_version = false, seen_count = false, seen_idx = false, bad = false;
     info->word_count = 0; info->idx_size = 0; info->offset64 = false;
+    info->encoding[0] = 0;
     if (name_cap) book_name[0] = 0;
     if (seq_cap) same_seq[0] = 0;
     bool first_line = true;
@@ -208,8 +211,11 @@ static bool parse_ifo_full(const char *path, stardict_ifo_t *info, char *book_na
         value = trim(value);
         if (!*key) continue;
         if (!strcmp(key, "version")) {
-            /* 2.4.x 与 3.0.x 的 .idx 布局一致。/ Both versions share the .idx layout. */
-            seen_version = !strncmp(value, "2.4.", 4) || !strncmp(value, "3.0.", 4);
+            /* 2.4.x 与 3.0.x 的 .idx 布局一致，也接受不带小版本号的 2.4 / 3.0。
+               Both versions share the .idx layout; accept bare 2.4 / 3.0 too. */
+            seen_version = !strncmp(value, "2.4", 3) || !strncmp(value, "3.0", 3);
+        } else if (!strcmp(key, "encoding") && *value) {
+            snprintf(info->encoding, sizeof(info->encoding), "%s", value);
         } else if (!strcmp(key, "wordcount")) {
             char *end = NULL;
             unsigned long long v = strtoull(value, &end, 10);
@@ -502,8 +508,19 @@ static void take_text_field(const unsigned char *data, uint32_t pos, uint32_t le
    有 sametypesequence 时按类型序列逐字段走；没有时每个字段自带 1 字节类型。
    Map a .dict entry to result: prefer the 'm' plain-text field, else the first text field.
    With sametypesequence the type order is fixed; otherwise every field carries a leading type byte. */
+/* 旧版 StarDict（尤其 2006 年前后的中文词库）常省略 encoding= 并用 GBK/GB2312 存释义。
+   .ifo 未声明编码时，若文本不是合法 UTF-8，就按已有 GBK 表转码；声明 UTF-8 的坏字节仍判损坏。
+   Legacy StarDict dictionaries often omit encoding= and store GBK/GB2312 definitions. When the
+   .ifo declares no encoding and the text is not valid UTF-8, decode via the built-in GBK table. */
+static bool legacy_gbk_encoding(const char *encoding) {
+    return !strcasecmp(encoding, "gbk") || !strcasecmp(encoding, "gb2312") ||
+           !strcasecmp(encoding, "gb18030") || !strcasecmp(encoding, "cp936") ||
+           !strcasecmp(encoding, "ms936") || !strcasecmp(encoding, "gb_2312-80");
+}
+
 static book_dictionary_status_t fill_entry(const unsigned char *data, uint32_t data_len,
-                                           const char *same_seq, book_dictionary_result_t *r) {
+                                           const char *same_seq, const char *encoding,
+                                           book_dictionary_result_t *r) {
     const unsigned char *m_text = NULL, *any_text = NULL;
     uint32_t m_len = 0, any_len = 0;
     if (same_seq && same_seq[0]) {
@@ -563,6 +580,20 @@ static book_dictionary_status_t fill_entry(const unsigned char *data, uint32_t d
     uint32_t text_len = m_text ? m_len : any_len;
     if (!text) return BOOK_DICTIONARY_UNSUPPORTED;
     if (text_len == 0) return BOOK_DICTIONARY_CORRUPT;
+    char *converted = NULL;
+    book_dictionary_status_t status = BOOK_DICTIONARY_OK;
+    if (!utf8_valid(text, text_len) && (!encoding[0] || legacy_gbk_encoding(encoding))) {
+        const size_t conv_cap = (size_t)text_len * 3u + 1u;
+        converted = malloc(conv_cap);
+        if (!converted) return BOOK_DICTIONARY_BUSY;
+        if (!gbk_to_utf8(text, text_len, converted, conv_cap) ||
+            !utf8_valid(converted, strlen(converted))) {
+            status = BOOK_DICTIONARY_CORRUPT;
+            goto done;
+        }
+        text = converted;
+        text_len = (uint32_t)strlen(converted);
+    }
     /* 释义超出卡片缓冲时按 UTF-8 边界截断并补省略号；整本词库不因个别长词条被判损坏。
        Truncate at a UTF-8 boundary with an ellipsis; one long entry must not fail the whole lookup. */
     const size_t cap = sizeof(r->definition);
@@ -574,11 +605,13 @@ static book_dictionary_status_t fill_entry(const unsigned char *data, uint32_t d
         while (keep && ((unsigned char)text[keep] & 0xc0) == 0x80) --keep;
         truncated = true;
     }
-    if (!utf8_valid(text, keep)) return BOOK_DICTIONARY_CORRUPT;
+    if (!utf8_valid(text, keep)) { status = BOOK_DICTIONARY_CORRUPT; goto done; }
     memcpy(r->definition, text, keep);
     if (truncated) memcpy(r->definition + keep, STARDICT_TRUNCATE_MARK, mark);
     r->definition[keep + (truncated ? mark : 0)] = 0;
-    return BOOK_DICTIONARY_OK;
+done:
+    free(converted);
+    return status;
 }
 
 /* ---- dictzip（.dict.dz）随机读取 ---- */
@@ -792,7 +825,7 @@ book_dictionary_status_t book_stardict_lookup(const char *ifo_path, const char *
             else {
                 const bool got = compressed ? dictzip_read(fd, &dz, off, data, len, cancelled, context)
                                             : read_at(fd, off, data, len);
-                status = !got ? BOOK_DICTIONARY_IO : fill_entry(data, len, same_seq, result);
+                status = !got ? BOOK_DICTIONARY_IO : fill_entry(data, len, same_seq, info.encoding, result);
             }
             free(data);
         }
