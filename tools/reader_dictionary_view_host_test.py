@@ -111,7 +111,11 @@ int main(void) {
         assert(++pages<128);
     } while(v.offset);
     assert(pages>2&&ui_reader_dictionary_action(&v,30,100)==UI_DICTIONARY_CLOSE);
-    assert(ui_reader_dictionary_action(&v,570,660)==UI_DICTIONARY_CLOSE);
+    assert(strstr(drawn,"修改")&&strstr(drawn,"词典")&&strstr(drawn,"关闭"));
+    assert(ui_reader_dictionary_action(&v,470,660)==UI_DICTIONARY_EDIT);
+    assert(ui_reader_dictionary_action(&v,538,660)==UI_DICTIONARY_SOURCE);
+    assert(ui_reader_dictionary_action(&v,600,660)==UI_DICTIONARY_CLOSE);
+    assert(ui_reader_dictionary_action(&v,600,v.top+560)==UI_DICTIONARY_NONE);
     r=(book_dictionary_result_t){.status=BOOK_DICTIONARY_OK};
     strcpy(r.definition,"一\n二\n三\n四\n五\n六\n\n \t");
     v.next_offset=ui_reader_dictionary_next_page(&r,0);
