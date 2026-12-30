@@ -44,6 +44,13 @@ static void box_text(uint8_t *fb,EpdRect box,int x,int y,int px,const char *text
 enum {UI_PAGER_NONE=-1,UI_PAGER_FIRST,UI_PAGER_PREVIOUS,UI_PAGER_NEXT,UI_PAGER_LAST};
 enum {APP_MAIN_REFRESH_NORMAL};
 static int app_settings_main_refresh_mode(void){return APP_MAIN_REFRESH_NORMAL;}
+#define UI_NAV_TOP 1112
+#define UI_NAV_DIVIDER_H 2
+#define UI_NAV_TOUCH_TOP (UI_NAV_TOP - 16)
+#define UI_NAV_BOX_W 108
+#define UI_NAV_BOX_H 76
+#define UI_NAV_BOX_RADIUS 22
+#define UI_NAV_BOX_STROKE 3
 #define UI_NAV_TAB_ICON_PX 44
 #define FILE_ICON_PX 46
 #define FILE_ROWS 9

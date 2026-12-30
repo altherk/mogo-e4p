@@ -23,7 +23,7 @@ def function(name, path=source):
     # Quotes/braces in comments are not C syntax; mask comments while preserving positions.
     tokens = r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\''
     scan = re.sub(tokens, lambda m: ' ' * len(m[0]) if m[0].startswith(('//', '/*')) else m[0], text)
-    found = re.search(r"^(?:static )?[^\n]+\b" + name + r"\([^;{}]*?\)\s*\{", text, re.M)
+    found = re.search(r"^[A-Za-z_][^\n{;]*\b" + name + r"\([^;{}]*?\)\s*\{", text, re.M)
     assert found, name
     start, at, depth, quote, escape = found.start(), found.end(), 1, None, False
     while depth:
@@ -141,12 +141,26 @@ typedef book_shelf_entry_t shelf_entry_t;
 #include "book_bookmark_format.h"
 #define UI_BTN_H 84
 #define UI_GAP 12
+#define SHELF_BOOK_LIFT_PX 16
+#define SHELF_FURNITURE_BOTTOM 258
+#define SHELF_GRID_TOP 152
+#define SHELF_ROW_PITCH 294
+#define SHELF_ROW_HEIGHT 282
+#define SHELF_COVER_HEIGHT 246
+#define SHELF_PAGER_Y 1040
+#define SHELF_LIST_ROW_HEIGHT 205
+#define SHELF_LIST_TOP 152
+#define SHELF_LIST_BOUNCE_PX 8
+#define SHELF_FAST_COVER_WIDTH 164
+#define SHELF_FAST_COVER_HEIGHT SHELF_COVER_HEIGHT
+#define APP_SHELF_STYLE_CLEAN 7
 static EpdRect ui_row_rect(int i,int count,int y,int height){EpdRect r=ui_bar_rect(i,count);r.y=y;r.height=height;return r;}
 static int ui_text_effective_px(int px){return px;}
 static int ui_text_fixed_width_px(int px,const char *s){return s?(int)strlen(s)*(px/2):0;}
 static int ui_text_fit_px(int px,int w,int h,const char *s){(void)w;(void)h;(void)s;return px;}
-static EpdRect book_selection_pager_rect(int control){const int x[]={36,124,488,576};return control>=0&&control<4?(EpdRect){x[control],1020,72,64}:(EpdRect){0};}
-static int book_selection_pager_hit(uint16_t x,uint16_t y){for(int i=0;i<4;++i)if(ui_rect_hit(book_selection_pager_rect(i),x,y))return i;return -1;}
+// 左右各一枚宽箭头，只翻一页；方向参数 <0 上一页、>0 下一页。/ One wide arrow per side flips one page; direction <0 previous, >0 next.
+static EpdRect book_selection_pager_rect(int direction){return direction<0?(EpdRect){36,1020,120,64}:(EpdRect){528,1020,120,64};}
+static int book_selection_pager_hit(uint16_t x,uint16_t y){if(ui_rect_hit(book_selection_pager_rect(-1),x,y))return 1;if(ui_rect_hit(book_selection_pager_rect(1),x,y))return 2;return -1;}
 static int ui_pager_target(int action,int page,int pages){if(pages<1)return 0;if(action==0)return 0;if(action==1)return page>0?page-1:0;if(action==2)return page+1<pages?page+1:pages-1;return pages-1;}
 static char s_query[65],s_search_draft[65],s_batch_message[128];
 static char s_initials[17];
@@ -1112,7 +1126,7 @@ int main(void) {
     EpdRect left=shelf_page_arrow_rect(-1),right=shelf_page_arrow_rect(1);
     assert(left.y==right.y&&left.y+left.height<=UI_BAR_TOP);
     test_shelf_style=5;s_view=SHELF;s_visible_count=15;assert(shelf_rows()==4&&leaves()==4);
-    for(int i=0;i<4;++i){EpdRect r=row_rect(i);assert(r.y==184+i*197&&r.y+r.height<=972);}
+    for(int i=0;i<4;++i){EpdRect r=row_rect(i);assert(r.y==SHELF_LIST_TOP+i*SHELF_LIST_ROW_HEIGHT&&r.height==SHELF_LIST_ROW_HEIGHT&&r.y+r.height<=SHELF_PAGER_Y);}
     test_shelf_style=APP_SHELF_STYLE_NOTEPAD;s_visible_count=21;
     assert(shelf_rows()==10&&leaves()==3);
     for(int i=0;i<10;++i){EpdRect r=row_rect(i);assert(r.y==306+i*68&&r.y+r.height<=986);}
@@ -1347,7 +1361,7 @@ int main(void) {
     assert(bulk_action(&ctx,sort_btn.x+10,sort_btn.y+10)==APP_REDRAW_PAGE&&s_sort_mode==BOOK_SHELF_SORT_RECENT&&selected_count()==1);
     assert(bulk_action(&ctx,sort_btn.x+10,sort_btn.y+10)==APP_REDRAW_PAGE&&s_sort_mode==BOOK_SHELF_SORT_ADDED&&selected_count()==1);
     assert(bulk_action(&ctx,sort_btn.x+10,sort_btn.y+10)==APP_REDRAW_PAGE&&s_sort_mode==BOOK_SHELF_SORT_NAME&&selected_count()==1);
-    EpdRect next_btn=book_selection_pager_rect(2);
+    EpdRect next_btn=book_selection_pager_rect(1);
     for(int page=1;page<=9;++page){
         assert(bulk_control_at(&ctx,next_btn.x+10,next_btn.y+10,&hit)==122);
         assert(bulk_action(&ctx,next_btn.x+10,next_btn.y+10)==APP_REDRAW_PAGE&&ctx.leaf==page);

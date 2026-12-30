@@ -457,10 +457,13 @@ static void shelf_snapshot(app_ctx_t *ctx,const char *dir,const char *name){
     int page=ctx->leaf,selected=book_shelf_categories_selected(&s_shelf_categories);unsigned n=selected_count();render(ctx,ctx->fb);
     assert(ctx->leaf==page&&book_shelf_categories_selected(&s_shelf_categories)==selected&&selected_count()==n);
     if(!s_shelf_selecting&&!s_initials_open&&!shelf_filter_active()&&shelf_style!=APP_SHELF_STYLE_NOTEPAD){
-        for(int y=160;y<184;++y)for(int x=36;x<648;++x)assert(ui_read_pixel(ctx->fb,x,y)==15);
-        for(int y=1056;y<1096;++y)for(int x=36;x<648;++x)assert(ui_read_pixel(ctx->fb,x,y)==15);
+        // 题头与第一行封面之间、最后一行与分页之间保留纯白留白；分页上下各留出空白。
+        // Keep pure white between the header and first cover row and between the last row and the pager; leave blank rows around the pager.
+        for(int y=140;y<SHELF_GRID_TOP;++y)for(int x=36;x<648;++x)assert(ui_read_pixel(ctx->fb,x,y)==15);
+        if(!s_message[0]&&!s_shelf_warning[0])
+            for(int y=SHELF_GRID_TOP+3*SHELF_ROW_PITCH-10;y<SHELF_PAGER_Y;++y)for(int x=36;x<648;++x)assert(ui_read_pixel(ctx->fb,x,y)==15);
         EpdRect hit;
-        assert(control_at(ctx,160,176,&hit)==-1&&control_at(ctx,516,168,&hit)==-1&&control_at(ctx,616,1082,&hit)==-1);
+        assert(control_at(ctx,160,145,&hit)==-1&&control_at(ctx,516,145,&hit)==-1&&control_at(ctx,616,1100,&hit)==-1);
     }
     char path[1024];snprintf(path,sizeof(path),"%s/%s-%u.raw",dir,name,font_scale);save(path,ctx->fb);
 }
@@ -897,10 +900,10 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
     for(unsigned scale=100;scale<=200;scale+=100){
         font_scale=scale;
         ui_clear_page(fb);
-        for(int i=0;i<4;++i){
+        for(int i=0;i<5;++i){
             EpdRect card=shelf_style_card(i);uint8_t id=shelf_style_id(i);
             assert(card.y>=190&&card.y+card.height<UI_NAV_TOP);
-            for(int j=0;j<4;++j)if(j!=i)assert(!ui_rect_hit(shelf_style_card(j),card.x+card.width/2,card.y+card.height/2));
+            for(int j=0;j<5;++j)if(j!=i)assert(!ui_rect_hit(shelf_style_card(j),card.x+card.width/2,card.y+card.height/2));
             assert(ui_font_has_text(shelf_style_name(id)));
             settings_card(fb,card,24,id==APP_SHELF_STYLE_NOTEPAD?0xd0:UI_GRAY_WHITE,0x70);
             if(i<2){
@@ -922,8 +925,9 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
             } else draw_compact_shelf_style(fb,card,id,id==APP_SHELF_STYLE_NOTEPAD);
         }
         if(scale==100){char p[1024];snprintf(p,sizeof(p),"%s/shelf-style-cards-100.raw",output);save(p,fb);}
-        assert(shelf_style_id(3)==APP_SHELF_STYLE_NOTEPAD);
+        assert(shelf_style_id(3)==APP_SHELF_STYLE_NOTEPAD&&shelf_style_id(4)==APP_SHELF_STYLE_CLEAN);
         assert(!strcmp(shelf_style_name(APP_SHELF_STYLE_NOTEPAD),"便签本")&&ui_font_has_text("无封面 · 每页 10 本"));
+        assert(!strcmp(shelf_style_name(APP_SHELF_STYLE_CLEAN),"无架九宫格")&&ui_font_has_text("无架子 · 每页 9 本"));
         for(int select=0;select<=1;++select){
             s_shelf_selecting=select;
             shelf_snapshot(&ctx,output,select?"shelf-notepad-select":"shelf-notepad");
@@ -1008,12 +1012,12 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
         assert(title.width==336);
         for(int action=0;action<3;++action){
             EpdRect r=shelf_header_action_rect(action);
-            assert(r.y==80&&r.width==80&&r.height==80&&r.x+r.width<=648);
+            assert(r.y==56&&r.width==80&&r.height==80&&r.x+r.width<=648);
             assert(!ui_rect_hit(title,r.x+r.width/2,r.y+r.height/2));
             if(action)assert(r.x-previous.x-previous.width==12);
             int control=control_at(&ctx,r.x+r.width/2,r.y+r.height/2,&hit);
             assert(control==(action<2?114+action:118+action)&&!memcmp(&hit,&r,sizeof(r)));
-            assert(control_at(&ctx,r.x+r.width/2,159,&hit)==control);
+            assert(control_at(&ctx,r.x+r.width/2,r.y+r.height-1,&hit)==control);
             if(action<2)assert(control_at(&ctx,r.x+r.width+6,120,&hit)==-1);
             uint8_t *before=malloc(684*1216/2);assert(before);memcpy(before,fb,684*1216/2);
             s_pressed_control=control;draw_shelf_header_button(fb,r,action);
@@ -1024,9 +1028,9 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
             previous=r;
         }
         assert(action_at(&ctx,608,120)==APP_REDRAW_PAGE&&s_view==BULK);s_view=SHELF;
-        assert(action_at(&ctx,608,168)==APP_REDRAW_NONE&&s_view==SHELF);
+        assert(action_at(&ctx,608,145)==APP_REDRAW_NONE&&s_view==SHELF);
         uint32_t generation=s_collection.generation;
-        assert(action_at(&ctx,616,1082)==APP_REDRAW_NONE&&s_view==SHELF&&s_collection.generation==generation);
+        assert(action_at(&ctx,616,1100)==APP_REDRAW_NONE&&s_view==SHELF&&s_collection.generation==generation);
         assert(action_at(&ctx,516,120)==APP_REDRAW_PAGE&&s_shelf_selecting&&!selected_count());
         assert(!main_page_visible(&ctx));
         assert(action_at(&ctx,500,1148)==APP_REDRAW_NONE&&!requested_nav&&s_view==SHELF);
@@ -1059,11 +1063,11 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
         category_select(&ctx,BOOK_COLLECTION_ALL);shelf_style=2;ctx.leaf=0;
         for(int i=0;i<s_count;++i)s_shelf[i].new_book=false;
         shelf_snapshot(&ctx,output,"shelf-all");
-        for(int y=160;y<192;++y)for(int x=36;x<648;++x)assert(ui_read_pixel(fb,x,y)==15);
-        assert(action_at(&ctx,608,168)==APP_REDRAW_NONE&&s_view==SHELF);
-        assert(action_at(&ctx,516,168)==APP_REDRAW_NONE&&s_view==SHELF);
+        for(int y=140;y<SHELF_GRID_TOP;++y)for(int x=36;x<648;++x)assert(ui_read_pixel(fb,x,y)==15);
+        assert(action_at(&ctx,608,145)==APP_REDRAW_NONE&&s_view==SHELF);
+        assert(action_at(&ctx,516,145)==APP_REDRAW_NONE&&s_view==SHELF);
         s_shelf[0].new_book=true;shelf_snapshot(&ctx,output,"shelf-new-books");
-        assert(action_at(&ctx,160,176)==APP_REDRAW_NONE&&s_view==SHELF&&!selected_count());
+        assert(action_at(&ctx,160,145)==APP_REDRAW_NONE&&s_view==SHELF&&!selected_count());
         s_shelf[0].new_book=false;
         copy(s_shelf_warning,sizeof(s_shelf_warning),"分类资料暂不可用，仍可浏览全部书籍");
         shelf_snapshot(&ctx,output,"shelf-warning");
