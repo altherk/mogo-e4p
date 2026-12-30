@@ -36,7 +36,7 @@ int main(int argc,char **argv){
     assert(argc==2 && ttf_font_open_builtin()==ESP_OK);
     const size_t bytes=684*1216/2; uint8_t *fb=malloc(bytes),*partial=malloc(bytes);assert(fb&&partial);
     char path[1024];mode=APP_SETUP_RESUME;
-    slots[0]=APP_HOME_WIDGET_READING; slots[1]=APP_HOME_WIDGET_WEATHER;
+    slots[0]=APP_HOME_WIDGET_READING; slots[1]=APP_HOME_WIDGET_EMPTY;
     for(int l=0;l<UI_LANG_COUNT;l++)for(int i=0;i<PAGE_COUNT;i++)for(int scale=100;scale<=200;scale+=100){
         preview=l;step=pages[i];wifi_ready=false;render(NULL,fb);
         snprintf(path,sizeof(path),"%s/setup-%d-%d-%d.raw",argv[1],l,i,scale);save(path,fb);

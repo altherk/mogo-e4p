@@ -577,9 +577,9 @@ bool app_settings_set_book_styles(bool enabled);
 /// 书内正文黑度优化默认开启，持久化失败保留原值。/ Darker authored text defaults on; keep the prior value on save failure.
 bool app_settings_book_text_ink(void);
 bool app_settings_set_book_text_ink(bool enabled);
-/// 书架样式：1 深色书轨、2 亚克力、5 列表、6 便签本；旧 3/4 回退 2。
-/// Shelf styles: rail (1), acrylic (2), list (5), notepad (6); retired IDs 3/4 fall back to 2.
-enum { APP_SHELF_STYLE_NOTEPAD = 6 };
+/// 书架样式：1 深色书轨、2 亚克力、5 列表、6 便签本、7 无架九宫格；旧 3/4 回退 2。
+/// Shelf styles: rail (1), acrylic (2), list (5), notepad (6), clean grid (7); retired IDs 3/4 fall back to 2.
+enum { APP_SHELF_STYLE_NOTEPAD = 6, APP_SHELF_STYLE_CLEAN = 7 };
 uint8_t app_settings_shelf_style(void);
 void app_settings_set_shelf_style(uint8_t style);
 /// 深色书轨与亚克力独立记忆封面下书名，默认关闭；列表始终按原样绘制。

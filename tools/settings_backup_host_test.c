@@ -868,16 +868,16 @@ static void test_reader_auto_turn_and_swipe(void) {
     // v64: 最近阅读卡片样式（书刊/画廊/叠层）往返与校验失败拦截 / v64: recent-reading style round-trip and corruption rejection.
     assert(app_home_set_reading_style(APP_HOME_READING_STYLE_LAYERED));
     assert((app_settings_backup_save)()==ESP_OK);
-    assert(app_home_set_reading_style(APP_HOME_READING_STYLE_EDITORIAL));
+    assert(app_home_set_reading_style(APP_HOME_READING_STYLE_SIMPLE));
     file=fopen(BACKUP_FILE,"r+b");const long rpos=journal_offset-GUIDE_AND_ZONE_BYTES-1;
     assert(file&&rpos>0&&!fseek(file,rpos,SEEK_SET)&&fputc(0,file)==0&&!fclose(file));
     commits=commit_count;
     assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE && commit_count==commits &&
-           app_home_reading_style()==APP_HOME_READING_STYLE_EDITORIAL);
+           app_home_reading_style()==APP_HOME_READING_STYLE_SIMPLE);
     file=fopen(BACKUP_FILE,"r+b");
     assert(file&&!fseek(file,rpos,SEEK_SET)&&fputc((uint8_t)~2u,file)==(int)(uint8_t)~2u&&!fclose(file));
     assert(app_settings_backup_restore()==ESP_OK && app_home_reading_style()==APP_HOME_READING_STYLE_LAYERED);
-    assert(app_home_set_reading_style(APP_HOME_READING_STYLE_EDITORIAL));
+    assert(app_home_set_reading_style(APP_HOME_READING_STYLE_SIMPLE));
     assert(app_settings_set_reader_tap_config(APP_READER_TAP_HORIZONTAL,s_reader_tap_defaults));
     assert(app_settings_set_reader_auto_turn_sec(APP_READER_AUTO_TURN_DEFAULT_SEC));
     puts("PASS: auto-turn interval validation, persistence, v63/v64 backup/corruption checks and swipe-only tap mode round-trip");

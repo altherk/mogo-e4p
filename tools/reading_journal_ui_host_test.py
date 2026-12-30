@@ -286,11 +286,11 @@ static void render_home_composite(uint8_t *fb, reading_stats_style_t style, cons
     ui_nav_status(fb);
     reading_streak_view_t sv = reading_journal_streak_view(&journal, &today);
     ui_reading_streak_draw(fb, &sv);
-    EpdRect top_slot = {0, 168, 684, 472};
-    allowed_top = 168; allowed_bottom = 640;
+    EpdRect top_slot = {0, 64, 684, 524};
+    allowed_top = 64; allowed_bottom = 588;
     ui_reading_journal_widget(fb, top_slot, &journal, &today, style, "");
-    EpdRect bot_slot = {0, 640, 684, 472};
-    allowed_top = 640; allowed_bottom = 1112;
+    EpdRect bot_slot = {0, 588, 684, 524};
+    allowed_top = 588; allowed_bottom = 1112;
     ui_reading_journal_widget(fb, bot_slot, &journal, &today, (reading_stats_style_t)((style + 1) % 3), "");
     allowed_top = 0; allowed_bottom = 1216;
     ui_draw_separator(fb, UI_NAV_TOP, 0, 684, 0x90);
@@ -305,11 +305,11 @@ int main(int argc, char **argv) {
     assert(fb);
     seed_rich_data();
 
-    EpdRect top_slot = {0, 168, 684, 472};
-    assert(ui_reading_journal_widget_style_hit(top_slot, 441, 168 + 38) == READING_STATS_STYLE_HEATMAP);
-    assert(ui_reading_journal_widget_style_hit(top_slot, 510, 168 + 38) == READING_STATS_STYLE_BAR);
-    assert(ui_reading_journal_widget_style_hit(top_slot, 578, 168 + 38) == READING_STATS_STYLE_CURVE);
-    assert(ui_reading_journal_widget_style_hit(top_slot, 120, 168 + 200) == -1);
+    EpdRect top_slot = {0, 64, 684, 524};
+    assert(ui_reading_journal_widget_style_hit(top_slot, 441, 64 + 38) == READING_STATS_STYLE_HEATMAP);
+    assert(ui_reading_journal_widget_style_hit(top_slot, 510, 64 + 38) == READING_STATS_STYLE_BAR);
+    assert(ui_reading_journal_widget_style_hit(top_slot, 578, 64 + 38) == READING_STATS_STYLE_CURVE);
+    assert(ui_reading_journal_widget_style_hit(top_slot, 120, 64 + 200) == -1);
     render_home_composite(fb, READING_STATS_STYLE_HEATMAP, out_dir, "01-home-heatmap-bar");
     render_home_composite(fb, READING_STATS_STYLE_CURVE, out_dir, "02-home-curve-heatmap");
 
@@ -396,7 +396,7 @@ int main(int argc, char **argv) {
     enter(&ctx);
     render(&ctx, fb);
     save_raw(out_dir, "12-detail-no-card", fb);
-    allowed_top = 168; allowed_bottom = 640;
+    allowed_top = 64; allowed_bottom = 588;
     ui_reading_journal_widget(fb, top_slot, &journal, &today, READING_STATS_STYLE_HEATMAP, "未检测到存储卡");
 
     free(fb);

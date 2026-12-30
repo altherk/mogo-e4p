@@ -129,7 +129,7 @@ enum EpdDrawError e0470_page_turn(EpdiyHighlevelState* state, EpdRect area, e047
     assert(ota_display_depth);
     (void)dir; ++water_calls;
     last_water_area=area;
-    assert(area.y>=0 && area.y%32==0 && (area.y+area.height==UI_NAV_CLEAN_END || area.y+area.height==UI_NAV_MARKER_SCAN_END) && scan==BOARD_EPD_SCAN_FAST);
+    assert(area.y>=0 && area.y%32==0 && (area.y+area.height==W || area.y+area.height==UI_NAV_CLEAN_END || area.y+area.height==UI_NAV_MARKER_SCAN_END) && scan==BOARD_EPD_SCAN_FAST);
     if(water_fails)return (enum EpdDrawError)water_fails;
     const size_t stride=W/2;
     for(int y=0;y<H;++y){memcpy(panel+y*stride+area.y/2,state->front_fb+y*stride+area.y/2,area.height/2);memcpy(state->back_fb+y*stride+area.y/2,state->front_fb+y*stride+area.y/2,area.height/2);}
@@ -299,17 +299,6 @@ static void assert_final(void) {
     assert(!memcmp(panel, final, BYTES) && !memcmp(back, final, BYTES));
     assert(!memcmp(front, final, BYTES));
 }
-// 按像素生成预期固定底栏，独立核对半字节边界及灰阶前态。
-// Build expected navigation pixel by pixel to independently check nibble edges and the actual gray baseline.
-static void expect_navigation(bool marker) {
-    for (int y = 0; y < H; ++y) for (int x = UI_NAV_TOP; x < W; ++x) {
-        if (marker && x >= UI_NAV_MARKER_TOP && x < UI_NAV_MARKER_BOTTOM) continue;
-        const size_t at = (size_t)y * W / 2 + x / 2;
-        const unsigned mask = 15u << ((x & 1) ? 4 : 0);
-        final[at] = (final[at] & ~mask) | (back[at] & mask);
-    }
-}
-
 static void gray_target(unsigned seed) {
     target(seed);
     for (unsigned b = 0; b < 3; ++b)
@@ -349,8 +338,13 @@ static void home_edge_cases(void) {
             memcpy(final,front,BYTES);
             display_main_transition_arm(&owner_a,false,true);
             assert(update_display_fast_page(&hl)==EPD_DRAW_SUCCESS);assert_final();
-            assert(!nav_draws&&!allocations);
+            // 普通/水波纹的底栏随整帧目标输出，只有周期性整页GC16才真正驱动底栏像素；快刷仍冻结底栏。
+            // Ordinary/ripple output the footer with the whole frame; only periodic full GC16 drives footer pixels, fast still freezes it.
+            if(modes[m]==APP_MAIN_REFRESH_FAST) assert(!nav_draws&&!allocations);
+            else if(modes[m]==APP_MAIN_REFRESH_NORMAL) assert(nav_draws==(step+1)/APP_UI_FAST_GC16_EVERY&&!allocations);
+            else assert(!nav_draws&&water_calls==(unsigned)step+1&&!allocations);
         }
+        nav_draws=0;
         const EpdRect areas[]={{0,UI_NAV_CLEAN_END+2,H,UI_NAV_TOP-UI_NAV_CLEAN_END-2},
                               {0,UI_NAV_CLEAN_END-16,H,UI_NAV_TOP-UI_NAV_CLEAN_END+16}};
         for(unsigned i=0;i<2;++i){
@@ -487,19 +481,30 @@ int main(void) {
         const int old_calls = calls;
         begin(&owner_a); assert_final();
         assert(calls == old_calls + 1);
-        if (step == 0 && !ordinary)
-            assert(last_area.y == 0 && last_area.height == UI_NAV_MARKER_SCAN_END);
-        else if(step==0)assert(last_area.y==0&&last_area.height==UI_NAV_REFRESH_END);
-        else assert(last_area.y == UI_NAV_MARKER_TOP && last_area.height == 5);
-        assert(last_mode == (step==0&&ordinary?MODE_GL16:MODE_DU) && nav_draws == step + 1);
-        assert(UI_NAV_MARKER_SCAN_END == 1120 && !full_calls && !gc_calls && !clears);
+        if (!ordinary) {
+            // 已退役快刷仍冻结底栏，只差分五行标记。
+            // Retired fast mode still freezes the footer and only differences the five marker rows.
+            if (step == 0) assert(last_area.y == 0 && last_area.height == UI_NAV_MARKER_SCAN_END);
+            else assert(last_area.y == UI_NAV_MARKER_TOP && last_area.height == 5);
+            assert(last_mode == MODE_DU && nav_draws == step + 1);
+            assert(UI_NAV_MARKER_SCAN_END == 1120 && !full_calls && !gc_calls && !clears);
+        } else {
+            // 普通模式底栏随目标整帧输出；周期整页GC16也驱动底栏。
+            // Ordinary mode outputs the footer with the whole target frame; periodic full GC16 drives the footer too.
+            const bool promoted = (step + 1) % APP_UI_FAST_GC16_EVERY == 0;
+            assert(last_area.y == 0 && last_area.height == W);
+            assert(last_mode == (promoted ? MODE_GC16 : MODE_GL16) &&
+                   last_wave == (promoted ? &E0470_WAVEFORM : &main_water));
+            assert(gray_calls == step + 1 && gc_calls == (int)promoted && full_calls == (int)promoted);
+            assert(nav_draws == step + 1 && !clears);
+        }
         for (int y = 0; y < H; ++y) {
             const size_t row = (size_t)y * W / 2;
             assert((panel[row + UI_NAV_MARKER_TOP / 2] & 15) == 15);
             for (int x = UI_NAV_MARKER_BOTTOM / 2; x < W / 2; ++x) assert(panel[row + x] == 255);
         }
     }
-    assert(bw_calls == 12-ordinary && gray_calls == ordinary && !allocations);
+    assert(bw_calls == (ordinary ? 0 : 12) && gray_calls == (ordinary ? 12 : 0) && !allocations);
     int unchanged = calls; begin(&owner_b); assert(calls == unchanged); assert_final();
     }
     reset();
@@ -595,15 +600,15 @@ int main(void) {
                                        (EpdRect){0, 2, H, 1}) == EPD_DRAW_SUCCESS);
     assert_final(); assert(clears == 2 && gc_calls == 2 && bw_calls == 1);
 
-    // 内容成功后横条失败，重建最新完整目标；不得继续显示旧横条或半张新页。
-    // If the marker fails after successful content, rebuild the latest complete target rather than retaining an old marker or partial new page.
+    // 普通/水波纹把底栏并入同一张整帧输出；周期整页GC16失败时从白底重建最新完整目标，不会留下半张新页。
+    // Ordinary/ripple output the footer within the same whole frame; a failed periodic full GC16 rebuilds the latest complete target from white without leaving half a page.
     prime_normal_cleanup();target(5);
     front[UI_NAV_TOP/2-1]=0x73;
     for (int y = 0; y < H; ++y) front[(size_t)y * W / 2 + UI_NAV_TOP / 2 + 2] = 0;
     memcpy(final, front, BYTES);
-    failures = 1; fail_after = 1; fail_error = EPD_DRAW_OTHER_ERROR;
+    failures = 1; fail_after = 0; fail_error = EPD_DRAW_OTHER_ERROR;
     begin(&owner_a); assert_final();
-    assert(calls == 3 && clears == 1 && !bw_calls && gc_calls == 2);
+    assert(calls == 2 && clears == 1 && !bw_calls && gc_calls == 2);
 
     // 灰阶只缓存三条带：首遍保留旧亚克力，第二遍单向提交新UI灰阶；重画同图不做往返驱动。
     // Cache three gray bands: the first pass preserves old acrylic and the second commits directional UI grays; identical repaint does not round-trip pixels.
@@ -694,8 +699,9 @@ int main(void) {
     begin(&owner_a); assert_final();
     // 普通模式一次输出柔和灰阶，不运行水波纹调度或黑白预刷。
     // Ordinary uses one soft grayscale pass without ripple scheduling or a monochrome prepass.
+    // 普通/水波纹整帧输出底栏直接取目标像素，不再从旧帧冻结；目标本身即完整最终画面。
+    // Ordinary/ripple frames take the footer from the target instead of freezing the old frame; the target is the complete final image.
     reset(); main_mode=APP_MAIN_REFRESH_NORMAL; memset(front,0x73,BYTES); memcpy(final,front,BYTES);
-    expect_navigation(true);
     display_main_transition_arm(&owner_a,true,false);
     assert(update_display_fast_page(&hl)==EPD_DRAW_SUCCESS); assert_final();
     assert(!bw_calls && !complete_bw_calls && !exit_calls && !allocations && gray_calls==1 && nav_draws==1);
@@ -706,8 +712,9 @@ int main(void) {
     calls=gray_calls=gc_calls=full_calls=nav_draws=0;
     for (int step=1;step<=24;++step) {
         gray_target((unsigned)step);begin(&owner_a);assert_final();
-        assert(hl.waveform==&E0470_WAVEFORM && !bw_calls && !allocations && !nav_draws);
-        assert(last_area.y==0 && last_area.height==(step%APP_UI_FAST_GC16_EVERY?UI_NAV_REFRESH_END:UI_NAV_CLEAN_END));
+        assert(hl.waveform==&E0470_WAVEFORM && !bw_calls && !allocations);
+        assert(last_area.y==0 && last_area.height==W);
+        assert(nav_draws==step/APP_UI_FAST_GC16_EVERY);
         assert(gray_calls==step && full_calls==step/APP_UI_FAST_GC16_EVERY && !water_calls);
         assert(gc_calls==step/APP_UI_FAST_GC16_EVERY);
         assert(last_wave==(step%APP_UI_FAST_GC16_EVERY ? &main_water : &E0470_WAVEFORM));
@@ -715,6 +722,7 @@ int main(void) {
         for(int y=0;y<H;++y)for(int x=UI_NAV_CLEAN_END/2;x<W/2;++x)assert(back[y*(W/2)+x]==0x73);
     }
     int normal_before=calls;begin(&owner_a);assert(calls==normal_before);
+    nav_draws=0;
     front[UI_NAV_CLEAN_END/2-1]=final[UI_NAV_CLEAN_END/2-1]=0x28;
     front[UI_NAV_MARKER_BOTTOM/2]=0;
     display_main_transition_arm(&owner_a,false,false);
@@ -728,16 +736,14 @@ int main(void) {
     assert_final();assert(full_calls==2 && !nav_draws && last_wave==&main_water && last_mode==MODE_GL16);
     display_main_transition_arm(&owner_a,false,false);
     assert(update_display_full(&hl)==EPD_DRAW_SUCCESS);assert_final();assert(nav_draws==1);
-    // 普通柔和输出在内容或横条扫描失败时从白底重建，绝不提交半帧。
-    // Soft ordinary output rebuilds from white after a body or marker scan failure instead of committing an intermediate frame.
-    for(int stage=0;stage<2;++stage){
-        if(stage)prime_normal_cleanup();else {reset();main_mode=APP_MAIN_REFRESH_NORMAL;}
-        gray_target(3);front[UI_NAV_TOP/2-1]=0x73;front[UI_NAV_TOP/2+2]=0;memcpy(final,front,BYTES);
-        failures=1;fail_after=stage;fail_error=EPD_DRAW_OTHER_ERROR;
-        display_main_transition_arm(&owner_a,false,true);
-        assert(update_display_fast_page(&hl)==EPD_DRAW_SUCCESS);assert_final();
-        assert(clears==1&&gc_calls==1+stage&&!allocations&&!water_calls&&hl.waveform==&E0470_WAVEFORM);
-    }
+    // 普通柔和输出只推一张整帧（正文与底栏同帧），扫描失败时从白底重建，绝不提交半帧。
+    // Soft ordinary output pushes one whole frame (body and footer together); a scan failure rebuilds from white instead of committing an intermediate frame.
+    reset();main_mode=APP_MAIN_REFRESH_NORMAL;
+    gray_target(3);front[UI_NAV_TOP/2-1]=0x73;front[UI_NAV_TOP/2+2]=0;memcpy(final,front,BYTES);
+    failures=1;fail_after=0;fail_error=EPD_DRAW_OTHER_ERROR;
+    display_main_transition_arm(&owner_a,false,true);
+    assert(update_display_fast_page(&hl)==EPD_DRAW_SUCCESS);assert_final();
+    assert(clears==1&&gc_calls==1&&!allocations&&!water_calls&&hl.waveform==&E0470_WAVEFORM);
     // 普通书架每相包含上下和中部，箭头与横条也并入；校准只限书架区。
     // Each ordinary shelf phase contains chrome and art, including pagination/marker; calibration remains confined to art.
     for(int stage=-1;stage<1;++stage){
@@ -811,11 +817,12 @@ int main(void) {
     memcpy(front,final,BYTES);display_main_transition_arm(&owner_a,false,true);
     assert(update_display_fast_page(&hl)==EPD_DRAW_SUCCESS);assert_final();
     assert(water_calls==1 && !calls && !allocations && !bw_calls && turn_tick_us==21000);
-    // Entering the shelf: one ripple includes the header and content, stopping before fixed navigation.
+    // 进入书架：一次水波纹覆盖题头、正文与整幅底栏（圆角选中框随目标更新）。
+    // Entering the shelf: one ripple includes the header, content and the complete footer (rounded active frame follows the target).
     reset();main_mode=APP_MAIN_REFRESH_WATER;gray_target(2);
     display_main_transition_arm(&owner_a,false,true);
     assert(update_display_fast_page(&hl)==EPD_DRAW_SUCCESS);assert_final();
-    assert(water_calls==1&&!gray_calls&&last_water_area.y==0&&last_water_area.height==UI_NAV_MARKER_SCAN_END);
+    assert(water_calls==1&&!gray_calls&&last_water_area.y==0&&last_water_area.height==W);
     assert(!clears&&!allocations&&!bw_calls&&!nav_draws);
     reset();main_mode=APP_MAIN_REFRESH_WATER;gray_target(2);water_fails=EPD_DRAW_OTHER_ERROR;
     display_main_transition_arm(&owner_a,false,true);assert(update_display_fast_page(&hl)==EPD_DRAW_SUCCESS);assert_final();

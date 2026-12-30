@@ -1095,7 +1095,7 @@ void app_settings_init(void) {
     if (nvs_get_u8(h, NVS_KEY_BOOK_MARGIN_B, &margin_b) == ESP_OK && margin_b <= 138)
         s_book_margin_b = margin_b;
     uint8_t shelf_style = 2;
-    if (nvs_get_u8(h, NVS_KEY_SHELF_STYLE, &shelf_style) == ESP_OK && shelf_style >= 1 && shelf_style <= APP_SHELF_STYLE_NOTEPAD)
+    if (nvs_get_u8(h, NVS_KEY_SHELF_STYLE, &shelf_style) == ESP_OK && shelf_style >= 1 && shelf_style <= APP_SHELF_STYLE_CLEAN)
         s_shelf_style = shelf_style == 3 || shelf_style == 4 ? 2 : shelf_style;
     uint8_t shelf_titles = 0;
     if (nvs_get_u8(h, NVS_KEY_SHELF_TITLES, &shelf_titles) == ESP_OK && shelf_titles <= 3)
@@ -2542,7 +2542,7 @@ done:
 
 uint8_t app_settings_shelf_style(void) { return s_shelf_style; }
 void app_settings_set_shelf_style(uint8_t style) {
-    if (style < 1 || style > APP_SHELF_STYLE_NOTEPAD) return;
+    if (style < 1 || style > APP_SHELF_STYLE_CLEAN) return;
     if (style == 3 || style == 4) style = 2;
     if (s_shelf_style == style) return;
     s_shelf_style = style;
@@ -2552,6 +2552,7 @@ static uint8_t shelf_grid_style_bit(uint8_t style) {
     return style == 1 ? 1 : style == 2 ? 2 : 0;
 }
 bool app_settings_shelf_show_titles(uint8_t style) {
+    if (style == APP_SHELF_STYLE_CLEAN) return true;
     return (s_shelf_titles & shelf_grid_style_bit(style)) != 0;
 }
 bool app_settings_set_shelf_show_titles(uint8_t style, bool show) {
@@ -3559,7 +3560,8 @@ static bool backup_valid(const settings_backup_v1_t *backup) {
         (version>=20 ?
          app_settings_book_paragraph_value(app_settings_book_paragraph_level(f[BK_PARAGRAPH])) != f[BK_PARAGRAPH] :
          f[BK_PARAGRAPH] > 75 || f[BK_PARAGRAPH] % 25) ||
-        f[BK_SHELF] < 1 || f[BK_SHELF] > (version >= 49 ? APP_SHELF_STYLE_NOTEPAD : 5)) return false;
+        f[BK_SHELF] < 1 || (f[BK_SHELF] > (version >= 49 ? APP_SHELF_STYLE_NOTEPAD : 5) &&
+                            f[BK_SHELF] != APP_SHELF_STYLE_CLEAN)) return false;
     if (strnlen(backup->books_dir, sizeof(backup->books_dir)) == sizeof(backup->books_dir) ||
         strnlen(backup->fonts_dir, sizeof(backup->fonts_dir)) == sizeof(backup->fonts_dir)) return false;
     return backup_path_valid(backup->font, sizeof(backup->font)) &&

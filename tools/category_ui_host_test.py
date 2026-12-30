@@ -302,10 +302,24 @@ def shelf_fixture():
 #define BOOK_GRID_ROWS 9
 #define BOOK_BULK_ROWS 7
 #define SHELF_BOOK_LIFT_PX 16
-#define SHELF_FURNITURE_BOTTOM 226
+// 与 app_book.c 的排版宏保持一致：封面区上移加长、分页下移、列表行距与无架九宫格。
+// Match app_book.c layout macros: taller cover grid, lower pager, list pitch and clean 3x3 grid.
+#define SHELF_FURNITURE_BOTTOM 258
+#define SHELF_GRID_TOP 152
+#define SHELF_ROW_PITCH 294
+#define SHELF_ROW_HEIGHT 282
+#define SHELF_COVER_HEIGHT 246
+#define SHELF_PAGER_Y 1040
+#define SHELF_LIST_ROW_HEIGHT 205
+#define SHELF_LIST_TOP 152
+#define APP_SHELF_STYLE_CLEAN 7
 #define SHELF_LIST_BOUNCE_PX 8
 #define SHELF_FAST_COVER_WIDTH 164
 #define SHELF_FAST_COVER_STRIDE 21
+#define UI_NAV_BOX_W 108
+#define UI_NAV_BOX_H 76
+#define UI_NAV_BOX_RADIUS 22
+#define UI_NAV_BOX_STROKE 3
 #define SHELF_CATEGORY_ROWS BOOK_SHELF_CATEGORY_MENU_ROWS
 #define SHELF_READ_ROWS 2
 #define UI_NAV_TAB_ICON_PX 44
@@ -313,7 +327,7 @@ enum {APP_MAIN_REFRESH_NORMAL};
 static int app_settings_main_refresh_mode(void){return APP_MAIN_REFRESH_NORMAL;}
 static bool shelf_fast;
 static bool app_settings_main_fast_refresh(void){return shelf_fast;}
-static void display_main_transition_gray_bands(const EpdRect *r,int n){assert(n==1&&r->y==(s_shelf_selecting?272:192));}
+static void display_main_transition_gray_bands(const EpdRect *r,int n){assert(n==1&&r->y==(s_shelf_selecting?272:SHELF_GRID_TOP));}
 static void unlock_draw(void){}
 static void lock_draw(void){}
 static bool fast_cover_matches(int row,EpdRect r){(void)row;(void)r;return false;}
@@ -348,6 +362,13 @@ static void ui_text_set_system_scale(bool enabled){(void)enabled;}
 static int s_initials_pressed = UI_SHELF_INITIALS_NONE;
 static int s_shelf_key_delta;
 static bool s_shelf_feedback_pending;
+static bool shelf_filter_active(void);
+static EpdRect shelf_page_arrow_rect(int direction);
+static EpdRect shelf_header_action_rect(int action);
+static EpdRect shelf_category_title_rect(void);
+static EpdRect shelf_manage_rect(void);
+static EpdRect shelf_import_rect(void);
+static int shelf_pager_hit(int x,int y);
 static EpdRect bulk_top_rect(int id){return (EpdRect){512 + id * 68, 78, 68, 68};}
 static EpdRect bulk_back_rect(void){return (EpdRect){26, 82, 64, 64};}
 static app_redraw_t bulk_finish(app_ctx_t *ctx){(void)ctx;s_initials_open=false;s_view=SHELF;return APP_REDRAW_PAGE;}
@@ -365,7 +386,7 @@ static app_redraw_t shelf_turn_page(app_ctx_t *ctx,int delta){
     code += host.function("icon", NAV) + host.function("ui_nav_draw", NAV) + host.function("ui_nav_hit", NAV)
     for name in ("fit_text", "fit_fixed_text", "shelf_label", "bulk_has_substrip", "bulk_list_top", "bulk_row_height", "row_rect", "shelf_cover_image", "shelf_cover_frame_ready", "draw_favorite_icon",
                  "draw_shelf_favorite_icon", "cover_favorite_needs_white_edge", "draw_shelf_cover", "shelf_corner_tab_inside", "draw_shelf_progress_badge", "draw_list_title", "draw_notepad_row", "draw_list_author", "draw_list_row",
-                 "draw_shelf_furniture", "draw_shelf_titles", "shelf_header_action_rect", "shelf_category_title_rect", "shelf_manage_rect", "shelf_import_rect", "draw_shelf_header_button", "draw_shelf_pager", "shelf_page_arrow_rect",
+                 "draw_shelf_furniture", "draw_shelf_titles", "shelf_header_action_rect", "shelf_category_title_rect", "shelf_manage_rect", "shelf_import_rect", "draw_shelf_header_button", "draw_shelf_pager", "shelf_page_arrow_rect", "shelf_pager_hit",
                  "shelf_filter_active", "shelf_filter_label", "shelf_filter_pill_rect", "shelf_filter_clear_rect", "draw_shelf_filter_pill",
                  "shelf_initials_close", "shelf_initials_view", "refresh_search_matches", "shelf_initials_open", "shelf_initials_clear", "shelf_initials_apply_control",
                  "shelf_read_name", "shelf_current_name", "shelf_read_count",

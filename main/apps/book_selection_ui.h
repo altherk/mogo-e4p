@@ -13,9 +13,9 @@ typedef enum {
 /// 绘制和命中共用；底栏下沿1196，保留20px安全边。/ Shared paint/hit bounds; footer ends at 1196 with a 20px inset.
 static inline EpdRect book_selection_rect(book_selection_control_t control) {
     switch (control) {
-        case BOOK_SELECTION_SEARCH: return (EpdRect){420,80,80,80};
-        case BOOK_SELECTION_CANCEL: return (EpdRect){524,80,124,80};
-        case BOOK_SELECTION_MORE: return (EpdRect){316,80,80,80};
+        case BOOK_SELECTION_SEARCH: return (EpdRect){420,56,80,80};
+        case BOOK_SELECTION_CANCEL: return (EpdRect){524,56,124,80};
+        case BOOK_SELECTION_MORE: return (EpdRect){316,56,80,80};
         case BOOK_SELECTION_FILTER: return (EpdRect){36,184,356,76};
         case BOOK_SELECTION_PAGE_ALL: return (EpdRect){416,184,232,76};
         case BOOK_SELECTION_REVIEW: return (EpdRect){36,1100,278,96};
@@ -40,24 +40,22 @@ static inline void book_selection_button(uint8_t *fb, EpdRect r, int px, const c
     ui_draw_control_frame(fb,r,8,enabled?(primary?0:0x50):0x90);
 }
 
-/// 分页编号沿用UI_PAGER_FIRST..LAST的0..3；不占用按钮之间的空隙。/ Pager IDs follow UI_PAGER_FIRST..LAST 0..3; gaps remain inert.
-static inline EpdRect book_selection_pager_rect(int control) {
-    const int x[]={36,124,488,576};
-    return control>=0 && control<4?(EpdRect){x[control],1020,72,64}:(EpdRect){0};
+/// 左右各一枚宽箭头，只翻一页；不再保留首尾直达键。/ One wide arrow per side flips a single page; first/last jumps retired.
+static inline EpdRect book_selection_pager_rect(int direction) {
+    return direction < 0 ? (EpdRect){36,1020,120,64} : (EpdRect){528,1020,120,64};
 }
 
 static inline int book_selection_pager_hit(uint16_t x, uint16_t y) {
-    for(int i=0;i<4;++i)if(ui_rect_hit(book_selection_pager_rect(i),x,y))return i;
+    if (ui_rect_hit(book_selection_pager_rect(-1),x,y)) return UI_PAGER_PREVIOUS;
+    if (ui_rect_hit(book_selection_pager_rect(1),x,y)) return UI_PAGER_NEXT;
     return -1;
 }
 
 static inline void book_selection_pager_draw(uint8_t *fb, const char *label, int page, int pages) {
-    const ui_icon_t icons[]={UI_ICON_PAGER_CHEVRON_FIRST,UI_ICON_CHEVRON_LEFT,
-                             UI_ICON_CHEVRON_RIGHT,UI_ICON_PAGER_CHEVRON_LAST};
-    book_selection_text(fb,(EpdRect){210,1020,264,64},24,label,true);
-    for(int i=0;i<4;++i){
-        EpdRect r=book_selection_pager_rect(i);
-        bool enabled=i<2?page>0:page+1<pages;
-        ui_draw_icon(fb,r.x+r.width/2,r.y+r.height/2,34,icons[i],enabled?0:0x90);
+    book_selection_text(fb,(EpdRect){168,1020,348,64},24,label,true);
+    for(int dir=-1;dir<=1;dir+=2){
+        EpdRect r=book_selection_pager_rect(dir);
+        bool enabled=dir<0?page>0:page+1<pages;
+        ui_draw_icon(fb,r.x+r.width/2,r.y+r.height/2,38,dir<0?UI_ICON_CHEVRON_LEFT:UI_ICON_CHEVRON_RIGHT,enabled?0:0x90);
     }
 }

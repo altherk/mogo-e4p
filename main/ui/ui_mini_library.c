@@ -23,7 +23,7 @@ static card_t geometry(EpdRect r, unsigned i, unsigned count, unsigned selected,
     int old = offset(i,f.from < count ? f.from : selected,count), now = offset(i,selected,count);
     int d = (old * (256 - (int)f.progress) + now * (int)f.progress) * (int)f.spread / 256;
     int angle = d * 5 / 256, a = abs(angle);
-    return (card_t){r.x+342+d*105/256, r.y+184+abs(d)*6/256+(256-(int)f.spread)*12/256,
+    return (card_t){r.x+342+d*105/256, r.y+210+abs(d)*6/256+(256-(int)f.spread)*12/256,
                     1024-sine[a]*sine[a]/2048, angle < 0 ? -sine[a] : sine[a]};
 }
 static void inverse(card_t c, int x, int y, int *u, int *v) {
@@ -67,7 +67,7 @@ static void card(uint8_t *fb,card_t c,const home_library_cover_t *cover,bool cho
     }
 }
 void ui_mini_library_draw(uint8_t *fb,EpdRect r,const home_library_view_t *v,ui_mini_library_frame_t f) {
-    if(r.width!=684||r.height!=472||r.x||r.y<0||r.y+472>UI_NAV_TOP||v->count>5)return;
+    if(r.width!=684||r.height!=524||r.x||r.y<0||r.y+524>UI_NAV_TOP||v->count>5)return;
     ui_fill_rect_fast(r,255,fb);ui_draw_separator(fb,r.y,36,612,144);
     text(fb,36,r.y+38,32,"迷你书库",EPD_DRAW_ALIGN_LEFT);
     text(fb,432,r.y+38,24,"随机",EPD_DRAW_ALIGN_CENTER);
@@ -78,39 +78,39 @@ void ui_mini_library_draw(uint8_t *fb,EpdRect r,const home_library_view_t *v,ui_
         for(int depth=2;depth>=0;--depth)for(unsigned i=0;i<v->count;++i)
             if(abs(offset(i,v->selected,v->count))==depth)card(fb,geometry(r,i,v->count,v->selected,f),v->covers?&v->covers[i]:NULL,i==v->selected,f.motion,i);
         if(!v->covers || !v->covers[v->selected].pixels) {
-            fitted(fb,342,r.y+170,24,v->books[v->selected].title,140,EPD_DRAW_ALIGN_CENTER);
+            fitted(fb,342,r.y+194,24,v->books[v->selected].title,140,EPD_DRAW_ALIGN_CENTER);
         }
         for(unsigned i=0;i<v->count;++i) {
             int x=r.x+342+((int)i*2-(int)v->count+1)*36;
-            char n[16];snprintf(n,sizeof(n),"%02u",i+1);text(fb,x,r.y+336,23,n,EPD_DRAW_ALIGN_CENTER);
-            if(i==v->selected)ui_fill_rect_fast((EpdRect){x-12,r.y+355,24,3},0,fb);
+            char n[16];snprintf(n,sizeof(n),"%02u",i+1);text(fb,x,r.y+362,23,n,EPD_DRAW_ALIGN_CENTER);
+            if(i==v->selected)ui_fill_rect_fast((EpdRect){x-12,r.y+381,24,3},0,fb);
         }
         const book_mini_item_t *b=&v->books[v->selected];
-        fitted(fb,36,r.y+386,34,b->title,612,EPD_DRAW_ALIGN_LEFT);
+        fitted(fb,36,r.y+412,34,b->title,612,EPD_DRAW_ALIGN_LEFT);
         if(b->has_progress)snprintf(meta,sizeof(meta),ui_tr("%s%s已读 %u%%"),b->author,b->author[0]?" · ":"",b->pct);
         else snprintf(meta,sizeof(meta),ui_tr("%s%s还未翻开"),b->author,b->author[0]?" · ":"");
     } else {
-        ui_draw_icon(fb,342,r.y+168,54,UI_ICON_BOOK_OPEN,0);
-        text(fb,342,r.y+237,30,v->loading?"正在整理书匣":v->recent?"还没有阅读记录":"书匣等你放入第一本书",EPD_DRAW_ALIGN_CENTER);
-        text(fb,342,r.y+282,23,v->recent?"先去书架打开一本书":"将图书放入书架，即可在这里挑选",EPD_DRAW_ALIGN_CENTER);
+        ui_draw_icon(fb,342,r.y+194,54,UI_ICON_BOOK_OPEN,0);
+        text(fb,342,r.y+264,30,v->loading?"正在整理书匣":v->recent?"还没有阅读记录":"书匣等你放入第一本书",EPD_DRAW_ALIGN_CENTER);
+        text(fb,342,r.y+310,23,v->recent?"先去书架打开一本书":"将图书放入书架，即可在这里挑选",EPD_DRAW_ALIGN_CENTER);
     }
     // 留空导航上方不可全像素整理的末24行。/ Keep changing ink above the final 24 rows protected from full-pixel cleanup.
     const char *detail = v->notice&&*v->notice?v->notice:v->loading?"正在整理书架...":meta;
-    if(*detail)fitted(fb,36,r.y+430,24,detail,v->recent?612:478,EPD_DRAW_ALIGN_LEFT);
+    if(*detail)fitted(fb,36,r.y+466,24,detail,v->recent?612:478,EPD_DRAW_ALIGN_LEFT);
     if(!v->recent) {
-        ui_draw_icon(fb,550,r.y+430,24,UI_ICON_REFRESH_CW,0);
-        text(fb,648,r.y+430,23,"换一批",EPD_DRAW_ALIGN_RIGHT);
+        ui_draw_icon(fb,550,r.y+466,24,UI_ICON_REFRESH_CW,0);
+        text(fb,648,r.y+466,23,"换一批",EPD_DRAW_ALIGN_RIGHT);
     }
 }
 ui_mini_hit_t ui_mini_library_hit(EpdRect r,const home_library_view_t *v,int x,int y) {
     if(!inside(r,x,y))return(ui_mini_hit_t){0};
     if(inside((EpdRect){384,r.y+10,100,58},x,y))return(ui_mini_hit_t){UI_MINI_RANDOM,0};
     if(inside((EpdRect){510,r.y+10,150,58},x,y))return(ui_mini_hit_t){UI_MINI_RECENT,0};
-    if(!v->recent && inside((EpdRect){526,r.y+408,134,44},x,y))return(ui_mini_hit_t){UI_MINI_SHUFFLE,0};
+    if(!v->recent && inside((EpdRect){526,r.y+444,134,44},x,y))return(ui_mini_hit_t){UI_MINI_SHUFFLE,0};
     if(!v->count||v->count>5)return(ui_mini_hit_t){0};
     for(unsigned i=0;i<v->count;++i) {
         int cx=342+((int)i*2-(int)v->count+1)*36;
-        if(inside((EpdRect){cx-36,r.y+313,72,52},x,y))return(ui_mini_hit_t){UI_MINI_SELECT,i};
+        if(inside((EpdRect){cx-36,r.y+339,72,52},x,y))return(ui_mini_hit_t){UI_MINI_SELECT,i};
     }
     ui_mini_library_frame_t f={v->selected,256,256,false};
     for(int depth=0;depth<=2;++depth)for(int i=(int)v->count-1;i>=0;--i) {

@@ -868,19 +868,29 @@ typedef struct {int x,y,width,height;} EpdRect;
 #define UI_GRAY_LIGHT 144
 #define EPD_DRAW_ALIGN_CENTER 1
 #define UI_NAV_TAB_ICON_PX 44
+// 与 ui_nav.c 中选中圆角框参数保持一致（源码切片不含宏定义）。
+#define UI_NAV_BOX_W 108
+#define UI_NAV_BOX_H 76
+#define UI_NAV_BOX_RADIUS 22
+#define UI_NAV_BOX_STROKE 3
 enum {APP_MAIN_REFRESH_NORMAL,APP_MAIN_REFRESH_FAST,APP_MAIN_REFRESH_WATER};
-static int main_choice;
-static int app_settings_main_refresh_mode(void){return main_choice;}
-static int first_ink, last_ink, markers, tracks, guards, dividers;
+static int first_ink, last_ink, tracks, guards, dividers, frames_outer, frames_core, zone_min[4];
 static uint8_t ui_read_pixel(const uint8_t *fb,int x,int y){(void)fb;(void)x;(void)y;return 14;}
 static uint8_t ui_control_gray(uint8_t value){return value;}
-static void epd_draw_pixel(int x,int y,uint8_t value,uint8_t *fb){(void)x;(void)value;(void)fb;assert(y<UI_LOCK_HEIGHT);if(y<first_ink)first_ink=y;if(y>last_ink)last_ink=y;}
+static void epd_draw_pixel(int x,int y,uint8_t value,uint8_t *fb){(void)fb;assert(y<UI_LOCK_HEIGHT);if(y<first_ink)first_ink=y;if(y>last_ink)last_ink=y;
+ if(y>=UI_NAV_TOP&&x>=0&&x<UI_LOCK_WIDTH){int z=x/171;if(z<4&&value<zone_min[z])zone_min[z]=value;}}
 static void epd_fill_rect(EpdRect area,int gray,uint8_t *fb){
  (void)fb;
- if(area.y==UI_NAV_MARKER_TOP){assert(area.height==5);if(gray==UI_GRAY_BLACK){assert(area.width==56);++markers;}
- else {assert(gray==UI_GRAY_WHITE&&area.width==UI_LOCK_WIDTH);++tracks;}}
+ assert(area.y!=UI_NAV_TOP+3||area.height!=5);
  if(area.y==UI_NAV_TOP&&area.height==UI_NAV_DIVIDER_H){assert(gray==UI_GRAY_LIGHT&&area.width==UI_LOCK_WIDTH&&area.height==2);++dividers;}
+ else if(area.y==UI_NAV_TOP&&area.height==UI_LOCK_HEIGHT-UI_NAV_TOP){assert(gray==UI_GRAY_WHITE&&area.width==UI_LOCK_WIDTH&&area.x==0);++tracks;}
  if(area.y<UI_NAV_TOP){++guards;}
+}
+static void ui_fill_round_rect_raw(uint8_t *fb,EpdRect r,int radius,uint8_t gray){
+ (void)fb;
+ if(r.width==108&&r.height==76){assert(radius==22&&gray==UI_GRAY_LIGHT&&r.y==UI_NAV_TOP+14);++frames_outer;}
+ else if(r.width==102&&r.height==70){assert(radius==19&&gray==UI_GRAY_WHITE&&r.y==UI_NAV_TOP+17);++frames_core;}
+ else assert(0);
 }
 
 '''
@@ -899,16 +909,23 @@ int main(void){
  assert(ui_nav_hit(684,1141)==-1&&ui_nav_hit(UINT16_MAX,1141)==-1);
  assert(UI_NAV_TOUCH_TOP==1096&&UI_NAV_TOP==1112&&UI_NAV_REFRESH_END==UI_NAV_TOP&&UI_NAV_CLEAN_END==1088);
  assert(UI_LOCK_HEIGHT-UI_NAV_TOP==104);
- for(main_choice=0;main_choice<3;++main_choice)for(int active=0;active<4;++active){
-   first_ink=2000;last_ink=0;markers=tracks=guards=dividers=0;ui_nav_draw(&fb,active);
-   assert(markers==1&&tracks==(main_choice!=0)&&guards==0&&dividers==1);
+ for(int active=0;active<4;++active){
+   first_ink=2000;last_ink=0;tracks=guards=dividers=frames_outer=frames_core=0;
+   for(int z=0;z<4;++z)zone_min[z]=255;
+   ui_nav_draw(&fb,active);
+   // 底栏不再有居中的短横条标记；选中项改为浅灰圆角框加白芯，未选中图标退为灰色。
+   assert(tracks==1&&frames_outer==1&&frames_core==1&&guards==0&&dividers==1);
+   for(int z=0;z<4;++z){
+     if(z==active)assert(zone_min[z]<144);
+     else assert(zone_min[z]>=140);
+   }
    assert(abs((first_ink+last_ink)-(UI_NAV_TOP+UI_LOCK_HEIGHT))<=2);
    // 验证真实图标掩模的第一笔，单次刷新32列对齐后不能触碰图标。
    // Check actual mask ink: the 32-column-expanded single update must not reach an icon.
    assert(first_ink>=UI_NAV_MARKER_SCAN_END);
    assert(UI_NAV_CLEAN_END%32==0&&UI_NAV_REFRESH_END==UI_NAV_TOP);
  }
- puts("PASS: aligned content refresh stops above marker and actual navigation masks; fixed region starts at actual footer, no extra cleared rows, icon layout retained");
+ puts("PASS: aligned content refresh stops above actual navigation masks; rounded active frame and gray inactive icons; fixed region starts at actual footer, no extra cleared rows");
 }
 '''
 

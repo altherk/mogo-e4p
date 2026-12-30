@@ -1216,10 +1216,10 @@ static void setting_toggle(uint8_t *fb, int y, const char *title, const char *de
     ios_toggle_track(fb, (EpdRect){546, y + 39, 76, 44}, active);
 }
 
-enum { SHELF_STYLE_CARD_COUNT = 4 };
+enum { SHELF_STYLE_CARD_COUNT = 5 };
 static EpdRect shelf_style_card(int index) {
     return index < 2 ? (EpdRect){36, 263 + index * 300, 612, 277} :
-                       (EpdRect){36 + (index - 2) * 314, 863, 298, 230};
+                       (EpdRect){36 + (index - 2) * 208, 856, 196, 232};
 }
 static EpdRect shelf_style_toggle_rect(EpdRect card, bool progress) {
     const int half = card.width / 2;
@@ -1236,17 +1236,29 @@ static void draw_shelf_style_toggle(uint8_t *fb, EpdRect rect, const char *label
     setting_toggle_track(fb, track, enabled);
 }
 static uint8_t shelf_style_id(int index) {
-    static const uint8_t ids[] = {1, 2, 5, APP_SHELF_STYLE_NOTEPAD};
+    static const uint8_t ids[] = {1, 2, 5, APP_SHELF_STYLE_NOTEPAD, APP_SHELF_STYLE_CLEAN};
     return ids[index];
 }
 static const char *shelf_style_name(uint8_t style) {
     if (style == APP_SHELF_STYLE_NOTEPAD) return "便签本";
+    if (style == APP_SHELF_STYLE_CLEAN) return "无架九宫格";
     return style == 5 ? "列表书架" : style == 1 ? "深色书轨" : "亚克力书架";
 }
 static void draw_compact_shelf_style(uint8_t *fb, EpdRect card, uint8_t style, bool active) {
-    const EpdRect art = {card.x + 22, card.y + 13, card.width - 44, 145};
+    const EpdRect art = {card.x + 14, card.y + 12, card.width - 28, 140};
     if (style == APP_SHELF_STYLE_NOTEPAD) {
         ui_notepad_thumbnail(fb, art);
+    } else if (style == APP_SHELF_STYLE_CLEAN) {
+        // 无架九宫格：三列三行封面直接排布，不画书架横条。
+        // Clean 3×3 grid: covers only, no shelf rails.
+        const int cw = 44, ch = 34, gap = 8;
+        const int x0 = art.x + (art.width - (3 * cw + 2 * gap)) / 2;
+        for (int row = 0; row < 3; ++row)
+            for (int col = 0; col < 3; ++col) {
+                const int x = x0 + col * (cw + gap), y = art.y + 8 + row * (ch + gap);
+                ui_fill_rect_fast((EpdRect){x, y, cw, ch}, (row + col) % 2 ? UI_GRAY_LIGHT : UI_GRAY_BLACK, fb);
+                ui_draw_round_rect(fb, (EpdRect){x, y, cw, ch}, 1, 0x30);
+            }
     } else {
         ui_fill_round_rect(fb, art, 9, UI_GRAY_WHITE);
         for (int i = 0; i < 3; ++i) {
@@ -1259,10 +1271,14 @@ static void draw_compact_shelf_style(uint8_t *fb, EpdRect card, uint8_t style, b
         }
     }
     const int title_px = ui_text_effective_px(23), detail_px = ui_text_effective_px(17);
-    int x = card.x + 22, cy = card.y + 179, rx = card.x + card.width - 35;
-    ui_text_fixed_vc(fb, x, cy, title_px > 30 ? 30 : title_px, shelf_style_name(style), EPD_DRAW_ALIGN_LEFT, false);
+    int x = card.x + 16, cy = card.y + 179, rx = card.x + card.width - 24;
+    const char *title = shelf_style_name(style);
+    int fit_px = title_px > 30 ? 30 : title_px;
+    while (fit_px > 14 && ui_text_fixed_width_px(fit_px, title) > rx - 18 - x) --fit_px;
+    ui_text_fixed_vc(fb, x, cy, fit_px, title, EPD_DRAW_ALIGN_LEFT, false);
     ui_text_fixed_vc(fb, x, card.y + 207, detail_px > 22 ? 22 : detail_px,
-                     style == APP_SHELF_STYLE_NOTEPAD ? "无封面 · 每页 10 本" : "含封面 · 每页 4 本", EPD_DRAW_ALIGN_LEFT, false);
+                     style == APP_SHELF_STYLE_NOTEPAD ? "无封面 · 每页 10 本" :
+                     style == APP_SHELF_STYLE_CLEAN ? "无架子 · 每页 9 本" : "含封面 · 每页 4 本", EPD_DRAW_ALIGN_LEFT, false);
     epd_draw_circle(rx, cy, 13, UI_GRAY_BLACK, fb);
     if (active) epd_fill_circle(rx, cy, 6, UI_GRAY_BLACK, fb);
 }

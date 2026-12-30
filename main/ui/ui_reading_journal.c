@@ -727,7 +727,7 @@ static void collect_monthly_series(const reading_journal_model_t *model, const r
     }
 }
 
-/* ---- 首页组件（684×472） / Home Widget (684x472) ---- */
+/* ---- 首页组件（684×524） / Home Widget (684x524) ---- */
 
 static EpdRect widget_style_pill_rect(EpdRect region) {
     // 放大右上角三样式胶囊（204×52，单格 66×46）确保拇指精准点按。
@@ -750,10 +750,10 @@ int ui_reading_journal_widget_style_hit(EpdRect region, int x, int y) {
 void ui_reading_journal_widget(uint8_t *fb, EpdRect region, const reading_journal_model_t *model,
                                const reading_journal_date_t *today, reading_stats_style_t style,
                                const char *notice) {
-    if (region.x || region.width != 684 || region.height != 472 || (region.y != 168 && region.y != 640)) return;
+    if (region.x || region.width != 684 || region.height != 524 || (region.y != 64 && region.y != 588)) return;
     int top = region.y;
     if ((unsigned)style >= READING_STATS_STYLE_COUNT) style = READING_STATS_STYLE_HEATMAP;
-    fill_rect(fb, 0, top, 684, 472, INK_WHITE);
+    fill_rect(fb, 0, top, 684, 524, INK_WHITE);
     fill_rect(fb, 36, top, 612, 1, INK_RULE);
 
     // 顶栏：标题 + 日期 + 放大版三样式切换胶囊 + 详情箭头 / Top bar
@@ -799,10 +799,10 @@ void ui_reading_journal_widget(uint8_t *fb, EpdRect region, const reading_journa
 
     fill_rect(fb, 36, top + 164, 612, 1, INK_RULE);
 
-    // 主可视化画布 (top+170 .. top+414, 高度 244px) / Main chart canvas
-    EpdRect chart_area = {36, top + 170, 612, 240};
+    // 主可视化画布 (top+170 .. top+462, 高度 292px) / Main chart canvas
+    EpdRect chart_area = {36, top + 170, 612, 292};
     if (has_notice_block) {
-        EpdRect card = {36, top + 206, 612, 156};
+        EpdRect card = {36, top + 232, 612, 156};
         ui_fill_round_rect_raw(fb, card, 16, INK_TINT);
         ui_draw_round_rect_raw(fb, card, 16, INK_RULE);
         ui_draw_icon(fb, 342, top + 258, 38, UI_ICON_CHART_COLUMN, INK_MID);
@@ -824,24 +824,24 @@ void ui_reading_journal_widget(uint8_t *fb, EpdRect region, const reading_journa
     }
 
     // 底栏：本月累计 + 今日最近在读书名 / Footer summary strip
-    fill_rect(fb, 36, top + 418, 612, 1, INK_TRACK);
+    fill_rect(fb, 36, top + 470, 612, 1, INK_TRACK);
     if (notice && *notice) {
-        fitted_ink(fb, 36, top + 444, 20, notice, 612, EPD_DRAW_ALIGN_LEFT, INK_MID);
+        fitted_ink(fb, 36, top + 494, 20, notice, 612, EPD_DRAW_ALIGN_LEFT, INK_MID);
     } else if (today && today->serial && model) {
         reading_journal_totals_t month_tot = reading_journal_totals(model, 0);
         char dur[32], left_s[96];
         format_duration_short(month_tot.milliseconds, dur, sizeof(dur));
         snprintf(left_s, sizeof(left_s), ui_tr("%d月已读 %u 天 · %s"), today->month, month_tot.days, dur);
-        fitted_ink(fb, 36, top + 444, 23, left_s, 332, EPD_DRAW_ALIGN_LEFT, INK_BLACK);
+        fitted_ink(fb, 36, top + 494, 23, left_s, 332, EPD_DRAW_ALIGN_LEFT, INK_BLACK);
 
         // 底栏不再显示书名，仅保留当日进度百分比 / Footer no longer shows the book title, only today's percentage.
         const reading_journal_record_t *latest = reading_journal_at(model, (unsigned)today->day, 0);
         if (latest && latest->end_pct != READING_STATS_PCT_UNKNOWN) {
             char pct_s[16];
             snprintf(pct_s, sizeof(pct_s), "%u%%", (unsigned)latest->end_pct);
-            text_ink(fb, 648, top + 444, 23, pct_s, EPD_DRAW_ALIGN_RIGHT, INK_BLACK);
+            text_ink(fb, 648, top + 494, 23, pct_s, EPD_DRAW_ALIGN_RIGHT, INK_BLACK);
         } else {
-            text_ink(fb, 648, top + 444, 23, "点击查看详情", EPD_DRAW_ALIGN_RIGHT, INK_BLACK);
+            text_ink(fb, 648, top + 494, 23, "点击查看详情", EPD_DRAW_ALIGN_RIGHT, INK_BLACK);
         }
     }
 }

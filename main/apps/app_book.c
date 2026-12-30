@@ -502,6 +502,8 @@ static void category_start_books(app_ctx_t *ctx, uint32_t target, bool review);
 static void category_close(app_ctx_t *ctx);
 static void category_cover_draw(uint8_t *fb, int row, int index, EpdRect rect);
 static void shelf_label(uint8_t *fb, EpdRect rect, int px, const char *text, bool center);
+static bool shelf_filter_active(void);
+static void draw_shelf_filter_pill(uint8_t *fb);
 static void shelf_category_init(void);
 static void shelf_category_remember(app_ctx_t *ctx);
 static void shelf_category_restore(app_ctx_t *ctx);
@@ -932,10 +934,17 @@ static int shelf_rows(void) {
     return app_settings_shelf_style() == 5 ? 4 : BOOK_GRID_ROWS;
 }
 #define SHELF_BOOK_LIFT_PX 16
-#define SHELF_FURNITURE_BOTTOM 226
+#define SHELF_FURNITURE_BOTTOM 258
+#define SHELF_GRID_TOP 152
+#define SHELF_ROW_PITCH 294
+#define SHELF_ROW_HEIGHT 282
+#define SHELF_COVER_HEIGHT 246
+#define SHELF_PAGER_Y 1040
+#define SHELF_LIST_ROW_HEIGHT 205
+#define SHELF_LIST_TOP 152
 #define SHELF_LIST_BOUNCE_PX 8
 #define SHELF_FAST_COVER_WIDTH 164
-#define SHELF_FAST_COVER_HEIGHT 214
+#define SHELF_FAST_COVER_HEIGHT SHELF_COVER_HEIGHT
 #define SHELF_FAST_COVER_STRIDE ((SHELF_FAST_COVER_WIDTH + 7) / 8)
 #define SHELF_FAST_COVER_BYTES (SHELF_FAST_COVER_STRIDE * SHELF_FAST_COVER_HEIGHT)
 #define SHELF_FAST_CACHE_RESERVE (512u * 1024u)
@@ -991,13 +1000,16 @@ static EpdRect row_rect(int row) {
     if (s_view == SHELF && app_settings_shelf_style() == APP_SHELF_STYLE_NOTEPAD)
         return ui_notepad_row(row, s_shelf_selecting);
     if (s_view == SHELF && app_settings_shelf_style() == 5)
-        return s_shelf_selecting?(EpdRect){36,280+row*180,612,180}:(EpdRect){36,184+row*197,612,197};
+        return s_shelf_selecting?(EpdRect){36,280+row*180,612,180}:(EpdRect){36,SHELF_LIST_TOP+row*SHELF_LIST_ROW_HEIGHT,612,SHELF_LIST_ROW_HEIGHT};
     if (s_view != BULK) {
         int col = row % 3, line = row / 3;
-        int cell = (ui_content_width() - 2 * UI_GAP) / 3;
+        int cell = ui_content_width() - 2 * UI_GAP;
+        cell /= 3;
         if(s_view==SHELF && s_shelf_selecting)
             return (EpdRect){UI_MARGIN+col*(cell+UI_GAP),280+line*244,cell,240};
-        return (EpdRect){UI_MARGIN + col * (cell + UI_GAP), (s_view == SHELF ? 192 : 224) + line * 282, cell, 260};
+        return (EpdRect){UI_MARGIN + col * (cell + UI_GAP),
+                         (s_view == SHELF ? SHELF_GRID_TOP : 224) + line * (s_view == SHELF ? SHELF_ROW_PITCH : 282),
+                         cell, s_view == SHELF ? SHELF_ROW_HEIGHT : 260};
     }
     const int h = bulk_row_height();
     return (EpdRect){36, bulk_list_top() + row * h, 612, h};
@@ -1005,9 +1017,9 @@ static EpdRect row_rect(int row) {
 static EpdRect shelf_cover_image(int row) {
     EpdRect card = row_rect(row);
     if (s_view != SHELF || app_settings_shelf_style() != 5)
-        return (EpdRect){card.x + (card.width - 164) / 2, card.y, 164, 214};
+        return (EpdRect){card.x + (card.width - SHELF_FAST_COVER_WIDTH) / 2, card.y, SHELF_FAST_COVER_WIDTH, SHELF_COVER_HEIGHT};
     // 列表所有封面统一尺寸；原图按比例铺满并居中裁切。/ Uniform list boxes use aspect fill and center crop.
-    return (EpdRect){71, card.y + (197-156)/2, 120, 156};
+    return (EpdRect){71, card.y + (SHELF_LIST_ROW_HEIGHT-164)/2, 120, 164};
 }
 static void invalidate_covers(void) {
     book_shelf_covers_cancel(&s_shelf_covers);
@@ -1422,15 +1434,15 @@ static void draw_list_row(uint8_t *fb, int row, const shelf_entry_t *item) {
 }
 static void draw_shelf_furniture(uint8_t* fb) {
     uint8_t style = app_settings_shelf_style();
-    if (!style || style == 5) return;
+    if (!style || style == 5 || style == APP_SHELF_STYLE_CLEAN) return;
     for (int row = 0; row < 3; ++row) {
         int top = row_rect(row*3).y;
         if (style == 1) {
-            ui_fill_rect_fast((EpdRect){36, top + 214, 612, SHELF_FURNITURE_BOTTOM - 214}, UI_GRAY_BLACK, fb);
-            ui_hairline(fb, top + 214, 36, 612, 0x58);
+            ui_fill_rect_fast((EpdRect){36, top + SHELF_COVER_HEIGHT, 612, SHELF_FURNITURE_BOTTOM - SHELF_COVER_HEIGHT}, UI_GRAY_BLACK, fb);
+            ui_hairline(fb, top + SHELF_COVER_HEIGHT, 36, 612, 0x58);
             ui_hairline(fb, top + SHELF_FURNITURE_BOTTOM - 1, 36, 612, 0x10);
         } else if (style == 2) {
-            EpdRect acrylic = {20, top + 181, 644, SHELF_FURNITURE_BOTTOM - 181};
+            EpdRect acrylic = {20, top + SHELF_COVER_HEIGHT - 33, 644, SHELF_FURNITURE_BOTTOM - (SHELF_COVER_HEIGHT - 33)};
             draw_shelf_guard(fb, acrylic, row);
 
         }
@@ -1534,8 +1546,8 @@ static int leaves(void) {
     int rows = s_view == BULK ? BOOK_BULK_ROWS : shelf_rows();
     return count ? 1 + (count - 1) / rows : 1;
 }
-static EpdRect shelf_header_action_rect(int action) { return (EpdRect){384 + action * 92, 80, 80, 80}; }
-static EpdRect shelf_category_title_rect(void) { return (EpdRect){36, 80, 336, 80}; }
+static EpdRect shelf_header_action_rect(int action) { return (EpdRect){384 + action * 92, 56, 80, 80}; }
+static EpdRect shelf_category_title_rect(void) { return (EpdRect){36, 56, 336, 80}; }
 static EpdRect shelf_manage_rect(void) { return s_shelf_selecting?book_selection_rect(BOOK_SELECTION_SEARCH):shelf_header_action_rect(0); }
 static EpdRect shelf_import_rect(void) { return s_shelf_selecting?book_selection_rect(BOOK_SELECTION_CANCEL):shelf_header_action_rect(1); }
 static void draw_shelf_header_button(uint8_t *fb, EpdRect r, int action) {
@@ -1556,7 +1568,12 @@ static void draw_shelf_header_button(uint8_t *fb, EpdRect r, int action) {
     }
 }
 static EpdRect shelf_page_arrow_rect(int direction) {
-    return ui_pager_rect(direction<0?UI_PAGER_PREVIOUS:UI_PAGER_NEXT);
+    return direction < 0 ? (EpdRect){36, SHELF_PAGER_Y, 120, 50} : (EpdRect){528, SHELF_PAGER_Y, 120, 50};
+}
+static int shelf_pager_hit(int x, int y) {
+    if (ui_rect_hit(shelf_page_arrow_rect(-1), x, y)) return UI_PAGER_PREVIOUS;
+    if (ui_rect_hit(shelf_page_arrow_rect(1), x, y)) return UI_PAGER_NEXT;
+    return UI_PAGER_NONE;
 }
 static void draw_shelf_pager(uint8_t *fb, int count, int page, int pages) {
     char label[64];
@@ -1565,14 +1582,28 @@ static void draw_shelf_pager(uint8_t *fb, int count, int page, int pages) {
     int pressed=s_shelf_key_mode&&s_shelf_key_pressed?
         (s_shelf_key_pressed<0?UI_PAGER_PREVIOUS:UI_PAGER_NEXT):UI_PAGER_NONE;
     if(s_pressed_control>=116&&s_pressed_control<=119)pressed=s_pressed_control-116;
-    ui_pager_draw(fb,label,page,pages,s_shelf_key_mode,pressed);
+    // 单一宽箭头只翻一页：左右各一枚，去掉首尾直达按钮。
+    // One wide arrow per side flips a single page; first/last jumps are retired.
+    if(!shelf_filter_active())
+        ui_text_box(fb,(EpdRect){168,SHELF_PAGER_Y,348,50},21,label,EPD_DRAW_ALIGN_CENTER,false);
+    for(int dir=-1;dir<=1;dir+=2){
+        EpdRect r=shelf_page_arrow_rect(dir);
+        const int action=dir<0?UI_PAGER_PREVIOUS:UI_PAGER_NEXT;
+        const bool down=pressed==action;
+        const bool enabled=dir<0?page>0:page+1<pages;
+        const int cx=r.x+r.width/2+(down?dir*4:0),cy=r.y+r.height/2;
+        const int size=down?44:38;
+        ui_draw_icon(fb,cx,cy,size,dir<0?UI_ICON_CHEVRON_LEFT:UI_ICON_CHEVRON_RIGHT,
+                     enabled?(down?0x40:UI_GRAY_BLACK):0xC0);
+    }
 }
 // 只推分页小区；按压不重绘封面，翻页在下一轮输入后执行，可被切页打断。
 // Update only the pager; presses do not redraw covers. Page work follows on the next input tick and is cancellable by navigation.
 static app_redraw_t shelf_key_paint(app_ctx_t *ctx) {
-    s_area=ui_pager_area();
+    s_area=shelf_filter_active()?(EpdRect){0,SHELF_PAGER_Y,UI_LOCK_WIDTH,50}:(EpdRect){36,SHELF_PAGER_Y,612,50};
     ui_fill_rect_fast(s_area,UI_GRAY_WHITE,ctx->fb);
     draw_shelf_pager(ctx->fb,s_visible_count,ctx->leaf,leaves());
+    draw_shelf_filter_pill(ctx->fb);
     s_shelf_key_paint_pending=true;
     return APP_REDRAW_AREA;
 }
@@ -1784,30 +1815,30 @@ static EpdRect shelf_filter_pill_rect(void) {
     if (!shelf_filter_active()) return (EpdRect){0};
     char label[128];
     shelf_filter_label(label, sizeof(label));
-    const int max_w = 460;
-    int px = ui_text_fit_px(ui_text_effective_px(19), max_w - 64, 34, label);
-    int w = ui_text_fixed_width_px(px, label) + 64;
+    const int max_w = 360;
+    int px = ui_text_fit_px(ui_text_effective_px(20), max_w - 72, 34, label);
+    int w = ui_text_fixed_width_px(px, label) + 72;
     if (w < 160) w = 160;
     if (w > max_w) w = max_w;
-    return (EpdRect){(UI_LOCK_WIDTH - w) / 2, 1060, w, 40};
+    return (EpdRect){(UI_LOCK_WIDTH - w) / 2, SHELF_PAGER_Y, w, 50};
 }
 static EpdRect shelf_filter_clear_rect(void) {
     EpdRect pill = shelf_filter_pill_rect();
     if (!pill.width) return (EpdRect){0};
-    return (EpdRect){pill.x + pill.width - 54, pill.y - 4, 58, 48};
+    return (EpdRect){pill.x + pill.width - 50, pill.y, 50, 50};
 }
 static void draw_shelf_filter_pill(uint8_t *fb) {
     if (!shelf_filter_active()) return;
     EpdRect pill = shelf_filter_pill_rect();
     if (!pill.width) return;
-    ui_fill_round_rect(fb, pill, 20, UI_GRAY_WHITE);
-    ui_draw_control_frame(fb, pill, 20, UI_GRAY_BLACK);
+    ui_fill_round_rect(fb, pill, 25, UI_GRAY_WHITE);
+    ui_draw_control_frame(fb, pill, 25, UI_GRAY_BLACK);
     char label[128];
     shelf_filter_label(label, sizeof(label));
-    int px = ui_text_fit_px(ui_text_effective_px(19), pill.width - 64, 34, label);
-    fit_fixed_text(label, px, pill.width - 64);
-    ui_text_fixed_vc(fb, pill.x + 16, pill.y + pill.height / 2, px, label, EPD_DRAW_ALIGN_LEFT, false);
-    ui_text_fixed_vc(fb, pill.x + pill.width - 22, pill.y + pill.height / 2, 22, "×", EPD_DRAW_ALIGN_CENTER, false);
+    int px = ui_text_fit_px(ui_text_effective_px(19), pill.width - 72, 34, label);
+    fit_fixed_text(label, px, pill.width - 72);
+    ui_text_fixed_vc(fb, pill.x + 20, pill.y + pill.height / 2, px, label, EPD_DRAW_ALIGN_LEFT, false);
+    ui_text_fixed_vc(fb, pill.x + pill.width - 25, pill.y + pill.height / 2, 24, "×", EPD_DRAW_ALIGN_CENTER, false);
 }
 static EpdRect bulk_search_pill_rect(void) {
     if (!shelf_filter_active()) return (EpdRect){0};
@@ -3525,14 +3556,14 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
     ui_fill_rect_fast((EpdRect){0,0,UI_LOCK_WIDTH,UI_NAV_TOP},UI_GRAY_WHITE,fb);
     // 题头和分页使用白底，避免整块灰底在进入书架时产生不必要的深色过渡。
     // Keep title and pagination white so entering the shelf does not drive an unnecessary gray-background transition.
-    ui_fill_rect_fast((EpdRect){0,0,UI_LOCK_WIDTH,192},UI_GRAY_WHITE,fb);
-    ui_fill_rect_fast((EpdRect){0,992,UI_LOCK_WIDTH,UI_NAV_TOP-992},UI_GRAY_WHITE,fb);
+    ui_fill_rect_fast((EpdRect){0,0,UI_LOCK_WIDTH,SHELF_GRID_TOP},UI_GRAY_WHITE,fb);
+    ui_fill_rect_fast((EpdRect){0,SHELF_PAGER_Y-16,UI_LOCK_WIDTH,UI_NAV_TOP-(SHELF_PAGER_Y-16)},UI_GRAY_WHITE,fb);
     ui_nav_status(fb);
     char category_title[BOOK_STORE_PATH_MAX];
     const int category_selected = book_shelf_categories_selected(&s_shelf_categories);
     if(s_shelf_selecting)snprintf(category_title,sizeof(category_title),ui_tr("已选 %u 本"),(unsigned)selected_count());
     else copy_text(category_title,sizeof(category_title),shelf_current_name());
-    EpdRect title=s_shelf_selecting?(EpdRect){36,80,256,80}:shelf_category_title_rect();
+    EpdRect title=s_shelf_selecting?(EpdRect){36,56,256,80}:shelf_category_title_rect();
     if(!s_shelf_selecting)title.width-=54;
     int title_px=34;
     if(!s_shelf_selecting && category_selected<2)
@@ -3540,13 +3571,13 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
     fit_text(category_title,title_px,title.width);
     shelf_label(fb,title,title_px,category_title,false);
     int title_width=ui_text_fixed_width_px(ui_text_effective_px(title_px),category_title);
-    if(!s_shelf_selecting)ui_draw_icon(fb,36+title_width+27,120,26,
+    if(!s_shelf_selecting)ui_draw_icon(fb,36+title_width+27,96,26,
         book_shelf_categories_menu_is_open(&s_shelf_categories) ? UI_ICON_CHEVRON_UP : UI_ICON_CHEVRON_DOWN,UI_GRAY_BLACK);
     draw_shelf_header_button(fb, shelf_manage_rect(), 0);
     draw_shelf_header_button(fb, shelf_import_rect(), 1);
     if(!s_shelf_selecting) draw_shelf_header_button(fb, shelf_header_action_rect(2), 2);
     if(!s_shelf_selecting && ui_header_bg_active())
-        ui_header_bg_apply_fade(fb,(EpdRect){0,0,UI_LOCK_WIDTH,176},NULL,176,UI_HEADER_BG_FADE_OTHER_PX);
+        ui_header_bg_apply_fade(fb,(EpdRect){0,0,UI_LOCK_WIDTH,SHELF_GRID_TOP},NULL,SHELF_GRID_TOP,UI_HEADER_BG_FADE_OTHER_PX);
     if(s_shelf_selecting && category_selected>=2){
         EpdRect more=book_selection_rect(BOOK_SELECTION_MORE);
         ui_draw_control_frame(fb,more,8,selected_count()?0x50:0x90);
@@ -3567,7 +3598,7 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
     const bool notepad_fast = notepad && app_settings_main_fast_refresh();
     if (notepad) ui_notepad_paper(fb, s_shelf_selecting, notepad_fast);
     if (style == 5) {
-        EpdRect list=s_shelf_selecting?(EpdRect){36,280,612,720}:(EpdRect){36,184,612,788};
+        EpdRect list=s_shelf_selecting?(EpdRect){36,280,612,720}:(EpdRect){36,SHELF_LIST_TOP,612,4*SHELF_LIST_ROW_HEIGHT};
         ui_fill_round_rect(fb,list,20,UI_GRAY_WHITE);
         ui_draw_control_frame(fb,list,20,0x50);
     }
@@ -3598,7 +3629,7 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
     }
     if ((s_message[0] || s_shelf_warning[0]) && !(notepad && !s_shelf_selecting && !s_initials_open && shelf_filter_active())) {
         const int notice_y = notepad ? (s_shelf_selecting ? 995 : 1063) :
-                             show_titles ? (s_shelf_selecting ? 260 : 170) :
+                             show_titles ? (s_shelf_selecting ? 260 : SHELF_PAGER_Y - 20) :
                                            (s_shelf_selecting ? 998 : 984);
         shelf_label(fb,(EpdRect){UI_MARGIN,notice_y,612,show_titles ? 20 : 22},17,
                     s_message[0]?s_message:s_shelf_warning,false);
@@ -3606,7 +3637,7 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
     if(!notepad && app_settings_main_refresh_mode()==APP_MAIN_REFRESH_NORMAL){
         // 32列对齐后的封面/书架区；顶部状态栏、题头、底部抽屉和下方分页不做黑色强整理。
         // Aligned cover/furniture area; status, title, bottom drawer and pagination never enter the dark settling pass.
-        EpdRect artwork=s_shelf_selecting?(EpdRect){0,272,UI_LOCK_WIDTH,736}:(EpdRect){0,192,UI_LOCK_WIDTH,800};
+        EpdRect artwork=s_shelf_selecting?(EpdRect){0,272,UI_LOCK_WIDTH,736}:(EpdRect){0,SHELF_GRID_TOP,UI_LOCK_WIDTH,SHELF_PAGER_Y-SHELF_GRID_TOP};
         const int drawer_band_end = UI_SHELF_INITIALS_TOP & ~31;
         if (s_initials_open && artwork.y + artwork.height > drawer_band_end)
             artwork.height = drawer_band_end - artwork.y;
@@ -8321,7 +8352,7 @@ static int bulk_control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect
     }
     int pager = book_selection_pager_hit(x, y);
     if (pager >= 0) {
-        *rect = book_selection_pager_rect(pager);
+        *rect = book_selection_pager_rect(pager == UI_PAGER_PREVIOUS ? -1 : 1);
         return 120 + pager;
     }
     if (selected_count() > 0) {
@@ -8630,7 +8661,7 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
         if (s_view == SHELF) {
             int tab = s_shelf_selecting?-1:ui_nav_hit(x,y);
             if (tab >= 0) { ui_nav_request(ctx, tab); return APP_REDRAW_NONE; }
-            int pager=s_shelf_selecting?book_selection_pager_hit(x,y):ui_pager_hit(x,y);
+            int pager=s_shelf_selecting?book_selection_pager_hit(x,y):shelf_pager_hit(x,y);
             if(pager>=0)return shelf_turn_page(ctx,ui_pager_target(pager,ctx->leaf,leaves())-ctx->leaf);
         }
         if (s_view == SHELF && ui_rect_hit(shelf_import_rect(), x, y)) {
@@ -8950,7 +8981,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
     }
     if (s_view == SHELF) {
         for (int i = UI_PAGER_FIRST; i <= UI_PAGER_LAST; ++i) {
-            *rect = i==UI_PAGER_PREVIOUS?shelf_page_arrow_rect(-1):i==UI_PAGER_NEXT?shelf_page_arrow_rect(1):ui_pager_rect(i);
+            if (i != UI_PAGER_PREVIOUS && i != UI_PAGER_NEXT) continue;
+            *rect = shelf_page_arrow_rect(i == UI_PAGER_PREVIOUS ? -1 : 1);
             if (ui_rect_hit(*rect, x, y)) return 116 + i;
         }
     }
@@ -8965,7 +8997,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
 }
 static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
     if(s_view==SHELF)for(int i=UI_PAGER_FIRST;i<=UI_PAGER_LAST;++i){
-        EpdRect r=ui_pager_rect(i);
+        if(i!=UI_PAGER_PREVIOUS&&i!=UI_PAGER_NEXT)continue;
+        EpdRect r=shelf_page_arrow_rect(i==UI_PAGER_PREVIOUS?-1:1);
         if(!memcmp(&rect,&r,sizeof(r)))return shelf_key_paint(ctx);
     }
     if (s_view == SHELF && app_settings_shelf_style() == 5) {

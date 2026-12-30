@@ -64,7 +64,11 @@ static void reboot(bool legacy){
     s_loaded=false;s_slots[0]=s_slots[1]=APP_HOME_WIDGET_EMPTY;
     app_home_components_init(legacy);
 }
+static app_home_widget_t shown(app_home_widget_t w){
+    return w==APP_HOME_WIDGET_WEATHER?APP_HOME_WIDGET_EMPTY:w;
+}
 static void choice(app_home_widget_t top,app_home_widget_t bottom){
+    top=shown(top);bottom=shown(bottom);
     assert(app_home_component_at(APP_HOME_SLOT_TOP)==top);
     assert(app_home_component_at(APP_HOME_SLOT_BOTTOM)==bottom);
     assert(app_home_components_value_valid(app_home_components_value()));
@@ -83,28 +87,35 @@ int main(void){
     assert(!app_home_has_widget(APP_HOME_WIDGET_WEATHER));
     assert(app_home_component_at(2)==APP_HOME_WIDGET_EMPTY&&app_home_component_at(UINT32_MAX)==APP_HOME_WIDGET_EMPTY);
     assert(!app_home_component_set(2,APP_HOME_WIDGET_READING));
+    assert(!app_home_component_set(0,APP_HOME_WIDGET_WEATHER));
     assert(!app_home_component_set(0,(app_home_widget_t)-1));
     assert(!app_home_component_set(0,(app_home_widget_t)5));assert(!writes&&!begins);
+    assert(!app_home_components_save_pair(APP_HOME_WIDGET_WEATHER,APP_HOME_WIDGET_EMPTY));
     assert(app_home_component_set(0,APP_HOME_WIDGET_READING)&&!writes);
-    reboot(true);choice(APP_HOME_WIDGET_READING,APP_HOME_WIDGET_WEATHER);assert(!writes&&!begins);
-    select_once(0,APP_HOME_WIDGET_WEATHER,APP_HOME_WIDGET_WEATHER,APP_HOME_WIDGET_READING);
-    assert(disk==0x11);
-    select_once(1,APP_HOME_WIDGET_WEATHER,APP_HOME_WIDGET_READING,APP_HOME_WIDGET_WEATHER);
-    select_once(0,APP_HOME_WIDGET_EMPTY,APP_HOME_WIDGET_EMPTY,APP_HOME_WIDGET_WEATHER);
-    select_once(0,APP_HOME_WIDGET_WEATHER,APP_HOME_WIDGET_WEATHER,APP_HOME_WIDGET_EMPTY);
-    select_once(1,APP_HOME_WIDGET_READING,APP_HOME_WIDGET_WEATHER,APP_HOME_WIDGET_READING);
+    reboot(true);choice(APP_HOME_WIDGET_READING,APP_HOME_WIDGET_EMPTY);assert(!writes&&!begins);
+    // 旧编码中的天气组件按留白显示，但在下一次保存前保留原字节。
+    // A legacy stored weather widget renders as Empty while keeping its byte until the next save.
+    disk=0x19;disk_present=true;reboot(false);
+    choice(APP_HOME_WIDGET_EMPTY,APP_HOME_WIDGET_EMPTY);
+    assert(app_home_components_value()==0x19&&!writes&&!app_home_has_widget(APP_HOME_WIDGET_WEATHER));
+    select_once(0,APP_HOME_WIDGET_READING,APP_HOME_WIDGET_READING,APP_HOME_WIDGET_EMPTY);
+    assert(disk==0x18);
+    select_once(1,APP_HOME_WIDGET_JOURNAL,APP_HOME_WIDGET_READING,APP_HOME_WIDGET_JOURNAL);
+    select_once(0,APP_HOME_WIDGET_EMPTY,APP_HOME_WIDGET_EMPTY,APP_HOME_WIDGET_JOURNAL);
+    select_once(0,APP_HOME_WIDGET_JOURNAL,APP_HOME_WIDGET_JOURNAL,APP_HOME_WIDGET_EMPTY);
+    select_once(1,APP_HOME_WIDGET_READING,APP_HOME_WIDGET_JOURNAL,APP_HOME_WIDGET_READING);
     uint8_t saved=disk;
     int old_writes=writes,old_commits=commits,old_begins=begins,old_ends=ends,old_opens=opens;
-    flash_allowed=false;assert(!app_home_component_set(0,APP_HOME_WIDGET_READING));flash_allowed=true;
-    choice(APP_HOME_WIDGET_WEATHER,APP_HOME_WIDGET_READING);
+    flash_allowed=false;assert(!app_home_component_set(0,APP_HOME_WIDGET_EMPTY));flash_allowed=true;
+    choice(APP_HOME_WIDGET_JOURNAL,APP_HOME_WIDGET_READING);
     assert(writes==old_writes&&commits==old_commits&&opens==old_opens&&begins==old_begins+1&&ends==old_ends);
-    open_allowed=false;assert(!app_home_component_set(0,APP_HOME_WIDGET_READING));open_allowed=true;
+    open_allowed=false;assert(!app_home_component_set(0,APP_HOME_WIDGET_EMPTY));open_allowed=true;
     assert(writes==old_writes&&commits==old_commits&&begins==old_begins+2&&ends==old_ends+1);
-    set_allowed=false;assert(!app_home_component_set(0,APP_HOME_WIDGET_READING));set_allowed=true;
+    set_allowed=false;assert(!app_home_component_set(0,APP_HOME_WIDGET_EMPTY));set_allowed=true;
     assert(writes==old_writes+1&&commits==old_commits);
-    commit_allowed=false;assert(!app_home_component_set(0,APP_HOME_WIDGET_READING));commit_allowed=true;
-    choice(APP_HOME_WIDGET_WEATHER,APP_HOME_WIDGET_READING);assert(disk==saved);
-    reboot(false);choice(APP_HOME_WIDGET_WEATHER,APP_HOME_WIDGET_READING);
+    commit_allowed=false;assert(!app_home_component_set(0,APP_HOME_WIDGET_EMPTY));commit_allowed=true;
+    choice(APP_HOME_WIDGET_JOURNAL,APP_HOME_WIDGET_READING);assert(disk==saved);
+    reboot(false);choice(APP_HOME_WIDGET_JOURNAL,APP_HOME_WIDGET_READING);
     select_once(0,APP_HOME_WIDGET_EMPTY,APP_HOME_WIDGET_EMPTY,APP_HOME_WIDGET_READING);
     select_once(1,APP_HOME_WIDGET_EMPTY,APP_HOME_WIDGET_EMPTY,APP_HOME_WIDGET_EMPTY);
     assert(!app_home_has_widget(APP_HOME_WIDGET_WEATHER));
@@ -123,7 +134,7 @@ int main(void){
         if(valid){++valid_count;choice((app_home_widget_t)top,(app_home_widget_t)bottom);
             assert(app_home_components_value()==value&&app_home_streak_visible()==!hidden);
             assert(app_home_library_recent()==(hidden?value>=0x40+25:(value&0xc0)==0xc0));}
-        else choice(APP_HOME_WIDGET_READING,APP_HOME_WIDGET_WEATHER);
+        else choice(APP_HOME_WIDGET_READING,APP_HOME_WIDGET_EMPTY);
         assert(writes==before);
     }
     assert(valid_count==84);
@@ -131,7 +142,7 @@ int main(void){
     select_once(0,APP_HOME_WIDGET_JOURNAL,APP_HOME_WIDGET_JOURNAL,APP_HOME_WIDGET_EMPTY);
     select_once(1,APP_HOME_WIDGET_JOURNAL,APP_HOME_WIDGET_EMPTY,APP_HOME_WIDGET_JOURNAL);
     open_allowed=false;reboot(false);open_allowed=true;choice(APP_HOME_WIDGET_READING,APP_HOME_WIDGET_EMPTY);
-    get_allowed=false;reboot(true);get_allowed=true;choice(APP_HOME_WIDGET_READING,APP_HOME_WIDGET_WEATHER);
+    get_allowed=false;reboot(true);get_allowed=true;choice(APP_HOME_WIDGET_READING,APP_HOME_WIDGET_EMPTY);
     select_once(1,APP_HOME_WIDGET_MINI_LIBRARY,APP_HOME_WIDGET_READING,APP_HOME_WIDGET_MINI_LIBRARY);
     assert(!app_home_library_recent());
     assert(app_home_library_set_recent(true));assert(app_home_library_recent());
@@ -148,9 +159,9 @@ int main(void){
     assert(app_home_set_streak_visible(false));reboot(false);
     assert(!app_home_streak_visible()&&app_home_component_at(0)==APP_HOME_WIDGET_MINI_LIBRARY);
     assert(app_home_set_streak_visible(false)&&writes==mark+2);
-    assert(app_home_library_set_recent(true));assert(app_home_components_save_pair(APP_HOME_WIDGET_WEATHER,APP_HOME_WIDGET_MINI_LIBRARY));
+    assert(app_home_library_set_recent(true));assert(app_home_components_save_pair(APP_HOME_WIDGET_READING,APP_HOME_WIDGET_MINI_LIBRARY));
     assert(app_home_component_set(0,APP_HOME_WIDGET_MINI_LIBRARY));reboot(true);
-    choice(APP_HOME_WIDGET_MINI_LIBRARY,APP_HOME_WIDGET_WEATHER);assert(!app_home_streak_visible()&&app_home_library_recent());
+    choice(APP_HOME_WIDGET_MINI_LIBRARY,APP_HOME_WIDGET_READING);assert(!app_home_streak_visible()&&app_home_library_recent());
     assert(app_home_set_streak_visible(true));reboot(true);assert(app_home_streak_visible()&&app_home_library_recent());
     int before_apply=writes;
     app_home_components_apply(0x18);choice(APP_HOME_WIDGET_READING,APP_HOME_WIDGET_EMPTY);assert(writes==before_apply);
@@ -167,15 +178,15 @@ int main(void){
     disk_style=3;reboot(false);assert(app_home_stats_style()==0&&disk==saved);
     // 最近阅读样式独立保存；无效值和提交失败不得覆盖已保存的样式或槽位。
     // Persist the recent-reading style separately; invalid values and failed commits preserve saved state.
-    assert(app_home_reading_style()==APP_HOME_READING_STYLE_EDITORIAL);
+    assert(app_home_reading_style()==APP_HOME_READING_STYLE_SIMPLE);
     assert(!app_home_set_reading_style(APP_HOME_READING_STYLE_COUNT));
     assert(app_home_set_reading_style(APP_HOME_READING_STYLE_GALLERY));reboot(false);
     assert(app_home_reading_style()==APP_HOME_READING_STYLE_GALLERY&&disk==saved&&disk_reading_style==1);
     assert(app_home_set_reading_style(APP_HOME_READING_STYLE_LAYERED));reboot(false);
     assert(app_home_reading_style()==APP_HOME_READING_STYLE_LAYERED&&disk==saved&&disk_reading_style==2);
-    commit_allowed=false;assert(!app_home_set_reading_style(APP_HOME_READING_STYLE_EDITORIAL));commit_allowed=true;
+    commit_allowed=false;assert(!app_home_set_reading_style(APP_HOME_READING_STYLE_SIMPLE));commit_allowed=true;
     assert(app_home_reading_style()==APP_HOME_READING_STYLE_LAYERED&&disk_reading_style==2);
-    disk_reading_style=9;reboot(false);assert(app_home_reading_style()==APP_HOME_READING_STYLE_EDITORIAL&&disk==saved);
+    disk_reading_style=9;reboot(false);assert(app_home_reading_style()==APP_HOME_READING_STYLE_SIMPLE&&disk==saved);
     puts("PASS: home slot legacy migration, atomic unique-widget swaps, double Empty, reboot, all 256 encoded values, independent stats/reading styles and failed-commit rollback");
 }
 '''

@@ -309,6 +309,13 @@ static bool main_body_changed(EpdiyHighlevelState* hl) {
     const size_t stride = (size_t)epd_width() / 2;
     for (int y = 0; y < epd_height(); ++y)
         if (memcmp(hl->front_fb + y * stride, hl->back_fb + y * stride, UI_NAV_REFRESH_END / 2)) return true;
+    // 普通/水波纹由底栏整幅目标驱动，底栏选中框与图标灰度也算变化；已退役的快刷仍只冻结底栏。
+    // Ordinary/ripple modes drive the complete footer target, so active-frame and icon tone changes count; retired fast mode still freezes it.
+    if (app_settings_main_fast_refresh()) return false;
+    for (int y = 0; y < epd_height(); ++y)
+        if (memcmp(hl->front_fb + y * stride + UI_NAV_REFRESH_END / 2,
+                   hl->back_fb + y * stride + UI_NAV_REFRESH_END / 2,
+                   stride - UI_NAV_REFRESH_END / 2)) return true;
     return false;
 }
 
@@ -343,6 +350,9 @@ static void main_band_copy(EpdiyHighlevelState *hl, uint8_t *cache, bool restore
 
 static void main_freeze_navigation(EpdiyHighlevelState* hl, bool update_marker) {
     const size_t stride = (size_t)epd_width() / 2;
+    // 普通/水波纹的底栏整体由页面目标决定（圆角选中框与图标灰度随当前页变化），切页时不再从旧帧冻结。
+    // Ordinary/ripple modes take the whole footer from the page target (rounded active frame and icon tones change per tab), so transitions keep it.
+    if (update_marker && !app_settings_main_fast_refresh()) return;
     for (int y = 0; y < epd_height(); ++y) {
         uint8_t* front = hl->front_fb + y * stride;
         const uint8_t* back = hl->back_fb + y * stride;
@@ -351,8 +361,8 @@ static void main_freeze_navigation(EpdiyHighlevelState* hl, bool update_marker) 
                    stride - UI_NAV_TOP / 2);
             continue;
         }
-        // 只保留目标横条的五行；起点为奇数像素，同行字节的分隔线半字节仍取真实 back。
-        // Keep only the five target marker rows; at the odd first pixel retain the neighboring divider nibble from actual back.
+        // 已退役快刷路径：只保留目标横条的五行；起点为奇数像素，同行字节的分隔线半字节仍取真实 back。
+        // Retired fast path: keep only the five target marker rows; at the odd first pixel retain the neighboring divider nibble from actual back.
         memcpy(front + UI_NAV_TOP / 2, back + UI_NAV_TOP / 2,
                (UI_NAV_MARKER_TOP - UI_NAV_TOP) / 2);
         const int first = UI_NAV_MARKER_TOP / 2;
@@ -532,8 +542,11 @@ static bool main_begin(EpdiyHighlevelState* hl, enum EpdDrawError* result) {
         }
     }
     const bool shelf_regions=normal&&changed&&s_main_band_count&&(changing_page||body_full);
-    if(body_full)body_area.height=UI_NAV_CLEAN_END;
+    if(body_full)body_area.height=fast?UI_NAV_CLEAN_END:epd_rotated_display_height();
     if(shelf_regions){marker_with_body=true;body_area.height=UI_NAV_MARKER_SCAN_END;}
+    // 普通/水波纹把变化的底栏与正文合并在同一次输出；书架灰阶分区保持原来仅覆盖正文。
+    // Ordinary/ripple modes include a changed footer in the same body output; shelf gray-band regions keep content-only extents.
+    if (!fast && changed && !shelf_regions) body_area.height = epd_rotated_display_height();
     use_scan_for(body_wave, body_mode);
     if (!display_power_ready()) {
         if (cache) {
@@ -575,7 +588,7 @@ static bool main_begin(EpdiyHighlevelState* hl, enum EpdDrawError* result) {
         board_epd_use_scan(BOARD_EPD_SCAN_FAST);
         epd_lcd_set_prefill_lines(DISPLAY_PREFILL_BULK_IO_LINES);
         EpdRect ripple = main_body_area();
-        ripple.height = UI_NAV_MARKER_SCAN_END;
+        ripple.height = fast ? UI_NAV_MARKER_SCAN_END : epd_rotated_display_height();
         marker_with_body = true;
         const int prior_tick=e0470_page_turn_tick_us();
         e0470_page_turn_set_tick_us(E0470_TURN_FAST_TICK_US);
@@ -612,7 +625,7 @@ static bool main_begin(EpdiyHighlevelState* hl, enum EpdDrawError* result) {
         }
     }
     s_main_band_count = 0;
-    if (*result == EPD_DRAW_SUCCESS && !marker_with_body) {
+    if (*result == EPD_DRAW_SUCCESS && !marker_with_body && fast) {
         if (main_edge_changed(hl)) *result = main_update_edge(hl);
         else {
             const EpdRect marker = {0, UI_NAV_MARKER_TOP, epd_rotated_display_width(),

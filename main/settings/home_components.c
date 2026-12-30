@@ -68,8 +68,9 @@ void app_home_components_init(bool legacy_weather_enabled) {
     s_streak_hidden = false;
     s_stats_style = 0;
     s_reading_style = 0;
+    (void)legacy_weather_enabled;
     s_slots[APP_HOME_SLOT_TOP] = APP_HOME_WIDGET_READING;
-    s_slots[APP_HOME_SLOT_BOTTOM] = legacy_weather_enabled ? APP_HOME_WIDGET_WEATHER : APP_HOME_WIDGET_EMPTY;
+    s_slots[APP_HOME_SLOT_BOTTOM] = APP_HOME_WIDGET_EMPTY;
     nvs_handle_t handle;
     if (nvs_open("read_pico", NVS_READONLY, &handle) != ESP_OK) return;
     uint8_t value = 0;
@@ -83,7 +84,10 @@ void app_home_components_init(bool legacy_weather_enabled) {
 }
 
 app_home_widget_t app_home_component_at(unsigned slot) {
-    return slot < APP_HOME_SLOT_COUNT ? s_slots[slot] : APP_HOME_WIDGET_EMPTY;
+    if (slot >= APP_HOME_SLOT_COUNT) return APP_HOME_WIDGET_EMPTY;
+    // 天气组件退役后旧编码按留白显示，保留原字节以兼容备份与旧布局。
+    // The retired weather widget displays as Empty while its legacy byte stays intact for backups.
+    return s_slots[slot] == APP_HOME_WIDGET_WEATHER ? APP_HOME_WIDGET_EMPTY : s_slots[slot];
 }
 
 static bool save(uint8_t value) {
@@ -101,19 +105,24 @@ static bool save(uint8_t value) {
     return true;
 }
 
+static bool widget_selectable(app_home_widget_t widget) {
+    return (unsigned)widget <= APP_HOME_WIDGET_MINI_LIBRARY && widget != APP_HOME_WIDGET_WEATHER;
+}
+
 bool app_home_components_save_pair(app_home_widget_t top, app_home_widget_t bottom) {
-    if ((unsigned)top > APP_HOME_WIDGET_MINI_LIBRARY || (unsigned)bottom > APP_HOME_WIDGET_MINI_LIBRARY ||
+    if (!widget_selectable(top) || !widget_selectable(bottom) ||
         (top == bottom && top != APP_HOME_WIDGET_EMPTY)) return false;
     return save(encode(top, bottom, s_library_recent, s_streak_hidden));
 }
 
 bool app_home_component_set(unsigned slot, app_home_widget_t widget) {
-    if (slot >= APP_HOME_SLOT_COUNT || (unsigned)widget > APP_HOME_WIDGET_MINI_LIBRARY) return false;
+    if (slot >= APP_HOME_SLOT_COUNT || !widget_selectable(widget)) return false;
     app_home_components_init(false);
-    if (s_slots[slot] == widget) return true;
-    app_home_widget_t next[APP_HOME_SLOT_COUNT] = {s_slots[0], s_slots[1]};
+    app_home_widget_t shown = app_home_component_at(slot);
+    if (shown == widget) return true;
+    app_home_widget_t next[APP_HOME_SLOT_COUNT] = {app_home_component_at(0), app_home_component_at(1)};
     unsigned other = slot == APP_HOME_SLOT_TOP ? APP_HOME_SLOT_BOTTOM : APP_HOME_SLOT_TOP;
-    if (widget != APP_HOME_WIDGET_EMPTY && next[other] == widget) next[other] = next[slot];
+    if (widget != APP_HOME_WIDGET_EMPTY && next[other] == widget) next[other] = shown;
     next[slot] = widget;
     return save(encode(next[0], next[1], s_library_recent, s_streak_hidden));
 }
@@ -131,7 +140,8 @@ bool app_home_library_set_recent(bool recent) {
 }
 
 bool app_home_has_widget(app_home_widget_t widget) {
-    for (unsigned i = 0; i < APP_HOME_SLOT_COUNT; ++i) if (s_slots[i] == widget) return true;
+    if (widget == APP_HOME_WIDGET_WEATHER) return false;
+    for (unsigned i = 0; i < APP_HOME_SLOT_COUNT; ++i) if (app_home_component_at(i) == widget) return true;
     return false;
 }
 

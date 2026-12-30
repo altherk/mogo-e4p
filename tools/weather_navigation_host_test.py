@@ -566,7 +566,7 @@ int main(void) {
     assert(slots[0] == APP_HOME_WIDGET_WEATHER && slots[1] == APP_HOME_WIDGET_READING);
 
     // Tap each widget card for active slot (including EMPTY)
-    for (unsigned i = 0; i < 5; ++i) {
+    for (unsigned i = 0; i < 4; ++i) {
         tap_doc_rect(&ctx, widget_card_rect(i), APP_REDRAW_PAGE);
         assert(slots[s_editing_slot] == s_choices[i]);
     }
@@ -578,23 +578,15 @@ int main(void) {
     assert(slots[0] == APP_HOME_WIDGET_EMPTY && s_notice[0]);
     layout_save_ok = true;
     tap_doc_rect(&ctx, widget_card_rect(2), APP_REDRAW_PAGE);
-    assert(slots[0] == APP_HOME_WIDGET_WEATHER && !s_notice[0]);
+    assert(slots[0] == APP_HOME_WIDGET_JOURNAL && !s_notice[0]);
 
-    // 三种续读样式循环后回到书刊。/ Cycle through all reading styles back to Editorial.
+    // 三种续读样式循环后回到简洁。/ Cycle through all reading styles back to Simple.
     tap_doc_rect(&ctx, home_seg_tab_rect(COMP_HOME_TAB_APPEARANCE), APP_REDRAW_PAGE);
     assert(s_home_tab == COMP_HOME_TAB_APPEARANCE);
     for (unsigned i = 1; i <= APP_HOME_READING_STYLE_COUNT; ++i) {
         tap_doc_rect(&ctx, reading_style_row(), APP_REDRAW_PAGE);
         assert(reading_style == i % APP_HOME_READING_STYLE_COUNT);
     }
-    tap_doc_rect(&ctx, streak_toggle_row(), APP_REDRAW_PAGE);
-    assert(!show_streak && !s_notice[0]);
-    layout_save_ok = false;
-    tap_doc_rect(&ctx, streak_toggle_row(), APP_REDRAW_PAGE);
-    assert(!show_streak && s_notice[0]);
-    layout_save_ok = true;
-    tap_doc_rect(&ctx, streak_toggle_row(), APP_REDRAW_PAGE);
-    assert(show_streak && !s_notice[0]);
 
     // 貉在 Where：主题背景页改为本地图片选择，原在线主题系列与同步目录已移除。/ Theme page now picks local images; online packs and catalog sync are gone.
     tap_doc_rect(&ctx, theme_bg_row(), APP_REDRAW_PAGE);
@@ -672,9 +664,8 @@ int main(void) {
     s_page = COMP_PAGE_WEATHER; render(&ctx, NULL);
     mock_sys_font_size = 100; s_page = COMP_PAGE_HOME;
 
-    // 7. Weather Settings & City Picker full regression
-    tap_doc_rect(&ctx, weather_settings_row(), APP_REDRAW_PAGE);
-    assert(s_page == COMP_PAGE_WEATHER);
+    // 7. Weather Settings & City Picker full regression (page retained, no longer linked from Home)
+    s_page = COMP_PAGE_WEATHER;
     render(&ctx, NULL);
     EpdRect wp = weather_preview_rect();
     ev = (ui_gesture_event_t){UI_GESTURE_TAP, 596, wp.y + 42, 596, wp.y + 42};

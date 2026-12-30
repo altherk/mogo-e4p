@@ -47,11 +47,6 @@ bool app_home_components_save_pair(app_home_widget_t a, app_home_widget_t b) {
     ++writes;
     return true;
 }
-static void app_weather_init(void) {}
-static const struct {
-    bool enabled;
-} weather = { false };
-#define app_weather_view() (&weather)
 void app_transfer_open_setup_wifi(app_ctx_t* c) {
     wifi_success = false;
     c->request_app = &transfer;
@@ -102,7 +97,7 @@ int main(void) {
         saved = UI_LANG_CN;
         saved_step = SETUP_LANGUAGE;
         actual[0] = APP_HOME_WIDGET_READING;
-        actual[1] = APP_HOME_WIDGET_WEATHER;
+        actual[1] = APP_HOME_WIDGET_EMPTY;
         test_status = (wifi_transfer_status_t){0};
         boot(&c);
         hit(&c, 55, language_row(l).y + 25);
@@ -159,10 +154,10 @@ int main(void) {
         int old = writes;
         assert(hit(&c, widget_cell(2, 0).x + 40, widget_cell(2, 0).y + 40) == APP_REDRAW_AREA);
         assert(
-            slots[0] == APP_HOME_WIDGET_WEATHER && slots[1] == APP_HOME_WIDGET_READING &&
+            slots[0] == APP_HOME_WIDGET_JOURNAL && slots[1] == APP_HOME_WIDGET_EMPTY &&
             writes == old);
-        hit(&c, widget_cell(4, 0).x + 40, widget_cell(4, 0).y + 40);
-        hit(&c, widget_cell(4, 1).x + 40, widget_cell(4, 1).y + 40);
+        hit(&c, widget_cell(3, 0).x + 40, widget_cell(3, 0).y + 40);
+        hit(&c, widget_cell(3, 1).x + 40, widget_cell(3, 1).y + 40);
         hit(&c, 64, 64);
         assert(step == SETUP_WIFI && saved_step == SETUP_WIFI);
         hit(&c, action_rect(wifi_ready).x + 32, 1064);

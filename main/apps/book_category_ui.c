@@ -398,7 +398,7 @@ int book_category_ui_gesture(book_category_ui_t *ui, const book_shelf_categories
         int direction=ev->type==UI_GESTURE_SWIPE_U?1:ev->type==UI_GESTURE_SWIPE_D?-1:0;
         if(ev->type==UI_GESTURE_TAP){
             int control=book_selection_pager_hit(ev->x0,ev->y0);
-            if(control>=0){int target=control==0?0:control==3?(n?n-1:0)/rows:ui->page+(control==1?-1:1);direction=target-ui->page;}
+            if(control>=0){int target=ui->page+(control==UI_PAGER_PREVIOUS?-1:1);direction=target-ui->page;}
         }
         int next=ui->page+direction;
         if(direction && next>=0 && next<(n+rows-1)/rows){ui->page=next;return 1;}

@@ -27,7 +27,7 @@ enum {UI_GESTURE_PRESS,UI_GESTURE_MOVE,UI_GESTURE_TAP,UI_GESTURE_LONG_PRESS,UI_G
 typedef struct {int type,x0,y0,x,y;} ui_gesture_event_t;
 #define ESP_OK 0
 static int s_view=HOME_ROOT;
-uint8_t app_home_reading_style(void){return APP_HOME_READING_STYLE_EDITORIAL;}
+uint8_t app_home_reading_style(void){return APP_HOME_READING_STYLE_SIMPLE;}
 static bool s_press_pending,s_manual_refresh_pending;
 static char s_pending_open_path[288];
 static unsigned s_cover_generation;
@@ -38,8 +38,8 @@ void home_library_pause(void){}
 static void book_cover_jobs_cancel(unsigned generation){(void)generation;}
 static EpdRect s_pressed,s_area;
 #define UI_NAV_TOP 1112
-#define HOME_REGION_TOP 168
-#define HOME_REGION_HEIGHT 472
+#define HOME_REGION_TOP 64
+#define HOME_REGION_HEIGHT 524
 #define WEATHER_REGION_WIDTH 684
 #define WEATHER_REGION_HEIGHT 472
 static app_home_widget_t slots[2]={APP_HOME_WIDGET_READING,APP_HOME_WIDGET_EMPTY};
@@ -147,7 +147,7 @@ int main(void){app_ctx_t ctx={0};consume_s_reader_tap();
     s_view=HOME_ROOT;nav=-1;int old=open_calls;
     ui_gesture_event_t ev={UI_GESTURE_PRESS,x,y,x,y};
     assert(on_gesture(&ctx,&ev)==APP_REDRAW_AREA&&continue_card_pressed(slot)&&!continue_card_pressed(1-slot));
-    assert(s_area.x==32&&s_area.y==top+54&&s_area.width==220&&s_area.height==364);
+    assert(s_area.x==20&&s_area.y==top+24&&s_area.width==644&&s_area.height==476);
     ev.type=UI_GESTURE_TAP;assert(on_gesture(&ctx,&ev)==APP_REDRAW_NONE);
     assert(open_calls==old+1&&nav==1&&!s_press_pending);++points;
    }

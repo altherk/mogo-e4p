@@ -10,7 +10,6 @@
 #include "ui_gesture.h"
 #include "ui_kit.h"
 #include "ui_locale.h"
-#include "weather_service.h"
 #include "wifi_transfer.h"
 
 static app_setup_mode_t mode;
@@ -28,8 +27,8 @@ static bool load_slots;
 static const bool full_modes[] = { true, true, false, false };
 static const char* const widgets[] = { "最近阅读", "天气", "留白", "阅读统计", "迷你书库" };
 static const app_home_widget_t choices[] = { APP_HOME_WIDGET_READING, APP_HOME_WIDGET_MINI_LIBRARY,
-                                             APP_HOME_WIDGET_WEATHER, APP_HOME_WIDGET_JOURNAL,
-                                             APP_HOME_WIDGET_EMPTY };
+                                             APP_HOME_WIDGET_JOURNAL, APP_HOME_WIDGET_EMPTY };
+enum { CHOICE_COUNT = sizeof(choices) / sizeof(choices[0]) };
 const app_desc_t* app_setup_start(app_setup_mode_t requested) {
     mode = requested;
     preview = ui_language();
@@ -58,8 +57,7 @@ static bool read_wifi(void) {
 static void enter(app_ctx_t* ctx) {
     if (load_slots) {
         load_slots = false;
-        app_weather_init();
-        app_home_components_init(app_weather_view()->enabled);
+        app_home_components_init(false);
         for (unsigned i = 0; i < 2; i++) slots[i] = app_home_component_at(i);
     }
     if (mode == APP_SETUP_RESUME && app_setup_step() == SETUP_FONT)
@@ -85,7 +83,7 @@ static void stop(app_ctx_t* ctx) {
     (void)ctx;
 }
 /* ---- 纸页与控件 / Page and controls ---- */
-enum { LEFT = 40, WIDTH = 604, FOOT_Y = 1036, ROW_Y = 448, ROW_H = 94 };
+enum { LEFT = 40, WIDTH = 604, FOOT_Y = 1036, ROW_Y = 448, ROW_H = 110 };
 static const EpdRect back_rect = { LEFT, 40, 160, 70 };
 static EpdRect dirty;
 
@@ -192,13 +190,13 @@ static void draw_layout(uint8_t* fb) {
             fb, (EpdRect){ r.x + 4, ROW_Y - 84, r.width - 8, 80 }, 25,
             slot ? "下方区域" : "上方区域", EPD_DRAW_ALIGN_CENTER, false);
     }
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < CHOICE_COUNT; ++i) {
         EpdRect r = widget_cell(i, 0);
         rule(fb, r.y);
         left(fb, (EpdRect){ LEFT + 4, r.y + 4, 300, r.height - 8 }, 33, widgets[choices[i]]);
         for (int slot = 0; slot < 2; ++slot) draw_choice(fb, i, slot);
     }
-    rule(fb, widget_cell(5, 0).y);
+    rule(fb, widget_cell(CHOICE_COUNT, 0).y);
 }
 static void action(uint8_t* fb, bool primary, const char* s) {
     EpdRect r = action_rect(primary);
@@ -289,7 +287,7 @@ static app_redraw_t tap(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
     }
     if (step == SETUP_HOME) {
         for (int s = 0; s < 2; ++s) {
-            for (int i = 0; i < 5; ++i) {
+            for (int i = 0; i < CHOICE_COUNT; ++i) {
                 if (!ui_rect_hit(widget_cell(i, s), x, y) || choices[i] == slots[s]) continue;
                 app_home_widget_t before[] = { slots[0], slots[1] };
                 if (choices[i] != APP_HOME_WIDGET_EMPTY && choices[i] == slots[1 - s])
@@ -297,7 +295,7 @@ static app_redraw_t tap(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
                 slots[s] = choices[i];
                 dirty = mark_rect(i, s);
                 for (int col = 0; col < 2; ++col) {
-                    for (int row = 0; row < 5; ++row) {
+                    for (int row = 0; row < CHOICE_COUNT; ++row) {
                         if ((before[col] == choices[row]) == (slots[col] == choices[row])) continue;
                         draw_choice(ctx->fb, row, col);
                         dirty = ui_rect_union(dirty, mark_rect(row, col));

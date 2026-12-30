@@ -30,7 +30,7 @@ int main(int argc,char **argv){
  unsigned hits[5]={0};
  for(unsigned slot=0;slot<2;++slot)for(unsigned n=0;n<=5;++n)for(unsigned selected=0;selected<(n?n:1);++selected){
   if(selected==0){printf("mini_library_ui: slot %u, %u books\n",slot,n);fflush(stdout);}
-  EpdRect r={0,168+472*(int)slot,684,472};allowed_top=r.y;allowed_bottom=r.y+448;
+  EpdRect r={0,64+524*(int)slot,684,524};allowed_top=r.y;allowed_bottom=r.y+500;
   home_library_view_t v={books,covers,n,selected,false,false,""};
   for(unsigned i=0;i<5;++i)covers[i]=(home_library_cover_t){0};
   for(unsigned mode=0;mode<3;++mode){
@@ -39,23 +39,23 @@ int main(int argc,char **argv){
     ui_mini_library_frame_t f={n?(selected+n-1)%n:0,frame<3?(frame+1)*256/3:256,frame<3?256:frame==3?128:frame==4?0:frame==5?128:256,frame<7};
     v.recent=frame<7&&frame%2;
     memset(fb,0x77,684*1216/2);ui_mini_library_draw(fb,r,&v,f);
-    for(int y=0;y<1216;++y)if(y<r.y||y>=r.y+472)for(int x=0;x<684;++x)assert(pixel_at(fb,x,y)==0x70);
-    for(int y=r.y+448;y<r.y+472;++y)for(int x=0;x<684;++x)assert(pixel_at(fb,x,y)==0xf0);
+    for(int y=0;y<1216;++y)if(y<r.y||y>=r.y+524)for(int x=0;x<684;++x)assert(pixel_at(fb,x,y)==0x70);
+    for(int y=r.y+500;y<r.y+524;++y)for(int x=0;x<684;++x)assert(pixel_at(fb,x,y)==0xf0);
     if(n==5&&selected==0&&frame==7){char name[48];snprintf(name,sizeof(name),"fan-mode-%u",mode);snapshot(fb,argv[1],name,slot);}
    }
   }
   for(int y=r.y+70;y<r.y+310;y+=2)for(int x=24;x<660;x+=2){ui_mini_hit_t h=ui_mini_library_hit(r,&v,x,y);if(h.action==UI_MINI_SELECT||h.action==UI_MINI_OPEN){assert(h.index<n);++hits[h.index];}}
-  for(unsigned i=0;i<n;++i){int x=342+((int)i*2-(int)n+1)*36;ui_mini_hit_t h=ui_mini_library_hit(r,&v,x,r.y+336);assert(h.action==UI_MINI_SELECT&&h.index==i);}
+  for(unsigned i=0;i<n;++i){int x=342+((int)i*2-(int)n+1)*36;ui_mini_hit_t h=ui_mini_library_hit(r,&v,x,r.y+362);assert(h.action==UI_MINI_SELECT&&h.index==i);}
   assert(ui_mini_library_hit(r,&v,432,r.y+38).action==UI_MINI_RANDOM);
   assert(ui_mini_library_hit(r,&v,582,r.y+38).action==UI_MINI_RECENT);
-  assert(ui_mini_library_hit(r,&v,620,r.y+435).action==UI_MINI_SHUFFLE);
-  assert(ui_mini_library_hit(r,&v,550,r.y+430).action==UI_MINI_SHUFFLE);
-  v.recent=true;assert(ui_mini_library_hit(r,&v,620,r.y+435).action==UI_MINI_NONE);
+  assert(ui_mini_library_hit(r,&v,620,r.y+466).action==UI_MINI_SHUFFLE);
+  assert(ui_mini_library_hit(r,&v,550,r.y+462).action==UI_MINI_SHUFFLE);
+  v.recent=true;assert(ui_mini_library_hit(r,&v,620,r.y+466).action==UI_MINI_NONE);
   assert(ui_mini_library_hit(r,&v,342,r.y-1).action==UI_MINI_NONE);
-  if(n){assert(ui_mini_library_hit(r,&v,342,r.y+184).action==UI_MINI_OPEN);assert(ui_mini_library_hit(r,&v,612,r.y+400).action==UI_MINI_NONE);}
+  if(n){assert(ui_mini_library_hit(r,&v,342,r.y+210).action==UI_MINI_OPEN);assert(ui_mini_library_hit(r,&v,612,r.y+450).action==UI_MINI_NONE);}
  }
  for(unsigned i=0;i<5;++i)assert(hits[i]);
- EpdRect r={0,640,684,472};allowed_top=640;allowed_bottom=UI_NAV_CLEAN_END;
+ EpdRect r={0,588,684,524};allowed_top=588;allowed_bottom=UI_NAV_CLEAN_END;
  home_library_view_t v={books,covers,0,0,true,false,""};ui_mini_library_draw(fb,r,&v,(ui_mini_library_frame_t){0,256,256,false});snapshot(fb,argv[1],"empty-recent",1);
  strcpy(books[0].title,"这是一个很长很长的书名这是一个很长很长的书名这是一个很长很长的书名");
  strcpy(books[0].author,"这是一位名字很长的作者这是一位名字很长的作者");v.count=1;v.notice="设置保存失败，请稍后重试";
@@ -81,8 +81,8 @@ def run(output):
   subprocess.run(cc+flags+list(map(str,units))+[linker,'-lm','-lz','-o',str(w/'test')],env=env,check=True)
   subprocess.run([str(w/'test'),str(output)],env=env,check=True)
  for raw in output.glob('*.raw'):
-  img=Image.frombytes('L',(684,1216),raw.read_bytes()).point(lambda v:v*17//16);slot=int(raw.stem[-1]);top=168+slot*472
-  img.crop((0,top,684,top+472)).save(raw.with_suffix('.png'));raw.unlink()
+  img=Image.frombytes('L',(684,1216),raw.read_bytes()).point(lambda v:v*17//16);slot=int(raw.stem[-1]);top=64+slot*524
+  img.crop((0,top,684,top+524)).save(raw.with_suffix('.png'));raw.unlink()
 
 if __name__=='__main__':
  p=argparse.ArgumentParser();p.add_argument('--output',type=Path,default=ROOT/'build/mini-library-preview');a=p.parse_args();run(a.output)

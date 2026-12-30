@@ -12,8 +12,8 @@
  * User revision 2026-11-03: fixed navigation starts at its actual top without clearing or protecting 24 extra content rows; icons and divider retain their positions.
  * 用户修订：状态栏签名按系统字体和内建界面字体的共同安全宽度截断，阅读页复用小型字宽表，不重载系统字体。
  * User revision: fit status signatures to widths safe for the system and built-in UI faces; reading reuses a small metrics table without reloading the system font.
- * 用户修订：底栏去掉文字，只保留四枚图标和选中横条，高104像素，分隔线使用0x90灰。
- * User revision: keep only four icons and the selection marker in a 104-pixel footer, without labels, using a 0x90 gray divider.
+ * 用户修订：底栏去掉文字，只保留四枚图标，高104像素，分隔线使用0x90灰；选中格改为圆角框与灰度区分。
+ * User revision: keep only four icons in a 104-pixel footer, no labels, 0x90 divider; the active tab uses a rounded frame and tone contrast.
  */
 #include "ui_nav.h"
 #include "../time/device_zone.h"
@@ -145,7 +145,14 @@ void ui_nav_wifi_icon(uint8_t *fb, int cx, int cy, int size, uint8_t gray) {
     ui_draw_icon(fb, cx, cy, size, UI_ICON_WIFI, gray);
 }
 
-static void icon(uint8_t *fb, int tab, int cx, int y) {
+// 选中圆角框与未选中图标的灰度：仅用现有三级灰阶，不引入新色。
+// Active frame and inactive icon tones: use only the existing three gray levels.
+#define UI_NAV_BOX_W 108
+#define UI_NAV_BOX_H 76
+#define UI_NAV_BOX_RADIUS 22
+#define UI_NAV_BOX_STROKE 3
+
+static void icon(uint8_t *fb, int tab, int cx, int y, uint8_t gray) {
     // 四个底栏图标固定用 Lucide 细线原图，线宽与状态栏一致；y 是图标盒顶边。
     // 点击只切页，图标不放大也不移位，底栏保持静止。
     // The four bar icons stay on upstream Lucide line art at the status-bar stroke weight; y is the box top.
@@ -155,22 +162,26 @@ static void icon(uint8_t *fb, int tab, int cx, int y) {
         UI_ICON_FOLDER_OPEN, UI_ICON_SLIDERS_HORIZONTAL,
     };
     if (tab < 0 || tab >= 4) return;
-    ui_draw_icon(fb, cx, y + UI_NAV_TAB_ICON_PX / 2, UI_NAV_TAB_ICON_PX, tabs[tab], UI_GRAY_BLACK);
+    ui_draw_icon(fb, cx, y + UI_NAV_TAB_ICON_PX / 2, UI_NAV_TAB_ICON_PX, tabs[tab], gray);
 }
 
 void ui_nav_draw(uint8_t *fb, int active) {
     ui_fill_rect_fast((EpdRect){0, UI_NAV_TOP, UI_LOCK_WIDTH, UI_LOCK_HEIGHT - UI_NAV_TOP}, UI_GRAY_WHITE, fb);
     ui_fill_rect_fast((EpdRect){0, UI_NAV_TOP, UI_LOCK_WIDTH, UI_NAV_DIVIDER_H}, UI_GRAY_LIGHT, fb);
-    if (app_settings_main_refresh_mode() != APP_MAIN_REFRESH_NORMAL) {
-        // 快刷内容边界预留空白；横条在白底上单独短刷，图标保持固定。
-        // Reserve a blank fast-refresh boundary; short-update the marker on white while retaining icons.
-        ui_fill_rect_fast((EpdRect){0, UI_NAV_MARKER_TOP, UI_LOCK_WIDTH, UI_NAV_MARKER_BOTTOM - UI_NAV_MARKER_TOP}, UI_GRAY_WHITE, fb);
-    }
+    const int box_y = UI_NAV_TOP + (UI_LOCK_HEIGHT - UI_NAV_TOP - UI_NAV_BOX_H) / 2;
     for (int i = 0; i < 4; ++i) {
-        int center = (i * 2 + 1) * UI_LOCK_WIDTH / 8;
-        if (i == active) ui_fill_rect_fast((EpdRect){center - 28, UI_NAV_MARKER_TOP, 56,
-            UI_NAV_MARKER_BOTTOM - UI_NAV_MARKER_TOP}, UI_GRAY_BLACK, fb);
-        icon(fb, i, center, UI_NAV_TOP + (UI_LOCK_HEIGHT - UI_NAV_TOP - UI_NAV_TAB_ICON_PX) / 2);
+        const int center = (i * 2 + 1) * UI_LOCK_WIDTH / 8;
+        if (i == active) {
+            // 浅灰描边圆角框 + 纯白内芯，图标保持纯黑。
+            // Light-gray rounded outline with a white core; the icon stays pure black.
+            const EpdRect box = {center - UI_NAV_BOX_W / 2, box_y, UI_NAV_BOX_W, UI_NAV_BOX_H};
+            const EpdRect core = {box.x + UI_NAV_BOX_STROKE, box.y + UI_NAV_BOX_STROKE,
+                                  box.width - 2 * UI_NAV_BOX_STROKE, box.height - 2 * UI_NAV_BOX_STROKE};
+            ui_fill_round_rect_raw(fb, box, UI_NAV_BOX_RADIUS, UI_GRAY_LIGHT);
+            ui_fill_round_rect_raw(fb, core, UI_NAV_BOX_RADIUS - UI_NAV_BOX_STROKE, UI_GRAY_WHITE);
+        }
+        icon(fb, i, center, UI_NAV_TOP + (UI_LOCK_HEIGHT - UI_NAV_TOP - UI_NAV_TAB_ICON_PX) / 2,
+             i == active ? UI_GRAY_BLACK : UI_GRAY_LIGHT);
     }
 }
 

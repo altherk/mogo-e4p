@@ -15,7 +15,7 @@ typedef enum {
 } app_home_widget_t;
 enum { APP_HOME_SLOT_TOP, APP_HOME_SLOT_BOTTOM, APP_HOME_SLOT_COUNT };
 
-/// 首次无新偏好时沿用旧天气显隐，仅显式修改时保存。/ Migrate legacy weather visibility in memory; persist only explicit changes.
+/// 首次无新偏好时使用默认槽位；天气组件已退役，旧槽位值显示为留白。/ Initialize default slots; the retired weather widget renders as empty.
 void app_home_components_init(bool legacy_weather_enabled);
 /// 无效槽位返回留白。/ Invalid slots return Empty.
 app_home_widget_t app_home_component_at(unsigned slot);
@@ -44,10 +44,10 @@ uint8_t app_home_stats_style(void);
 bool app_home_set_stats_style(uint8_t style);
 void app_home_stats_style_apply(uint8_t style);
 
-/// 首页最近阅读卡片样式（0书刊/1画廊/2叠层），独立存入 NVS read_pico/reading_style。
-/// Home recent-reading widget style (0 book spread / 1 gallery / 2 layered), persisted in NVS read_pico/reading_style.
+/// 首页最近阅读卡片样式（0简洁/1画廊/2叠层），独立存入 NVS read_pico/reading_style；旧书刊编码0沿用为简洁。
+/// Home recent-reading widget style (0 simple / 1 gallery / 2 layered), persisted in NVS read_pico/reading_style; legacy value 0 now renders simple.
 typedef enum {
-    APP_HOME_READING_STYLE_EDITORIAL = 0, ///< 书刊样式 / Editorial book spread
+    APP_HOME_READING_STYLE_SIMPLE = 0,    ///< 简洁样式 / Minimal reading card
     APP_HOME_READING_STYLE_GALLERY = 1,   ///< 画廊样式 / Cover-first gallery
     APP_HOME_READING_STYLE_LAYERED = 2,   ///< 叠层样式 / Overlapping ink band
     APP_HOME_READING_STYLE_COUNT = 3,
