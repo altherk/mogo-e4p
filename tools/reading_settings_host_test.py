@@ -162,7 +162,10 @@ int main(void){
         if(count<5){before=invalidates;assert(reading_settings_action(&ctx,342,empty_y)==APP_REDRAW_NONE&&before==invalidates);}
         reading_settings_action(&ctx,64,reading_settings_top()+55);assert(s_reader_panel==READER_PANEL_TOOLS);
         s_reader_panel=READER_PANEL_REFRESH_SETTINGS;
-        assert(reading_settings_action(&ctx,342,1170)==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_REFRESH_SETTINGS);
+        if(group==UI_READER_SETTINGS_INPUT)
+            assert(reading_settings_action(&ctx,342,1170)==APP_REDRAW_PAGE&&s_reader_panel==READER_PANEL_REFRESH_SETTINGS);
+        else
+            assert(reading_settings_action(&ctx,342,1170)==APP_REDRAW_NONE&&s_reader_panel==READER_PANEL_REFRESH_SETTINGS);
         s_reader_panel=READER_PANEL_REFRESH_SETTINGS;
         reading_settings_action(&ctx,342,reading_settings_top()-1);assert(s_reader_panel==READER_PANEL_NONE);
     }
