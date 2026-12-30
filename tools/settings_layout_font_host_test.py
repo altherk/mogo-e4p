@@ -141,7 +141,7 @@ unit += fn('settings_wireless_rows') + '\n'
 unit += fn('settings_stacked') + '\n'
 unit += fn('settings_main_switch_tab') + '\n'
 unit += layout+fn('system_font_layout')+'\n'+fn('system_font_item_rect')+'\n'+fn('system_font_sync_button')+'\n'
-unit+='static app_redraw_t font_tap(int x,int y){app_ctx_t *ctx=&font_ctx;ui_gesture_event_t e={UI_GESTURE_TAP,x,y};const ui_gesture_event_t*ev=&e;'+modal+choose+'return APP_REDRAW_NONE;}\n'
+unit+='static app_redraw_t font_tap(int x,int y){ui_gesture_event_t e={UI_GESTURE_TAP,x,y};const ui_gesture_event_t*ev=&e;'+modal+choose+'return APP_REDRAW_NONE;}\n'
 unit+='static app_redraw_t modal_swipe(void){ui_gesture_event_t e={UI_GESTURE_SWIPE_U,400,700};const ui_gesture_event_t*ev=&e;'+modal+'return APP_REDRAW_NONE;}\n'
 unit+=fn('power_log_enter')+'\n'
 unit+='static app_redraw_t main_tap(app_ctx_t*ctx,int x,int y){ui_gesture_event_t e={UI_GESTURE_TAP,x,y};const ui_gesture_event_t*ev=&e;'+main+'}\n'
@@ -215,7 +215,7 @@ int main(void){
  }
  scale=100;s_page=SETTINGS_SYSTEM_FONT;s_font_page=0;s_main_tab=0;s_font_sync_confirm=false;
  for(int i=0;i<11;++i){EpdRect r=system_font_layout().size;assert(font_tap(300,r.y+r.height/2)==APP_REDRAW_PAGE);assert(scale==((i+1)%11)*10+100);}
- assert(font_tap(500,system_font_layout().font_title+12)==APP_REDRAW_NONE && font_ctx.request_app==&setup && setup_mode==APP_SETUP_FONT_ONLY);
+ assert(font_tap(500,system_font_layout().font_title+12)==APP_REDRAW_NONE && !font_ctx.request_app);
  EpdRect r=system_font_item_rect(1);
  assert(font_tap(300,r.y+r.height/2)==APP_REDRAW_PAGE&&s_font_sync_confirm);
  assert(!strcmp(system_path,fonts[0].path)&&!strcmp(reader_path,"/sdcard/fonts/Reader.ttf")&&!reader_writes&&system_activations==1);
