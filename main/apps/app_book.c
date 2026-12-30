@@ -9973,7 +9973,7 @@ static app_redraw_t reader_key_action(app_ctx_t *ctx, app_reader_key_action_t ac
         }
         case APP_READER_KEY_SHAKE:
             app_settings_set_reader_shake_turn(!app_settings_reader_shake_turn());
-            return s_reader_panel == READER_PANEL_REFRESH_SETTINGS ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
+            return APP_REDRAW_NONE;
         case APP_READER_KEY_TOOLS:
             s_reader_slider = -1;
             toggle_reader_tools_panel();

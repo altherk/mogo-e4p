@@ -120,6 +120,9 @@ static int frontlight_apply(bool on,unsigned char brightness,unsigned char cct){
  (void)brightness;(void)cct;s_fl_on=on;++s_fl_applies;return 0;
 }
 static bool app_screenshot_capture(app_ctx_t *ctx){(void)ctx;return true;}
+static bool s_shake_turn;
+static bool app_settings_reader_shake_turn(void){return s_shake_turn;}
+static void app_settings_set_reader_shake_turn(bool on){s_shake_turn=on;}
 '''
 unit+='\n'.join(function(n,book) for n in ['reader_return','toggle_reader_tools_panel','reader_key_action'])
 unit+=function('reader_controls_key_label',root/'main/apps/reader_controls_ui.c')+'\n'
@@ -176,6 +179,8 @@ int main(void){app_ctx_t ctx={0};consume_s_reader_tap();
  s_fl_on=false;s_fl_applies=0;
  assert(reader_key_action(&ctx,APP_READER_KEY_FRONTLIGHT)==APP_REDRAW_NONE&&s_fl_on&&s_fl_applies==1);
  assert(reader_key_action(&ctx,APP_READER_KEY_FRONTLIGHT)==APP_REDRAW_NONE&&!s_fl_on&&s_fl_applies==2);
+ assert(reader_key_action(&ctx,APP_READER_KEY_SHAKE)==APP_REDRAW_NONE&&s_shake_turn);
+ assert(reader_key_action(&ctx,APP_READER_KEY_SHAKE)==APP_REDRAW_NONE&&!s_shake_turn);
  for(int via_key=0;via_key<2;++via_key)for(int from_home=0;from_home<2;++from_home){
   s_view=READING;s_reader_panel=READER_PANEL_TOOLS;s_reader_return_home=from_home;
   nav=-1;ctx.leaf=99;int before=freed,before_save=saved;

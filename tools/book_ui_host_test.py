@@ -452,6 +452,9 @@ static bool test_build_chapter(const char* text,size_t len,EpdRect rect,int px){
 static size_t book_layout_page_for_offset(size_t off){return off/100;}
 static bool app_settings_reader_power_turn(void){return test_power_turn;}
 static void app_settings_set_reader_power_turn(bool on){test_power_turn=on;}
+static bool test_shake_turn;
+static bool app_settings_reader_shake_turn(void){return test_shake_turn;}
+static void app_settings_set_reader_shake_turn(bool on){test_shake_turn=on;}
 static void app_settings_set_reader_statusbar(bool on){test_reader_statusbar=on;}
 static void app_settings_set_reader_hold_refresh(bool on){test_hold_refresh=on;}
 static void app_settings_set_reader_hide_images(bool on){test_hide_images=on;}

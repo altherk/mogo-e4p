@@ -75,6 +75,9 @@ static int frontlight_apply(bool on,unsigned brightness,unsigned cct){(void)on;(
 static int board_read_volume_keys(uint8_t *keys){++volume_reads;*keys=volume_keys;return ESP_OK;}
 static bool app_settings_reader_volume_turn(void){return volume_enabled;}
 static bool app_settings_reader_volume_reverse(void){return volume_reverse;}
+static bool shake_turn;
+static bool app_settings_reader_shake_turn(void){return shake_turn;}
+static void app_settings_set_reader_shake_turn(bool on){shake_turn=on;}
 '''
 unit += settings[start:end] + '\n'
 unit += r'''
