@@ -45,7 +45,6 @@ static EpdRect s_pressed,s_area;
 static app_home_widget_t slots[2]={APP_HOME_WIDGET_READING,APP_HOME_WIDGET_EMPTY};
 app_home_widget_t app_home_component_at(unsigned slot){assert(slot<2);return slots[slot];}
 bool app_home_has_widget(app_home_widget_t widget){return slots[0]==widget||slots[1]==widget;}
-static bool s_weather_tomorrow[2];
 static unsigned s_widget_dirty;
 static app_weather_view_t weather_view;
 static const app_weather_view_t *app_weather_view_stub(void){return &weather_view;}

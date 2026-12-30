@@ -1019,7 +1019,7 @@ static EpdRect shelf_cover_image(int row) {
     if (s_view != SHELF || app_settings_shelf_style() != 5)
         return (EpdRect){card.x + (card.width - SHELF_FAST_COVER_WIDTH) / 2, card.y, SHELF_FAST_COVER_WIDTH, SHELF_COVER_HEIGHT};
     // 列表所有封面统一尺寸；原图按比例铺满并居中裁切。/ Uniform list boxes use aspect fill and center crop.
-    return (EpdRect){71, card.y + (SHELF_LIST_ROW_HEIGHT-164)/2, 120, 164};
+    return (EpdRect){71, card.y + (card.height - 164)/2, 120, 164};
 }
 static void invalidate_covers(void) {
     book_shelf_covers_cancel(&s_shelf_covers);

@@ -92,7 +92,8 @@ static void prepare_font_picker_previews(void){
 }
 static void draw_font_picker(uint8_t *fb){assert(fb&&draw_lock_depth==1&&picker_scale);++picker_paints;}
 enum {UI_PAGER_FIRST,UI_PAGER_PREVIOUS,UI_PAGER_NEXT,UI_PAGER_LAST};
-static EpdRect ui_pager_rect(int i){return (EpdRect){36+i*80,1000,64,64};}
+#define SHELF_PAGER_Y 1040
+static EpdRect shelf_page_arrow_rect(int direction){return direction<0?(EpdRect){36,SHELF_PAGER_Y,120,50}:(EpdRect){528,SHELF_PAGER_Y,120,50};}
 #define UI_LOCK_WIDTH 684
 #define UI_LOCK_HEIGHT 1216
 static enum EpdDrawMode s_mode;

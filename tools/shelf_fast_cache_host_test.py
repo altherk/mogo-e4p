@@ -40,7 +40,9 @@ unit = r'''
 #define BOOK_COVER_W 176
 #define BOOK_COVER_H 240
 #define SHELF_FAST_COVER_WIDTH 164
-#define SHELF_FAST_COVER_HEIGHT 214
+#define SHELF_COVER_HEIGHT 246
+#define SHELF_LIST_ROW_HEIGHT 205
+#define SHELF_FAST_COVER_HEIGHT SHELF_COVER_HEIGHT
 #define SHELF_FAST_COVER_STRIDE ((SHELF_FAST_COVER_WIDTH+7)/8)
 #define SHELF_FAST_COVER_BYTES (SHELF_FAST_COVER_STRIDE*SHELF_FAST_COVER_HEIGHT)
 #define SHELF_FAST_CACHE_RESERVE (512u*1024u)
@@ -67,7 +69,7 @@ static uint8_t source_pixel(int row,int p){return (uint8_t)(p*19+row*31);}
 static void seed_gray(int row){assert(!s_covers[row].gray);s_covers[row].gray=remember(malloc(176*240),176*240);for(int p=0;p<176*240;++p)s_covers[row].gray[p]=source_pixel(row,p);}
 static size_t heap_caps_get_free_size(unsigned caps){assert(caps==3);return free_psram;}
 static void* heap_caps_calloc(size_t count,size_t bytes,unsigned caps){
-    assert(caps==3 && count==1 && bytes==4494);++allocations;
+    assert(caps==3 && count==1 && bytes==SHELF_FAST_COVER_BYTES);++allocations;
     if(alloc_fail)return NULL;
     return remember(calloc(count,bytes),bytes);
 }
@@ -105,29 +107,29 @@ unit += r'''
 static void verify_bitmap(int row) {
     EpdRect card=row_rect(row);
     int image_x=card.x+(card.width-164)/2,image_y=card.y;
-    book_crop_t crop=book_cover_crop(176,240,164,214);
-    assert(fast_cover_matches(row,(EpdRect){image_x,image_y,164,214}));
+    book_crop_t crop=book_cover_crop(176,240,164,SHELF_FAST_COVER_HEIGHT);
+    assert(fast_cover_matches(row,(EpdRect){image_x,image_y,164,SHELF_FAST_COVER_HEIGHT}));
     uint8_t source[176*240];
     for(unsigned i=0;i<sizeof(source);++i)source[i]=source_pixel(row,i);
-    const image_gray_axis_t xs=image_gray_axis(crop.width,164),ys=image_gray_axis(crop.height,214);
-    for(int y=0;y<214;++y)for(int x=0;x<164;++x) {
+    const image_gray_axis_t xs=image_gray_axis(crop.width,164),ys=image_gray_axis(crop.height,SHELF_FAST_COVER_HEIGHT);
+    for(int y=0;y<SHELF_FAST_COVER_HEIGHT;++y)for(int x=0;x<164;++x) {
         const image_gray_row_t samples=image_gray_row(source+crop.y*176+crop.x,176,ys,y);
         uint8_t tone=ui_image_cover_tone(image_gray_sample(samples,xs,x),contrast);
         int expected=ui_image_dither_bw(tone,image_x+x,image_y+y)!=0;
         assert(!!(s_covers[row].fast_bits[y*21+x/8]&(1u<<(x&7)))==expected);
     }
-    assert(fast_cover_matches(row,(EpdRect){image_x,image_y-16,164,214}));
+    assert(fast_cover_matches(row,(EpdRect){image_x,image_y-16,164,SHELF_FAST_COVER_HEIGHT}));
 }
 int main(void) {
     for(int i=0;i<BOOK_ROWS;++i) {s_covers[i].index=i;seed_gray(i);}
     rows=13;prepare_fast_covers();
-    assert(allocations==9 && allocated_bytes==40446);
+    assert(allocations==9 && allocated_bytes==9u*SHELF_FAST_COVER_BYTES);
     for(int row=0;row<9;++row)verify_bitmap(row);
     for(int row=0;row<13;++row)assert(!s_covers[row].gray);
     for(int row=9;row<13;++row)assert(!s_covers[row].fast_bits);
     unsigned before=allocations;
     for(int i=0;i<80;++i)prepare_fast_covers();
-    assert(allocations==before && allocated_bytes==40446);
+    assert(allocations==before && allocated_bytes==9u*SHELF_FAST_COVER_BYTES);
     // 原灰阶已经释放，修改对比度/位置的真实准备流程会重新提供解码缓冲。
     // Gray has been released; re-preparation supplies decoding buffers for changed contrast/position.
     contrast=200;for(int i=0;i<9;++i)seed_gray(i);prepare_fast_covers();assert(allocations==before+9);
@@ -136,7 +138,7 @@ int main(void) {
     for(int row=0;row<9;++row)verify_bitmap(row);
     // 有效黑白不会因内存减少被丢弃；灰阶释放后仍保持同一份热缓存。
     // Memory pressure does not evict already valid packed artwork.
-    free_psram=1;prepare_fast_covers();assert(allocated_bytes==40446);
+    free_psram=1;prepare_fast_covers();assert(allocated_bytes==9u*SHELF_FAST_COVER_BYTES);
     app_book_cover_mode_changed();assert(!allocated_bytes);
     for(int i=0;i<9;++i)seed_gray(i);prepare_fast_covers();
     for(int row=0;row<13;++row)assert(!s_covers[row].fast_bits && !s_covers[row].gray);
@@ -164,8 +166,8 @@ int main(void) {
     assert(black==16 && midgray==9);
     invalidate_covers();style=5;rows=4;
     for(int i=0;i<4;++i){seed_gray(i);s_covers[i].width=i==0?176:i==1?70:160;s_covers[i].height=i==0?100:i==1?240:160;}
-    prepare_fast_covers();assert(allocated_bytes==4u*4494);
-    for(int row=0;row<4;++row){EpdRect image=shelf_cover_image(row);assert(image.width<=120&&image.height<=156&&image.width>0&&image.height>0);assert(fast_cover_matches(row,image));assert(!s_covers[row].gray);assert(image.x==71&&image.width==120&&image.height==156);}
+    prepare_fast_covers();assert(allocated_bytes==4u*SHELF_FAST_COVER_BYTES);
+    for(int row=0;row<4;++row){EpdRect image=shelf_cover_image(row);assert(image.width<=120&&image.height<=164&&image.width>0&&image.height>0);assert(fast_cover_matches(row,image));assert(!s_covers[row].gray);assert(image.x==71&&image.width==120&&image.height==164);}
     invalidate_covers();style=2;rows=9;
     app_ctx_t ctx={0};strcpy(s_shelf[0].path,"/test.epub");s_shelf[0].size=100;s_shelf[0].recent=42;
     for(int i=0;i<80;++i)refresh_cached_progress(&ctx);

@@ -1918,7 +1918,7 @@
 {"等待电脑连接","等待電腦連線","Waiting for computer connection"},
 {"等待网络地址…","等待網路地址…","Waiting for address…"},
 {"筛选分类","篩選分類","Filter categories"},
-{"简洁","簡潔","Simple"},
+{"简洁","簡約","Simple"},
 {"简约时钟","簡約時鐘","Minimal clock"},
 {"管理","管理","Manage"},
 {"管理书架","管理書架","Manage shelf"},
