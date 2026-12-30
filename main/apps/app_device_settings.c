@@ -2419,7 +2419,6 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
         ios_card(fb, l.preview, SETTINGS_IOS_CARD_RADIUS);
         draw_system_font_sample(fb, l.preview);
         ios_section_label(fb, l.font_title, "选择字体");
-        ui_text_fixed_vc(fb, 636, l.font_title + 16, 21, "下载推荐字体", EPD_DRAW_ALIGN_RIGHT, false);
         const char *selected = app_settings_system_font_path();
         int count = ttf_font_count(), first = s_font_page * l.slots;
         for (int slot = 0; slot < l.slots && first + slot <= count; ++slot) {
@@ -3667,7 +3666,6 @@ static app_redraw_t on_gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
     }
     if (s_page == SETTINGS_SYSTEM_FONT) {
         system_font_layout_t l=system_font_layout();
-        if(ev->x0>370 && y>=l.font_title-16 && y<l.font_title+44) {ctx->request_app=app_setup_start(APP_SETUP_FONT_ONLY);return APP_REDRAW_NONE;}
         if (ui_rect_hit(l.size,ev->x0,y)) {
             unsigned prior=app_settings_system_font_size();
             unsigned next=prior>=200?100:prior+10;

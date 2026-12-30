@@ -16,7 +16,6 @@ def unit():
 #include "ui_language.h"
 #include "ui_font_sample.h"
 #include "home_components.h"
-#include "assets/setup_font_samples.h"
 '''
     code += host.enum_block(ROOT / 'main/app/app_setup.h', 'APP_SETUP_RESUME', 'app_setup_mode_t')
     source = PAGE.read_text()
@@ -27,7 +26,6 @@ def unit():
     code += locale[locale.index('typedef struct'):locale.index('const char* ui_tr(const')].replace(
         '    extern const char _rodata_start[], _rodata_end[];', '').replace(
         ' || (uintptr_t)key < (uintptr_t)_rodata_start ||\n        (uintptr_t)key >= (uintptr_t)_rodata_end', '')
-    code += 'static uint32_t font_download_bytes(void){return 7666968;}\n'
     code += 'static void ui_clear_rect_fast(uint8_t* f,EpdRect r){ui_fill_rect_fast(r,255,f);}\n'
     code += host.function('ui_setup_text_box', native.KIT)
     code += '\n#undef ui_tr\n#define ui_tr(key) ui_tr_for(preview,key)\n'
@@ -40,20 +38,7 @@ int main(int argc,char **argv){
     char path[1024];mode=APP_SETUP_RESUME;
     slots[0]=APP_HOME_WIDGET_READING; slots[1]=APP_HOME_WIDGET_WEATHER;
     for(int l=0;l<UI_LANG_COUNT;l++)for(int i=0;i<PAGE_COUNT;i++)for(int scale=100;scale<=200;scale+=100){
-        preview=l;step=pages[i];wifi_ready=false;font_percent=scale;pending=step==SETUP_FONT;progress=35;render(NULL,fb);
-        if(pending){
-            // 原版 TTF 生成的未压缩像素摘要，不依赖设备解码器。/ Golden hashes of raw upstream TTF pixels, independent of the decoder.
-            static const uint32_t expected[]={0xb93cc36a,0xbde161ab,0xa07736bf};
-            uint32_t hash=2166136261u;
-            for(int y=0;y<SETUP_SAMPLE_HEIGHT;++y)for(int x=0;x<SETUP_SAMPLE_WIDTH;x+=2){
-                unsigned a=15-pixel_at(fb,LEFT+x,SAMPLE_TOP+y)/16;
-                unsigned b=15-pixel_at(fb,LEFT+x+1,SAMPLE_TOP+y)/16;
-                hash=(hash^((a<<4)|b))*16777619u;
-            }
-            assert(hash==expected[l]);
-            progress=65;draw_meter(fb);memcpy(partial,fb,bytes);render(NULL,fb);
-            assert(memcmp(fb,partial,bytes)==0);
-        }
+        preview=l;step=pages[i];wifi_ready=false;render(NULL,fb);
         snprintf(path,sizeof(path),"%s/setup-%d-%d-%d.raw",argv[1],l,i,scale);save(path,fb);
         if(step==SETUP_WIFI){
             wifi_ready=true;strcpy(wifi_ssid,"12345678901234567890123456789012");render(NULL,fb);
@@ -61,7 +46,7 @@ int main(int argc,char **argv){
         }
     }
     for(int l=0;l<UI_LANG_COUNT;l++)for(int scale=100;scale<=200;scale+=10){
-        preview=l;font_percent=scale;
+        preview=l;
         EpdRect card={36,0,612,scale>=150?216:192};
         const char *expected=ui_tr_for(l,UI_FONT_SAMPLE_TEXT);
         assert(l==UI_LANG_CN || strcmp(expected,UI_FONT_SAMPLE_TEXT)!=0);
@@ -82,7 +67,7 @@ int main(int argc,char **argv){
         assert(n==3&&memcmp(fb,partial,bytes)==0);
         if(scale==100){snprintf(path,sizeof(path),"%s/settings-sample-%d.raw",argv[1],l);save(path,fb);}
     }
-    free(partial);free(fb);ttf_font_unload();puts("PASS: setup layouts, real fonts, bounded text and DU meter repaint");
+    free(partial);free(fb);ttf_font_unload();puts("PASS: three-step setup layouts, real fonts and bounded text");
 }
 '''
     return code

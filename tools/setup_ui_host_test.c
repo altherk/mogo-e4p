@@ -1,16 +1,13 @@
-/* 离线完整引导及配网返回；只替换平台 I/O。/ Exercise the actual offline wizard and provisioning return using platform fakes. */
+/* 离线三步引导及配网返回；只替换平台 I/O。/ Exercise the actual offline 3-step wizard and provisioning return using platform fakes. */
 #include <assert.h>
-#include "../main/assets/setup_font_samples.h"
 #include "app_setup.h"
-#include "font_download.h"
 #include "home_components.h"
 #include "transfer_ui_test_env.h"
 void (*test_observe_pixel)(int x, int y, uint8_t gray);
 static ui_language_t saved;
 static setup_step_t saved_step;
 static app_home_widget_t actual[2];
-static int writes, downloads;
-static font_job_state_t job;
+static int writes;
 static bool wifi_success, save_failed;
 static const app_desc_t home, transfer, settings_page;
 static const app_desc_t* setup_settings_page(int index) { assert(index == 3); return &settings_page; }
@@ -55,27 +52,6 @@ static const struct {
     bool enabled;
 } weather = { false };
 #define app_weather_view() (&weather)
-bool font_download_start(void) {
-    ++downloads;
-    return true;
-}
-bool font_download_quiesce(unsigned t) {
-    (void)t;
-    return true;
-}
-font_job_state_t font_download_state(void) {
-    return job;
-}
-static unsigned received;
-unsigned font_download_percent(void) {
-    return received;
-}
-const char* font_download_path(void) {
-    return "font";
-}
-uint32_t font_download_bytes(void) {
-    return 0;
-}
 void app_transfer_open_setup_wifi(app_ctx_t* c) {
     wifi_success = false;
     c->request_app = &transfer;
@@ -85,36 +61,14 @@ bool app_transfer_take_setup_wifi_success(void) {
     wifi_success = false;
     return result;
 }
-static int ttf_font_open(const char* p) {
-    (void)p;
-    return ESP_OK;
-}
-static int ttf_font_open_stream(const char* p) {
-    return ttf_font_open(p);
-}
-static size_t ttf_font_preview_cache_clear(void) {
-    return 0;
-}
-static const char* ttf_font_path(void) {
-    return "font";
-}
-static void app_settings_set_system_font_path(const char* p) {
-    (void)p;
-}
-static const char* app_settings_system_font_path(void) {
-    return "font";
-}
-static void app_font_activate_system(void) {}
 static char heading[128], counter[24];
 typedef EpdRect display_rect_t;
 #define display_rect_from_epd(r) (r)
 enum EpdFontFlags { test_align_left = EPD_DRAW_ALIGN_LEFT };
-static int meter_paints;
 static void ui_setup_text_box(
     uint8_t* fb, EpdRect r, int px, const char* text, enum EpdFontFlags align, bool inverted) {
     (void)align;
     (void)inverted;
-    if (strchr(text, '%')) ++meter_paints;
     (void)fb;
     (void)px;
     if (r.x == 456 && r.y == 40) snprintf(counter, sizeof(counter), "%s", text);
@@ -159,8 +113,7 @@ int main(void) {
         assert((int)saved == l && saved_step == SETUP_WIFI);
         boot(&c);
         app_setup.render(&c, NULL);
-        assert(!strcmp(heading, "Wi-Fi") && !strcmp(counter, "02 / 04"));
-        int start = downloads;
+        assert(!strcmp(heading, "Wi-Fi") && !strcmp(counter, "02 / 03"));
         save_failed = true;
         app_back_result_t back = app_setup.edge_back(&c);
         assert(!back.accepted && back.redraw == APP_REDRAW_PAGE && step == SETUP_WIFI && notice && !c.request_app);
@@ -176,7 +129,7 @@ int main(void) {
         app_setup.on_exit(&c);
         c.request_app = NULL;
         app_setup.on_enter(&c);
-        assert(!wifi_ready && step == SETUP_WIFI && downloads == start);
+        assert(!wifi_ready && step == SETUP_WIFI);
         if (l == UI_LANG_EN) {
             hit(&c, action_rect(true).x + 32, 1064);
             assert(c.request_app == &transfer);
@@ -185,7 +138,7 @@ int main(void) {
             wifi_success = true;
             test_status.mode = WIFI_TRANSFER_MODE_STA;
             app_setup.on_enter(&c);
-            assert(!wifi_success);
+            assert(!wifi_success && saved_step == SETUP_HOME);
         } else {
             if (l == UI_LANG_TW) {
                 test_status.mode = WIFI_TRANSFER_MODE_STA;
@@ -196,46 +149,13 @@ int main(void) {
             }
             hit(&c, action_rect(wifi_ready).x + 32, 1064);
         }
-        assert(saved_step == SETUP_FONT && downloads == start);
+        assert(saved_step == SETUP_HOME);
         hit(&c, 64, 64);
         assert(saved_step == SETUP_WIFI);
         hit(&c, action_rect(wifi_ready).x + 32, 1064);
         boot(&c);
         app_setup.render(&c, NULL);
-        assert(step == SETUP_FONT && !strcmp(counter, "03 / 04") && downloads == start);
-        hit(&c, action_rect(download_is_primary()).x + 32, 1064);
-        job = FONT_BUSY;
-        received = 9;
-        c.now_ms += 499;
-        assert(app_setup.on_tick(&c) == APP_REDRAW_NONE);
-        c.now_ms++;
-        int painted = meter_paints;
-        assert(
-            app_setup.on_tick(&c) == APP_REDRAW_AREA && progress == 5 &&
-            meter_paints == painted + 1);
-        EpdRect a = app_setup.area_hint(&c);
-        assert(
-            a.x == meter.x && a.y == meter.y && a.width == meter.width && a.height == meter.height);
-        c.now_ms += 500;
-        assert(app_setup.on_tick(&c) == APP_REDRAW_NONE);
-        received = 99;
-        assert(app_setup.on_tick(&c) == APP_REDRAW_AREA && progress == 95);
-        job = FONT_NO_CARD;
-        app_setup.on_tick(&c);
-        assert(!c.request_app && downloads == start + 1);
-        hit(&c, action_rect(download_is_primary()).x + 32, 1064);
-        job = FONT_NEEDS_WIFI;
-        app_setup.on_tick(&c);
-        assert(c.request_app == &transfer);
-        app_setup.on_exit(&c);
-        c.request_app = NULL;
-        app_setup.on_enter(&c);
-        assert(downloads == start + 2);
-        boot(&c);
-        assert(downloads == start + 2);
-        hit(&c, action_rect(!download_is_primary()).x + 32, 1064);
-        assert(saved_step == SETUP_HOME);
-        boot(&c);
+        assert(step == SETUP_HOME && !strcmp(counter, "03 / 03"));
         int old = writes;
         assert(hit(&c, widget_cell(2, 0).x + 40, widget_cell(2, 0).y + 40) == APP_REDRAW_AREA);
         assert(
@@ -244,8 +164,8 @@ int main(void) {
         hit(&c, widget_cell(4, 0).x + 40, widget_cell(4, 0).y + 40);
         hit(&c, widget_cell(4, 1).x + 40, widget_cell(4, 1).y + 40);
         hit(&c, 64, 64);
-        assert(step == SETUP_FONT && saved_step == SETUP_FONT);
-        hit(&c, action_rect(!download_is_primary()).x + 32, 1064);
+        assert(step == SETUP_WIFI && saved_step == SETUP_WIFI);
+        hit(&c, action_rect(wifi_ready).x + 32, 1064);
         assert(step == SETUP_HOME);
         hit(&c, 55, 1040);
         assert(
@@ -265,31 +185,12 @@ int main(void) {
         assert(!back.accepted && back.redraw == APP_REDRAW_PAGE && notice && !c.request_app);
         save_failed = false; back = app_setup.edge_back(&c);
         assert(back.accepted && back.redraw == APP_REDRAW_NONE && c.request_app == &settings_page);
-        app_setup_start(APP_SETUP_FONT_ONLY);
-        app_setup.on_enter(&c);
-        hit(&c, 342, 1064);
-        job = FONT_READY;
-        assert(app_setup.on_tick(&c) == APP_REDRAW_PAGE && installed && !pending);
-        int done = downloads;
-        hit(&c, 342, 1064);
-        assert(downloads == done);
-        app_setup.on_media_lost(&c);
-        assert(!installed);
-        c.request_app = NULL;
-        hit(&c, 342, 1064);
-        job = FONT_NEEDS_WIFI;
-        assert(app_setup.on_tick(&c) == APP_REDRAW_NONE && c.request_app == &transfer);
-        app_setup.on_exit(&c);
-        c.request_app = NULL;
-        wifi_success = true;
-        test_status = (wifi_transfer_status_t){ .mode=WIFI_TRANSFER_MODE_STA, .network_ready=true };
-        app_setup.on_enter(&c);
-        assert(step == SETUP_FONT && pending && !wifi_success && downloads == done + 2);
-        app_setup.on_before_lock(&c);
-        assert(!pending);
-
+        // 旧版 NVS 停在已移除的字体下载步时，应直接迁移到首页组件。
+        saved_step = SETUP_FONT;
+        boot(&c);
+        assert(step == SETUP_HOME && saved_step == SETUP_HOME);
     }
     puts(
-        "PASS: three offline locales, preview/confirm, reboot after each step, no download on "
-        "resume, Wi-Fi skip/cancel/success, widget swap, dual blanks and replay");
+        "PASS: three offline locales, preview/confirm, reboot after each step, no font download, "
+        "Wi-Fi skip/cancel/success, widget swap, dual blanks, replay and legacy font-step migration");
 }

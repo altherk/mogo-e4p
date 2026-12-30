@@ -204,6 +204,7 @@ bool app_settings_set_quick_layout(const app_quick_layout_t *layout) {
 #define NVS_KEY_FONT "font"
 #define NVS_KEY_DICT_FONT "dict_font"
 #define NVS_KEY_SYS_FONT "sys_font"
+#define APP_DEFAULT_FONT_PATH "/sdcard/fonts/MiSans-Medium.ttf"
 #define NVS_KEY_SYS_SIZE "sys_size"
 #define NVS_KEY_SYS_CONTRAST "sys_contrast"
 #define NVS_KEY_LOCK_STYLE "lock_ui"
@@ -795,15 +796,24 @@ void app_settings_init(void) {
     if (nvs_get_u8(h, NVS_KEY_BATT_LOG, &raw) == ESP_OK) s_batt_log = raw != 0;
     raw = 0;
     if (nvs_get_u8(h, NVS_KEY_SYS_LOG, &raw) == ESP_OK) s_sys_log = raw != 0;
+    // 首次使用（NVS 无字体键）时，系统界面与阅读正文统一默认使用 TF 卡上的 MiSans；
+    // 已保存的显式选择（含空串代表内建字体）保持不变。
+    // On first boot (missing NVS keys) both UI and reader default to MiSans on the SD card;
+    // saved explicit choices, including an empty string for the built-in face, are untouched.
     size_t font_len = sizeof(s_font);
-    if (nvs_get_str(h, NVS_KEY_FONT, s_font, &font_len) != ESP_OK) {
+    esp_err_t font_err = nvs_get_str(h, NVS_KEY_FONT, s_font, &font_len);
+    if (font_err == ESP_ERR_NVS_NOT_FOUND)
+        strlcpy(s_font, APP_DEFAULT_FONT_PATH, sizeof(s_font));
+    else if (font_err != ESP_OK)
         s_font[0] = '\0';
-    }
     font_len = sizeof(s_dict_font);
     if (nvs_get_str(h, NVS_KEY_DICT_FONT, s_dict_font, &font_len) != ESP_OK)
         s_dict_font[0] = 0;
     font_len = sizeof(s_system_font);
-    if (nvs_get_str(h, NVS_KEY_SYS_FONT, s_system_font, &font_len) != ESP_OK)
+    esp_err_t sys_font_err = nvs_get_str(h, NVS_KEY_SYS_FONT, s_system_font, &font_len);
+    if (sys_font_err == ESP_ERR_NVS_NOT_FOUND)
+        strlcpy(s_system_font, APP_DEFAULT_FONT_PATH, sizeof(s_system_font));
+    else if (sys_font_err != ESP_OK)
         s_system_font[0] = 0;
     uint8_t system_size = 120;
     if (nvs_get_u8(h, NVS_KEY_SYS_SIZE, &system_size) == ESP_OK &&

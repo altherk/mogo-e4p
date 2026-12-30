@@ -152,7 +152,8 @@ const char *app_settings_avatar_path(void);
 void app_settings_set_avatar_path(const char *path);
 const char *app_settings_status_signature(void);
 void app_settings_set_status_signature(const char *signature);
-/// 空路径表示固件内建字体；非空为 SD 上的 TTF。/ Empty path is the built-in font; non-empty is a TTF on the SD card.
+/// 空路径表示固件内建字体；非空为 SD 上的 TTF。首次启动默认 /sdcard/fonts/MiSans-Medium.ttf。
+/// Empty path is the built-in font; non-empty is a TTF on the SD card. Defaults to MiSans on first boot.
 const char* app_settings_font_path(void);
 void app_settings_set_font_path(const char* path);
 /// 词典卡片字体；空值表示跟随当前阅读字体。/ Dictionary card font; empty follows the current reader face.
