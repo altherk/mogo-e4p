@@ -116,6 +116,7 @@ static bool reader_auto_turn_active(void){return false;}
 static uint8_t app_settings_reader_auto_turn_sec(void){return 10;}
 
 static bool app_settings_reader_statusbar(void){return true;}
+static bool app_settings_reader_shake_turn(void){return false;}
 static bool reader_night_active(void){return guide_night;}
 static bool reader_images_hidden(void){return false;}
 static bool app_settings_book_vertical(void){return false;}

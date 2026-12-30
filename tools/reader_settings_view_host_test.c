@@ -167,13 +167,13 @@ int main(void) {
         .system_font_size = 150, .full_pages = 30, .turn_effect = true, .vertical_turn = false,
         .statusbar = true, .vertical_text = true, .touch_disabled = true,
         .group = UI_READER_SETTINGS_PAGE, .grid_tap = false, .night_locked = false,
-        .swipe_turn = true, .auto_turn_on = true, .auto_turn_sec = 15,
+        .swipe_turn = true, .shake_turn = true, .auto_turn_on = true, .auto_turn_sec = 15,
     };
     const ui_reader_settings_values_t before = values;
     unsigned reads_before = setting_reads;
     recording = false;
     ui_reader_settings_draw(framebuffer, &values);
-    ui_reader_turn_settings_draw(framebuffer, APP_READER_TAP_SWIPE, false);
+    ui_reader_turn_settings_draw(framebuffer, APP_READER_TAP_SWIPE);
     ui_reader_auto_turn_settings_draw(framebuffer, true, 15);
     assert(setting_reads == reads_before && !memcmp(&values, &before, sizeof(values)));
     // 快照直接调用的额外绘制不属于旧实现对照。/ Direct snapshot calls above are checked outside the legacy comparison.

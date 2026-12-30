@@ -2782,6 +2782,7 @@ static void draw_reading_settings(uint8_t* fb) {
         .vertical_turn = tap_mode == APP_READER_TAP_VERTICAL,
         .grid_tap = tap_mode == APP_READER_TAP_GRID,
         .swipe_turn = tap_mode == APP_READER_TAP_SWIPE,
+        .shake_turn = app_settings_reader_shake_turn(),
         .statusbar = app_settings_reader_statusbar(),
         .vertical_text = app_settings_book_vertical(),
         .touch_disabled = app_settings_reader_touch_disabled(),
@@ -2795,7 +2796,7 @@ static void draw_reading_settings(uint8_t* fb) {
 static void draw_turn_settings(uint8_t *fb) {
     draw_sheet(fb, UI_READER_TURN_SHEET_TOP, "翻页模式");
     draw_sheet_back(fb, UI_READER_TURN_SHEET_TOP);
-    ui_reader_turn_settings_draw(fb, app_settings_reader_tap_mode(), app_settings_reader_shake_turn());
+    ui_reader_turn_settings_draw(fb, app_settings_reader_tap_mode());
 }
 
 static void draw_auto_turn_settings(uint8_t *fb) {
@@ -7288,6 +7289,8 @@ static app_redraw_t reading_settings_action(app_ctx_t *ctx, uint16_t x, uint16_t
         return reader_toggle_touch(ctx);
     } else if (ui_rect_hit(reading_setting_rect(8), x, y)) {
         s_reader_panel = READER_PANEL_AUTO_TURN_SETTINGS;
+    } else if (ui_rect_hit(reading_setting_rect(9), x, y)) {
+        app_settings_set_reader_shake_turn(!app_settings_reader_shake_turn());
     } else if (ui_rect_hit(reading_setting_rect(4), x, y)) {
         return apply_reader_option(ctx, 0);
     } else if (ui_rect_hit(reading_setting_rect(6), x, y)) {
@@ -9968,6 +9971,9 @@ static app_redraw_t reader_key_action(app_ctx_t *ctx, app_reader_key_action_t ac
             (void)frontlight_apply(on, app_settings_frontlight_brightness(), app_settings_frontlight_cct());
             return APP_REDRAW_NONE;
         }
+        case APP_READER_KEY_SHAKE:
+            app_settings_set_reader_shake_turn(!app_settings_reader_shake_turn());
+            return s_reader_panel == READER_PANEL_REFRESH_SETTINGS ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
         case APP_READER_KEY_TOOLS:
             s_reader_slider = -1;
             toggle_reader_tools_panel();

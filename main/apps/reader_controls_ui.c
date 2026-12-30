@@ -698,6 +698,7 @@ const char *reader_controls_key_label(app_reader_key_action_t action) {
         [APP_READER_KEY_LOCK] = "锁屏",
         [APP_READER_KEY_NIGHT] = "夜间模式",
         [APP_READER_KEY_HIGHLIGHT] = "划线模式",
+        [APP_READER_KEY_SHAKE] = "晃动翻页开关",
     };
     return labels[action >= 0 && action < APP_READER_KEY_COUNT ? action : APP_READER_KEY_NONE];
 }
@@ -765,10 +766,11 @@ static const app_reader_key_action_t s_reader_key_order[] = {
     APP_READER_KEY_FRONTLIGHT, APP_READER_KEY_TOUCH,
     APP_READER_KEY_HIGHLIGHT, APP_READER_KEY_SCREENSHOT,
 #if MOGO_READER_NIGHT_27
-    APP_READER_KEY_NIGHT, APP_READER_KEY_NONE,
+    APP_READER_KEY_NIGHT, APP_READER_KEY_SHAKE,
 #else
-    APP_READER_KEY_NONE,
+    APP_READER_KEY_SHAKE,
 #endif
+    APP_READER_KEY_NONE,
     APP_READER_KEY_LOCK,
 };
 #define KEY_ACTION_COUNT ((int)(sizeof(s_reader_key_order) / sizeof(s_reader_key_order[0])))

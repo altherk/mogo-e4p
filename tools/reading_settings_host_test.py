@@ -48,6 +48,9 @@ static app_redraw_t apply_reader_option(app_ctx_t *ctx,int i){(void)ctx;assert(i
 static void invalidate_prep(void){++invalidates;}
 static unsigned touch_toggles;
 static app_redraw_t reader_toggle_touch(app_ctx_t *ctx){(void)ctx;++touch_toggles;return APP_REDRAW_PAGE;}
+static bool shake_turn;
+static bool app_settings_reader_shake_turn(void){return shake_turn;}
+static void app_settings_set_reader_shake_turn(bool on){shake_turn=on;}
 '''
 source = ROOT/'main/apps/app_book.c'
 unit+=geometry()+'\nstatic ui_reader_settings_group_t s_reader_settings_group;\n'
@@ -76,8 +79,11 @@ int main(void){
     night=false;
     assert(reading_settings_action(&ctx,ripple.x+10,ripple.y+10)==APP_REDRAW_PAGE&&effect==0);
     s_reader_settings_group=UI_READER_SETTINGS_INPUT;
-    EpdRect touch=reading_setting_rect(7),keys=reading_setting_rect(3),mode=reading_setting_rect(2),auto_turn=reading_setting_rect(8);
+    EpdRect touch=reading_setting_rect(7),keys=reading_setting_rect(3),mode=reading_setting_rect(2),auto_turn=reading_setting_rect(8),shake=reading_setting_rect(9);
     assert(touch.width==612&&keys.y>mode.y&&keys.x==mode.x&&auto_turn.y>touch.y&&auto_turn.x==mode.x);
+    assert(shake.width==612&&shake.y>auto_turn.y+auto_turn.height&&shake.y+shake.height<=1200);
+    assert(reading_settings_action(&ctx,shake.x,shake.y)==APP_REDRAW_PAGE&&shake_turn);
+    assert(reading_settings_action(&ctx,shake.x,shake.y)==APP_REDRAW_PAGE&&!shake_turn);
     assert(reading_settings_action(&ctx,touch.x,touch.y)==APP_REDRAW_PAGE&&touch_toggles==1);
     reading_settings_action(&ctx,mode.x,mode.y);assert(s_reader_panel==READER_PANEL_TURN_SETTINGS);
     reading_settings_action(&ctx,keys.x,keys.y);assert(s_reader_panel==READER_PANEL_KEY_SETTINGS&&!s_keys.tab);
@@ -150,7 +156,7 @@ int main(void){
             assert(reading_settings_action(&ctx,r.x,r.y+r.height)==APP_REDRAW_NONE);
             assert(invalidates==before&&s_reader_panel==READER_PANEL_REFRESH_SETTINGS);
         }
-        assert(count==(group==UI_READER_SETTINGS_INPUT?4:group==UI_READER_SETTINGS_PAGE?3:2));
+        assert(count==(group==UI_READER_SETTINGS_INPUT?5:group==UI_READER_SETTINGS_PAGE?3:2));
         // Short groups do not expose the longer group's invisible rows.
         int empty_y=reading_settings_top()+196+(int)count*(120+(int)(scale-100)*28/100)+2;
         if(count<5){before=invalidates;assert(reading_settings_action(&ctx,342,empty_y)==APP_REDRAW_NONE&&before==invalidates);}

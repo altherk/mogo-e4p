@@ -17,7 +17,7 @@ typedef enum {
     UI_READER_SETTINGS_GROUP_COUNT,
 } ui_reader_settings_group_t;
 
-#define UI_READER_SETTINGS_COUNT 9
+#define UI_READER_SETTINGS_COUNT 10
 #define UI_READER_TURN_SHEET_TOP 190
 #define UI_READER_TURN_MODE_COUNT 4
 #define UI_READER_AUTO_TURN_SHEET_TOP 640
@@ -35,6 +35,7 @@ typedef struct {
     bool grid_tap; ///< 九宫格点按 / Custom grid taps
     bool night_locked; ///< 锁定翻页效果 / Lock the turn effect
     bool swipe_turn; ///< 仅滑动翻页 / Swipe-only page turns
+    bool shake_turn; ///< 晃动翻页 / Shake to turn pages
     bool auto_turn_on; ///< 自动翻页运行中 / Auto page turn active
     uint8_t auto_turn_sec; ///< 自动翻页间隔秒数 / Auto page turn interval in seconds
 } ui_reader_settings_values_t;
@@ -69,10 +70,9 @@ void ui_reader_settings_switch(uint8_t *fb, EpdRect track, bool on);
 void ui_reader_settings_locked_switch(uint8_t *fb, EpdRect track, bool on);
 /// 绘制整行控件；调用方先画面板壳与左上返回，不推屏、不读取或修改设置。/ Paint full-width controls after the shell and top-left Back; no presentation or settings access.
 void ui_reader_settings_draw(uint8_t *fb, const ui_reader_settings_values_t *values);
-/// 绘制翻页示意与晃动开关；调用方先画面板壳和左上返回。/ Paint turn diagrams and the shake toggle after the shell and top-left Back.
+/// 绘制翻页示意；调用方先画面板壳和左上返回。/ Paint turn diagrams after the shell and top-left Back.
 EpdRect ui_reader_turn_mode_rect(unsigned mode);
-EpdRect ui_reader_turn_shake_rect(void);
-void ui_reader_turn_settings_draw(uint8_t *fb, unsigned mode, bool shake);
+void ui_reader_turn_settings_draw(uint8_t *fb, unsigned mode);
 /// 自动翻页子面板几何与只读绘制；调用方先画面板壳和左上返回。/ Auto-turn sheet geometry and read-only painting after the shell and top-left Back.
 EpdRect ui_reader_auto_turn_toggle_rect(void);
 EpdRect ui_reader_auto_turn_option_rect(unsigned index);

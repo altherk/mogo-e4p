@@ -429,7 +429,7 @@ static uint8_t reader_action_migrate(uint8_t action) {
 static bool reader_key_stored_valid(uint8_t action) {
     return action < APP_READER_KEY_BINDING_COUNT ||
            action == APP_READER_KEY_SCREENSHOT || action == APP_READER_KEY_NIGHT ||
-           action == APP_READER_KEY_HIGHLIGHT;
+           action == APP_READER_KEY_HIGHLIGHT || action == APP_READER_KEY_SHAKE;
 }
 static bool up_key_stored_valid(uint8_t action) {
     return reader_key_stored_valid(action) || action == APP_READER_KEY_LOCK;

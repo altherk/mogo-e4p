@@ -25,7 +25,7 @@ def unit():
  for(font_scale=100;font_scale<=200;font_scale+=50){
   for(unsigned mode=0;mode<4;++mode){
    background(fb);ui_text_set_system_scale(true);draw_sheet(fb,UI_READER_TURN_SHEET_TOP,"翻页模式");draw_sheet_back(fb,UI_READER_TURN_SHEET_TOP);
-   ui_reader_turn_settings_draw(fb,mode,true);
+   ui_reader_turn_settings_draw(fb,mode);
    char path[1024];snprintf(path,sizeof(path),"%s/turn-mode-%u-%u.raw",argv[1],mode,font_scale);save(path,fb);
   }
   background(fb);ui_text_set_system_scale(true);draw_sheet(fb,UI_READER_AUTO_TURN_SHEET_TOP,"自动翻页");draw_sheet_back(fb,UI_READER_AUTO_TURN_SHEET_TOP);

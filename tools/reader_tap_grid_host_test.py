@@ -139,7 +139,7 @@ unit += f'\n#include "{CONTROLS.with_suffix(".h")}"\n'
 unit += '#include "ui_reader_settings.h"\n'
 for name in ('ui_reader_tap_cancel_rect','ui_reader_tap_save_rect','ui_reader_tap_picker_back_rect','ui_reader_tap_option_rect'):
     unit += function(name,UI)+'\n'
-for name in ('ui_reader_turn_mode_rect','ui_reader_turn_shake_rect'):
+for name in ('ui_reader_turn_mode_rect',):
     unit += function(name,ROOT/'main/ui/ui_reader_settings.c')+'\n'
 unit += r'''
 static char action_labels[APP_READER_KEY_COUNT][8];
@@ -373,7 +373,8 @@ int main(void){
   reader_turn_settings_action(&ctx,r0.x,r0.y);
   assert(configured_mode==APP_READER_TAP_HORIZONTAL);
  }
- EpdRect r=ui_reader_turn_shake_rect();reader_turn_settings_action(&ctx,r.x,r.y);assert(shake);
+ shake=false;
+ assert(reader_turn_settings_action(&ctx,342,1050)==APP_REDRAW_NONE&&!shake);
  unsigned before=saves;assert(reader_turn_settings_action(&ctx,342,1160)==APP_REDRAW_NONE&&before==saves);
  configured_mode=APP_READER_TAP_GRID;
  for(unsigned cell=0;cell<9;++cell)for(unsigned option=0;option<UI_READER_TAP_ACTION_COUNT;++option){

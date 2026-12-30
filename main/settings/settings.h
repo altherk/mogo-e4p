@@ -390,6 +390,7 @@ typedef enum {
     APP_READER_KEY_LOCK, ///< 仅实体上键（编号 16）：锁屏及待机唤醒。/ Physical Up only (ID 16): lock and wake from standby.
     APP_READER_KEY_NIGHT, ///< 夜间模式开关（编号 17，仅按键）。/ Night mode toggle (ID 17, keys only).
     APP_READER_KEY_HIGHLIGHT, ///< 划线模式（编号 18）：进入/退出滑动划线。/ Sweep highlight mode (ID 18).
+    APP_READER_KEY_SHAKE, ///< 晃动翻页开关（编号 19，仅按键）：开关晃动翻页。/ Shake page-turn toggle (ID 19, keys only).
     APP_READER_KEY_COUNT
 } app_reader_key_action_t;
 

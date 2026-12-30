@@ -26,7 +26,7 @@ ui_reader_settings_group_t ui_reader_settings_group(int index) {
         UI_READER_SETTINGS_INPUT, UI_READER_SETTINGS_INPUT,
         UI_READER_SETTINGS_PAGE, UI_READER_SETTINGS_PAGE,
         UI_READER_SETTINGS_PAGE, UI_READER_SETTINGS_INPUT,
-        UI_READER_SETTINGS_INPUT,
+        UI_READER_SETTINGS_INPUT, UI_READER_SETTINGS_INPUT,
     };
     return index >= 0 && index < UI_READER_SETTINGS_COUNT ? groups[index] : UI_READER_SETTINGS_GROUP_COUNT;
 }
@@ -37,7 +37,7 @@ EpdRect ui_reader_settings_tab_rect(unsigned system_font_size, int index) {
 }
 
 EpdRect ui_reader_settings_rect(unsigned system_font_size, int index) {
-    static const int rows[UI_READER_SETTINGS_COUNT] = {0, 1, 0, 1, 0, 1, 2, 2, 3};
+    static const int rows[UI_READER_SETTINGS_COUNT] = {0, 1, 0, 1, 0, 1, 2, 2, 3, 4};
     if (index < 0 || index >= UI_READER_SETTINGS_COUNT) return (EpdRect){0, 0, 0, 0};
     int extra = settings_extra(system_font_size, 28);
     return (EpdRect){36, ui_reader_settings_top(system_font_size) + 196 + rows[index] * (120 + extra),
@@ -123,6 +123,8 @@ void ui_reader_settings_draw(uint8_t *fb, const ui_reader_settings_values_t *val
         draw_reading_card(fb, scale, 3, "按键控制", "短按、长按与双击动作", UI_ICON_CHEVRON_RIGHT);
         draw_reading_toggle(fb, ui_reader_settings_rect(scale, 7), "关闭触摸", "先在按键控制绑定触摸开关", values->touch_disabled, false);
         draw_reading_card(fb, scale, 8, "自动翻页", auto_turn, UI_ICON_CHEVRON_RIGHT);
+        draw_reading_toggle(fb, ui_reader_settings_rect(scale, 9), "晃动翻页",
+                            "左晃上一页，右晃下一页", values->shake_turn, false);
     } else if (values->group == UI_READER_SETTINGS_PAGE) {
         draw_reading_toggle(fb, ui_reader_settings_rect(scale, 4), "状态栏", "阅读时显示时间与电量", values->statusbar, false);
         draw_reading_card(fb, scale, 5, "页眉页脚", "显示内容、栏高与进度条", UI_ICON_CHEVRON_RIGHT);
@@ -140,9 +142,7 @@ void ui_reader_settings_draw(uint8_t *fb, const ui_reader_settings_values_t *val
 EpdRect ui_reader_turn_mode_rect(unsigned mode) {
     return mode < UI_READER_TURN_MODE_COUNT ? (EpdRect){36, 290 + (int)mode * 180, 612, 166} : (EpdRect){0};
 }
-EpdRect ui_reader_turn_shake_rect(void) { return (EpdRect){36, 1020, 612, 100}; }
-
-void ui_reader_turn_settings_draw(uint8_t *fb, unsigned mode, bool shake) {
+void ui_reader_turn_settings_draw(uint8_t *fb, unsigned mode) {
     static const char *const titles[UI_READER_TURN_MODE_COUNT] = {"左右翻页", "上下翻页", "九宫格翻页", "滑动翻页"};
     static const char *const details[UI_READER_TURN_MODE_COUNT] = {
         "左右各半，轻点翻页", "上 1/3，下 2/3", "九个区域，自定义动作", "仅手滑翻页，四向滑动",
@@ -184,10 +184,6 @@ void ui_reader_turn_settings_draw(uint8_t *fb, unsigned mode, bool shake) {
         if(selected)epd_fill_circle(610,card.y+52,7,UI_GRAY_BLACK,fb);
         if(i==2)ui_draw_icon(fb,610,card.y+116,26,UI_ICON_CHEVRON_RIGHT,UI_GRAY_BLACK);
     }
-    EpdRect row=ui_reader_turn_shake_rect();
-    ui_text_box(fb,(EpdRect){row.x+20,row.y+4,440,44},26,"晃动翻页",EPD_DRAW_ALIGN_LEFT,false);
-    ui_text_box(fb,(EpdRect){row.x+20,row.y+50,440,38},20,"左晃上一页，右晃下一页",EPD_DRAW_ALIGN_LEFT,false);
-    ui_reader_settings_switch(fb,(EpdRect){row.x+row.width-90,row.y+30,69,39},shake);
 }
 
 EpdRect ui_reader_auto_turn_toggle_rect(void) { return (EpdRect){36, 756, 612, 112}; }
