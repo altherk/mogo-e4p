@@ -1304,7 +1304,7 @@ static void draw_shelf_cover(uint8_t* fb, EpdRect card, int row, const char* nam
                                          app_settings_shelf_style() == 5 ? cover->height : BOOK_COVER_H)));
     }
 }
-// 深色书轨与亚克力书架封面右上角贴角圆弧签：紧贴封面右上直角、左下柔和圆弧；未开始不画，读中白底细黑边，已读黑底白字加细白护边。
+// 无架九宫格与亚克力书架封面右上角贴角圆弧签：紧贴封面右上直角、左下柔和圆弧；未开始不画，读中白底细黑边，已读黑底白字加细白护边。
 // Flush top-right corner tab with bottom-left quarter arc for rail and acrylic covers: hidden when unread, white with 1px black edge while reading, solid black with 1px white rim once finished.
 static bool shelf_corner_tab_inside(int x, int y, int x0, int y1, int cx, int cy, int r) {
     if (x < x0 || y > y1) return false;

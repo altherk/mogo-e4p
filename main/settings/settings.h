@@ -577,18 +577,18 @@ bool app_settings_set_book_styles(bool enabled);
 /// 书内正文黑度优化默认开启，持久化失败保留原值。/ Darker authored text defaults on; keep the prior value on save failure.
 bool app_settings_book_text_ink(void);
 bool app_settings_set_book_text_ink(bool enabled);
-/// 书架样式：1 深色书轨、2 亚克力、5 列表、6 便签本、7 无架九宫格；旧 3/4 回退 2。
-/// Shelf styles: rail (1), acrylic (2), list (5), notepad (6), clean grid (7); retired IDs 3/4 fall back to 2.
+/// 书架样式：2 亚克力、5 列表、6 便签本、7 无架九宫格；旧 1 迁移为 7，旧 3/4 回退 2。
+/// Shelf styles: acrylic (2), list (5), notepad (6), clean grid (7); legacy 1 migrates to 7, 3/4 fall back to 2.
 enum { APP_SHELF_STYLE_NOTEPAD = 6, APP_SHELF_STYLE_CLEAN = 7 };
 uint8_t app_settings_shelf_style(void);
 void app_settings_set_shelf_style(uint8_t style);
-/// 深色书轨与亚克力独立记忆封面下书名，默认关闭；列表始终按原样绘制。
-/// Rail and acrylic remember captions separately (off by default); list rendering is unchanged.
+/// 无架九宫格与亚克力独立记忆封面下书名，默认开启；列表始终按原样绘制。
+/// Clean grid and acrylic remember captions separately (on by default); list rendering is unchanged.
 bool app_settings_shelf_show_titles(uint8_t style);
 /// 不支持的样式或保存失败返回 false，不修改内存状态。/ Unsupported styles or failed saves leave state unchanged.
 bool app_settings_set_shelf_show_titles(uint8_t style, bool show);
-/// 深色书轨与亚克力独立记忆封面进度显隐，默认开启；其他样式无封面角标。
-/// Rail and acrylic remember cover progress visibility separately (on by default); other styles have no cover badge.
+/// 无架九宫格与亚克力独立记忆封面进度显隐，默认开启；其他样式无封面角标。
+/// Clean grid and acrylic remember cover progress visibility separately (on by default); other styles have no cover badge.
 bool app_settings_shelf_show_cover_progress(uint8_t style);
 /// 不支持的样式或保存失败返回 false，不修改内存状态。/ Unsupported styles or failed saves leave state unchanged.
 bool app_settings_set_shelf_show_cover_progress(uint8_t style, bool show);

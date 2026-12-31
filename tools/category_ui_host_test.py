@@ -902,10 +902,10 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
     for(unsigned scale=100;scale<=200;scale+=100){
         font_scale=scale;
         ui_clear_page(fb);
-        for(int i=0;i<5;++i){
+        for(int i=0;i<4;++i){
             EpdRect card=shelf_style_card(i);uint8_t id=shelf_style_id(i);
             assert(card.y>=190&&card.y+card.height<UI_NAV_TOP);
-            for(int j=0;j<5;++j)if(j!=i)assert(!ui_rect_hit(shelf_style_card(j),card.x+card.width/2,card.y+card.height/2));
+            for(int j=0;j<4;++j)if(j!=i)assert(!ui_rect_hit(shelf_style_card(j),card.x+card.width/2,card.y+card.height/2));
             assert(ui_font_has_text(shelf_style_name(id)));
             settings_card(fb,card,24,id==APP_SHELF_STYLE_NOTEPAD?0xd0:UI_GRAY_WHITE,0x70);
             if(i<2){
@@ -915,19 +915,28 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
                 assert(progress.y+progress.height==card.y+card.height);
                 assert(!ui_rect_hit(titles,progress.x,progress.y) && ui_rect_hit(progress,progress.x,progress.y));
                 assert(!ui_rect_hit(progress,progress.x,progress.y-1));
-                draw_style_thumbnail(fb,id,top,true,false);
-                const uint8_t reading=ui_read_pixel(fb,220,top+4),finished=ui_read_pixel(fb,530,top+4);
-                const uint8_t caption=ui_read_pixel(fb,145,top+173);
-                draw_style_thumbnail(fb,id,top,true,true);
-                assert(ui_read_pixel(fb,220,top+4)!=reading && ui_read_pixel(fb,530,top+4)!=finished);
-                assert(ui_read_pixel(fb,145,top+173)==caption);
-                if(i==1)draw_style_thumbnail(fb,id,top,true,false);
+                if(i==0){
+                    // 无架九宫格：书名与封面进度示意随开关变化。
+                    // Clean grid: title and progress hints follow their switches.
+                    draw_style_thumbnail(fb,id,top,false,false);
+                    const uint8_t title_off=ui_read_pixel(fb,234,top+123),progress_off=ui_read_pixel(fb,365,top+4);
+                    draw_style_thumbnail(fb,id,top,true,true);
+                    assert(title_off!=ui_read_pixel(fb,234,top+123)&&progress_off!=ui_read_pixel(fb,365,top+4));
+                } else {
+                    draw_style_thumbnail(fb,id,top,true,false);
+                    const uint8_t reading=ui_read_pixel(fb,220,top+4),finished=ui_read_pixel(fb,530,top+4);
+                    const uint8_t caption=ui_read_pixel(fb,145,top+173);
+                    draw_style_thumbnail(fb,id,top,true,true);
+                    assert(ui_read_pixel(fb,220,top+4)!=reading && ui_read_pixel(fb,530,top+4)!=finished);
+                    assert(ui_read_pixel(fb,145,top+173)==caption);
+                    draw_style_thumbnail(fb,id,top,true,false);
+                }
                 draw_shelf_style_toggle(fb,titles,"显示书名",true);
-                draw_shelf_style_toggle(fb,progress,"显示封面进度",i==0);
+                draw_shelf_style_toggle(fb,progress,"显示封面进度",true);
             } else draw_compact_shelf_style(fb,card,id,id==APP_SHELF_STYLE_NOTEPAD);
         }
         if(scale==100){char p[1024];snprintf(p,sizeof(p),"%s/shelf-style-cards-100.raw",output);save(p,fb);}
-        assert(shelf_style_id(3)==APP_SHELF_STYLE_NOTEPAD&&shelf_style_id(4)==APP_SHELF_STYLE_CLEAN);
+        assert(shelf_style_id(0)==APP_SHELF_STYLE_CLEAN&&shelf_style_id(1)==2&&shelf_style_id(2)==5&&shelf_style_id(3)==APP_SHELF_STYLE_NOTEPAD);
         assert(!strcmp(shelf_style_name(APP_SHELF_STYLE_NOTEPAD),"便签本")&&ui_font_has_text("无封面 · 每页 10 本"));
         assert(!strcmp(shelf_style_name(APP_SHELF_STYLE_CLEAN),"无架九宫格")&&ui_font_has_text("无架子 · 每页 9 本"));
         for(int select=0;select<=1;++select){

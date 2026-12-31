@@ -550,7 +550,7 @@ static network_auto_priority_t s_network_priority = NETWORK_AUTO_WIFI_FIRST;
 static uint32_t s_time_sync_last;
 static uint32_t s_time_sync_try;
 static uint8_t s_shelf_style = 2;
-static uint8_t s_shelf_titles;
+static uint8_t s_shelf_titles = 1;
 static uint8_t s_shelf_progress = SHELF_PROGRESS_DEFAULT;
 static const char s_books_dir[MEDIA_DIR_MAX] = "/sdcard/books";
 static const char s_fonts_dir[MEDIA_DIR_MAX] = "/sdcard/fonts";
@@ -684,7 +684,7 @@ void app_settings_init(void) {
     s_theme_bg_item[0] = '\0';
     s_reader_volume_reverse = false;
     s_reader_landscape_notice_muted = false;
-    s_shelf_titles = 0;
+    s_shelf_titles = 1;
     s_shelf_progress = SHELF_PROGRESS_DEFAULT;
     s_quick_layout = (app_quick_layout_t)APP_QUICK_LAYOUT_DEFAULT;
     s_network_route = NETWORK_ROUTE_AUTO;
@@ -1096,7 +1096,7 @@ void app_settings_init(void) {
         s_book_margin_b = margin_b;
     uint8_t shelf_style = 2;
     if (nvs_get_u8(h, NVS_KEY_SHELF_STYLE, &shelf_style) == ESP_OK && shelf_style >= 1 && shelf_style <= APP_SHELF_STYLE_CLEAN)
-        s_shelf_style = shelf_style == 3 || shelf_style == 4 ? 2 : shelf_style;
+        s_shelf_style = shelf_style == 3 || shelf_style == 4 ? 2 : shelf_style == 1 ? APP_SHELF_STYLE_CLEAN : shelf_style;
     uint8_t shelf_titles = 0;
     if (nvs_get_u8(h, NVS_KEY_SHELF_TITLES, &shelf_titles) == ESP_OK && shelf_titles <= 3)
         s_shelf_titles = shelf_titles;
@@ -2543,16 +2543,18 @@ done:
 uint8_t app_settings_shelf_style(void) { return s_shelf_style; }
 void app_settings_set_shelf_style(uint8_t style) {
     if (style < 1 || style > APP_SHELF_STYLE_CLEAN) return;
+    // 深色书轨已删除，旧样式1迁移到占据该位置的「无架九宫格」。
+    // Retired dark-rail style 1 migrates to the clean grid that replaced it.
     if (style == 3 || style == 4) style = 2;
+    if (style == 1) style = APP_SHELF_STYLE_CLEAN;
     if (s_shelf_style == style) return;
     s_shelf_style = style;
     nvs_put_u8(NVS_KEY_SHELF_STYLE, style);
 }
 static uint8_t shelf_grid_style_bit(uint8_t style) {
-    return style == 1 ? 1 : style == 2 ? 2 : 0;
+    return style == APP_SHELF_STYLE_CLEAN ? 1 : style == 2 ? 2 : 0;
 }
 bool app_settings_shelf_show_titles(uint8_t style) {
-    if (style == APP_SHELF_STYLE_CLEAN) return true;
     return (s_shelf_titles & shelf_grid_style_bit(style)) != 0;
 }
 bool app_settings_set_shelf_show_titles(uint8_t style, bool show) {
@@ -3626,7 +3628,7 @@ static bool restore_boot_default(const restore_setting_t *item) {
         {NVS_KEY_BOOK_AA,1}, {NVS_KEY_BOOK_RULE,0}, {NVS_KEY_BOOK_RULE_TEXT,0}, {NVS_KEY_BOOK_RULE_OFFSET,4},
         {NVS_KEY_BOOK_LINE,BOOK_READER_LINE_DEFAULT}, {NVS_KEY_BOOK_MARGIN,24}, {NVS_KEY_BOOK_MARGIN_T,0}, {NVS_KEY_BOOK_MARGIN_B,0},
         {NVS_KEY_BOOK_PARA,50}, {NVS_KEY_SHELF_STYLE,2}, {NVS_KEY_GESTURES,GESTURES_DEFAULT}, {NVS_KEY_BOOKMARK_MODE,APP_BOOKMARK_MODE_FIT},
-        {NVS_KEY_ZONE,ZONE_BEIJING}, {NVS_KEY_AUTO_TIME,1}, {NVS_KEY_AUTO_OTA,1}, {NVS_KEY_SHELF_TITLES,0}, {NVS_KEY_SHELF_PROGRESS,SHELF_PROGRESS_DEFAULT},
+        {NVS_KEY_ZONE,ZONE_BEIJING}, {NVS_KEY_AUTO_TIME,1}, {NVS_KEY_AUTO_OTA,1}, {NVS_KEY_SHELF_TITLES,1}, {NVS_KEY_SHELF_PROGRESS,SHELF_PROGRESS_DEFAULT},
         {NVS_KEY_FRONTLIGHT_ON,0}, {NVS_KEY_FRONTLIGHT_BRI,40}, {NVS_KEY_FRONTLIGHT_CCT,50},
         {NVS_KEY_THEME_BG,0}
     };
@@ -4289,7 +4291,7 @@ esp_err_t app_settings_backup_restore(void) {
     s_book_margin_t = margins.top;
     s_book_margin_b = margins.bottom;
     s_book_para = f[BK_PARAGRAPH];
-    s_shelf_style = f[BK_SHELF];
+    s_shelf_style = f[BK_SHELF] == 1 ? APP_SHELF_STYLE_CLEAN : f[BK_SHELF];
     strlcpy(s_book_background, background.path, sizeof(s_book_background));
     s_home_component = (app_home_component_t)home.component;
     s_home_goal_minutes = home.minutes;

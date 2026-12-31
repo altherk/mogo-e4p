@@ -2105,13 +2105,13 @@ static void test_shutdown_wallpaper(void) {
 
 static void test_shelf_titles(void) {
     app_settings_init();
-    assert(!app_settings_shelf_show_titles(1) && !app_settings_shelf_show_titles(2));
+    assert(app_settings_shelf_show_titles(APP_SHELF_STYLE_CLEAN) && !app_settings_shelf_show_titles(2));
     assert(!app_settings_set_shelf_show_titles(5, true) && !app_settings_shelf_show_titles(5));
-    assert(app_settings_set_shelf_show_titles(1, true) && loaded_shelf_titles == 1);
-    assert(app_settings_set_shelf_show_titles(2, true) && loaded_shelf_titles == 3);
-    assert(app_settings_set_shelf_show_titles(1, false) && loaded_shelf_titles == 2);
+    assert(app_settings_set_shelf_show_titles(APP_SHELF_STYLE_CLEAN, false) && loaded_shelf_titles == 0);
+    assert(app_settings_set_shelf_show_titles(2, true) && loaded_shelf_titles == 2);
+    assert(app_settings_set_shelf_show_titles(APP_SHELF_STYLE_CLEAN, true) && loaded_shelf_titles == 3);
     app_settings_init();
-    assert(!app_settings_shelf_show_titles(1) && app_settings_shelf_show_titles(2));
+    assert(app_settings_shelf_show_titles(APP_SHELF_STYLE_CLEAN) && app_settings_shelf_show_titles(2));
     int commits = commit_count;
     assert(app_settings_set_shelf_show_titles(2, true) && commit_count == commits);
     shelf_title_write_fails = true;
@@ -2119,7 +2119,7 @@ static void test_shelf_titles(void) {
     shelf_title_write_fails = false;
     loaded_shelf_titles = 4;
     app_settings_init();
-    assert(!app_settings_shelf_show_titles(1) && !app_settings_shelf_show_titles(2));
+    assert(app_settings_shelf_show_titles(APP_SHELF_STYLE_CLEAN) && !app_settings_shelf_show_titles(2));
     loaded_shelf_titles = -1;
     puts("PASS: independent grid shelf title switches, boot, invalid values and failed writes");
 }
@@ -2127,23 +2127,23 @@ static void test_shelf_titles(void) {
 static void test_shelf_cover_progress(void) {
     durable_shelf_progress=-1;
     app_settings_init();
-    assert(app_settings_shelf_show_cover_progress(1) && app_settings_shelf_show_cover_progress(2));
+    assert(app_settings_shelf_show_cover_progress(APP_SHELF_STYLE_CLEAN) && app_settings_shelf_show_cover_progress(2));
     assert(!app_settings_shelf_show_cover_progress(5) && !app_settings_shelf_show_cover_progress(APP_SHELF_STYLE_NOTEPAD));
     int commits=commit_count;
     assert(!app_settings_set_shelf_show_cover_progress(5, true));
-    assert(app_settings_set_shelf_show_cover_progress(1, true) && commit_count==commits);
-    assert(app_settings_set_shelf_show_cover_progress(1, false) && durable_shelf_progress==2);
-    assert(!app_settings_shelf_show_cover_progress(1) && app_settings_shelf_show_cover_progress(2));
+    assert(app_settings_set_shelf_show_cover_progress(APP_SHELF_STYLE_CLEAN, true) && commit_count==commits);
+    assert(app_settings_set_shelf_show_cover_progress(APP_SHELF_STYLE_CLEAN, false) && durable_shelf_progress==2);
+    assert(!app_settings_shelf_show_cover_progress(APP_SHELF_STYLE_CLEAN) && app_settings_shelf_show_cover_progress(2));
     assert(app_settings_set_shelf_show_cover_progress(2, false) && durable_shelf_progress==0);
     app_settings_init();
-    assert(!app_settings_shelf_show_cover_progress(1) && !app_settings_shelf_show_cover_progress(2));
+    assert(!app_settings_shelf_show_cover_progress(APP_SHELF_STYLE_CLEAN) && !app_settings_shelf_show_cover_progress(2));
     commit_fails=true;
     assert(!app_settings_set_shelf_show_cover_progress(2, true) && !app_settings_shelf_show_cover_progress(2));
     assert(durable_shelf_progress==0 && !flash_depth);
     commit_fails=false;
     durable_shelf_progress=4;
     app_settings_init();
-    assert(app_settings_shelf_show_cover_progress(1) && app_settings_shelf_show_cover_progress(2));
+    assert(app_settings_shelf_show_cover_progress(APP_SHELF_STYLE_CLEAN) && app_settings_shelf_show_cover_progress(2));
     durable_shelf_progress=-1;
     puts("PASS: independent cover progress preferences, reboot, defaults and failed commit");
 }
@@ -2190,9 +2190,9 @@ static void test_portable_backup(void) {
     app_settings_set_frontlight_brightness(67);
     app_settings_set_frontlight_cct(31);
     assert(app_settings_set_bookmark_mode(APP_BOOKMARK_MODE_CROP));
-    assert(app_settings_set_shelf_show_titles(1, true));
+    assert(app_settings_set_shelf_show_titles(APP_SHELF_STYLE_CLEAN, true));
     assert(app_settings_set_shelf_show_titles(2, true));
-    assert(app_settings_set_shelf_show_cover_progress(1, false));
+    assert(app_settings_set_shelf_show_cover_progress(APP_SHELF_STYLE_CLEAN, false));
     weather_view.city = (weather_location_t){.id = "CITY123", .name = "Shanghai"};
     weather_view.has_city = true;
     weather_view.auto_refresh = false;
@@ -2217,7 +2217,7 @@ static void test_portable_backup(void) {
     assert((app_settings_backup_save)() == APP_BACKUP_TF_WRITE && rmdir(BACKUP_TEMP) == 0);
     assert(app_settings_set_power_double_lock(false));
     assert(app_settings_set_book_antialias(APP_BOOK_AA_OFF));
-    assert(app_settings_set_shelf_show_cover_progress(1, true));
+    assert(app_settings_set_shelf_show_cover_progress(APP_SHELF_STYLE_CLEAN, true));
     assert(app_settings_set_shelf_show_cover_progress(2, false));
     assert(app_settings_set_gestures(true,0));
     assert(app_settings_set_reader_volume_reverse(false) && !app_settings_reader_volume_reverse());
@@ -2229,7 +2229,7 @@ static void test_portable_backup(void) {
     app_settings_set_frontlight_brightness(18);
     app_settings_set_frontlight_cct(80);
     assert(app_settings_set_bookmark_mode(APP_BOOKMARK_MODE_FIT));
-    assert(app_settings_set_shelf_show_titles(1, false));
+    assert(app_settings_set_shelf_show_titles(APP_SHELF_STYLE_CLEAN, false));
     assert(app_settings_set_shelf_show_titles(2, false));
     weather_view.has_city = false;
     weather_view.auto_refresh = true;
@@ -2296,7 +2296,7 @@ static void test_portable_backup(void) {
         bad = fopen(BACKUP_FILE, "r+b");
         assert(bad && !fseek(bad,v57_end,SEEK_SET) && fwrite(invalid_progress[i], 1, 2, bad)==2 && !fclose(bad));
         assert(app_settings_backup_restore()==ESP_ERR_INVALID_RESPONSE && commits==commit_count && records==history_restores);
-        assert(app_settings_shelf_show_cover_progress(1) && !app_settings_shelf_show_cover_progress(2) && durable_shelf_progress==1);
+        assert(app_settings_shelf_show_cover_progress(APP_SHELF_STYLE_CLEAN) && !app_settings_shelf_show_cover_progress(2) && durable_shelf_progress==1);
     }
     const uint8_t original_progress[2] = {2, (uint8_t)~2};
     bad = fopen(BACKUP_FILE, "r+b");
@@ -2340,8 +2340,8 @@ static void test_portable_backup(void) {
     assert(!app_settings_auto_time_sync() && !app_settings_auto_ota());
     assert(app_settings_frontlight_on() && app_settings_frontlight_brightness() == 67 &&
         app_settings_frontlight_cct() == 31 && app_settings_bookmark_mode() == APP_BOOKMARK_MODE_CROP);
-    assert(app_settings_shelf_show_titles(1) && app_settings_shelf_show_titles(2));
-    assert(!app_settings_shelf_show_cover_progress(1) && app_settings_shelf_show_cover_progress(2) && durable_shelf_progress==2);
+    assert(app_settings_shelf_show_titles(APP_SHELF_STYLE_CLEAN) && app_settings_shelf_show_titles(2));
+    assert(!app_settings_shelf_show_cover_progress(APP_SHELF_STYLE_CLEAN) && app_settings_shelf_show_cover_progress(2) && durable_shelf_progress==2);
     // 逐个移除新增尾块，验证旧版手账偏移和本机偏好保留。
     // Remove one tail block at a time to verify legacy journal offsets and device-local preference retention.
     FILE *file;
@@ -2387,14 +2387,14 @@ static void test_portable_backup(void) {
         assert(!fflush(file) && !ftruncate(fileno(file), target_end+tail_size) && !fclose(file));
         free(tail);
         if (version_magic=='v') {
-            assert(app_settings_set_shelf_show_cover_progress(1, true));
+            assert(app_settings_set_shelf_show_cover_progress(APP_SHELF_STYLE_CLEAN, true));
             assert(app_settings_set_power_double_lock(false));
         }
         assert(app_settings_backup_restore()==ESP_OK && app_settings_power_double_lock());
         assert(device_zone_current() == 16);
         if (version_magic == '/') continue;
         assert(app_settings_book_antialias()==APP_BOOK_AA_STANDARD && loaded_aa==1);
-        assert(app_settings_shelf_show_cover_progress(1)==(version_magic<'w'));
+        assert(app_settings_shelf_show_cover_progress(APP_SHELF_STYLE_CLEAN)==(version_magic<'w'));
         assert(app_settings_shelf_show_cover_progress(2) && durable_shelf_progress==(version_magic=='w' ? 2 : 3));
     }
     assert(app_settings_set_zone(ZONE_BEIJING));
@@ -2408,9 +2408,9 @@ static void test_portable_backup(void) {
     assert(app_settings_set_reader_volume_reverse(false));
     assert(app_settings_set_reader_landscape_notice_muted(false));
     app_settings_set_auto_time_sync(true);
-    assert(app_settings_set_shelf_show_titles(1, false));
+    assert(app_settings_set_shelf_show_titles(APP_SHELF_STYLE_CLEAN, false));
     assert(app_settings_backup_restore() == ESP_OK);
-    assert(app_settings_auto_time_sync() && !app_settings_shelf_show_titles(1));
+    assert(app_settings_auto_time_sync() && !app_settings_shelf_show_titles(APP_SHELF_STYLE_CLEAN));
     assert(app_settings_gestures() && app_settings_gesture_width()==0);
     assert(!app_settings_reader_volume_reverse() && !app_settings_reader_landscape_notice_muted());
     assert(app_settings_key_binding(APP_KEY_UP, APP_KEY_HOLD)==APP_READER_KEY_NONE);
@@ -3544,12 +3544,13 @@ int main(void) {
     app_settings_init(); assert(app_settings_system_font_size() == 200);
 
 
-    // 已删除的3/4样式在旧NVS与旧备份都回退到亚克力，1/2保持原选择。
-    // Retired styles 3/4 fall back from old NVS and backups; preserve retained choices 1/2.
+    // 已删除的3/4样式回退到亚克力，深色书轨1迁移到无架九宫格，其余保持原选择。
+    // Retired styles 3/4 fall back to acrylic, dark-rail 1 migrates to the clean grid.
     for (int style=1;style<=APP_SHELF_STYLE_CLEAN;++style) {
+        const int expect_style=style==1?APP_SHELF_STYLE_CLEAN:(style==3||style==4)?2:style;
         loaded_shelf=style;loaded_shelf_v22=true;s_shelf_style=1;
-        app_settings_init();assert(app_settings_shelf_style()==((style==3||style==4)?2:style));
-        assert(loaded_shelf==((style==3||style==4)?2:style));
+        app_settings_init();assert(app_settings_shelf_style()==expect_style);
+        assert(loaded_shelf==expect_style);
         if (style == APP_SHELF_STYLE_NOTEPAD) {
             app_settings_set_shelf_style(1);
             app_settings_set_shelf_style(style);
@@ -3561,7 +3562,7 @@ int main(void) {
             assert(app_settings_backup_save()==ESP_OK);
         }
         s_shelf_style=1;assert(app_settings_backup_restore()==ESP_OK);
-        assert(app_settings_shelf_style()==((style==3||style==4)?2:style));
+        assert(app_settings_shelf_style()==expect_style);
     }
     for (unsigned style=0;style<3;++style) {
         app_settings_set_lock_style((uint8_t)style);

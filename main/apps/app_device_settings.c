@@ -293,11 +293,14 @@ static bool s_tab_switch_water;
 static e0470_turn_dir_t s_tab_turn_dir = E0470_TURN_RTL;
 static bool s_scroll_present_pending;
 enum {
-    SETTINGS_CONTENT_TOP = 160,
+    SETTINGS_CONTENT_TOP = 56,
+    SETTINGS_WATER_TOP = 160,
     SETTINGS_SEG_X = 36,
-    SETTINGS_SEG_Y = 164,
+    // 首行分段标题与书架页题头同高（y=56、高80、中心96），缩短与状态栏的距离。
+    // Align the segmented header with the shelf title (y=56, height 80, center 96).
+    SETTINGS_SEG_Y = 56,
     SETTINGS_SEG_W = 612,
-    SETTINGS_SEG_H = 64,
+    SETTINGS_SEG_H = 80,
     SETTINGS_PROFILE_Y = 252,
     SETTINGS_PROFILE_H = 132,
     SETTINGS_PROFILE_AVATAR_X = 60,
@@ -1216,10 +1219,10 @@ static void setting_toggle(uint8_t *fb, int y, const char *title, const char *de
     ios_toggle_track(fb, (EpdRect){546, y + 39, 76, 44}, active);
 }
 
-enum { SHELF_STYLE_CARD_COUNT = 5 };
+enum { SHELF_STYLE_CARD_COUNT = 4 };
 static EpdRect shelf_style_card(int index) {
     return index < 2 ? (EpdRect){36, 263 + index * 300, 612, 277} :
-                       (EpdRect){36 + (index - 2) * 208, 856, 196, 232};
+                       (EpdRect){36 + (index - 2) * 314, 856, 298, 232};
 }
 static EpdRect shelf_style_toggle_rect(EpdRect card, bool progress) {
     const int half = card.width / 2;
@@ -1236,13 +1239,13 @@ static void draw_shelf_style_toggle(uint8_t *fb, EpdRect rect, const char *label
     setting_toggle_track(fb, track, enabled);
 }
 static uint8_t shelf_style_id(int index) {
-    static const uint8_t ids[] = {1, 2, 5, APP_SHELF_STYLE_NOTEPAD, APP_SHELF_STYLE_CLEAN};
+    static const uint8_t ids[] = {APP_SHELF_STYLE_CLEAN, 2, 5, APP_SHELF_STYLE_NOTEPAD};
     return ids[index];
 }
 static const char *shelf_style_name(uint8_t style) {
     if (style == APP_SHELF_STYLE_NOTEPAD) return "便签本";
     if (style == APP_SHELF_STYLE_CLEAN) return "无架九宫格";
-    return style == 5 ? "列表书架" : style == 1 ? "深色书轨" : "亚克力书架";
+    return style == 5 ? "列表书架" : "亚克力书架";
 }
 static void draw_compact_shelf_style(uint8_t *fb, EpdRect card, uint8_t style, bool active) {
     const EpdRect art = {card.x + 14, card.y + 12, card.width - 28, 140};
@@ -1286,6 +1289,23 @@ static void draw_compact_shelf_style(uint8_t *fb, EpdRect card, uint8_t style, b
 static void draw_style_thumbnail(uint8_t *fb, int style, int top, bool titles, bool progress) {
     if (top < 242 || top + 170 >= UI_NAV_TOP) return;
     const int left = 99;
+    if (style == APP_SHELF_STYLE_CLEAN) {
+        // 无架九宫格：三列三行封面直接排布，不画书轨；同步示意书名与封面进度开关。
+        // Clean 3x3 grid without rails; mirror the title and progress switches.
+        const int cw = 72, ch = 38, gap = 8;
+        const int x0 = left + (486 - (3 * cw + 2 * gap)) / 2;
+        for (int row = 0; row < 3; ++row) {
+            for (int col = 0; col < 3; ++col) {
+                const int x = x0 + col * (cw + gap), y = top + row * (ch + gap);
+                ui_fill_rect_fast((EpdRect){x, y, cw, ch}, (row + col) % 2 ? UI_GRAY_LIGHT : UI_GRAY_BLACK, fb);
+                ui_draw_round_rect(fb, (EpdRect){x, y, cw, ch}, 1, 0x30);
+                if (progress && row == 0 && col < 2)
+                    ui_fill_rect_fast((EpdRect){x + cw - 19, y, 18, 9}, col == 0 ? UI_GRAY_BLACK : UI_GRAY_WHITE, fb);
+                if (titles) ui_fill_rect_fast((EpdRect){x + 8, y + ch - 9, cw - 16, 3}, UI_GRAY_WHITE, fb);
+            }
+        }
+        return;
+    }
     for (int i = 0; i < 3; ++i) {
         int x = left + 20 + i * 155;
         EpdRect cover = {x, top, 116, 145};
@@ -1319,10 +1339,7 @@ static void draw_style_thumbnail(uint8_t *fb, int style, int top, bool titles, b
             ui_fill_rect_fast((EpdRect){x0 + 9, y0 + 8, 16, 2}, done ? UI_GRAY_WHITE : UI_GRAY_BLACK, fb);
         }
     }
-    if (style == 1) {
-        ui_fill_rect_fast((EpdRect){left, top + 143, 486, 16}, UI_GRAY_BLACK, fb);
-        ui_hairline(fb, top + 143, left, 486, 0x80);
-    } else if (style == 2) {
+    if (style == 2) {
         ui_draw_acrylic_guard(fb, (EpdRect){left, top + 129, 486, 35});
 
     }
@@ -2343,7 +2360,9 @@ static void render(app_ctx_t *ctx, uint8_t *fb) {
             if (title_px > 30) title_px = 30;
             if (detail_px > 22) detail_px = 22;
             ui_text_fixed_vc(fb, 68, y + 207, title_px, shelf_style_name(style), EPD_DRAW_ALIGN_LEFT, false);
-            ui_text_fixed_vc(fb, 310, y + 207, detail_px, "每页 9 本", EPD_DRAW_ALIGN_LEFT, false);
+            ui_text_fixed_vc(fb, 310, y + 207, detail_px,
+                             style == APP_SHELF_STYLE_CLEAN ? "无架子 · 每页 9 本" : "含封面 · 每页 9 本",
+                             EPD_DRAW_ALIGN_LEFT, false);
             epd_draw_circle(609, y + 207, 13, UI_GRAY_BLACK, fb);
             if (active) epd_fill_circle(609, y + 207, 6, UI_GRAY_BLACK, fb);
             const EpdRect titles_toggle = shelf_style_toggle_rect(card, false);
@@ -4147,7 +4166,7 @@ static bool settings_present(app_ctx_t *ctx, app_redraw_t redraw) {
         s_tab_switch_water = false;
         display_main_transition_cancel();
         render(ctx, ctx->fb);
-        const EpdRect area = {0, SETTINGS_CONTENT_TOP, UI_LOCK_WIDTH, UI_NAV_REFRESH_END - SETTINGS_CONTENT_TOP};
+        const EpdRect area = {0, SETTINGS_WATER_TOP, UI_LOCK_WIDTH, UI_NAV_REFRESH_END - SETTINGS_WATER_TOP};
         enum EpdDrawError err = water
             ? update_display_main_water_area(ctx->hl, area, dir)
             : display_refresh_area(ctx->hl, DISPLAY_REFRESH_MAIN_SCROLL, area, DISPLAY_REFRESH_DEFAULT);

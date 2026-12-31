@@ -253,7 +253,7 @@ enum EpdDrawError e0470_update_regions(EpdiyHighlevelState* state, EpdRect area,
     enum EpdDrawMode strong_mode) {
     assert(ota_display_depth && scan==BOARD_EPD_SCAN_FULL);
     assert(soft==&main_water && calibrated==&main_acrylic);
-    assert(area.y==0 && area.height==UI_NAV_MARKER_SCAN_END);
+    assert(area.y==0 && area.height==W);
     assert(strong.y>=0 && strong.y+strong.height<=UI_NAV_CLEAN_END && !(strong.y&31) && !(strong.height&31));
     if(protect_shelf_chrome)assert(strong.y==192 && strong.height==800);
     ++region_calls;last_strong_area=strong;
@@ -775,7 +775,9 @@ int main(void) {
             assert(update_display_fast_page(&hl)==EPD_DRAW_SUCCESS);assert_final();
             assert(region_calls==step&&calls==step&&!clears&&!nav_draws&&!allocations);
         assert(last_strong_area.y==160&&last_strong_area.height==UI_NAV_CLEAN_END-160);
-            assert(last_area.y==0&&last_area.height==UI_NAV_MARKER_SCAN_END);
+            // 普通切页的灰阶分区仍只校准正文，但底栏必须随同帧柔和输出。
+            // Ordinary region transitions still calibrate content only, yet the footer must be included in the same frame.
+            assert(last_area.y==0&&last_area.height==W);
         }
         assert(gc_calls==24/APP_UI_FAST_GC16_EVERY);
     }

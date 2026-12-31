@@ -333,8 +333,6 @@ void ui_header_bg_composite_packed(
 
 #ifndef UI_HEADER_BG_HOST_ONLY
 
-static const char *TAG = "ui_header_bg";
-
 static uint8_t *s_pixels;
 static uint8_t *s_work_a;
 static uint8_t *s_work_b;
@@ -359,16 +357,6 @@ static void free_buffers(void) {
     s_loaded_path[0] = '\0';
 }
 
-static bool ensure_buffers(void) {
-    if (!s_pixels) s_pixels = heap_caps_malloc(PACKED_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_work_a) s_work_a = heap_caps_malloc(WORK_PLANE_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_work_b) s_work_b = heap_caps_malloc(WORK_PLANE_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!s_region_bits) s_region_bits = heap_caps_malloc(REGION_BIT_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (s_pixels && s_work_a && s_work_b && s_region_bits) return true;
-    free_buffers();
-    return false;
-}
-
 void ui_header_bg_release(void) {
     free_buffers();
     s_loaded_gen = 0;
@@ -384,53 +372,12 @@ int ui_header_bg_loaded_term(void) {
 }
 
 void ui_header_bg_sync(void) {
-    theme_bg_active_detail_t detail = {0};
-    bool active = theme_bg_resolve_active_detail(&detail);
-    uint32_t gen = theme_bg_asset_generation();
-    s_last_poll_gen = gen;
+    // 顶栏自定义图片功能已退役：始终释放缓冲，保持顶栏空白。
+    // Custom header artwork is retired: always release buffers so the header stays blank.
+    free_buffers();
+    s_last_poll_gen = theme_bg_asset_generation();
     s_last_calendar_term = theme_bg_current_calendar_term();
     s_last_local_day = theme_bg_current_local_day();
-
-    if (!active || !detail.path[0]) {
-        free_buffers();
-        s_loaded_gen = gen;
-        return;
-    }
-    int term = strcmp(detail.pack_code, THEME_BG_DEFAULT_PACK) == 0
-                   ? theme_bg_term_find_key(detail.item_key)
-                   : -1;
-    if (ui_header_bg_active() && strcmp(s_loaded_path, detail.path) == 0 && s_loaded_gen == gen) {
-        return;
-    }
-
-    uint8_t *gray = heap_caps_malloc((size_t)UI_HEADER_BG_WIDTH * UI_HEADER_BG_HEIGHT,
-                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!gray) {
-        ESP_LOGW(TAG, "no PSRAM for header bg decode");
-        free_buffers();
-        return;
-    }
-
-    bool decoded = book_image_file_grayscale(detail.path, true, UI_HEADER_BG_WIDTH, UI_HEADER_BG_HEIGHT, gray);
-    if (!decoded) {
-        ESP_LOGW(TAG, "decode failed for %s", detail.path);
-        free(gray);
-        free_buffers();
-        s_loaded_gen = gen;
-        return;
-    }
-
-    if (!ensure_buffers()) {
-        free(gray);
-        s_loaded_gen = gen;
-        return;
-    }
-
-    ui_header_bg_pack_gray8(gray, UI_HEADER_BG_WIDTH, UI_HEADER_BG_HEIGHT, s_pixels);
-    free(gray);
-    s_loaded_term = term;
-    snprintf(s_loaded_path, sizeof(s_loaded_path), "%s", detail.path);
-    s_loaded_gen = gen;
 }
 
 bool ui_header_bg_poll(void) {

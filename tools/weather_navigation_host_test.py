@@ -588,9 +588,12 @@ int main(void) {
         assert(reading_style == i % APP_HOME_READING_STYLE_COUNT);
     }
 
-    // 貉在 Where：主题背景页改为本地图片选择，原在线主题系列与同步目录已移除。/ Theme page now picks local images; online packs and catalog sync are gone.
-    tap_doc_rect(&ctx, theme_bg_row(), APP_REDRAW_PAGE);
-    assert(s_page == COMP_PAGE_THEME_LIST && s_custom_page == 0);
+    // 顶栏自定义图片（主题背景）入口退役：原主题行不再进入主题背景页。
+    // Custom header artwork retired: the former theme row no longer opens the theme page.
+    ui_gesture_event_t theme_probe = {UI_GESTURE_TAP, 52, 326, 52, 326};
+    assert(gesture(&ctx, &theme_probe) == APP_REDRAW_PAGE &&
+           s_page == COMP_PAGE_HOME && s_home_tab == COMP_HOME_TAB_APPEARANCE);
+    s_page = COMP_PAGE_THEME_LIST; s_custom_page = 0;
     tb_preview_draws = 0;
     render(&ctx, NULL);
     assert(tb_preview_draws >= 1);

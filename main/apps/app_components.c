@@ -422,9 +422,10 @@ static EpdRect widget_card_rect(unsigned choice_index) {
 static int home_sec3_title_y(void) { return 244; }
 static int home_group_top(void) { return 272; }
 static int home_group_row_h(void) { return 108; }
-static EpdRect theme_bg_row(void) { return (EpdRect){36, home_group_top(), 612, home_group_row_h()}; }
-static EpdRect stats_style_row(void) { return (EpdRect){36, home_group_top() + home_group_row_h(), 612, home_group_row_h()}; }
-static EpdRect reading_style_row(void) { return (EpdRect){36, home_group_top() + home_group_row_h() * 2, 612, home_group_row_h()}; }
+// 顶栏自定义图片（主题背景）已退役：外观与偏好只保留阅读统计样式与最近阅读样式。
+// Custom header artwork is retired: appearance keeps only stats and recent-reading styles.
+static EpdRect stats_style_row(void) { return (EpdRect){36, home_group_top(), 612, home_group_row_h()}; }
+static EpdRect reading_style_row(void) { return (EpdRect){36, home_group_top() + home_group_row_h(), 612, home_group_row_h()}; }
 
 // 主题背景总览分页坐标 / Theme Overview paginated coordinates.
 static EpdRect theme_master_toggle_rect(void) { return (EpdRect){440, 82, 208, 60}; }
@@ -631,7 +632,7 @@ static const theme_bg_pack_summary_t *find_active_catalog_pack(void) {
     return s_cat_view.count ? &s_cat_view.packs[0] : NULL;
 }
 
-static void theme_bg_summary_text(char *out, size_t cap) {
+static __attribute__((unused)) void theme_bg_summary_text(char *out, size_t cap) {
     theme_bg_mode_t mode = theme_bg_mode();
     if (mode == THEME_BG_MODE_OFF) {
         snprintf(out, cap, "%s", ui_tr("已关闭"));
@@ -872,23 +873,12 @@ static void render_home_appearance_tab(uint8_t *fb, const app_weather_view_t *v)
     text(fb, 36, home_sec3_title_y(), sec_px, "外观与偏好", EPD_DRAW_ALIGN_LEFT);
 
     int row_h = home_group_row_h();
-    EpdRect group = {36, home_group_top(), 612, row_h * 3};
+    EpdRect group = {36, home_group_top(), 612, row_h * 2};
     draw_stroke_rect(fb, group, 22, 2, 0x70);
     int row_lbl_px = comp_px_cap(25, 31);
-    int row_val_px = comp_px_cap(20, 26);
-
-    EpdRect r0 = theme_bg_row();
-    int cy = r0.y + r0.height / 2;
-    draw_landscape_icon(fb, 70, cy);
-    text(fb, 106, cy, row_lbl_px, "主题背景", EPD_DRAW_ALIGN_LEFT);
-    char bg_summary[96];
-    theme_bg_summary_text(bg_summary, sizeof(bg_summary));
-    fitted_align(fb, 600, cy, row_val_px, bg_summary, 286, EPD_DRAW_ALIGN_RIGHT, false);
-    ui_draw_icon(fb, 624, cy, 26, UI_ICON_CHEVRON_RIGHT, UI_GRAY_BLACK);
-    ui_fill_rect_fast((EpdRect){96, r0.y + r0.height, 530, 1}, 0xd0, fb);
 
     EpdRect r1 = stats_style_row();
-    cy = r1.y + r1.height / 2;
+    int cy = r1.y + r1.height / 2;
     ui_draw_icon(fb, 70, cy, 28, UI_ICON_CHART_COLUMN, UI_GRAY_BLACK);
     text(fb, 106, cy, row_lbl_px, "阅读统计样式", EPD_DRAW_ALIGN_LEFT);
     EpdRect stats_box = {372, cy - 23, 258, 46};
@@ -1923,16 +1913,6 @@ static app_redraw_t gesture(app_ctx_t *ctx, const ui_gesture_event_t *ev) {
                 }
             }
             return APP_REDRAW_NONE;
-        }
-        if (ui_rect_hit(theme_bg_row(), x, y)) {
-            theme_bg_refresh_local();
-            ui_header_bg_sync();
-            s_theme_clear_confirm = false;
-            s_notice[0] = 0;
-            s_custom_page = 0;
-            s_page = COMP_PAGE_THEME_LIST;
-            refresh_theme_views();
-            return APP_REDRAW_PAGE;
         }
         if (ui_rect_hit(stats_style_row(), x, y)) {
             uint8_t target = (uint8_t)((app_home_stats_style() + 1u) % 3u);

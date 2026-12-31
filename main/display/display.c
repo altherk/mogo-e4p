@@ -543,9 +543,13 @@ static bool main_begin(EpdiyHighlevelState* hl, enum EpdDrawError* result) {
     }
     const bool shelf_regions=normal&&changed&&s_main_band_count&&(changing_page||body_full);
     if(body_full)body_area.height=fast?UI_NAV_CLEAN_END:epd_rotated_display_height();
-    if(shelf_regions){marker_with_body=true;body_area.height=UI_NAV_MARKER_SCAN_END;}
-    // 普通/水波纹把变化的底栏与正文合并在同一次输出；书架灰阶分区保持原来仅覆盖正文。
-    // Ordinary/ripple modes include a changed footer in the same body output; shelf gray-band regions keep content-only extents.
+    // 书架/设置页的灰阶分区只覆盖正文，但底栏选中框与图标灰度必须随切页同帧输出，
+    // 否则目标页在 1120 行以下的底栏不会被驱动，表现为第 2、4 个图标点击后仍灰。
+    // Shelf/settings gray bands cover content only, yet the footer must be included in the
+    // same output so the active frame and icon tones change with the page.
+    if(shelf_regions){marker_with_body=true;body_area.height=epd_rotated_display_height();}
+    // 普通/水波纹把变化的底栏与正文合并在同一次输出。
+    // Ordinary/ripple modes include a changed footer in the same body output.
     if (!fast && changed && !shelf_regions) body_area.height = epd_rotated_display_height();
     use_scan_for(body_wave, body_mode);
     if (!display_power_ready()) {
