@@ -122,7 +122,7 @@ static enum {SETTINGS_MAIN,SETTINGS_TEXT_EDIT,SETTINGS_BLUETOOTH,SETTINGS_BLE_SC
 static bool s_upload_open;
 static const EpdRect s_upload_area={50,450,584,120};
 #define ui_tr(s) (s)
-enum { SETTINGS_CONTENT_TOP = 160 };
+enum { SETTINGS_CONTENT_TOP = 160, SETTINGS_WATER_TOP = 160 };
 typedef enum { E0470_TURN_RTL, E0470_TURN_LTR } e0470_turn_dir_t;
 static bool s_tab_present_pending,s_tab_switch_water,s_input_settle,s_input_layout,s_scroll_present_pending,s_memory_present_pending;
 static e0470_turn_dir_t s_tab_turn_dir;

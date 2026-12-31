@@ -1105,7 +1105,7 @@ void app_settings_init(void) {
         s_shelf_progress = shelf_progress;
     uint8_t shelf_v22 = 0;
     bool migrate_shelf = nvs_get_u8(h, NVS_KEY_SHELF_V22, &shelf_v22) != ESP_OK || shelf_v22 != 1;
-    bool retired_shelf = shelf_style == 3 || shelf_style == 4;
+    bool retired_shelf = shelf_style == 3 || shelf_style == 4 || shelf_style == 1;
     if (migrate_shelf) s_shelf_style = 2;
     // 固定媒体根目录；忽略旧版自定义目录键。/ Fixed media roots ignore retired custom-directory keys.
     nvs_close(h);
@@ -1123,8 +1123,9 @@ void app_settings_init(void) {
         if (saved != ESP_OK) ESP_LOGW(TAG, "legacy highlight migration %s", esp_err_to_name(saved));
     }
     if ((migrate_shelf || retired_shelf) && settings_write_open(&h) == ESP_OK) {
-        // 首次刷入此版只切换书架外观；随后尊重用户手动选择。/ Set acrylic once on upgrade, then preserve manual choices.
-        esp_err_t saved = nvs_set_u8(h, NVS_KEY_SHELF_STYLE, 2);
+        // 首次刷入此版或迁移已退役样式时写回目标书架外观；随后尊重用户手动选择。
+        // Persist the migrated shelf style once on upgrade, then preserve manual choices.
+        esp_err_t saved = nvs_set_u8(h, NVS_KEY_SHELF_STYLE, s_shelf_style);
         if (saved == ESP_OK) saved = nvs_set_u8(h, NVS_KEY_SHELF_V22, 1);
         if (saved == ESP_OK) (void)nvs_commit(h);
         settings_write_close(h);
