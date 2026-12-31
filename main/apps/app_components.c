@@ -624,7 +624,7 @@ static const char *theme_pack_pick_fixed_key(void) {
     return s_pack_view.item_count ? s_pack_view.items[0].key : "";
 }
 
-static const theme_bg_pack_summary_t *find_active_catalog_pack(void) {
+static __attribute__((unused)) const theme_bg_pack_summary_t *find_active_catalog_pack(void) {
     const char *active_code = theme_bg_active_pack_code();
     for (unsigned i = 0; i < s_cat_view.count; ++i) {
         if (strcmp(s_cat_view.packs[i].code, active_code) == 0) return &s_cat_view.packs[i];
