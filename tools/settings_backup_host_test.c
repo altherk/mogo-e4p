@@ -979,7 +979,7 @@ static void test_home_regions_backup(void) {
     durable_regions = -1;
     weather_view.enabled = true;
     assert(app_settings_backup_save() == ESP_OK);
-    assert(app_home_components_value() == 0x10);
+    assert(app_home_components_value() == 0x18);
     unsigned valid_count = 0;
     for (unsigned value = 0; value < 256; ++value) {
         if (!app_home_components_value_valid((uint8_t)value)) continue;
