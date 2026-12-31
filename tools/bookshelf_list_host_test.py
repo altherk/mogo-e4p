@@ -152,10 +152,11 @@ int main(int argc,char **argv){
  ui_text_fixed_vc(fb,36,44,22,"09:41",EPD_DRAW_ALIGN_LEFT,false);
  ui_text_fixed_vc(fb,578,44,22,"78%",EPD_DRAW_ALIGN_RIGHT,false);
  ui_draw_round_rect(fb,(EpdRect){602,33,37,20},4,0);epd_fill_rect((EpdRect){607,38,23,10},0,fb);
- ui_text_fixed_vc(fb,36,122,52,"书架",EPD_DRAW_ALIGN_LEFT,false);
- ui_fill_round_rect(fb,(EpdRect){442,94,97,54},18,255);ui_draw_round_rect(fb,(EpdRect){442,94,97,54},18,0x70);ui_text_fixed_vc(fb,490,121,20,"管理",EPD_DRAW_ALIGN_CENTER,false);
- ui_fill_round_rect(fb,(EpdRect){551,94,97,54},18,255);ui_draw_round_rect(fb,(EpdRect){551,94,97,54},18,0x70);ui_text_fixed_vc(fb,599,121,20,"+ 导入",EPD_DRAW_ALIGN_CENTER,false);
- epd_fill_rect((EpdRect){36,195,612,2},0x60,fb);ui_fill_round_rect(fb,(EpdRect){36,184,612,788},20,255);ui_draw_control_frame(fb,(EpdRect){36,184,612,788},20,0x50);
+ ui_text_fixed_vc(fb,36,96,52,"书架",EPD_DRAW_ALIGN_LEFT,false);
+ for(int i=0;i<3;++i){EpdRect r=(EpdRect){384+i*92,56,80,80};ui_fill_rect_fast(r,255,fb);ui_draw_round_rect(fb,r,8,0x70);}
+ ui_text_fixed_vc(fb,516,96,20,"选择",EPD_DRAW_ALIGN_CENTER,false);
+ ui_text_fixed_vc(fb,608,96,20,"管理",EPD_DRAW_ALIGN_CENTER,false);
+ ui_fill_round_rect(fb,(EpdRect){36,SHELF_LIST_TOP,612,4*SHELF_LIST_ROW_HEIGHT},20,255);ui_draw_control_frame(fb,(EpdRect){36,SHELF_LIST_TOP,612,4*SHELF_LIST_ROW_HEIGHT},20,0x50);
  shelf_entry_t items[4]={{"我与地坛","史铁生",true,true,42},{"十八岁出门远行","余华",true,false,18},{"夏天、烟火和我的尸体","乙一",false,true,0},{"活山","娜恩 · 谢泼德",true,false,100}};
  for(int i=0;i<4;++i)items[i].author_checked=true;
  s_shelf=items;app_ctx_t ctx={.fb=fb};

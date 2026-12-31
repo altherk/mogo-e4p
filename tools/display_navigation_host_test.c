@@ -342,7 +342,7 @@ static void home_edge_cases(void) {
             // Ordinary/ripple output the footer with the whole frame; only periodic full GC16 drives footer pixels, fast still freezes it.
             if(modes[m]==APP_MAIN_REFRESH_FAST) assert(!nav_draws&&!allocations);
             else if(modes[m]==APP_MAIN_REFRESH_NORMAL) assert(nav_draws==(step+1)/APP_UI_FAST_GC16_EVERY&&!allocations);
-            else assert(!nav_draws&&water_calls==(unsigned)step+1&&!allocations);
+            else assert(!nav_draws&&water_calls==(int)step+1&&!allocations);
         }
         nav_draws=0;
         const EpdRect areas[]={{0,UI_NAV_CLEAN_END+2,H,UI_NAV_TOP-UI_NAV_CLEAN_END-2},

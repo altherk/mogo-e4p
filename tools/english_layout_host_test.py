@@ -108,7 +108,7 @@ int main(int argc,char **argv){
             int cy=i?344:315;check_line(cy,true);render(&ctx,fb);assert(group_n==home_transfer_count());
         }
         if(font_percent%50==0){snprintf(path,sizeof(path),"%s/files-en-%u.raw",argv[1],font_percent);save(path,fb);}
-        ui_clear_page(fb);check_line(120,true);
+        ui_clear_page(fb);check_line(96,true);
         for(int i=0;i<3;++i)draw_shelf_header_button(fb,shelf_header_action_rect(i),i);
         assert(group_n==2);
         int normal=0;

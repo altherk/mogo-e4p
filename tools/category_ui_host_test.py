@@ -482,7 +482,9 @@ static void check_category_outline(app_ctx_t *ctx){
     assert(selected_rows==1);
 }
 static app_redraw_t shelf_press_pager(app_ctx_t *ctx,int control){
-    const EpdRect r=ui_pager_rect(control);
+    // 左右各一枚宽箭头，只翻一页；首尾直达键已退役。/ One wide arrow per side flips one page; first/last jumps are retired.
+    if(control!=UI_PAGER_PREVIOUS&&control!=UI_PAGER_NEXT)return APP_REDRAW_NONE;
+    const EpdRect r=shelf_page_arrow_rect(control==UI_PAGER_PREVIOUS?-1:1);
     return action_at(ctx,r.x+r.width/2,r.y+r.height/2);
 }
 static void notepad_paper_checks(const uint8_t *fb,bool fast){
@@ -523,8 +525,8 @@ static void notepad_paging_checks(app_ctx_t *ctx){
     assert(shelf_press_pager(ctx,UI_PAGER_NEXT)==APP_REDRAW_NONE&&ctx->leaf==1);
     assert(shelf_press_pager(ctx,UI_PAGER_PREVIOUS)==APP_REDRAW_AREA&&ctx->leaf==0);
     render(ctx,ctx->fb);assert(!memcmp(first,ctx->fb,bytes));
-    assert(shelf_press_pager(ctx,UI_PAGER_LAST)==APP_REDRAW_AREA&&ctx->leaf==1);
-    assert(shelf_press_pager(ctx,UI_PAGER_FIRST)==APP_REDRAW_AREA&&ctx->leaf==0);
+    assert(shelf_press_pager(ctx,UI_PAGER_LAST)==APP_REDRAW_NONE&&ctx->leaf==0);
+    assert(shelf_press_pager(ctx,UI_PAGER_FIRST)==APP_REDRAW_NONE&&ctx->leaf==0);
     notepad_paper_checks(first,false);
     free(first);s_count=count;s_visible_count=visible;
 }
@@ -852,7 +854,7 @@ static void shelf_progress_badge_checks(app_ctx_t *ctx,const char *output){
     render(ctx,ctx->fb);
     for(int row=0;row<4;++row){
         EpdRect image=shelf_cover_image(row);
-        assert(image.width==120&&image.height==156);
+        assert(image.width==120&&image.height==164);
         // 占位封面内部底色统一为 UI_GRAY_LIGHT (0x90 -> 4bpp 9)，右上角不得出现白/黑角标像素。
         // Placeholder covers stay uniform UI_GRAY_LIGHT in the top-right, confirming no badge overlay.
         for(int y=image.y+6;y<image.y+36;++y)for(int x=image.x+image.width-54;x<image.x+image.width-4;++x)
@@ -1030,7 +1032,8 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
         assert(action_at(&ctx,608,120)==APP_REDRAW_PAGE&&s_view==BULK);s_view=SHELF;
         assert(action_at(&ctx,608,145)==APP_REDRAW_NONE&&s_view==SHELF);
         uint32_t generation=s_collection.generation;
-        assert(action_at(&ctx,616,1100)==APP_REDRAW_NONE&&s_view==SHELF&&s_collection.generation==generation);
+        // 分页已上移到 y=1040..1090、导航热区自1096起；取两者之间的空档验证不触发翻页或导航。/ Pager now sits at 1040..1090 and nav touch starts at 1096; probe the gap so neither fires.
+        assert(action_at(&ctx,616,1093)==APP_REDRAW_NONE&&s_view==SHELF&&s_collection.generation==generation&&!requested_nav);
         assert(action_at(&ctx,516,120)==APP_REDRAW_PAGE&&s_shelf_selecting&&!selected_count());
         assert(!main_page_visible(&ctx));
         assert(action_at(&ctx,500,1148)==APP_REDRAW_NONE&&!requested_nav&&s_view==SHELF);
@@ -1053,7 +1056,8 @@ static void shelf_checks(uint8_t *fb,const char *directory,const char *output){
         category_back(&ctx);assert(s_view==SHELF&&s_shelf_selecting&&selected_count()==1);
         assert(action_at(&ctx,600,120)==APP_REDRAW_PAGE&&!s_shelf_selecting&&!selected_count());
         assert(main_page_visible(&ctx));
-        assert(action_at(&ctx,500,168)==APP_REDRAW_NONE&&s_view==SHELF);
+        // 封面网格上移到 y=152，题头与网格之间仅剩 136..152 的空档。/ Cover grid starts at y=152; only the 136..152 gap stays blank below the header.
+        assert(action_at(&ctx,500,145)==APP_REDRAW_NONE&&s_view==SHELF);
         assert(action_at(&ctx,424,120)==APP_REDRAW_PAGE&&s_view==SHELF&&s_initials_open&&!main_page_visible(&ctx));
         shelf_initials_close();assert(main_page_visible(&ctx));
         assert(gesture_event(&ctx,&(ui_gesture_event_t){.type=UI_GESTURE_LONG_PRESS,.x0=424,.y0=120,.x=424,.y=120})==APP_REDRAW_PAGE&&s_view==SEARCH);s_view=SHELF;
