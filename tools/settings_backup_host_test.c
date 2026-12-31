@@ -973,13 +973,13 @@ static void test_book_styles(void) {
 }
 
 static void test_home_regions_backup(void) {
-    // 导出先迁移旧开关；不要求首页已被打开过。
-    // Export migrates the legacy switch without requiring a prior Home visit.
+    // 天气组件退役后旧开关不再写入天气槽；导出默认下槽留白，旧编码仍可恢复并按留白显示。
+    // The retired weather switch no longer seeds the bottom slot; legacy codes still restore and display as Empty.
     s_loaded = false;
     durable_regions = -1;
     weather_view.enabled = true;
     assert(app_settings_backup_save() == ESP_OK);
-    assert(app_home_components_value() == 0x14);
+    assert(app_home_components_value() == 0x10);
     unsigned valid_count = 0;
     for (unsigned value = 0; value < 256; ++value) {
         if (!app_home_components_value_valid((uint8_t)value)) continue;
