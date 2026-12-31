@@ -175,11 +175,11 @@ int main(void){
   assert(settings_present(&ctx,APP_REDRAW_AREA)&&!s_tab_present_pending&&!s_tab_switch_water&&!main_transition_armed);
   if(mode==APP_MAIN_REFRESH_WATER){
    assert(water_pushes==wbefore+1&&pushes==before&&water_dir==E0470_TURN_LTR);
-   assert(water_area.y==160&&water_area.y+water_area.height==UI_NAV_REFRESH_END);
+   assert(water_area.y==SETTINGS_CONTENT_TOP&&water_area.y+water_area.height==UI_NAV_REFRESH_END);
   }else{
    assert(water_pushes==wbefore&&pushes==before+1&&pushed_mode==MODE_GL16&&!pushed_full);
    assert(pushed_wave==(mode==0?&settings_soft:&E0470_WAVEFORM));
-   assert(pushed.y==160&&pushed.y+pushed.height==UI_NAV_REFRESH_END);
+   assert(pushed.y==SETTINGS_CONTENT_TOP&&pushed.y+pushed.height==UI_NAV_REFRESH_END);
   }
   // Inline toggle (s_tab_switch_water==false) always uses crisp GL16, never water ripple.
   s_tab_present_pending=true;s_tab_switch_water=false;before=pushes;wbefore=water_pushes;

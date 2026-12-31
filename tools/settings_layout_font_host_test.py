@@ -37,6 +37,17 @@ main=main[:-1]
 enum=s[s.index('typedef enum { SETTINGS_MAIN'):s.index('} settings_page_t;')+len('} settings_page_t;')]
 tab_enum=s[s.index('typedef enum {\n    SETTINGS_TAB_CONNECT'):s.index('} settings_main_tab_t;')+len('} settings_main_tab_t;')]
 tab_metrics=s[s.index('enum {\n    SETTINGS_CONTENT_TOP'):s.index('static const char *const s_tab_title')]
+
+# 防回归：4 格分段栏必须位于题头白底(0..160)之下，且随切分页一同刷新，
+# 否则 paint_main_tab() 画出的按钮会被紧随其后的题头白底擦掉。
+# Regression guard: the 4-tab bar must sit below the header white-out and inside the tab refresh band.
+main_render=fn('render')
+seg_y=int(re.search(r'\bSETTINGS_SEG_Y\s*=\s*(\d+)',tab_metrics).group(1))
+assert seg_y>=160,seg_y
+header_clear=re.search(r'ui_fill_rect_fast\(\(EpdRect\)\{0,0,UI_LOCK_WIDTH,(\d+)\},UI_GRAY_WHITE,fb\);',main_render)
+assert header_clear and int(header_clear.group(1))<=seg_y
+refresh_band=re.search(r'const EpdRect content=\{0,(\d+),UI_LOCK_WIDTH,UI_NAV_REFRESH_END-\1\};',main_render)
+assert refresh_band and int(refresh_band.group(1))<=seg_y
 macros='\n'.join(re.findall(r'^#define SETTINGS_(?:DISP|PERS|SYS)_GROUP\d_ROWS[^\n]*',s,re.M))
 layout=s[s.index('typedef struct {\n    EpdRect size, preview;'):s.index('static system_font_layout_t system_font_layout(')]
 unit=r'''

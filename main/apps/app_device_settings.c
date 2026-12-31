@@ -293,14 +293,13 @@ static bool s_tab_switch_water;
 static e0470_turn_dir_t s_tab_turn_dir = E0470_TURN_RTL;
 static bool s_scroll_present_pending;
 enum {
-    SETTINGS_CONTENT_TOP = 56,
-    SETTINGS_WATER_TOP = 160,
+    SETTINGS_CONTENT_TOP = 160,
     SETTINGS_SEG_X = 36,
-    // 首行分段标题与书架页题头同高（y=56、高80、中心96），缩短与状态栏的距离。
-    // Align the segmented header with the shelf title (y=56, height 80, center 96).
-    SETTINGS_SEG_Y = 56,
+    // 题头「设置」与书架页题头同高（中心96）；4 格分段栏紧随题头白底之下，避免被题头覆盖。
+    // The "Settings" title aligns with the shelf heading (center 96); the 4-tab bar sits below the 160px header clear.
+    SETTINGS_SEG_Y = 164,
     SETTINGS_SEG_W = 612,
-    SETTINGS_SEG_H = 80,
+    SETTINGS_SEG_H = 64,
     SETTINGS_PROFILE_Y = 252,
     SETTINGS_PROFILE_H = 132,
     SETTINGS_PROFILE_AVATAR_X = 60,
@@ -4166,7 +4165,7 @@ static bool settings_present(app_ctx_t *ctx, app_redraw_t redraw) {
         s_tab_switch_water = false;
         display_main_transition_cancel();
         render(ctx, ctx->fb);
-        const EpdRect area = {0, SETTINGS_WATER_TOP, UI_LOCK_WIDTH, UI_NAV_REFRESH_END - SETTINGS_WATER_TOP};
+        const EpdRect area = {0, SETTINGS_CONTENT_TOP, UI_LOCK_WIDTH, UI_NAV_REFRESH_END - SETTINGS_CONTENT_TOP};
         enum EpdDrawError err = water
             ? update_display_main_water_area(ctx->hl, area, dir)
             : display_refresh_area(ctx->hl, DISPLAY_REFRESH_MAIN_SCROLL, area, DISPLAY_REFRESH_DEFAULT);
